@@ -167,7 +167,7 @@ realms   = { ["CAMWOW US1 Realm 5 PvE Horde"] = { firstScan=1794173176, lastScan
 
 ## Item existence in Forever (`wowgold/forever_items.py`)
 
-* AllTheThings `db/Camelot/Categories/*.lua`: 13,105 item IDs (plus 125 `NeverImplemented`). No longer read (2026-12-02: its licence file says all rights reserved); `wowgold/forever_items.py`
+* AllTheThings `db/Camelot/Categories/*.lua`: 13,105 item IDs (plus 125 `NeverImplemented`). No longer read (2026-12-02: its license file says all rights reserved); `wowgold/forever_items.py`
   uses QuestieDB's items instead.
   Constructor aliases are declared on the first `local …=_.CreateItem,…` line of each file.
 * AppHelper: 6,667 item strings seen on the Forever AH.

@@ -29,7 +29,7 @@ Every account with access to the repository and to signing uses two-factor sign-
 ## What it contains and where it comes from
 
 - Goldfang's own code (this repository, GPLv3)
-- third-party open-source packages, listed with their licences in `THIRD-PARTY-LICENSES.txt` in each build
+- third-party open-source packages, listed with their licenses in `THIRD-PARTY-LICENSES.txt` in each build
 - quest data from Questie's WoW Forever data (GPLv3) and the CMaNGOS classic-db (GPLv3); see `CREDITS.md`
 
 ## Privacy

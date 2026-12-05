@@ -135,16 +135,16 @@ label.chk.sub input:disabled + span { opacity: .45; }
   <label class="chk"><input type="checkbox" id="autoupdate"><span>Keep Goldfang up to date by itself (the companion and the addon)</span></label>
   <div class="row" style="margin-top:6px;align-items:center"><button class="btn" id="checkupd">Check for updates</button><span class="muted" id="updline" style="font-size:12.5px"></span></div>
   <div id="updnotes" class="muted hide" style="font-size:12.5px;margin-top:6px"></div>
-  <label class="chk" style="margin-top:10px"><input type="checkbox" id="early"><span>Get test builds early</span></label>
+  <label class="chk" style="margin-top:10px"><input type="checkbox" id="early"><span>Get beta builds</span></label>
   <div class="tell hide" id="earlybox">
-    <b>Test builds</b>
-    <p>You get each new version of Goldfang as soon as it's made, usually a few days before everyone else.</p>
+    <b>Beta builds</b>
+    <p>You get each new version of Goldfang as soon as it's made, usually a few days before it reaches everyone (the stable version).</p>
     <ul>
       <li>They've had less testing, so you may hit bugs, odd routes or stutter. Fixes usually follow within a day or two.</li>
       <li>Tell us on Discord when something goes wrong. Your reports decide when a build goes to everyone.</li>
-      <li>You can turn this off at any time. You keep the build you have until the normal version catches up.</li>
+      <li>You can turn this off at any time. You keep the build you have until the stable version catches up.</li>
     </ul>
-    <div class="row"><button class="btn gold" id="earlyyes">Get test builds</button><button class="btn" id="earlyno">Not now</button></div>
+    <div class="row"><button class="btn gold" id="earlyyes">Get beta builds</button><button class="btn" id="earlyno">Not now</button></div>
   </div>
   <div class="note" id="earlynote"></div>
   <hr>
@@ -235,8 +235,10 @@ $("runnow").onclick = async () => { await api().run_now(); refresh(); };
 $("review").onclick = () => api().open_review();
 $("dashboard").onclick = async () => {
   $("dashboard").disabled = true;
-  const r = await api().open_dashboard();
-  $("dashboard").disabled = false;
+  let r;
+  try { r = await api().open_dashboard(); }
+  catch (e) { r = {ok: false, msg: "Couldn't open your dashboard just now. Try again in a minute."}; }
+  finally { $("dashboard").disabled = false; }
   const line = $("dashline"); line.textContent = r.msg; line.classList.remove("hide");
 };
 $("opensettings").onclick = () => { fillSettings(true); show("settings"); };
@@ -245,7 +247,7 @@ function fillSettings(first) {
   if (first) { $("wow2").value = S.wow_dir || ""; $("wownote2").textContent = ""; $("previewbox").classList.add("hide"); }
   $("share2").checked = S.share; $("startup2").checked = S.startup; $("autoupdate").checked = S.auto_update;
   $("early").checked = !!S.early;
-  $("earlynote").textContent = S.early ? "On: new versions reach you first. Something wrong? Tell us on Discord." : "";
+  $("earlynote").textContent = S.early ? "On: beta builds reach you first. Something wrong? Tell us in #beta-feedback on Discord." : "";
   const u = S.update || {};
   $("updline").textContent = u.checking ? "Checking…" : u.status === "current" ? `Up to date (${S.version})`
     : u.status === "downloading" ? `Downloading ${u.latest}…` : u.status === "installing" ? `Installing ${u.latest}…`

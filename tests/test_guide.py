@@ -1,4 +1,4 @@
-"""The levelling guide (release plan 8b, 2026-11-16: "it needs to function in the same way with an onscreen pointer to
+"""The leveling guide (release plan 8b, 2026-11-16: "it needs to function in the same way with an onscreen pointer to
 the next step and guided questing"): steps built from the route, the current step from your quest log, the arrow."""
 import math
 
@@ -1227,7 +1227,7 @@ def test_two_routes_levelling_and_completionist():
     for old in ("fast", "balanced", "gold"):                                  # (gone: /gf path maps them)
         assert not ns.SetGuidePath(old)
     assert [ns.GUIDE_PATHS[i] for i in (1, 2)] == ["levelling", "all"]
-    assert ns.GuidePathName("all") == "Completionist" and ns.GuidePathName("levelling") == "Levelling"
+    assert ns.GuidePathName("all") == "Completionist" and ns.GuidePathName("levelling") == "Leveling"
 
 
 def test_group_quests_off_takes_the_solo_route():
@@ -1646,7 +1646,7 @@ def test_the_completionist_does_a_zone_in_chunks_of_levels_and_carries_on_at_60(
     assert ns.GuideOn()                          # Mount money carries on after 60 (2026-11-24, the owner: the epic mount)
     ns.SetMountMoney(False)
     assert not ns.GuideOn()
-    guide_check = lambda: next(c.detail for c in ns.SelfCheck().values() if c.what == "Levelling guide")
+    guide_check = lambda: next(c.detail for c in ns.SelfCheck().values() if c.what == "Leveling guide")
     assert guide_check().startswith("off at level 60")
     ns.SetGuidePath("all")
     assert ns.GuideOn()
@@ -1795,7 +1795,9 @@ def test_farm_stops_use_the_companions_shortfall_and_last_about_an_hour():
                                  "spots": [(41.0, 46.0)]}]}}, zoneLevel={400: 35})
     L, ns = load_addon(DATA, setup=OPP_SETUP + SETUP)
     L.eval("loadstring")(QD.render(db, 0), "@Quests.lua")("Goldfang", ns)
-    L.execute("MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN'); GetMoney = function() return 1000000 end")
+    # (the money you log in with: the companion's figures include it, and what you make after login counts on top)
+    L.execute("GetMoney = function() return 1000000 end; MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')")
+    ns.session.startMoney = 1000000   # (the loader logged in first, with 1g)
     assert ns.FarmDue(37, True) is None                                         # 100g in hand: covered by the old sum
     me = ns.PlayerName()
     L.eval("function(ns, me) ns.data.plan = ns.data.plan or {}; ns.data.plan.advice = { [me] = { goal = { goalLevel = 40, "
@@ -1815,6 +1817,10 @@ def test_farm_stops_use_the_companions_shortfall_and_last_about_an_hour():
     assert ns.FarmDue(37, True) is None                                         # not again this level
     assert ns.FarmDue(38, True) is not None                                     # the next level's
     ns.FarmDoneReset()
+    # 2026-12-05, the review: the companion's figures are from your last logout; 20g made since login counts
+    L.execute("GetMoney = function() return 1200000 end")
+    m = ns.MountProgress()
+    assert m.have == 1200000 and m.short == 40000
 
 
 def test_a_quest_with_nothing_to_do_but_the_hand_in_is_ready_and_never_offered_to_drop():
@@ -2040,15 +2046,15 @@ def test_before_you_head_out_it_says_repair_sell_greys_and_mind_your_bags():
     L.eval("""function(ns) ns.data.items = ns.data.items or {}
       ns.data.items[9001], ns.data.items[9002], ns.data.items[9003] = { v = 25 }, { v = 10 }, { v = 5 } end""")(ns)
     line = ns.RestockLine()[0]
-    assert line.startswith("Sell 3 greys (50c) at Cliffwatcher Longhorn")           # 25 + 2 x 10 + 5
+    assert line.startswith("Sell 3 grays (50c) at Cliffwatcher Longhorn")           # 25 + 2 x 10 + 5
     L.execute("MOCK.worn = 40")
     line = ns.RestockLine()[0]
-    assert line.startswith("Repair (gear at 40%) and sell 3 greys (50c) at Cliffwatcher Longhorn")
+    assert line.startswith("Repair (gear at 40%) and sell 3 grays (50c) at Cliffwatcher Longhorn")
     L.execute("MOCK.quality = {}; MOCK.worn = 30")
     assert ns.RestockLine()[0].startswith("Repair (gear at 30%) at Cliffwatcher Longhorn")
     # far from any vendor: nothing, unless the bags are nearly full
     L.execute("MOCK.worn = 100; MOCK.quality = { [9001] = 0 }; MOCK.px, MOCK.py = 0.9, 0.9; MOCK.free = 2")
-    assert ns.RestockLine()[0] == "Bags: 2 slots free: sell 1 grey at the next vendor"
+    assert ns.RestockLine()[0] == "Bags: 2 slots free: sell 1 gray at the next vendor"
     L.execute("MOCK.free = 6")
     assert ns.RestockLine() is None
     # by a mailbox with things for the AH, and a bank character: mail them (the owner: "Can also suggest mailing

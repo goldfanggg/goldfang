@@ -47,11 +47,12 @@ function ns.Prompt(text, default, fn)
 		-- shift-click an item (bags, a link in chat) while it's open: its link goes in, as it would into chat
 		if hooksecurefunc and ChatEdit_InsertLink then
 			hooksecurefunc("ChatEdit_InsertLink", function(link)
-				if promptBox:IsShown() and edit:HasFocus() and type(link) == "string" then edit:SetText(link) end
+				if promptBox:IsShown() and promptBox.links and edit:HasFocus() and type(link) == "string" then edit:SetText(link) end
 			end)
 		end
 	end
 	promptBox.fn = fn
+	promptBox.links = type(text) == "string" and text:find("shift%-click") ~= nil   -- (2026-12-05: not into a gold or name prompt)
 	promptBox.label:SetText(text or "")
 	promptBox.edit:SetText(default or "")
 	promptBox:Show()
@@ -184,7 +185,7 @@ end
 -- Settings in the Details window's sidebar, each setting in one of them.
 ns.SETTINGS = {
 	{ key = "goal", label = "Goal" },
-	{ key = "guide", label = "Levelling guide" },
+	{ key = "guide", label = "Leveling guide" },
 	{ key = "quests", label = "Quests and party" },
 	{ key = "money", label = "Money and AH" },
 	{ key = "characters", label = "Characters" },
@@ -237,7 +238,7 @@ local function goalItems(me)
 		icon = "Interface\\Icons\\INV_Misc_Coin_02", click = "Click: set it (e.g. 1000g).",
 		onClick = function() ns.Prompt("Gold to reach (e.g. 100g, 1000g, 50g 50s):", g.gold and ns.UI.Plain(ns.MoneyShort(g.gold)) or "100g",
 			function(t) local v = ns.ParseMoney(t); if v and v > 0 then ns.SetGoalField("gold", v) end end) end }
-	items[#items + 1] = { title = "Level", sub = g.level and tostring(g.level) or "none: gold only, no levelling",
+	items[#items + 1] = { title = "Level", sub = g.level and tostring(g.level) or "none: gold only, no leveling",
 		icon = "Interface\\Icons\\Spell_Holy_SurgeOfLight", click = "Click: set it (empty = gold only).",
 		onClick = function() ns.Prompt("Level the character needs (empty for none):", g.level and tostring(g.level) or "", function(t)
 			local v = tonumber(t)
@@ -264,10 +265,10 @@ end
 -- Levelling guide: the guide itself, the route it takes and what goes in it
 local function guideItems()
 	local items, s = {}, ns.db.settings
-	items[#items + 1] = { header = "Levelling guide" }
+	items[#items + 1] = { header = "Leveling guide" }
 	-- (Goldfang Guide unticked in the AddOns list: what's left here is the gold side's. 2026-11-29, the split)
 	if not ns.HasGuide then
-		items[#items + 1] = { text = "|cff8d8b85The levelling guide is its own addon, Goldfang Guide, and it's off: tick it in " ..
+		items[#items + 1] = { text = "|cff8d8b85The leveling guide is its own addon, Goldfang Guide, and it's off: tick it in " ..
 			"the AddOns list (the AddOns button on the character screen) to use it. Everything gold works without it.|r" }
 		items[#items + 1] = toggleRow("Mount money", ns.MountMoney and ns.MountMoney() or false, "Your mount money on Today " ..
 			"and the Gold page, what nodes here are worth, and what a vendor's or trainer's price does to it (this character)",
@@ -281,11 +282,11 @@ local function guideItems()
 				end)
 			end }
 		items[#items + 1] = toggleRow("Learn from your play", s.learn ~= false, "Where you walk, where you find mobs and NPCs, " ..
-			"how long quests take you: kept on your PC, and shared if you share levelling data, whichever guide you follow",
+			"how long quests take you: kept on your PC, and shared if you share leveling data, whichever guide you follow",
 			function() s.learn = s.learn == false end)
 		return items
 	end
-	items[#items + 1] = toggleRow("Levelling guide", s.guide ~= false, "Step by step at the top of the Next box: accept, " ..
+	items[#items + 1] = toggleRow("Leveling guide", s.guide ~= false, "Step by step at the top of the Next box: accept, " ..
 		"do the objectives, hand in, along Goldfang's route", function()
 			s.guide = s.guide == false
 			if ns.GuideInvalidate then ns.GuideInvalidate(); ns.GuideChanged() end
@@ -293,7 +294,7 @@ local function guideItems()
 	-- the route and Mount money (2026-11-25, the owner: "collapse the paths as you described": Levelling or
 	-- Completionist, and the gold a toggle on top of either; it was one Path, Fast · Balanced · Gold · Completionist)
 	local path = ns.GuidePath and ns.GuidePath() or "levelling"
-	items[#items + 1] = { title = "Route", sub = "Levelling: the quickest way to 60 · Completionist: every quest, zone " ..
+	items[#items + 1] = { title = "Route", sub = "Leveling: the quickest way to 60 · Completionist: every quest, zone " ..
 		"by zone (this character)",
 		pill = ns.GuidePathName and ns.GuidePathName(path) or path, pillStyle = "good",
 		click = "Click: the other route.", onClick = function()
@@ -349,7 +350,7 @@ local function questItems()
 	items[#items + 1] = { header = "Quests and party" }
 	-- 2026-11-22 (the owner: "add auto accept as an option in settings"): off unless you turn it on (QuestDB.lua)
 	items[#items + 1] = toggleRow("Auto-accept quests", s.autoAccept == true, "Takes the quests a quest giver offers when you " ..
-		"talk to them: the guide's own while it's on (grey and repeatable ones you pick yourself); hold Shift to stop it for one", function()
+		"talk to them: the guide's own while it's on (gray and repeatable ones you pick yourself); hold Shift to stop it for one", function()
 			s.autoAccept = not s.autoAccept
 		end)
 	items[#items + 1] = toggleRow("Auto turn-in quests", s.autoTurnIn == true, "Hands in finished quests when you talk to " ..
@@ -424,7 +425,7 @@ local function moneyItems()
 			local on = not (board and board.on)
 			ns.SetBoard(on)
 			if on and not (board and board.name) then
-				ns.Prompt("Your leaderboard name (3 to 16 letters, numbers or spaces):", "", function(t)
+				ns.Prompt("Your leaderboard name (3 to 16 A to Z letters, numbers or spaces):", "", function(t)
 					if t and t ~= "" then ns.SetBoardName(t) end
 				end)
 			end
@@ -432,7 +433,7 @@ local function moneyItems()
 	if board and board.on then
 		items[#items + 1] = { title = "Leaderboard name", sub = (board.name or "none yet: you show as \"A player\"") ..
 			" · reviewed before it shows", click = "Click: change it.", onClick = function()
-				ns.Prompt("Your leaderboard name (3 to 16 letters, numbers or spaces):", board.name or "", function(t)
+				ns.Prompt("Your leaderboard name (3 to 16 A to Z letters, numbers or spaces):", board.name or "", function(t)
 					if t and t ~= "" then ns.SetBoardName(t) end
 					if ns.RefreshDetails then ns.RefreshDetails() end
 				end)
@@ -448,7 +449,7 @@ end
 -- Characters: which of yours are banks
 local function characterItems()
 	local items = {}
-	items[#items + 1] = { header = "Characters", note = "a bank never levels: no levelling or training steps" }
+	items[#items + 1] = { header = "Characters", note = "a bank never levels: no leveling or training steps" }
 	for _, name in ipairs(characters()) do
 		local bank = ns.IsBank(name)
 		items[#items + 1] = { title = name, sub = bank and "Bank" or "Plays and levels", pill = bank and "bank" or "player",
@@ -483,11 +484,11 @@ local function displayItems()
 			ns.SetScale(nxt)
 			if ns.RefreshPlan then ns.RefreshPlan() end
 		end }
-	if not guided then return items end
 	items[#items + 1] = toggleRow("Minimap button", not (s.minimapButton and s.minimapButton.hide), "Goldfang's icon on " ..
 		"the minimap's edge: click for Details, right-click for Settings, drag to move it", function()
 			if ns.SetMinimapButton then ns.SetMinimapButton(s.minimapButton and s.minimapButton.hide or false) end
 		end)
+	if not guided then return items end
 	items[#items + 1] = toggleRow("Route on the map", s.routeLines ~= false, "The guide's next steps as a numbered line " ..
 		"on the world map (along the ways you've walked, once Goldfang has learned them), and where the current step's " ..
 		"objectives are, shaded", function()

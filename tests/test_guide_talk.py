@@ -158,8 +158,8 @@ def _ask(ns):
 def test_a_new_character_is_asked_the_route_then_mount_money_then_dungeons_then_group_quests():
     L, ns = _boot(_ALL)
     kind, title, answers = _ask(ns)
-    assert (kind, title) == ("path", "Levelling or Completionist?")
-    assert answers == [("Levelling", "the quickest way to 60: the quests that pay best for their time"),
+    assert (kind, title) == ("path", "Leveling or Completionist?")
+    assert answers == [("Leveling", "the quickest way to 60: the quests that pay best for their time"),
                        ("Completionist", "every quest, zone by zone, and on after 60")]
     assert ns.GuidePath() == "levelling" and not ns.MountMoney()                 # until then: Levelling, no farm stops
     assert _first(ns).title.startswith("Accept")
@@ -192,14 +192,14 @@ def test_the_question_says_so_in_chat_once():
     printed = []
     ns.Print = lambda s: printed.append(str(s))
     ns.GuideFirstAsk(); ns.GuideFirstAsk()
-    assert len([p for p in printed if "Levelling or Completionist" in p]) == 1
+    assert len([p for p in printed if "Leveling or Completionist" in p]) == 1
 
 
 def test_a_character_with_a_route_and_mount_money_saved_is_not_asked():
     L, ns = _boot(_ALL)
     L.execute("GoldfangDB.guideSetup = nil")                                   # (saved before its first look)
     me = ns.PlayerName()
-    L.execute(f"GoldfangDB.guidePath = {{ ['{me}'] = 'levelling' }}; GoldfangDB.guideMoney = {{ ['{me}'] = false }}")
+    L.execute(f"GoldfangDB.guidePath = {{ ['{me}'] = 'leveling' }}; GoldfangDB.guideMoney = {{ ['{me}'] = false }}")
     assert ns.GuideFirstAsk() is None
     assert L.eval("GoldfangDB.settings.dungeonQuests") is None                      # (and not asked the rest)
     assert ns.GuideFirstAsk() is None
@@ -227,9 +227,9 @@ def test_the_next_box_and_today_ask_it_first_with_its_answers_as_buttons():
     # (the box's one question row, Tracker.lua's ns.NextQuestion, as for any of the guide's questions: 2026-11-25)
     L, ns = _boot(_ALL)
     q = ns.NextQuestion()
-    assert q.title == "Levelling or Completionist?"
-    assert [a.text for a in q.answers.values()] == ["Levelling", "Completionist"]
-    assert "Levelling: the quickest way to 60" in q.sub                              # what each means, on hover
+    assert q.title == "Leveling or Completionist?"
+    assert [a.text for a in q.answers.values()] == ["Leveling", "Completionist"]
+    assert "Leveling: the quickest way to 60" in q.sub                              # what each means, on hover
     q.answers[2].onClick()
     assert ns.GuidePath() == "all"
     q = ns.NextQuestion()

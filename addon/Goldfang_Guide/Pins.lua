@@ -311,7 +311,11 @@ function ns.GuideWay(mapID)
 			local was = found
 			local pending
 			line, pending = fromYou(mapID, yx, yy, pts[1])
-			if not old then for m in pairs(yourLeg) do if m ~= mapID then yourLeg[m] = nil end end end   -- (2 maps at most)
+			if not old then   -- (2 maps at most: the world map's and the minimap's; 2026-12-05, the review: it kept 1)
+				local n = 0
+				for _ in pairs(yourLeg) do n = n + 1 end
+				if n >= 2 then for m in pairs(yourLeg) do if m ~= mapID then yourLeg[m] = nil end end end
+			end
 			yourLeg[mapID] = { line = line, yx = yx, yy = yy, first = first, at = now, pending = pending, found = was }
 		end
 		way.fromYou = line
@@ -567,7 +571,9 @@ ns.DrawMiniRoute = drawMiniRoute   -- (tests)
 local function drawMinimap()
 	local n, routed = 0, false
 	local M = Minimap
-	if M and ns.db.settings.minimapPins ~= false and not (IsInInstance and IsInInstance()) and C_Map and C_Map.GetBestMapForUnit then
+	local pinsOn = ns.db.settings.minimapPins ~= false   -- (the route line is its own setting: 2026-12-05, the review)
+	if M and (pinsOn or ns.db.settings.routeLines ~= false) and not (IsInInstance and IsInInstance()) and C_Map
+			and C_Map.GetBestMapForUnit then
 		local mapID = C_Map.GetBestMapForUnit("player")
 		local pos = mapID and C_Map.GetPlayerMapPosition and C_Map.GetPlayerMapPosition(mapID, "player")
 		local size = mapID and mapYards(mapID)
@@ -581,9 +587,10 @@ local function drawMinimap()
 			local rotate = GetCVar and GetCVar("rotateMinimap") == "1"
 				and not (C_Minimap and C_Minimap.IsRotateMinimapIgnored and C_Minimap.IsRotateMinimapIgnored())
 			local facing = rotate and GetPlayerFacing and GetPlayerFacing() or 0
+			if issecretvalue and issecretvalue(facing) then facing = 0 end
 			local s, c = math.sin(facing), math.cos(facing)
 			for _, p in ipairs(pins) do
-				if uiMap(p.area) == mapID and n < 80 then
+				if pinsOn and uiMap(p.area) == mapID and n < 80 then
 					local dx = (p.x / 100 - px) * size.w        -- yards east
 					local dy = (p.y / 100 - py) * size.h        -- yards south
 					if rotate then dx, dy = dx * c - dy * s, dx * s + dy * c end

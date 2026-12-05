@@ -797,9 +797,13 @@ def characters_in(sv: Path | None) -> dict:
     return out
 
 
+GUIDE_DATA = "../Goldfang_Guide/GuideData.lua"   # (the guide's half of the export, beside Goldfang's folder)
+
+
 def snapshot(addon_dir: Path, generated=GENERATED) -> dict[str, bytes]:
-    """The generated files as they are now (before an export overwrites them)."""
-    return {n: (addon_dir / n).read_bytes() for n in generated if (addon_dir / n).is_file()}
+    """The generated files as they are now (before an export overwrites them), the guide's GuideData.lua too (2026-12-05,
+    the review: a failed dry run put Quests.lua back and left the new GuideData.lua, the two halves mismatched)"""
+    return {n: (addon_dir / n).read_bytes() for n in (*generated, GUIDE_DATA) if (addon_dir / n).is_file()}
 
 
 def check(addon_dir: Path, sv: Path | None, before: dict[str, bytes]) -> tuple[bool, str]:

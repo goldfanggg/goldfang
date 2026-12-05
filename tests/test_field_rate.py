@@ -148,7 +148,7 @@ def test_a_bank_character_gets_no_levelling_steps():
     assert "level and gather" in alt and "Level up" in alt
     ns.SetBank("Lira Ember", True)
     alt = plain(ns.SummaryText("Lira Ember", 0))
-    assert "Here (your bank): buy, sell and post at the AH; no levelling." in alt
+    assert "Here (your bank): buy, sell and post at the AH; no leveling." in alt
     assert "Level up" not in alt and "level and gather" not in alt
     ns.SetBank("Lira Ember", False)
     assert "Level up" in plain(ns.SummaryText("Lira Ember", 0))

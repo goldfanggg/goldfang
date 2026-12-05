@@ -21,7 +21,10 @@ ns.WHATS_NEW = {
 		"Lighter: Goldfang uses about 1.5 MB less memory",
 		"The arrow, map and minimap follow the same route, round mob camps too",
 		"The minimap route is thin lines now, so gathering nodes stay easy to see",
-		"Try new versions first: tick Get test builds early in the companion's settings",
+		"Quicker leveling route: zones done in one visit, 1.4 to 6 hours sooner to 60",
+		"Mount money now counts what you earn while you play",
+		"The guide now sends you to train whenever new spell ranks are due",
+		"Try new versions first: tick Get beta builds in the companion's settings",
 	},
 	["0.29.29"] = {
 		"Your next step stays put while you walk to it: no more turning back halfway",
@@ -31,7 +34,7 @@ ns.WHATS_NEW = {
 		"A minimap button: click for Details, right-click for Settings",
 		"The route shows on the minimap too, and the map's line has an outline to stand out",
 		"Fly or hearth: the guide picks one and sticks with it",
-		"The companion's My dashboard: your gold, levelling and auctions as charts on goldfang.gg",
+		"The companion's My dashboard: your gold, leveling and auctions as charts on goldfang.gg",
 	},
 	["0.29.27"] = {
 		"The guide uses less memory: it keeps only your race's and class's steps",
@@ -94,7 +97,7 @@ ns.WHATS_NEW = {
 		"A quest giver who stands inside a dungeon is shown at its entrance, \"(inside Alcaz Prison)\"",
 	},
 	["0.29.13"] = {
-		"Everyone follows the same levelling route, the one checked by playing it through to 60, whatever other addons you have",
+		"Everyone follows the same leveling route, the one checked by playing it through to 60, whatever other addons you have",
 		"Each update brings its quest data and route into the game (they were only put in on the first install)",
 	},
 	["0.29.12"] = {
@@ -115,15 +118,15 @@ ns.WHATS_NEW = {
 		"A flight path you haven't got is asked for even when you know another in the same zone (Ratchet with the Crossroads)",
 	},
 	["0.29.9"] = {
-		"Group quests off: your levelling route is now one planned for solo questing, not the usual one with the group quests taken out. About 11 hours quicker to 60",
+		"Group quests off: your leveling route is now one planned for solo questing, not the usual one with the group quests taken out. About 11 hours quicker to 60",
 		"Quests that start from an item you find on the ground (Chen's Empty Keg): the guide sends you to it, then has you use it from your item button",
-		"The Completionist route now has the quests it used to miss: ones gone grey on the way, capital city quests, and starting zone deliveries (about 175 more for the Horde)",
+		"The Completionist route now has the quests it used to miss: ones gone gray on the way, capital city quests, and starting zone deliveries (about 175 more for the Horde)",
 	},
 	["0.29.8"] = {
 		"A quest whose item only elites drop is treated as an elite quest: asked before it's on your route, or left out when you play solo",
 	},
 	["0.29.7"] = {
-		"Training: your class trainer is recognised again, so once it has nothing for you yet the guide stops sending you there",
+		"Training: your class trainer is recognized again, so once it has nothing for you yet the guide stops sending you there",
 		"A class quest in a zone your route reaches later waits until you're there, not a long trip now",
 	},
 	["0.29.6"] = {
@@ -164,12 +167,12 @@ ns.WHATS_NEW = {
 		"Undercut alerts: when someone lists under your auctions, a line at login and on the Gold page says which and by how much",
 	},
 	["0.27.1"] = {
-		"The levelling guide's part of the quest data is in Goldfang Guide now: unticked, Goldfang uses about 1.7 MB less",
+		"The leveling guide's part of the quest data is in Goldfang Guide now: unticked, Goldfang uses about 1.7 MB less",
 		"Short for your mount early on? The Gold page says which farm near the mount's level closes it, and how long",
 		"Time to a level now counts on your XP an hour rising as you level, and gathering picks the zone you're in first",
 	},
 	["0.27.0"] = {
-		"The levelling guide is its own addon now, Goldfang Guide, listed under Goldfang in the AddOns list",
+		"The leveling guide is its own addon now, Goldfang Guide, listed under Goldfang in the AddOns list",
 		"Untick it to follow another guide and keep all the gold side; what you play is still learned and shared",
 	},
 	["0.26.5"] = {
@@ -205,7 +208,7 @@ ns.WHATS_NEW = {
 	["0.24.4"] = {
 		"A welcome for new characters: the guide's questions and sharing, in one place",
 		"Hand-ins that need an item used first say so, and the item's on your button",
-		"Bags: anything better than grey asks for a second shift-click before it's deleted",
+		"Bags: anything better than gray asks for a second shift-click before it's deleted",
 		"Party sync is safer and keeps working with a full quest log",
 		"Found something? /gf bug sends it to us (no names)",
 	},
@@ -216,7 +219,7 @@ ns.WHATS_NEW = {
 local SHARE = {
 	{ key = "all", label = "Share everything (recommended)",
 		hint = "quest times and kill pace, plus what sold and for how much, drops and gathering: the route and the gold advice" },
-	{ key = "levelling", label = "Share levelling data only",
+	{ key = "levelling", label = "Share leveling data only",
 		hint = "quest times, kill pace, the ways you walk: what makes the route faster, nothing about your trading" },
 	{ key = "none", label = "Don't share", hint = "nothing leaves your PC" },
 }
@@ -320,7 +323,7 @@ function ns.WelcomeOpen()
 		local h
 		if guided then
 			head("Your route")
-			_, h = choices(f, y, { { key = "levelling", label = "Levelling: the quickest way to 60" },
+			_, h = choices(f, y, { { key = "levelling", label = "Leveling: the quickest way to 60" },
 				{ key = "all", label = "Completionist: every quest, zone by zone" } },
 				ns.GuidePath and ns.GuidePath() or "levelling", function(k) f.pick.path = k end)
 			y = y - h - 8
@@ -360,6 +363,7 @@ function ns.WelcomeOpen()
 		local skip = UI.TextButton(f, "Skip", function()
 			ns.db.welcomeDone = ns.db.welcomeDone or {}
 			ns.db.welcomeDone[me()] = true
+			ns.db.whatsNewSeen = version()   -- (a new player: nothing "new" next login; 2026-12-05, the review)
 			f:Hide()
 			if ns.TourDue then ns.TourDue() end   -- (the first-time tour, Fun.lua)
 		end, "GameFontNormal")
@@ -400,12 +404,46 @@ function ns.WelcomeOpen()
 end
 
 -- ------------------------------------------------------------------ What's new
+local NEWS_LINES = 9   -- (what the window holds above the sharing question)
+local function vparts(v)
+	local t = {}
+	for n in tostring(v or ""):gmatch("%d+") do t[#t + 1] = tonumber(n) end
+	return t
+end
+local function vnewer(a, b)   -- a later than b, "0.29.10" after "0.29.9"
+	local x, y = vparts(a), vparts(b)
+	for i = 1, math.max(#x, #y) do
+		if (x[i] or 0) ~= (y[i] or 0) then return (x[i] or 0) > (y[i] or 0) end
+	end
+	return false
+end
+ns.VersionNewer = vnewer   -- (tests)
+-- every version's lines since the one you last saw, newest first (2026-12-05, the review: a Stable player going from
+-- 0.25 to 0.29.30 saw 0.29.30's alone, and a version with no lines showed nothing)
+function ns.WhatsNewLines(v, seen)
+	local vs = {}
+	for k in pairs(ns.WHATS_NEW) do
+		if not vnewer(k, v) and (seen == nil and k == v or seen ~= nil and vnewer(k, seen)) then vs[#vs + 1] = k end
+	end
+	table.sort(vs, function(a, b) return vnewer(a, b) end)
+	local out, more = {}, 0
+	for _, k in ipairs(vs) do
+		local ls = ns.WHATS_NEW[k]
+		if #vs > 1 and #out < NEWS_LINES - 1 then out[#out + 1] = "|cff9d9d9d" .. k .. "|r" end
+		for _, l in ipairs(ls) do
+			if #out < NEWS_LINES then out[#out + 1] = "|cffd9aa45-|r " .. l else more = more + 1 end
+		end
+	end
+	if more > 0 then out[#out] = string.format("|cff9d9d9d...and %d more: goldfang.gg/changelog.html|r", more + 1) end
+	return out
+end
+
 local news
 function ns.WhatsNewOpen(force)
 	if not (ns.UI and ns.db) then return end
 	local v = version()
-	local lines = ns.WHATS_NEW[v]
-	if not lines then
+	local lines = ns.WhatsNewLines(v, (not force) and ns.db.whatsNewSeen or nil)
+	if #lines == 0 then
 		if force and ns.Print then ns.Print("nothing new to show for " .. v .. ": the changelog is at goldfang.gg") end
 		return
 	end
@@ -424,7 +462,7 @@ function ns.WhatsNewOpen(force)
 		end
 		local THANKS = "Thank you: the companion picks it up on its next update."
 		news.shareYes = UI.TextButton(news, "Share everything", function() answered("all", THANKS) end, "GameFontNormal")
-		news.shareSome = UI.TextButton(news, "Levelling only", function() answered("levelling", THANKS) end, "GameFontNormal")
+		news.shareSome = UI.TextButton(news, "Leveling only", function() answered("levelling", THANKS) end, "GameFontNormal")
 		news.shareNo = UI.TextButton(news, "Not now", function() answered("later") end, "GameFontNormal")
 		news.shareYes:SetPoint("TOPLEFT", 12, -236)
 		news.shareSome:SetPoint("LEFT", news.shareYes, "RIGHT", 10, 0)
@@ -436,9 +474,7 @@ function ns.WhatsNewOpen(force)
 		again:SetText("Details > Settings > Help shows this again")
 	end
 	news.ver:SetText(v)
-	local out = {}
-	for _, l in ipairs(lines) do out[#out + 1] = "|cffd9aa45-|r " .. l end
-	news.body:SetText(table.concat(out, "\n"))
+	news.body:SetText(table.concat(lines, "\n"))
 	-- (sharing, asked once until there's an answer: players who never saw the welcome, with the companion)
 	local ask = companion() and not ns.db.shareChoice
 	news.ask:SetText(ask and ("Help make Goldfang better? " .. SHARE_WHY) or "")
@@ -461,7 +497,7 @@ local function due()
 		ns.WelcomeOpen()
 		return
 	end
-	if ns.db.whatsNewSeen ~= version() and ns.WHATS_NEW[version()] then ns.WhatsNewOpen() end
+	if ns.db.whatsNewSeen ~= version() and #ns.WhatsNewLines(version(), ns.db.whatsNewSeen) > 0 then ns.WhatsNewOpen() end
 end
 ns.WelcomeDue = due   -- (tests)
 

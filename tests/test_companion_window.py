@@ -32,7 +32,7 @@ def test_before_setup_the_window_starts_the_first_run(api):
     s = api.state()
     assert s["setup"] is False and s["busy"] is False and s["last_run"] is None
     assert [p["key"] for p in s["parts"]] == ["prices", "sales", "levelling", "loot", "errors"]
-    assert {p["short"] for p in s["parts"]} == {"prices", "sales", "levelling", "drops", "errors"}
+    assert {p["short"] for p in s["parts"]} == {"prices", "sales", "leveling", "drops", "errors"}
 
 
 def test_the_first_run_needs_the_game_folder(api, tmp_path):
@@ -168,6 +168,6 @@ def test_while_updating_the_window_says_what_its_doing(api, tmp_path):
     assert C.stage_words(tmp_path).endswith("(the first time takes up to half an hour)")
     (tmp_path / "work" / "route_cache").mkdir()
     (tmp_path / "work" / "route_cache" / "route_abc.json").write_text("{}")
-    assert C.stage_words(tmp_path) == "Building your guide and levelling route"
+    assert C.stage_words(tmp_path) == "Building your guide and leveling route"
     api._tray.busy.acquire()
-    assert api.state()["stage"] == "Building your guide and levelling route"
+    assert api.state()["stage"] == "Building your guide and leveling route"

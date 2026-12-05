@@ -74,7 +74,7 @@ local function statsItems(me)
 		for _, x in ipairs(sl.items or {}) do
 			local r = x.rate or 0
 			items[#items + 1] = { item = x.item, title = name(x.item), showItem = true,
-				sub = string.format("sold %d · expired %d · cancelled %d", x.sold or 0, x.exp or 0, x.can or 0),
+				sub = string.format("sold %d · expired %d · canceled %d", x.sold or 0, x.exp or 0, x.can or 0),
 				value = ns.UI.Coin(x.rev or 0, true), pill = string.format("%d%% sold", math.floor(r * 100 + 0.5)),
 				pillStyle = r >= 0.6 and "good" or r >= 0.3 and "warn" or "bad" }
 		end
@@ -112,7 +112,7 @@ local function statsItems(me)
 			items[#items + 1] = { header = "Ledger", note = tot and string.format("last %d days: %s profit on %s takings", tot.days or 30,
 				ns.UI.Plain(ns.MoneyShort(tot.profit or 0)), ns.UI.Plain(ns.MoneyShort(tot.rev or 0))) or "recent transactions" }
 			local KIND = { sale = { "sold", "good" }, buy = { "bought", "info" }, ["vendor sale"] = { "vendored", "mute" },
-				["vendor buy"] = { "from vendor", "info" }, expired = { "expired", "warn" }, cancelled = { "cancelled", "mute" } }
+				["vendor buy"] = { "from vendor", "info" }, expired = { "expired", "warn" }, cancelled = { "canceled", "mute" } }
 			for i, x in ipairs(recent) do
 				if i > 15 then break end
 				local k = KIND[x.k] or { x.k, "mute" }

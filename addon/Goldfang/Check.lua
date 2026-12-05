@@ -93,8 +93,8 @@ function ns.SelfCheck()
 	-- the levelling guide: on with its step, or why it's off (2026-11-16: on a bank character it was just missing)
 	do
 		local me = ns.PlayerName and ns.PlayerName()
-		local why = not ns.HasGuide and "Goldfang Guide isn't loaded: tick it in the AddOns list to use the levelling guide"
-			or (ns.db and ns.db.settings.guide == false) and ("off (" .. ns.SettingPath("guide", "Levelling guide") .. " or /gf guide)")
+		local why = not ns.HasGuide and "Goldfang Guide isn't loaded: tick it in the AddOns list to use the leveling guide"
+			or (ns.db and ns.db.settings.guide == false) and ("off (" .. ns.SettingPath("guide", "Leveling guide") .. " or /gf guide)")
 			or (ns.IsBank and me and ns.IsBank(me)) and "off on a bank character (it doesn't level)"
 			-- 2026-11-22: as ns.GuideOn: the Completionist route carries on at 60 (it said "off at level 60" there), and
 			-- since 2026-11-25 Mount money on either route
@@ -112,7 +112,7 @@ function ns.SelfCheck()
 			end
 		end
 		local cur = not why and ns.GuideSteps and ns.GuideSteps(1)[1]
-		add((why and ns.HasGuide) and WARN or OK, "Levelling guide", why or (cur and ("on: " .. (cur.title or "")) or "on: nothing to do at your level here"))
+		add((why and ns.HasGuide) and WARN or OK, "Leveling guide", why or (cur and ("on: " .. (cur.title or "")) or "on: nothing to do at your level here"))
 	end
 	add(OK, "AH scan", (ns.ScanCanReplicate and ns.ScanCanReplicate()) and "full dump available (C_AuctionHouse.ReplicateItems)"
 		or "page by page (no full dump on this client)")

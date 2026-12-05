@@ -12,13 +12,13 @@ Goldfang makes **no network connections** (an addon can't). Everything it record
 `WTF\Account\...\SavedVariables\Goldfang.lua`: your sessions, quests turned in, loot, auction results, purchases,
 AH prices you saw, and its own error messages. Delete that file to start over.
 
-**Learning from your play** (Details > Settings > Levelling guide > Learn from your play, on): to point you the right way, Goldfang notes which
+**Learning from your play** (Details > Settings > Leveling guide > Learn from your play, on): to point you the right way, Goldfang notes which
 ~25-yard squares of each map you walk between (counts only, no times or order), where you walk out of caves and
 buildings, where you loot mobs, where NPCs and objects stand when you talk to them (and whether that was indoors),
 how long your quests take, and
 which guide steps you skip or stall on. It's kept in the same file and used by Goldfang on your PC.
 
-**Party sync**: in a party, Goldfang tells your party members' Goldfang your levelling guide step, your level and the
+**Party sync**: in a party, Goldfang tells your party members' Goldfang your leveling guide step, your level and the
 quest IDs in your log (done or not), over the game's own addon messages, so each of you sees where the other is. Only
 your party gets it, nothing is stored, and nothing leaves the game. Details > Settings > Quests and party > Party sync turns it off.
 
@@ -62,7 +62,7 @@ Reports are never published. Without the companion, nothing is sent: you get the
 
 With "Share my game data" on, the companion sends what's new to the Goldfang shared database every hour. **What to
 share** (in the companion's setup, or the tray menu) has a setting for each kind, so you can share some and not others:
-your levelling data but not how you make gold, for example. Each is on until you turn it off, and nothing is sent with
+your leveling data but not how you make gold, for example. Each is on until you turn it off, and nothing is sent with
 "Share my game data" off. A kind you turn on later starts from then: nothing it recorded while it was off is sent.
 Every upload, whatever's ticked, also says which region it's from (US or EU), your auction house's id and your faction
 (Horde or Alliance), so its numbers are put with the right players'.
@@ -70,8 +70,8 @@ Every upload, whatever's ticked, also says which region it's from (US or EU), yo
 | Setting | What it sends |
 |---|---|
 | Auction prices you scan | AH prices you scanned (hour, item, cheapest price, quantity) and your auction house's id |
-| How your auctions sold | how your auctions ended (day, item, price to 3 figures, sold / expired / cancelled) |
-| Levelling | quests: id, gold, XP, your level band (5 levels); time out in the world per zone and level band, gold and XP; kill pace: per class and level band, how many kills and the typical seconds from one to the next; what Goldfang learned from your play: squares walked between (counts, no times or order), ways out of caves, where mobs were looted and NPCs stood (to half a percent of the map), quest minutes, skips and stalls |
+| How your auctions sold | how your auctions ended (day, item, price to 3 figures, sold / expired / canceled) |
+| Leveling | quests: id, gold, XP, your level band (5 levels); time out in the world per zone and level band, gold and XP; kill pace: per class and level band, how many kills and the typical seconds from one to the next; what Goldfang learned from your play: squares walked between (counts, no times or order), ways out of caves, where mobs were looted and NPCs stood (to half a percent of the map), quest minutes, skips and stalls |
 | Drops and gathering | mobs you looted: corpses and what dropped; gathering: zone, item, count; how you compare: for each character, its level band and the last 7 days' gold earned out in the world and hours |
 | Error reports | Goldfang's own error messages, with names and folder paths removed |
 

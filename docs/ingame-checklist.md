@@ -24,16 +24,16 @@ Send back:
 | Where | Try | Should happen |
 |---|---|---|
 | Login | Start the game | No error popup. No red "Goldfang error" line in chat |
-| Check | `/gf check` | Every line `+` or `!`, none `x`. "Goldfang errors: none today". "Levelling guide: on: ..." with your step |
+| Check | `/gf check` | Every line `+` or `!`, none `x`. "Goldfang errors: none today". "Leveling guide: on: ..." with your step |
 | Next box | Look at the screen | The "Next" box: your goal and %, the guide's steps one line each with an icon, then "Quests n/max". "Open", "-" and "x" in its title bar |
 | Next box | Click "Open" | It opens in place into the Goldfang window: Today and Plan tabs; "Details" on the right. The "g" sits over the window's top-left corner, bigger than the title bar, with no square behind it; dragging the title bar still moves the window |
 | Window | Click Today, Plan | Each one fills in. No blank page |
-| Details | Click Details, then each entry under "Settings" in its sidebar (Goal, Levelling guide, Quests and party, Money and AH, Characters, Display) | Each one fills in with its own settings. A page longer than the window has a thin gold bar on the right: wheel and drag both scroll it; a page that fits has none |
+| Details | Click Details, then each entry under "Settings" in its sidebar (Goal, Leveling guide, Quests and party, Money and AH, Characters, Display) | Each one fills in with its own settings. A page longer than the window has a thin gold bar on the right: wheel and drag both scroll it; a page that fits has none |
 | Window | Click "-" | It folds back into the Next box, in the same spot |
 | Details | Open, then "Details" | "Goldfang Details" with 12 sections down the left |
 | Details | Click every section once: Guide, Dungeons, Events, Reputation, Professions, Route, Quests, Crafting, Market, Flips, Characters, Review | Each shows rows, or one "Nothing here yet" line. No error |
 | Arrow | Look near the top of the screen | A gold arrow, the distance in yards, the step, its zone and coordinates |
-| Today | Scroll to the bottom of Today | No red "Goldfang error" line. The grey "Prices from HH:MM" line is there |
+| Today | Scroll to the bottom of Today | No red "Goldfang error" line. The gray "Prices from HH:MM" line is there |
 
 ## 1b. Changed on 2026-11-22 (after this list was first written)
 
@@ -78,14 +78,14 @@ Send back:
 | Report | `/gf bug`, write a line, Save (companion on: Send ticked) | "report saved" in chat; after a /reload, the companion's next run logs "reports: 1 sent" and it shows in the Discord channel |
 | Report | Report at the top of Details; Idea; Copy text | The copy box with the whole report highlighted, Ctrl+C copies it |
 | Arrow | Walk toward a camp of mobs 3+ levels over you | The arrow goes round it; "elite camp" or the level on its own line under the distance |
-| Guide | An escort whose giver stands among mobs well over you | Held ("come back at level N") until you've levelled; never offered as a step you'd die on |
+| Guide | An escort whose giver stands among mobs well over you | Held ("come back at level N") until you've leveled; never offered as a step you'd die on |
 | Town | Walk into a town with several stops | The stops one after another in a fixed order, not flipping between quests; a vendor stop when your bags have 4 or fewer free slots or your gear is at 30% or lower |
 | Bags | Fill your bags | The least valuable item shows (any quality). At a vendor click sells it; shift-click deletes it (the game asks first for anything good). Quest items, gear that could be an upgrade, food and reagents never show |
 | Guide | Before a hearth, flight or boat with quest objectives within ~250 yd | Those objectives come first |
 | Guide | A quest needing an item a vendor sells (thread for a delivery) | "Buy <item>" with the vendor's name |
 | Arrow | A quest NPC in a cellar or upstairs (the Brill inn's cellar) | "(downstairs)" or "(upstairs)" on the step, "take the stairs down" at the spot |
 | Arrow | Inside a building, the NPC inside too | Points straight at them, not "the way out" |
-| Guide | Over-level a zone on the Levelling route | The grey quests there are offered for dropping; a class quest the guide is still sending you to never is |
+| Guide | Over-level a zone on the Leveling route | The gray quests there are offered for dropping; a class quest the guide is still sending you to never is |
 | Guide | A warrior class quest many trainers give | The trainer on your map, not one in another city |
 | Training | Open your class trainer | `/gf train` says what's due and that the list came from your trainer; the Train step only shows when something new is due |
 | Flight paths | Talk to a flight master | Learned; "Get the flight path" goes away and says why while it's there |
@@ -102,7 +102,7 @@ Outside the game (the companion):
 
 | Where | Try | Should happen |
 |---|---|---|
-| Setup | Tray > Setup..., "What to share..." | Five settings (auction prices, how your auctions sold, levelling, drops and gathering, error reports), each ticked; Preview shows what they'd send |
+| Setup | Tray > Setup..., "What to share..." | Five settings (auction prices, how your auctions sold, leveling, drops and gathering, error reports), each ticked; Preview shows what they'd send |
 | Tray | "What to share" menu | The same five, each with a tick; clicking one says "shared" or "not shared" |
 | Sharing | Turn sharing on | The tray says how shared data is published (combined only, CC BY 4.0, no names) |
 
@@ -139,7 +139,7 @@ that fails should show as a "Goldfang error", not as an empty view. So open each
 | Next box | Click "x" | It hides. Chat: "Next box off: /gf next (or Details > Settings > Display > Next box) brings it back." `/gf next` does |
 | Next box | `/gf`, then `/gf` again | The window opens where the box is, then folds back |
 | Next box | Drag the box somewhere else; Open; fold back | It opens and folds back at the new spot |
-| Next box | Read it top to bottom (guide on) | Your goal on the left, "level N · P%" on the right, a thin gold bar under them. The step you're on in an amber card with an edge, a bigger icon and "who · NN yd" under it; the next steps in grey, one line each, close together. A thin line, then "Gold: ..." and your XP pace as two tight lines. A thin line, then "Quests  n/max · X to hand in" with a + (folded, even if you'd opened it before this version) |
+| Next box | Read it top to bottom (guide on) | Your goal on the left, "level N · P%" on the right, a thin gold bar under them. The step you're on in an amber card with an edge, a bigger icon and "who · NN yd" under it; the next steps in gray, one line each, close together. A thin line, then "Gold: ..." and your XP pace as two tight lines. A thin line, then "Quests  n/max · X to hand in" with a + (folded, even if you'd opened it before this version) |
 | Next box | Details > Settings > Display > Size at 60% and 160% | The box shrinks and grows whole: nothing overlaps, the card's edge and the dividers stay lined up |
 | Next box | Hover the step you're on | Its tooltip: the step, "from who · zone x, y", "Why: ...", "Click: the quest's details" |
 | Next box | Walk toward the step | The yards under it count down (every half second) |
@@ -152,14 +152,14 @@ that fails should show as a "Goldfang error", not as an empty view. So open each
 | Next box | Quest blocks (opened) | "[level] Title", objectives (green when done), "> where next" in yellow; "+ N more quests" past 6 |
 | Login | Log out with the window open; log back in | It opens again |
 
-## 4. The levelling guide and arrow
+## 4. The leveling guide and arrow
 
 On your main, under level 60.
 
 | Where | Try | Should happen |
 |---|---|---|
 | Next box | Look at the step you're on | "Accept X", "X: objective" or "Hand in X", with a ! / ? / sword / bag icon. Under it: "NPC · NN yd" (another continent: "NPC · zone") |
-| Today | Open Today | "Levelling guide" at the top: 3 steps, the first with a "now" pill |
+| Today | Open Today | "Leveling guide" at the top: 3 steps, the first with a "now" pill |
 | Guide | Accept the quest it says | Within a second or two the step moves on and the arrow turns |
 | Guide | Finish a quest's objectives | The step becomes "Hand in X"; then the next step |
 | Guide | Two quests with objectives in one spot | One step: "kill the scouts · collect their badges". The arrow points at the nearest |
@@ -181,24 +181,24 @@ On your main, under level 60.
 | Details | Click a skipped quest | It comes back |
 | Details | Click a zone under "The route" | The guide goes there next. "Follow the route again" appears; click it to undo |
 | Class quests | Reach a level with a class quest | A step with "Why: your class quest" |
-| Guide | `/gf guide`, then again | "Levelling guide off": guide lines and arrow go. Again: back |
+| Guide | `/gf guide`, then again | "Leveling guide off": guide lines and arrow go. Again: back |
 | Arrow | `/gf arrow`, then again | The arrow hides, then comes back |
-| Bank | On your bank character | No guide and no arrow. `/gf check`: "Levelling guide: off on a bank character" |
+| Bank | On your bank character | No guide and no arrow. `/gf check`: "Leveling guide: off on a bank character" |
 
-## 5. Levelling and Completionist routes, Mount money
+## 5. Leveling and Completionist routes, Mount money
 
 | Where | Try | Should happen |
 |---|---|---|
-| New character | Log in with the guide on | The Next box asks "Levelling or Completionist?", then "Help with mount money?", then dungeon and group quests |
-| Old character | Log in on a character that had Fast, Gold or Balanced | Not asked again. Fast is Levelling with Mount money off; Gold and Balanced are Levelling with it on |
+| New character | Log in with the guide on | The Next box asks "Leveling or Completionist?", then "Help with mount money?", then dungeon and group quests |
+| Old character | Log in on a character that had Fast, Gold or Balanced | Not asked again. Fast is Leveling with Mount money off; Gold and Balanced are Leveling with it on |
 | Old completionist | Log in on a character that had Completionist | Asked only "Help with mount money?" |
-| Settings | Click the "Route" row | The pill goes Levelling > Completionist > Levelling. The steps change each time |
+| Settings | Click the "Route" row | The pill goes Leveling > Completionist > Leveling. The steps change each time |
 | Settings | Click the "Mount money" row | The pill goes on and off |
 | Chat | `/gf path completionist`; then `/gf path` | "Guide: the Completionist route." Then it says the current route |
 | Chat | `/gf money on`; then `/gf money off` | "Mount money on: ...", then "Mount money off." |
-| Levelling | Read the Why lines | They talk about "XP per minute" with Mount money off, "gold per level" with it on |
+| Leveling | Read the Why lines | They talk about "XP per minute" with Mount money off, "gold per level" with it on |
 | Mount money | Be short of 100g a few levels before 40 | A farm or gather step for your mount. With Mount money off, none |
-| Completionist | Switch to it | Why: "completing Zone (completionist)". Grey, group and dungeon quests stay in |
+| Completionist | Switch to it | Why: "completing Zone (completionist)". Gray, group and dungeon quests stay in |
 | Per character | Change the route on one character; log in on another | The other keeps its own route and Mount money |
 | Settings | Set your usual route back | Done |
 
@@ -207,14 +207,14 @@ On your main, under level 60.
 | Where | Try | Should happen |
 |---|---|---|
 | Quest log | Get within 2 of a full log | The "Quests n/20" count turns red |
-| Cleanup | Carry a quest the route doesn't use | Next box: "Drop Quest name" with "not on Goldfang's route" or "grey: no XP left in it, and it's elsewhere" |
+| Cleanup | Carry a quest the route doesn't use | Next box: "Drop Quest name" with "not on Goldfang's route" or "gray: no XP left in it, and it's elsewhere" |
 | Cleanup | Click the Drop line | It turns red: "Yes, drop Quest name". Click again: the quest is dropped. Leave it 10 seconds: back to "Drop", the quest kept |
 | Town visit | Walk into a town with 2+ hand-ins or accepts at different NPCs | Next box: "In <town>: 1 of N · then ..."; walking round town doesn't change the order; it counts down as you hand in and accept |
 | Town visit | Same, bags at 4 free slots or fewer | A stop "Sell at <vendor>" in the list (with worn gear at a repairer: "Sell and repair at ...") |
 | Town visit | Gear at 30% or less, town with a repairer | A stop "Repair at <vendor>"; a town without one: "Gear at N%: no repairer here, repair in the next town" (on the visit row's hover) |
 | Town visit | Open and close the vendor's window | The vendor stop is gone for this visit |
 | Town visit | A town where the route comes back later for a quest from someone there | Its accept is a stop of this visit ("(for later)" when the route marks it); its objectives don't come up until the route's later round |
-| Cleanup | Levelling route, a grey quest in your log, its mobs away from you | The guide doesn't send you to it; Next box: "Drop <quest>", "over-levelled: grey now, the levelling route won't do it" |
+| Cleanup | Leveling route, a gray quest in your log, its mobs away from you | The guide doesn't send you to it; Next box: "Drop <quest>", "over-leveled: gray now, the leveling route won't do it" |
 | Bags | Bags at 4 free slots or fewer | Next box: "Bags full: <item> xN · <worth> · shift-click to delete"; hover says what's never suggested |
 | Bags | Click the Bags row away from a vendor | Nothing happens but a chat line; shift-click deletes it (the game asks first for anything good) |
 | Bags | Click the Bags row at a vendor | It's sold (Buyback has it) |
@@ -223,7 +223,7 @@ On your main, under level 60.
 | Rewards | Hand in a quest with a reward choice | Each reward shows what it sells for. The best is green: "best · Xs" ("AH" when the AH pays more). Nothing is picked for you |
 | Rewards | Same | Chat: "Rewards: [item] sells for the most, ..." |
 | Group quests | An elite or group quest step | The name ends "(group quest)" or "(group of N)" |
-| Auto-accept | Details > Settings > Quests and party > Auto-accept quests (or `/gf autoaccept`), then talk to a quest giver | The guide's quests are taken one after another; others (not on your guide, grey, repeatable) wait for you to click Accept. Off by default. With the guide off, any quest is taken |
+| Auto-accept | Details > Settings > Quests and party > Auto-accept quests (or `/gf autoaccept`), then talk to a quest giver | The guide's quests are taken one after another; others (not on your guide, gray, repeatable) wait for you to click Accept. Off by default. With the guide off, any quest is taken |
 | Learning | Walk out of a cave (the Valley of Trials den), go back in, and have a step outside | The arrow: "NN yd the way out", pointing at the mouth you used |
 | Learning | Inside a cave, a kill step whose mobs are above you | Not "You're here": "outside: find the way out" |
 | Learning | A kill step (Sting of the Scorpid) | The arrow points where the mobs mostly are, not a lone spawn |
@@ -239,12 +239,12 @@ On your main, under level 60.
 | Learning | Jump down a ledge, then have a step back up top | The arrow doesn't route you up the ledge you jumped down |
 | Learning | Ride a boat or zeppelin, then `/gf learned` | The route count didn't jump by the length of the crossing |
 | Learning | Accept a quest, `/reload`, hand it in | `/gf learned`'s quest times went up by one |
-| Learning | Stand AFK or in a city for 15 minutes with a quest step first | Afterwards that quest doesn't count as slower (Levelling route unchanged) |
+| Learning | Stand AFK or in a city for 15 minutes with a quest step first | Afterwards that quest doesn't count as slower (Leveling route unchanged) |
 | Learning | `/gf learned` after a few minutes' play, then again after walking out of a cave, talking to someone indoors and handing in a quest | Each line's numbers go up: routes walked (and here), ways out, NPCs (indoors), quest times. In a party with Goldfang: "From your party" goes up too |
 | Training | A new character at its class trainer (or any level with a spell you haven't learned) | "Train at your class trainer": the spells by name (Immolate, Battle Shout...) and the cost. Learn them: the step goes |
 | Training | A talent or quest spell's next rank (Holy Nova, Searing Totem) without the talent or quest | Not asked for |
 | Auto-accept | Hold Shift as you start talking to one, let go, click a quest | Nothing is taken for the whole visit: the quest page waits for your Accept |
-| Auto-accept | With it on, click a quest Goldfang passed over (grey, not on the guide) | Its page waits for your Accept |
+| Auto-accept | With it on, click a quest Goldfang passed over (gray, not on the guide) | Its page waits for your Accept |
 | Auto-accept | A party member shares a quest | It waits for your Accept |
 | Auto-accept | Full quest log, talk to a flight master or innkeeper who also gives quests | Their own page (flights, inn) shows, no quest page opens |
 | Auto turn-in | A reward to choose: close it, talk to the NPC again in the same visit | The NPC's page, not the same quest again |
@@ -255,7 +255,7 @@ On your main, under level 60.
 | As you go | Walk through another quest's mob area while on a different step | The Next box: "As you go: <objective>" with a sword icon |
 | Route | A new Orc or Troll through Durotar | The valley finished before Sen'jin (Vile Familiars handed in there); Sen'jin, the islands and the coast; Razor Hill; the north; then Orgrimmar. No walk back south at the end |
 | Route | Leave a zone with its quests done | "next on your route, <zone>": the route's next zone, not one that "pays more" |
-| Dungeon quests | The first dungeon quest's accept step | The Next box: "Dungeon quests in your route?" Yes / No. No: those steps go, solo questing only. `/gf dungeons` and Details > Settings > Levelling guide > Dungeon quests change it |
+| Dungeon quests | The first dungeon quest's accept step | The Next box: "Dungeon quests in your route?" Yes / No. No: those steps go, solo questing only. `/gf dungeons` and Details > Settings > Leveling guide > Dungeon quests change it |
 | Hand-ins in town | Come back to a town with quests ready to hand in there | The hand-ins come first, nearest first, before the route sends you out; an off-route one (The Adventurer at Brakk) too, never "Drop" |
 | Quest items | Loot an item that starts a quest (the Dull Storm Orb from a Dustwind Storm Witch) | First step: "Start A Simmering Storm: use Dull Storm Orb", item button on it; once taken, its hand-in with the zone's steps |
 | Inn | Stand by an inn in a zone with 12+ route steps left, home elsewhere | "Make this inn your home"; not at your own inn |
@@ -268,7 +268,7 @@ On your main, under level 60.
 | Level up | Today's Level up step on a low skinner | Only skinning loot for your skill (no Brilliant Chromatic Scale at 27) |
 | Timed quests | A timed quest's accept step (MacKreel's Moonshine, Trial of the Lake, Tooga's Quest) | "Accept X (timed: N min)"; the next steps are its own, before anything else |
 | Group quests | Reach the accept step of a group or elite quest | The Next box: "<name>: a group quest", "Made for N players, level L. Do it?" with Yes / No. No: it's gone from the guide. `/gf group` twice: asked again |
-| Quest log | 37+ quests in your log | The Next box suggests one to drop: "your log is nearly full: grey..." or "...its turn comes furthest along the route". Never one that's complete |
+| Quest log | 37+ quests in your log | The Next box suggests one to drop: "your log is nearly full: gray..." or "...its turn comes furthest along the route". Never one that's complete |
 | Hard objectives | An area with a quest 2+ levels over you | Its objectives come at the end of the area, after the rest |
 | Arrow | A step for Lar Prowltusk (Thwarting Kolkar Aggression, by Sen'jin) | The arrow points at the nearest point of his path: "Lar Prowltusk walks a path here: look along it"; the Next box: "Lar Prowltusk (walks a path) · N yd" |
 | Arrow | Walk around inside the Den, then get a step for Nartok (or any NPC inside) | The arrow points straight at them, not "the way out". From outside: "the way in" |
@@ -299,7 +299,7 @@ On your main, under level 60.
 | Travel | Next step on another continent | "Take the zeppelin to ..." (or boat): arrow to the dock |
 | Travel | 12+ steps left in a zone, an inn close by | "Make this inn your home". Set it: the step goes |
 | Travel | `/gf skip` on a travel step | It's passed until `/reload` |
-| Travel | Details > Settings > Levelling guide > Travel steps off | No travel steps |
+| Travel | Details > Settings > Leveling guide > Travel steps off | No travel steps |
 
 ## 7. Buttons, key bindings and size
 
@@ -352,7 +352,7 @@ On your main, under level 60.
 | Quests | Details > Quests at any level | No Winter Veil presents or other event quests in "Available here" or "Other zones"; searching "winter" still finds them |
 | Events | Follow it (or `/gf event winter veil`) | "Event guide: Feast of Winter Veil ...". Pill "following". The guide's first steps are its quests; why: "your Feast of Winter Veil guide (/gf event stop)" |
 | Chat | `/gf event` | "On now: ..." / "Around now: ..." or "No event on now ..." |
-| Chat | `/gf event stop` | "Event guide: off ..." The levelling guide is back |
+| Chat | `/gf event stop` | "Event guide: off ..." The leveling guide is back |
 | Next box | While the game's calendar shows an event | "Feast of Winter Veil is on · /gf event winter veil" (nothing if the calendar shows nothing: tell me) |
 | Reputation | Details > Reputation | Factions with your standing, "N quests left · N reputation", repeatable turn-ins |
 | Reputation | Click one (or `/gf rep name`) | "Reputation plan: Faction. The guide does its quests first ..." Pill "planned" |
@@ -385,7 +385,7 @@ On your main, under level 60.
 
 | Where | Try | Should happen |
 |---|---|---|
-| Vendor | Any vendor, with grey items in your bags | First button: sell the greys, one click each |
+| Vendor | Any vendor, with gray items in your bags | First button: sell the grays, one click each |
 | Vendor | Joseph Moore, Undercity (Barbaric Bracers pattern) | "is sold out right now" if he has none |
 | Vendor | A trade supplies vendor while Crafting lists Weak Flux | "Buy Weak Flux xN (for Blacksmithing)" |
 | Vendor | Buy crafting mats with full bags | No purchase is logged for what didn't arrive |
@@ -419,7 +419,7 @@ On your main, under level 60.
 | Status | Only if a companion run's dry run fails | Today: "addon: dry run FAILED (kept the last good data)". The game still has the last working data |
 | Old name | Only if Ledgerwright (Goldfang's old name) is still ticked | Today: "Ledgerwright (Goldfang's old name) is still on" in red |
 
-## 12b. Gold while levelling (0.25.0)
+## 12b. Gold while leveling (0.25.0)
 
 | Where | Try | Should happen |
 |---|---|---|
@@ -466,8 +466,8 @@ On your main, under level 60.
 | AddOns list | Character screen > AddOns | Goldfang, with Goldfang Guide under it, both ticked |
 | Game, both ticked | Log in | Everything as before: the guide's step, the arrow, map pins |
 | AddOns list | Untick Goldfang Guide, log in | No arrow, no guide step or map pins; the Next box has your gold steps; no errors |
-| Guide unticked | Details | No Guide, Dungeons, Events or Reputation in the sidebar; Settings > Levelling guide says where the guide is |
-| Guide unticked | `/gf path all`, `/gf check` | "that's the levelling guide's: tick Goldfang Guide..."; the check's guide line says it isn't loaded |
+| Guide unticked | Details | No Guide, Dungeons, Events or Reputation in the sidebar; Settings > Leveling guide says where the guide is |
+| Guide unticked | `/gf path all`, `/gf check` | "that's the leveling guide's: tick Goldfang Guide..."; the check's guide line says it isn't loaded |
 | Guide unticked | A new character | The welcome window asks Mount money and sharing only |
 
 ## 12g. Something fun (0.28.0)

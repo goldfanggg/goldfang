@@ -1,5 +1,5 @@
 # The Goldfang companion's Windows installer, built from this repository alone (2026-12-04): free code signing for
-# open-source projects signs only what a build server made from the source. The release's quest data is in release/
+# open-source projects signs only what a build server made from the source. The release's quest data is in release-data/
 # (committed with each version); the Classic database dump is fetched from CMaNGOS and checked against the copy the
 # releases use. Run by hand (Actions > Build the companion > Run workflow) or by pushing a tag v<version>.
 name: Build the companion

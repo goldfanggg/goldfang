@@ -62,6 +62,16 @@ HANDIN_WEIGHT = 0.25
 VISIT_SEC = 180.0
 SMALL_VISIT, HANDIN_BATCH, SMALL_SHARE = 3, 4, 0.2   # a trip for under 3 steps, or for under 4 hand-ins alone: a fifth
 AHEAD_LEVELS, AHEAD_MIN = 4, 6   # a zone with 6 quests or more in the 4 levels past what you can take: a trip back
+# a zone entered while most of what's left there is still a few levels over you (2026-12-04, the owner: "do 2", the 25-40
+# dig: Desolace crossed four or five times between 31 and 33 and come back to at 36): its value counted down by
+# ZONE_WAIT_COST when the quests it has within ZONE_WAIT_LEVELS past what you can take are over ZONE_WAIT of what's left
+# there for your level and those (GF_ZONE_WAIT: 0 is off). Measured 2026-12-05, every way built and played to 60 (warrior,
+# group): at 0.4 the best ways beat the route players had on all eight races (Orc 121.6 -> 120.2 h, Human 118.1 -> 115.7,
+# Dwarf and Gnome 121.8 -> 115.7, the rest -1.4 to -1.5; the Human's 25-40 37.8 -> 33.0 h), the same build with it off
+# peaking at 122.9 / 120.0; 0.5 a little less, 0.6 at half the cost nothing. The owner: "go ahead"
+ZONE_WAIT = float(os.environ.get("GF_ZONE_WAIT", "0.4"))
+ZONE_WAIT_LEVELS = int(os.environ.get("GF_ZONE_WAIT_LEVELS", "5"))
+ZONE_WAIT_COST = float(os.environ.get("GF_ZONE_WAIT_COST", "1.0"))
 GRIND_LEVELS = 1    # only small trips left and a proper visit opens within this many levels: grind to it instead
 RETURN_VISIT = 3    # going back to a zone already visited: for this many steps or more (2026-11-23: 10 tried for
                     # Desolace's six short visits; more visits and more walking overall, so as any other trip)
@@ -1152,6 +1162,11 @@ class Journey:
         ahead = sum(d.get(x, 0) for x in range(lv + LEVEL_AHEAD + 1, lv + LEVEL_AHEAD + 1 + AHEAD_LEVELS))
         if m != s.map and ahead >= AHEAD_MIN:
             sec += self.trip(s.map, m, lv) + visit
+        if ZONE_WAIT and m != s.map:
+            now = sum(max(0, d.get(x, 0)) for x in range(lv - 6, lv + LEVEL_AHEAD + 1))   # (green and up: grey ones wait for no one)
+            soon = sum(max(0, d.get(x, 0)) for x in range(lv + LEVEL_AHEAD + 1, lv + LEVEL_AHEAD + 1 + ZONE_WAIT_LEVELS))
+            if now + soon and soon / (now + soon) > ZONE_WAIT:
+                sec *= 1.0 + ZONE_WAIT_COST
         return xp, sec + visit, len(acts), work
 
     def run(self, s: State, pool: set, maps: set | None = None, order: list | None = None, stop_level: int = 60,

@@ -52,7 +52,7 @@ Each run:
 1. **files**: hashes the source files and, if they changed, copies them to `work/raw/<timestamp>/forever/`.
    It then ingests from the copy:
    * `AppData.lua`: TSM AppHelper market values, deduplicated by download time.
-   * `TradeSkillMaster.lua`: accounting CSVs (sales, buys, expired, cancelled, income, expense),
+   * `TradeSkillMaster.lua`: accounting CSVs (sales, buys, expired, canceled, income, expense),
      deduplicated across runs including identical repeated rows; TSM gold log.
    * `DataStore*.lua`, `Syndicator.lua`: gold per character.
    * `AuctionatorInsights.lua`, `Auctionator.lua`: seed sales history (per-item aggregates, daily totals, your posts).
@@ -126,9 +126,9 @@ It has these tabs:
   * sell spare stock;
   * mine or gather (with the next unlock);
   * training;
-  * profession levelling as an investment (cost to cap, capital needed, what it unlocks);
+  * profession leveling as an investment (cost to cap, capital needed, what it unlocks);
   * flips from the current AH listings;
-  * levelling.
+  * leveling.
 
   Set the goal in `wowgold.toml`:
   ```toml
@@ -176,7 +176,7 @@ you hold, demand spikes, and group opportunities.
   everything you bought to resell in the last 14 days and still have, not just the plan's items.
 * **Thin market** means fewer than 1 sold per day region-wide, or 2 or fewer listed on your AH.
 * **TSM sale prices are already net of the 5% cut.** Craft revenue is market × 0.95.
-* **Lost deposits** are estimated as `deposit_rate × vendor sell × quantity` for expired and cancelled
+* **Lost deposits** are estimated as `deposit_rate × vendor sell × quantity` for expired and canceled
   listings. TSM doesn't record deposits. Set `deposit_rate = 0.15` (the default) in `wowgold.toml` once
   you know Forever's real rate.
 * **Est. sold** counts listings that vanished before reaching SHORT time left, plus partially bought
@@ -272,7 +272,7 @@ In game:
   doesn't stand in for Iron. Questing does the same with the nodes you pass (~10/h for you): the route assumes
   you quest where the best node you can mine is, and names the zone where that node spawns most (Iron: Arathi
   Highlands from level 30). The next tier after that (Mithril at Mining 175, Badlands from 35) is a later mining
-  leg; the skill points it needs come from nodes you pass while levelling, and only the shortfall counts as
+  leg; the skill points it needs come from nodes you pass while leveling, and only the shortfall counts as
   mining time. A tier whose zone is above the goal level is left out. The route is the mix of activities that reaches
   the goal level *and* the gold target in the fewest hours (a two-constraint linear program; every single
   activity and pair is checked). An unlock such as Mining 125 for Iron is shown first and counted as time.
@@ -318,7 +318,7 @@ In game:
     Commodities post the whole quantity in one click, gear one item per click. It checks the deposit against
     your gold first.
   * **Cancel:** "Load my auctions", then per item: search, then cancel (one auction per click) only the ones
-    that someone undercut *and* that could be reposted above the floor. Cancelling loses the deposit; the items
+    that someone undercut *and* that could be reposted above the floor. Canceling loses the deposit; the items
     come back by mail.
   * **Buy:** the AH part of the shopping list. Click 1 gets the game's price for the quantity; click 2 buys it
     only if the unit price is within your max (`/gf maxprice`, default 120% of the plan price) and you have the
@@ -359,17 +359,17 @@ In game:
   one action per click:
   * **Buy** anything this vendor sells that's a vendor flip (limited stock that resells on the AH), one at a time;
     its min is raised to what you paid.
-  * **Sell** one stack per click of: junk (grey items), and unbound items a vendor pays more for than the AH nets
+  * **Sell** one stack per click of: junk (gray items), and unbound items a vendor pays more for than the AH nets
     you, either because your own auctions of it keep coming back or because the vendor price beats the AH price
     after the cut and the deposits you'd expect to lose. Never soulbound non-junk items, things you use (food,
     potions, tools), or reagents your plan crafts with. It only sells while the merchant window is open (the game
     would *use* the item otherwise) and re-checks the bag slot before each click. Mistakes are in the vendor's
     Buyback tab.
 * **Opportunities** (0.8.0, `wowgold/opportunities.py`; in the plan, the summary and the panels):
-  * **What sells for you.** Every auction ends in a mail ("Auction successful / expired / cancelled: X"), even
+  * **What sells for you.** Every auction ends in a mail ("Auction successful / expired / canceled: X"), even
     ones that ended while you were offline. Goldfang lists the inbox headers when the mailbox opens
     (`Outcomes.lua`; it never opens, takes or deletes mail) and logs one outcome per mail. The pipeline counts
-    sold / expired / cancelled auctions per item from that log or TSM's accounting, whichever saw more. Once an
+    sold / expired / canceled auctions per item from that log or TSM's accounting, whichever saw more. Once an
     item has 3+ of your own auctions, your sell rate replaces the region's (TSM `DBRegionSaleRate`):
     * the post list puts things that sell first (value x sell rate per copper of deposit) and marks slow ones
       "(slow: 1 of 4 sold)";
@@ -462,7 +462,7 @@ python -X utf8 -m wowgold.groups
 Writes to `exports/`:
 * `overlay_groups.md`: summary and item names.
 * `tsm_shopping_searches.txt`: **recommended**. Paste a line into TSM Shopping and save it as a
-  favourite. This moves no items.
+  favorite. This moves no items.
 * `tsm_overlay_import.txt`: one TSM group-import string. TSM keeps each item in only one group, so
   answering **Yes** to "Move N already grouped items?" takes those items out of their current groups.
 
@@ -498,7 +498,7 @@ The file formats are documented in [docs/data-formats.md](data-formats.md).
 | `dashboard/app.py` | Streamlit dashboard |
 | `wowgold/addon.py` | Installs Goldfang and writes its `Data.lua` |
 | `wowgold/activity.py` | Measures gold/h and XP/h per activity from Goldfang's log and plans the fastest route |
-| `wowgold/profplan.py` | A crafting profession as an investment: realistic levelling cost and what it earns once there |
+| `wowgold/profplan.py` | A crafting profession as an investment: realistic leveling cost and what it earns once there |
 | `wowgold/opportunities.py` | Your sell rates, AH flips, vendor flips, best gathering zone (for the addon) |
 | `addon/Goldfang/` | The companion addon. Plan.lua is the plan model; each view has its own file: Today, Route, Crafting, MarketView, Characters, Review, Settings, Window (the summary frame), Details, Tracker (Next box), QuestDB, Pins, Mail, AH, Vendor |
 | `wowgold/scorecard.py` | Advice scorecard: resale by kind, posts vs market, falling/steady calls backtested against the base rate |
@@ -575,7 +575,7 @@ python -m wowgold.release
 ```
 
 Builds `dist/Goldfang/` and `dist/Goldfang-<version>.zip`: the addon with Quests.lua for both factions (public quest data,
-sources and licences in CREDITS.md, valued without AH prices), placeholder data files, LICENSE and CREDITS.md. It stops if your characters' names
+sources and licenses in CREDITS.md, valued without AH prices), placeholder data files, LICENSE and CREDITS.md. It stops if your characters' names
 are anywhere in it, then dry-runs it as a brand-new player with no companion.
 
 ### Dry run with your real data
@@ -593,7 +593,7 @@ routes sent to the party and received back (a broken message and a stranger's wh
 coverage line counts what each did. It prints errors, rows whose text looks broken (nil, nan, "item 1234"), memory and the slowest
 steps. `tests/test_dryrun.py` runs the same checks (skipped without a game install) with a 9 MB memory budget.
 
-### How the levelling route is built
+### How the leveling route is built
 
 `wowgold/journey.py` (2026-11-23, rebuilt after the owner found the old route sending Durotar's walk out and back from
 Razor Hill and the 30s across the sea and back by turns). `guide.build_steps` calls `journey.build` per faction; class
@@ -602,7 +602,7 @@ quests keep their own legs (`guide.class_legs`), appended after.
 * **The pool** (`journey.pool_of`): every quest the side can take solo in the open world, with dungeon and group quests.
   It leaves out:
   * raids, and quests needing level 60;
-  * quests whose giver stands only in the other side's home or levelling lands (`LANDS`);
+  * quests whose giver stands only in the other side's home or leveling lands (`LANDS`);
   * unflagged repeatables (`POOL_OUT`);
   * quests with no giver and nothing to do.
 * **Starting zones**: each race's, from its spawn, with its capital for hand-ins. The tokens are `z<map> r<races>`.
@@ -632,8 +632,8 @@ quests keep their own legs (`guide.class_legs`), appended after.
   under you. Objective spots are the busy squares of its mobs or objects; each step takes the one nearest where you are
   (`spot`).
 * **The routes** (two since 2026-11-25; see *Two routes and Mount money* below):
-  * *Completionist* is the journey with grey quests done while there, and goes on past 60.
-  * *Levelling* (`select`) keeps, per level, the quests that pay best for their time, with the walk each adds in
+  * *Completionist* is the journey with gray quests done while there, and goes on past 60.
+  * *Leveling* (`select`) keeps, per level, the quests that pay best for their time, with the walk each adds in
     the completionist's journey. Its XP selection goes by XP a minute; its gold selection, one of the ways it tries,
     by gold a minute first, then XP a minute. Both keep quests until the level's XP is covered `BAND_MARGIN` times.
     Each quest's chain prerequisites come along. The XP selection also leaves out quests slower than grinding
@@ -717,7 +717,7 @@ quests keep their own legs (`guide.class_legs`), appended after.
     `journey.farm_rate` then takes the best of mob farms (with skinning), and nodes it can gather by then (skill
     `GATHER_PACE` a level) in a zone of about that level. The node values and zone levels are worked out before the
     route now. The route cache's key has them. Settings > Gold at 60 and `/gf goal60` set `settings.goal60`.
-  * Measured (Orc, to both mounts): Balanced 108.8 h levelling + 119 h farming; Gold 112.3 + 119; Completionist
+  * Measured (Orc, to both mounts): Balanced 108.8 h leveling + 119 h farming; Gold 112.3 + 119; Completionist
     131.5 + 123. Quests pay 15–18g by 40 on every path, so the mounts are mostly farming. Farms run 2g/h at 30,
     ~6g/h at 35–40 (Desolace's elementals), ~12g/h at 50; Small Thorium ~14g/h, most herbs under 2g/h on Forever's
     prices.
@@ -730,17 +730,17 @@ quests keep their own legs (`guide.class_legs`), appended after.
   20g by 40, 100g by 60 on any), so the quickest route is within a few gold of the richest. Now:
   * `journey.build` makes `"levelling"` (Fast's choice: the XP selection at `LEVELLING_MARGINS` and the gold
     selection, each with `LEVELLING_TRIMS`, the early hold under `SPLIT_LEVEL`, with and without `level_tail`, the
-    quickest kept), `"all"`, and `"money"`: `after_sixty` once, from where the levelling route ends.
+    quickest kept), `"all"`, and `"money"`: `after_sixty` once, from where the leveling route ends.
   * `guide.build_steps` writes them per faction as `"H"`, `"H.all"` and `"H.money"` (`ROUTE_KEYS`; the money steps have
     no class legs).
   * In game: `ns.GuidePath()` is `"levelling"` or `"all"` (Settings > Route, `/gf path`), and `ns.MountMoney()` is the
     toggle (Settings > Mount money, `/gf money on|off`), both per character (`GoldfangDB.guidePath`, `guideMoney`).
-    With Mount money on, Guide.lua's `parse` adds `"H.money"` after the levelling route (not after the
+    With Mount money on, Guide.lua's `parse` adds `"H.money"` after the leveling route (not after the
     completionist's, which has those quests), `ns.FarmDue(level, money)` adds the farm stops, and the guide stays on
     at 60.
-  * The first login asks "Levelling or Completionist?", "Help with mount money?", then the dungeon and group
-    questions (`ns.GuideFirstAsk`). Saved paths from before are moved once (`guidePathV = 2`): fast to Levelling with
-    Mount money off, gold and balanced to Levelling with it on, all stays Completionist with Mount money unanswered.
+  * The first login asks "Leveling or Completionist?", "Help with mount money?", then the dungeon and group
+    questions (`ns.GuideFirstAsk`). Saved paths from before are moved once (`guidePathV = 2`): fast to Leveling with
+    Mount money off, gold and balanced to Leveling with it on, all stays Completionist with Mount money unanswered.
     A character set up before is asked only the Mount money question, and only if it has never been answered.
 * **Gathered items** (`guide._drop_rate`): an item that's also picked up from objects counts as gathered unless it drops
   `GATHER_OVER` (10%) of the time or more. `kill_xp` is held to `MAX_QUEST_MIN` of kills.
@@ -773,7 +773,7 @@ On the owner's PC only (in `tools/make_public_repo.py` PRIVATE):
 python -m wowgold.routeaudit        # both factions; or H / A
 ```
 
-Builds the levelling guide from the installed quest data and checks each faction's route leg by leg
+Builds the leveling guide from the installed quest data and checks each faction's route leg by leg
 (`wowgold/routeaudit.py`, 2026-11-23): quests whose giver you walk past while doing objectives at the same spot but
 take later ("passed"), hand-ins out of a leg's area before the rest of it ("away"), trips back to a camp for a quest
 that was there to take the time before ("revisit"), and quests you could take at a camp the route uses that are in no

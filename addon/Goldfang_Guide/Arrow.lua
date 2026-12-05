@@ -69,7 +69,9 @@ local function build()
 		acc = acc + (dt or 0)
 		if acc < 0.05 then return end
 		acc = 0
-		ns.ArrowUpdate()
+		-- (20 times a second: an error once, not every tick; 2026-12-05, the review)
+		local ok, err = pcall(ns.ArrowUpdate)
+		if not ok and ns.PathReportOnce then ns.PathReportOnce("arrow", err) end
 	end)
 	frame:Hide()
 end
@@ -106,6 +108,7 @@ function ns.ArrowBearing(t)
 	local yards = math.sqrt(dn * dn + dw * dw)
 	local bearing = math.atan2(dw, dn)                       -- 0 north, counter-clockwise, as GetPlayerFacing
 	local facing = GetPlayerFacing and GetPlayerFacing() or 0
+	if issecretvalue and issecretvalue(facing) then facing = 0 end
 	return yards, bearing - (facing or 0)
 end
 
@@ -119,6 +122,7 @@ local ROUND_OVER, ROUND_MIN, ROUND_LOOK, ROUND_CELL, ROUND_EVERY = 1.25, 120, 15
 -- (not for one ROUND_MAX yards off or more: a flight or a boat, the travel steps' (a search that far took 180 ms); and
 -- no way found isn't looked for again for ROUND_NONE seconds)
 local ROUND_MAX, ROUND_NONE = 3000, 30
+local ROUND_STALE = 20   -- seconds: a target's way older than this isn't followed while its new one's searched (2026-12-05)
 local roundCache, roundN, ROUND_KEEP = {}, 0, 16
 -- the walk from you to a target, round what's in the way: the one search for it (2026-12-04, the owner: "why arent the
 -- minimap, main map, arrow, and route all not using the same path?"): the arrow points along it and the map and minimap
@@ -139,6 +143,7 @@ function ns.WayTerrain(t)
 	-- (each target's way, the last ROUND_KEEP of them: back to one a moment later, its way's still there)
 	local c = roundCache[key]
 	local fresh = c and (c.cell == cell or now - c.at < ROUND_EVERY or (not c.path and now - c.at < ROUND_NONE))
+	if c and not fresh and now - c.at > ROUND_STALE then c = nil end   -- (searched from somewhere else: straight meanwhile)
 	if not fresh then
 		local function keep(path, len)
 			if roundN >= ROUND_KEEP then roundCache, roundN = {}, 0 end

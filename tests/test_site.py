@@ -31,7 +31,7 @@ def test_the_site_builds_says_nothing_of_other_addons_and_links_this_version(tmp
     if not S.GITHUB_PUBLIC:   # (the repository is private: no link to it on any page)
         for name, text in pages.items():
             assert 'href="https://github.com/goldfanggg' not in text, name
-    assert "<table>" in pages["privacy.html"] and 'id="the-levelling-guide"' in pages["guide.html"]
+    assert "<table>" in pages["privacy.html"] and 'id="the-leveling-guide"' in pages["guide.html"]
     assert (out / "logo-hero.webp").is_file() and (out / "logo-mark.webp").is_file() and (out / "style.css").is_file()
 
 

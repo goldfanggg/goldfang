@@ -89,6 +89,22 @@ Filename: "{app}\GoldfangCompanion.exe"; Parameters: "--tray --updated"; Flags: 
 Type: files; Name: "{userstartup}\Goldfang Companion.lnk"
 
 [Code]
+// (2026-12-05, the review: an update lets go of the AppMutex just before it starts this, then ends a moment later; in a
+// silent install, wait for the program itself to be gone, its GoldfangCompanionAlive mutex, so no file is still in use)
+function InitializeSetup(): Boolean;
+var
+  I: Integer;
+begin
+  I := 0;
+  if WizardSilent then
+    while CheckForMutexes('GoldfangCompanionAlive') and (I < 60) do
+    begin
+      Sleep(500);
+      I := I + 1;
+    end;
+  Result := True;
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Data: String;

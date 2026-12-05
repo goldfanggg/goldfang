@@ -173,6 +173,13 @@ end
 function ns.ArrowOverride(t, title, why, clear)
 	ns.arrowOverride = t and { t = t, title = title, why = why, clear = clear } or nil
 	if ns.GuideChanged then ns.GuideChanged() end
+	-- (the arrow is Goldfang Guide's: without it, the place in chat; 2026-12-05, the review: the click did nothing)
+	if t and not ns.HasGuide and ns.Print then
+		local zone = (t.area and ns.ZoneName and ns.ZoneName(t.area)) or t.zone or ""
+		title = title or "There"
+		if zone ~= "" and not title:find(zone, 1, true) then title = title .. ", " .. zone end
+		ns.Print(string.format("%s: %.0f, %.0f (the arrow comes with Goldfang Guide)", title, tonumber(t.x) or 0, tonumber(t.y) or 0))
+	end
 end
 
 local function className()
@@ -308,14 +315,14 @@ local function townLine()
 	local sell = free and m and my <= RESTOCK_NEAR and greys > 0 and (greys >= GREYS_MIN or free <= BAGS_LOW)
 	local fix = worn < REPAIR_AT and r and ry <= RESTOCK_NEAR
 	if fix and (sell or (greys > 0 and free and free <= BAGS_LOW)) then   -- (a repairer buys greys too)
-		return string.format("Repair (gear at %d%%) and sell %d grey%s (%s) at %s, %d yd", math.floor(worn * 100), greys,
+		return string.format("Repair (gear at %d%%) and sell %d gray%s (%s) at %s, %d yd", math.floor(worn * 100), greys,
 			greys == 1 and "" or "s", ns.UI.Plain(ns.Money(value)), r.who or "?", math.floor(ry + 0.5)), r
 	end
 	if fix then
 		return string.format("Repair (gear at %d%%) at %s, %d yd", math.floor(worn * 100), r.who or "?", math.floor(ry + 0.5)), r
 	end
 	if sell then
-		return string.format("Sell %d grey%s (%s) at %s, %d yd%s", greys, greys == 1 and "" or "s", ns.UI.Plain(ns.Money(value)),
+		return string.format("Sell %d gray%s (%s) at %s, %d yd%s", greys, greys == 1 and "" or "s", ns.UI.Plain(ns.Money(value)),
 			m.who or "?", math.floor(my + 0.5), free <= BAGS_LOW and string.format(": %d bag slot%s free", free, free == 1 and "" or "s") or ""), m
 	end
 	local bank = ns.BankCharacter()
@@ -329,7 +336,7 @@ local function townLine()
 	end
 	if free and free <= BAGS_FULL then
 		return string.format("Bags: %d slot%s free%s", free, free == 1 and "" or "s",
-			greys > 0 and string.format(": sell %d grey%s at the next vendor", greys, greys == 1 and "" or "s") or ""), nil
+			greys > 0 and string.format(": sell %d gray%s at the next vendor", greys, greys == 1 and "" or "s") or ""), nil
 	end
 end
 

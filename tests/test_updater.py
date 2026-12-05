@@ -304,10 +304,13 @@ def test_promoting_moves_earlys_build_to_stable_and_never_backwards(tmp_path, mo
     monkeypatch.setattr(P, "live", lambda name: served.get(name))
     put, links = [], []
     monkeypatch.setattr(P, "put_manifest", lambda m, name: put.append((name, m)) or served.__setitem__(name, m))
-    monkeypatch.setattr(P, "stable_links", lambda v: links.append(v))
+    monkeypatch.setattr(P, "stable_links", lambda v: links.append(("stable", v)))
+    monkeypatch.setattr(P, "tester_links", lambda v: links.append(("tester", v)))
     assert P.promote(KEY) == 0
     (name, m), = put
-    assert name == "latest.json" and m["version"] == "0.30.1" and U.verify(m, PUB) and links == ["0.30.1"]
+    # (Stable's own links move; the testers' had this build already, from its Early publish)
+    assert name == "latest.json" and m["version"] == "0.30.1" and U.verify(m, PUB) and links == [("stable", "0.30.1")]
+    assert P.TESTER_LINKS == ("GoldfangCompanionSetup.exe", "Goldfang.zip")    # (the Discord post's: never renamed)
     assert m["sha256"] == served["early.json"]["sha256"]          # (the same file: nothing rebuilt)
     with pytest.raises(SystemExit, match="nothing to promote"):
         P.promote(KEY)

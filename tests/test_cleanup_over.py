@@ -1,7 +1,7 @@
-"""Quests you've over-levelled (2026-11-27, the owner: "If we over-level an area and the quests are no longer optimal we
-can drop them (if plan is levelling). Other addons have a quest clean up function"). On the levelling route a grey quest
+"""Quests you've over-leveled (2026-11-27, the owner: "If we over-level an area and the quests are no longer optimal we
+can drop them (if plan is leveling). Other addons have a quest clean up function"). On the leveling route a gray quest
 in your log, its objectives not right where you are, isn't routed any more and the cleanup offers to drop it, even on
-this map; never one ready to hand in, nor one a quest still to come needs, nor on the completionist route. Grey is where
+this map; never one ready to hand in, nor one a quest still to come needs, nor on the completionist route. Gray is where
 the route itself stops taking a quest (wowgold.journey's available()). A level 26 character; the test world is 1000 x
 1000 yards a map."""
 import pytest
@@ -45,7 +45,7 @@ def _steps(ns):
 def test_a_grey_quest_whose_objectives_are_off_over_here_is_dropped_and_not_routed():
     L, ns = _boot()
     _log(L, (905, False))
-    assert _drops(ns) == {905: "over-levelled: grey now, the levelling route won't do it"}
+    assert _drops(ns) == {905: "over-leveled: gray now, the leveling route won't do it"}
     assert ("c", 905) not in _steps(ns)
 
 
@@ -85,8 +85,8 @@ def test_a_grey_class_quest_the_guide_still_sends_you_to_is_never_offered_for_dr
     # 2026-11-28: a route kept Forged Steel, a grey warrior quest in a class chain, at level 16. The guide sent you to its
     # objectives (a class quest is never "low") and the cleanup offered to drop it as over-levelled, so the play-through
     # took it and dropped it 4,406 times. The cleanup now keeps the guide's own exceptions, and anything it's sending you to
-    quests = {**_QUESTS, 908: _q("Old Armour", 10, 10, cls=1, obj={"n": [20]}, counts={20: 5}, nxt=909),
-              909: _q("New Armour", 26, 10, cls=1, obj={"n": [20]}, counts={20: 5})}
+    quests = {**_QUESTS, 908: _q("Old Armor", 10, 10, cls=1, obj={"n": [20]}, counts={20: 5}, nxt=909),
+              909: _q("New Armor", 26, 10, cls=1, obj={"n": [20]}, counts={20: 5})}
     L, ns = boot_with_steps("z400 a100 c100 t100 z400 k1 a908 c908 t908 a909 c909 t909", quests)
     L.execute("MOCK.px, MOCK.py = 0.6, 0.6")
     _log(L, (908, False))

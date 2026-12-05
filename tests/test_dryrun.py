@@ -67,7 +67,7 @@ SCENARIOS = {
     # Goldfang on its own, a fresh install: the source stubs (no plan, prices or quest data) and no saved data. Fewer
     # clicks (most views only say they need the companion) and no pins (no quest data to pin)
     "addon-only": dict(data="stubs", kw={}, clicks=20, pins=0,
-                       expect=["Companion data: none yet", "Levelling guide: no steps in the quest database"]),
+                       expect=["Companion data: none yet", "Leveling guide: no steps in the quest database"]),
     "addon-only, Alliance level 1": dict(data="stubs", kw=dict(char=("Pell", ""), race="Gnome", zone="Dun Morogh", level=1, new=True),
                                          clicks=20, pins=0, expect=["Companion data: none yet"]),
     # a character made today on a fresh install: no saved data, an empty quest log, no professions, no gold. The guide
@@ -78,7 +78,7 @@ SCENARIOS = {
     # with Mount money's quests after 60 (2026-11-25, the paths collapsed: a Gold or Balanced path came over as
     # Levelling with Mount money on, and it carries on at 60)
     "level 60": dict(data="main", kw=dict(zone="Winterspring", level=60), clicks=20, pins=1,
-                     expect_any=["Levelling guide: off at level 60", "Levelling guide: on"]),
+                     expect_any=["Leveling guide: off at level 60", "Leveling guide: on"]),
     # an Alliance alt on your account: its first login (the companion's quest data may have only the Horde's steps:
     # then /gf check says so, never "nothing to do"), in its starting zone and in a city
     "Alliance level 1, Elwynn Forest": dict(data="real", kw=dict(char=("Pell", ""), race="Human", zone="Elwynn Forest", level=1, new=True),

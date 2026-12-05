@@ -261,3 +261,52 @@ def test_a_spells_name_comes_from_the_newer_call_when_the_old_one_gives_nothing(
     L.execute("GetSpellInfo = function() return nil end; C_Spell = C_Spell or {}; "
               "C_Spell.GetSpellName = function(id) return id == 2687 and 'Bloodrage' or nil end")
     assert ns.SpellName(2687) == "Bloodrage" and ns.SpellName(1) is None and ns.SpellName(None) is None
+
+
+# ---- 2026-12-05: Forever's client gives a trainer line as today's game does (name, kind, icon, level), not Classic's
+# (name, rank, kind): every list recorded on Forever was keyed "Battle Shout|available", its ranks lost
+FOREVER = """
+MOCK.services = {
+  { 'Immolate', 'used', 136197, 1, 10 },
+  { 'Corruption', 'used', 136118, 4, 100 },
+  { 'Holy Strike', 'used', 135891, 6, 100 },
+  { 'Seal of Fury', 'unavailable', 135924, 10, 300 },
+  { 'Holy Strike', 'unavailable', 135891, 12, 800, 'Holy Strike (Rank 1)' },
+  { 'Holy Strike', 'unavailable', 135891, 20, 2000, 'Holy Strike (Rank 2)' },
+}
+"""
+
+
+def test_forevers_trainer_lines_are_read_in_their_own_order():
+    L, ns = boot(8)
+    L.execute(TRAINER + FOREVER + "MOCK.fire('TRAINER_SHOW')")
+    s = dict(ns.TrainerList().s)
+    assert not any(k.endswith(("|used", "|available", "|unavailable")) for k in s)
+    assert s["Holy Strike|Rank 1"] == "6:100:u" and s["Holy Strike|Rank 2"] == "12:800:Holy Strike (Rank 1)"
+    assert s["Holy Strike|Rank 3"] == "20:2000:Holy Strike (Rank 2)" and s["Immolate|"] == "1:10:u"
+    L.execute("MOCK.lvl = 12"); ns.GuideInvalidate()
+    assert "Holy Strike" in train(ns).why                                    # (rank 2 due: you have rank 1)
+
+
+def test_rows_recorded_the_wrong_way_round_are_dropped():
+    L, ns = boot(12)
+    L.execute("""GoldfangDB.trainerLists = { ['WARRIOR:Orc'] = { at = 1, s = { ['Holy Strike|unavailable'] = '20:2000:Holy Strike (Rank 2)',
+      ['Holy Strike|available'] = '12:800:Holy Strike (Rank 1)' } } }""")
+    ns.GuideInvalidate()
+    # (the old list counts for nothing: the Classic one's level 10 spell is due, as with no list at all)
+    assert "Drain Soul" in train(ns).why
+    L.execute(TRAINER + FOREVER + "MOCK.fire('TRAINER_SHOW')")
+    assert not any(k.endswith("available") for k in dict(ns.TrainerList().s))
+
+
+def test_the_companion_never_ships_rows_read_the_wrong_way_round(tmp_path):
+    from wowgold.db import connect
+    from wowgold import ingest
+    p = tmp_path / "Goldfang.lua"
+    p.write_text("""GoldfangDB = { ["trainerLists"] = { ["WARRIOR:Orc"] = { ["at"] = 2000, ["s"] = {
+      ["Battle Shout|available"] = "12:900:Battle Shout (Rank 1)", ["Battle Shout|Rank 2"] = "12:900:Battle Shout (Rank 1)" } } } }""",
+                 encoding="utf-8")
+    con = connect(tmp_path / "db.sqlite")
+    ingest.ingest_addon(con, p)
+    con.execute("INSERT INTO addon_trainer_lists VALUES ('WARRIOR:Orc', 'Charge|unavailable', 46, 32000, '', 1)")
+    assert ingest.trainer_lists(con) == {"WARRIOR:Orc": {"Battle Shout|Rank 2": "12:900:Battle Shout (Rank 1)"}}

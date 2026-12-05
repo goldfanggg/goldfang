@@ -37,7 +37,7 @@ GITHUB_PUBLIC = False
 BETA_OPEN = False
 SHOTS = [   # file in site/shots/, caption (2026-11-29, the owner: the site's wording "sounds very AI", plainer)
     ("next-box.png", "The Next box", "your next steps, on screen while you play"),
-    ("guide.png", "The levelling guide", "each step in order, and where to go for it"),
+    ("guide.png", "The leveling guide", "each step in order, and where to go for it"),
     ("ah-panel.png", "The auction house panel", "post, buy, flip and snipe from one place"),
     ("details.png", "Details", "the best ways to make gold right now, raid prep, crafting and more"),
     ("review.png", "The weekly review", "where your gold came from, and what paid"),
@@ -285,12 +285,29 @@ def home() -> str:
                                   "measured on real play and improves as more people use it."),
     ]
     guide_html = "".join(f"<li><b>{t}</b><span>{d}</span></li>" for t, d in guide)
+    # the companion's own section (2026-12-05, the owner: "the companion is important as it's what feeds us info too, so
+    # I want it to be somewhat pushed as something they will find benefit in too")
+    comp = [
+        ("Today's prices, every hour", "Your auction house's prices come in on the hour with no accounts or keys, so the "
+                                       "Gold page, flips and tooltips are never out of date, even before you scan."),
+        ("A plan from your own play", "Your route with rates measured at your own pace, crafting plans, flips and snipes, "
+                                      "each character's errands and the weekly review, all refreshed every hour."),
+        ("Your dashboard", "Your gold, leveling and auctions over time on goldfang.gg, with a map of where you've been, "
+                           "beside everyone else's. One click on My dashboard opens it, with nothing to sign up for."),
+        ("The leaderboards", "Put a character on this week's goldfang.gg leaderboards under a name you pick: gold earned, "
+                             "gold per hour and bounty streaks."),
+        ("Always up to date", "It installs the addon for you and keeps both up to date. Tick Get beta builds to get each "
+                              "new version first."),
+        ("Makes Goldfang better", "With sharing on, your quest times, kill pace and prices go into everyone's routes and "
+                                  "prices, and you get the better numbers back. You choose what's shared."),
+    ]
+    comp_html = "".join(f"<li><b>{t}</b><span>{d}</span></li>" for t, d in comp)
     body = f"""
 <section class="hero">
   <div class="embers"><i></i><i></i><i></i><i></i><i></i><i></i></div>
   <img class="logo" src="logo-hero.webp" alt="Goldfang">
   <p class="kicker caps">For World of Warcraft Forever</p>
-  <p class="tag">The <em>gold planner</em> &amp; <em>levelling guide</em></p>
+  <p class="tag">The <em>gold planner</em> &amp; <em>leveling guide</em></p>
   <p class="sub">Goldfang shows you the best way to make gold with the time you have, and keeps track of what
     actually paid.</p>
   <div class="buttons">
@@ -313,10 +330,10 @@ def home() -> str:
 </section>
 
 <section>
-  {sec(2, "The levelling guide")}
+  {sec(2, "The leveling guide")}
   <div class="feature">
     <div class="feature-text">
-      <p class="lead">Questing is a good source of gold too, so Goldfang comes with a levelling guide. It's a separate
+      <p class="lead">Questing is a good source of gold too, so Goldfang comes with a leveling guide. It's a separate
         addon in the same download: untick it and keep the guide you're used to.</p>
       <ul class="ticks">{guide_html}</ul>
     </div>
@@ -324,22 +341,33 @@ def home() -> str:
 </section>
 
 <section>
-  {sec(3, "Three parts")}
+  {sec(3, "The companion")}
+  <div class="feature">
+    <div class="feature-text">
+      <p class="lead">Goldfang works on its own, but the companion is what turns it into a planner. It's a small Windows
+        app that runs by the clock and does the heavy lifting every hour.</p>
+      <ul class="ticks">{comp_html}</ul>
+    </div>
+  </div>
+</section>
+
+<section>
+  {sec(4, "Three parts")}
   <div class="parts">
     <div class="card"><h3>Goldfang <span>the addon</span></h3>
       <p>The Gold page, the auction house, mail and vendor panels, price tooltips and the quest tracker. It works on
       its own.</p></div>
     <div class="card"><h3>Goldfang Guide <span>optional</span></h3>
-      <p>The levelling guide. It comes in the same download. Untick it in the AddOns list to use a different
+      <p>The leveling guide. It comes in the same download. Untick it in the AddOns list to use a different
       guide.</p></div>
     <div class="card"><h3>The companion <span>optional, Windows</span></h3>
-      <p>Brings in your auction house's prices every hour, plans from your own play, and keeps itself and the addon
-      up to date.</p></div>
+      <p>Brings in your auction house's prices every hour, plans from your own play, opens your dashboard, puts you on
+      the leaderboards, and keeps itself and the addon up to date.</p></div>
   </div>
 </section>
 
 <section>
-  {sec(4, "In game")}
+  {sec(5, "In game")}
   {shots_html()}
 </section>
 
@@ -353,7 +381,7 @@ def home() -> str:
   </div>
 </section>
 """
-    return page("index.html", "Goldfang", body, "The gold planner and levelling guide for World of Warcraft Forever.")
+    return page("index.html", "Goldfang", body, "The gold planner and leveling guide for World of Warcraft Forever.")
 
 
 def coming_soon() -> str:
@@ -382,22 +410,24 @@ def coming_soon() -> str:
     <div class="card">
       <div class="k">The addon</div>
       <h3>Goldfang and Goldfang Guide</h3>
-      <p>The gold planner, the auction house, mail and vendor panels, tooltips, and the levelling guide (untick it to
+      <p>The gold planner, the auction house, mail and vendor panels, tooltips, and the leveling guide (untick it to
         keep your usual guide). Works on any system.</p>
     </div>
     <div class="card">
       <div class="k">Optional · Windows</div>
       <h3>The companion</h3>
-      <p>Brings in your auction house's prices every hour, plans from your own play, and keeps itself and the addon up
-        to date, so you're always on the newest beta. Windows may warn the first time, because it isn't code-signed yet:
-        <strong>More info</strong>, then <strong>Run anyway</strong>.</p>
+      <p>Recommended. Brings in your auction house's prices every hour, plans from your own play, opens your dashboard
+        on goldfang.gg, puts you on the leaderboards, and keeps itself and the addon up to date. If you share, your play
+        makes the routes and prices better for everyone. It's code-signed, but while the signature is new Windows may still warn the first time:
+        <strong>More info</strong>, then <strong>Run anyway</strong>. Tick <strong>Get beta builds</strong> in its settings
+        to get each new version first.</p>
     </div>
   </div>
 </section>
 <section class="doc">
   <h2 id="what-wed-like-from-testers">What we'd like from testers</h2>
   <ul class="ticks">
-    <li><b>Play normally</b><span>A few evenings of what you'd do anyway: levelling, the auction house, farming.</span></li>
+    <li><b>Play normally</b><span>A few evenings of what you'd do anyway: leveling, the auction house, farming.</span></li>
     <li><b>Tell us what felt wrong</b><span>A step that sent you somewhere odd, something confusing, anything slow. Post in
       #beta-feedback, even if you're not sure it's a bug.</span></li>
     <li><b>Report bugs from the game</b><span>Details &gt; Settings &gt; Help &gt; Report a bug or an idea. It adds what we need
@@ -432,11 +462,11 @@ def download() -> str:
     <div class="card">
       <div class="k">The addon</div>
       <h3>Goldfang {v}</h3>
-      <p>The addon, with Goldfang Guide (the levelling guide) in the same zip. It works on its own.</p>
+      <p>The addon, with Goldfang Guide (the leveling guide) in the same zip. It works on its own.</p>
       <div class="buttons"><a class="btn primary" href="downloads/Goldfang-{v}.zip">Download the addon (.zip)</a>{store_buttons()}</div>
       <ol class="steps">
         <li>Unzip it into <code>World of Warcraft\\_forever_\\Interface\\AddOns\\</code> (you get <code>Goldfang</code> and <code>Goldfang_Guide</code> folders).</li>
-        <li>Start the game, tick Goldfang in the AddOns list, and log in. Goldfang Guide, under it, is the levelling
+        <li>Start the game, tick Goldfang in the AddOns list, and log in. Goldfang Guide, under it, is the leveling
           guide: untick it if you'd rather follow another guide and keep only the gold side.</li>
         <li>Type <code>/gf check</code>: one line per feature, so you can see that everything works.</li>
       </ol>
@@ -444,12 +474,15 @@ def download() -> str:
     <div class="card">
       <div class="k">Optional · Windows</div>
       <h3>Goldfang companion {v}</h3>
-      <p>Updates your prices and plans every hour, and keeps itself and the addon up to date.</p>
+      <p>Recommended. Updates your prices and plans every hour, opens your dashboard on goldfang.gg, puts you on the
+        leaderboards, and keeps itself and the addon up to date. If you share, your play makes the routes and prices
+        better for everyone.</p>
       <div class="buttons"><a class="btn" href="downloads/GoldfangCompanionSetup-{v}.exe">Download the companion</a></div>
       <ol class="steps">
         <li>Log in to the game once with Goldfang on, so there's something for it to read.</li>
         <li>Run <code>GoldfangCompanionSetup.exe</code>. If Windows says it protected your PC, click
-          <strong>More info</strong>, then <strong>Run anyway</strong> (the app isn't code-signed yet).</li>
+          <strong>More info</strong>, then <strong>Run anyway</strong> (it's code-signed, but Windows can still ask while the
+          signature is new).</li>
         <li>Pick your World of Warcraft folder. It then runs from the tray by the clock.</li>
       </ol>
       <p class="muted">Prices come with it, so there are no accounts or keys to set up. More in
@@ -562,7 +595,7 @@ def dashboard() -> str:
   <h1>Your Goldfang</h1>
   <div id="dash-wait"><p class="muted">Loading...</p></div>
   <div id="dash-login" hidden>
-    <p class="lead">Your gold, your levelling and your auctions, beside everyone else's: from what your companion shares.</p>
+    <p class="lead">Your gold, your leveling and your auctions, beside everyone else's: from what your companion shares.</p>
     <p>In the companion, click <strong>Open my dashboard</strong>: it opens this page logged in. On your phone, type the code
       it shows:</p>
     <form id="dash-form" class="dash-form" autocomplete="off">
@@ -583,7 +616,7 @@ def dashboard() -> str:
 <noscript><p class="muted">The dashboard needs JavaScript.</p></noscript>
 <script src="me.js?v={version()}"></script>
 """
-    return page("me.html", "Your Goldfang", body, "Your Goldfang dashboard: your gold, levelling and auctions beside everyone's.").replace(
+    return page("me.html", "Your Goldfang", body, "Your Goldfang dashboard: your gold, leveling and auctions beside everyone's.").replace(
         '<meta name="description"', '<meta name="robots" content="noindex">\n<meta name="description"', 1)
 
 
@@ -782,14 +815,14 @@ def build(out: Path = OUT) -> Path:
         "index.html": home(),
         "download.html": download() if DOWNLOADS else coming_soon(),
         "guide.html": doc("guide.html", ROOT / "docs" / "player-guide.md", "Goldfang guide",
-                          "Installing Goldfang, the first run, the levelling guide, what's where, and the companion."),
+                          "Installing Goldfang, the first run, the leveling guide, what's where, and the companion."),
         "privacy.html": doc("privacy.html", ROOT / "PRIVACY.md", "Goldfang privacy",
                             "What Goldfang and its companion record, and what sharing sends (only if you turn it on)."),
         "changelog.html": changelog(),
         # (2026-12-04, the owner: "credits.md doesn't link": the guide's last line, and the footer; the one page that
         # names other addons, as CREDITS.md is the one file that may)
         "credits.html": doc("credits.html", ROOT / "CREDITS.md", "Goldfang credits",
-                            "Where Goldfang's data comes from, and the licences it's under."),
+                            "Where Goldfang's data comes from, and the licenses it's under."),
     }
     if LEADERBOARD:
         pages["leaderboard.html"] = leaderboard()

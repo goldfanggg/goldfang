@@ -2,7 +2,7 @@
 -- Do not edit; it is overwritten.
 -- written by Goldfang 0.29.30
 local _, ns = ...
-ns.qdbAt = 1796402851
+ns.qdbAt = 1796456248
 local Z = {}
 ns.qdb = { zones = Z }
 -- quests, NPCs, objects, items and drops are packed (Pack.lua: ~24 rows a string, id=row), a row each as below

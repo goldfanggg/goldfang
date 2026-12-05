@@ -782,7 +782,7 @@ SlashCmdList.GOLDFANG = function(msg)
 	local raw = strtrim(msg or "")
 	msg = raw:lower()
 	if not ns.HasGuide and GUIDE_CMDS[msg:match("^(%S+)") or ""] then
-		ns.Print("that's the levelling guide's: tick Goldfang Guide in the AddOns list (the AddOns button on the character " ..
+		ns.Print("that's the leveling guide's: tick Goldfang Guide in the AddOns list (the AddOns button on the character " ..
 			"screen) to use it.")
 		return
 	end
@@ -857,7 +857,7 @@ SlashCmdList.GOLDFANG = function(msg)
 		local me = ns.PlayerName()
 		local on = not (ns.IsBank and ns.IsBank(me))
 		ns.SetBank(me, on)
-		ns.Print(on and (me .. " is now a bank character: no levelling, questing or training steps for it. /gf bank again to undo.")
+		ns.Print(on and (me .. " is now a bank character: no leveling, questing or training steps for it. /gf bank again to undo.")
 			or (me .. " is a normal character again."))
 	elseif msg == "settings" or msg:match("^settings ") then
 		-- the Settings, in the Details window (2026-11-27): /gf settings guide opens a category (its key or the start
@@ -875,7 +875,10 @@ SlashCmdList.GOLDFANG = function(msg)
 		if ns.PlanTab then ns.PlanTab(tab) end
 	elseif msg == "reset" then
 		ns.db.settings.window = nil
-		if ns.db.settings.details then ns.db.settings.details.point, ns.db.settings.details.rel = nil, nil end
+		if ns.db.settings.details then
+			local d = ns.db.settings.details
+			d.point, d.rel, d.x, d.y = nil, nil, nil, nil
+		end
 		ns.Print("window positions reset; /reload to apply")
 	elseif msg == "ah" then
 		ns.db.settings.ahPanel = ns.db.settings.ahPanel == false
@@ -893,7 +896,7 @@ SlashCmdList.GOLDFANG = function(msg)
 	elseif msg == "guide" then   -- the levelling guide on or off
 		ns.db.settings.guide = ns.db.settings.guide == false
 		if ns.GuideInvalidate then ns.GuideInvalidate(); ns.GuideChanged() end
-		ns.Print("Levelling guide " .. (ns.db.settings.guide ~= false and "on" or "off"))
+		ns.Print("Leveling guide " .. (ns.db.settings.guide ~= false and "on" or "off"))
 	elseif msg == "guide reset" then   -- the steps you skipped, back
 		if ns.GuideResetSkips then ns.GuideResetSkips() end
 		-- (2026-11-22 review: quests left out on all your characters stay out, as you said Yes to them; it says where they
@@ -935,7 +938,7 @@ SlashCmdList.GOLDFANG = function(msg)
 			if (want == "gold" or want == "balanced" or want == "fast") and ns.SetMountMoney then ns.SetMountMoney(want ~= "fast") end
 			ns.Print("Guide: the " .. ns.GuidePathName() .. " route" .. (ns.MountMoney() and ", Mount money on." or "."))
 		else
-			ns.Print("Guide route: " .. (ns.GuidePathName and ns.GuidePathName() or "Levelling") .. " (/gf path levelling or completionist)")
+			ns.Print("Guide route: " .. (ns.GuidePathName and ns.GuidePathName() or "Leveling") .. " (/gf path leveling or completionist)")
 		end
 	elseif msg == "money" or msg:match("^money ") then   -- Mount money on or off (Settings > Mount money)
 		local want = msg:match("^money%s+(%S+)")
@@ -1002,6 +1005,6 @@ SlashCmdList.GOLDFANG = function(msg)
 			ns.Print(string.format("this session: %s in %d min (%s / hour)", ns.Money(delta), floor(secs / 60), ns.Money(perHour)))
 		end
 	else
-		ns.Print("/gf - toggle the window · /gf today|plan|settings - the summary · /gf gold|route|quests|crafting|market|flips|characters|review - a Details section · /gf hour 60 - got an hour? a gold plan for it · /gf watch <item> - tell me when it's cheap · /gf check - does everything work on this client · /gf bug (or /gf idea) - report a bug, a route oddity or an idea · /gf new - what's new · /gf welcome - the welcome and its questions · /gf reserve 50s - gold to keep out of the budget · /gf bank - mark this character as a bank (no levelling steps) · /gf holds - hold flips and gear snipes on/off (off by default) · /gf guide - levelling guide on/off · /gf path levelling|completionist - the guide's route · /gf money on|off - mount money stops · /gf skip - skip the guide's step · /gf bags - the least valuable thing in your bags (click sells at a vendor, shift-click deletes) ·/gf stay - keep the guide in this zone · /gf arrow - arrow on/off · /gf next - Next box on/off · /gf ah - AH panel on/off · /gf vendor - merchant panel on/off · /gf maxprice 120 - Buy tab max price, % of the plan's price · /gf scale 0.8 - size of the window, Next box, arrow and buttons (or Ctrl+wheel) · /gf reset - reset window position · /gf session - gold this session · /gf learned - what Goldfang has learned from your play · /gf tooltip - toggle tooltip lines")
+		ns.Print("/gf - toggle the window · /gf today|plan|settings - the summary · /gf gold|route|quests|crafting|market|flips|characters|review - a Details section · /gf hour 60 - got an hour? a gold plan for it · /gf watch <item> - tell me when it's cheap · /gf check - does everything work on this client · /gf bug (or /gf idea) - report a bug, a route oddity or an idea · /gf new - what's new · /gf welcome - the welcome and its questions · /gf reserve 50s - gold to keep out of the budget · /gf bank - mark this character as a bank (no leveling steps) · /gf holds - hold flips and gear snipes on/off (off by default) · /gf guide - leveling guide on/off · /gf path leveling|completionist - the guide's route · /gf money on|off - mount money stops · /gf skip - skip the guide's step · /gf bags - the least valuable thing in your bags (click sells at a vendor, shift-click deletes) ·/gf stay - keep the guide in this zone · /gf arrow - arrow on/off · /gf next - Next box on/off · /gf ah - AH panel on/off · /gf vendor - merchant panel on/off · /gf maxprice 120 - Buy tab max price, % of the plan's price · /gf scale 0.8 - size of the window, Next box, arrow and buttons (or Ctrl+wheel) · /gf reset - reset window position · /gf session - gold this session · /gf learned - what Goldfang has learned from your play · /gf tooltip - toggle tooltip lines")
 	end
 end

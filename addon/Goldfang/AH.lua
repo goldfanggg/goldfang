@@ -461,12 +461,12 @@ local function cancel(t)
 	if not a then t.step = "done"; return end
 	local cost = A.GetCancelCost and A.GetCancelCost(a.id) or 0
 	if cost > GetMoney() then
-		t.note = "cancelling costs " .. ns.Money(cost) .. ", more than you have"
+		t.note = "canceling costs " .. ns.Money(cost) .. ", more than you have"
 		return
 	end
 	A.CancelAuction(a.id)
 	wait("cancel", t)
-	t.note = "cancelling..."
+	t.note = "canceling..."
 end
 
 local function quote(t)
@@ -815,7 +815,7 @@ end
 
 local STEP_TAG = {
 	post = { scan = "", ready = GREEN .. "ready|r", done = GREEN .. "posted|r", hold = RED .. "hold|r", skipped = GREY .. "skipped|r" },
-	cancel = { scan = "", cancel = RED .. "undercut|r", done = GREEN .. "cancelled|r", ok = GREEN .. "ok|r", skipped = GREY .. "skipped|r" },
+	cancel = { scan = "", cancel = RED .. "undercut|r", done = GREEN .. "canceled|r", ok = GREEN .. "ok|r", skipped = GREY .. "skipped|r" },
 	buy = { quote = "", confirm = WHITE .. "priced|r", done = GREEN .. "bought|r", pricey = RED .. "skipped|r", none = GREY .. "none|r",
 		skipped = GREY .. "skipped|r" },
 }
@@ -826,7 +826,7 @@ STEP_TAG.snipe = { scan = "", none = GREY .. "no deal|r", quote = GREEN .. "deal
 local HELP = {
 	post = "Your plan's post list, in your bags now. Each item: check the AH price, then post at 1c under the cheapest " ..
 		"other seller, never under your min.",
-	cancel = "Your auctions that someone has undercut, when reposting would still be above your min. Cancelling loses the deposit; " ..
+	cancel = "Your auctions that someone has undercut, when reposting would still be above your min. Canceling loses the deposit; " ..
 		"the items come back by mail.",
 	buy = "The AH part of your plan's shopping list, and Crafting mats you added. Each item: get the price, then buy if it's within your max.",
 	flip = "Listings the companion found under what they resell for, after the 5% cut and deposits, for items that sell every " ..

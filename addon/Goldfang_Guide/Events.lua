@@ -190,7 +190,7 @@ function ns.EventItems()
 		if open == e.id then
 			items[#items + 1] = {
 				title = on and "Stop following this guide" or ("Follow the " .. e.name .. " guide"),
-				sub = on and "back to the levelling guide" or "the guide takes you through its quests first, any level the game lets you take them",
+				sub = on and "back to the leveling guide" or "the guide takes you through its quests first, any level the game lets you take them",
 				icon = on and "Interface\\Buttons\\UI-GroupLoot-Pass-Up" or "Interface\\GossipFrame\\AvailableQuestIcon",
 				onClick = function() ns.PlanEvent(not on and e.id or nil); refresh() end,
 			}

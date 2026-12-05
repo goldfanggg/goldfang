@@ -233,9 +233,12 @@ function ns.MountProgress()
 	local a = me and ns.data and ns.data.plan and ns.data.plan.advice and ns.data.plan.advice[me]
 	local g = a and a.goal
 	if g and g.goalLevel and g.target and g.total and level < g.goalLevel and not (g.owner and g.owner ~= me) then
-		local short = math.max(0, g.short or 0)
+		-- (what you've made or spent since logging in, on top: the companion's figures are from your last logout, and
+		-- read once at login; 2026-12-05, the review: "Mount 22g/100g" all session while you earned 40g)
+		local d = (ns.session and ns.session.startMoney) and (have - ns.session.startMoney) or 0
+		local short = math.max(0, (g.short or 0) - d)
 		local f = short > 0 and ns.FarmFor and ns.FarmFor(level) or nil
-		return { level = g.goalLevel, target = g.target, have = g.total,
+		return { level = g.goalLevel, target = g.target, have = g.total + d,
 			toCome = math.max(0, (g.projected or g.total) - g.total), short = short, farm = f, measured = true,
 			hours = (f and f.gph and f.gph > 0) and short / f.gph or nil }
 	end
@@ -431,6 +434,8 @@ end
 -- cheapest seen since you posted: your own price scans (ns.Live) or the companion's hourly snapshot of your AH
 -- (Prices.lua's "cheapest", ns.pricesAt). Only where reposting 1c under would still be at or over your floor (the AH's
 -- Cancel tab's rule), so it never says to sell cheap. { {item, n, mine, cheapest, by, at}, ... } most undercut first
+-- (an owned auction's buyout is per item, a stack's too: 2026-12-05, checked against the owner's saved auctions, 38 Ruined
+-- Leather Scraps at 12c and 37 of item 3241 at 497c, each house's market 13-32c and 267-527c an item)
 function ns.Undercuts()
 	if not (ns.db and ns.db.auctions and ns.CharKey) then return {} end
 	local now, mine = time(), {}
@@ -982,7 +987,17 @@ end
 -- under (zoneLevel). { kind = "mob"|"M"|"H", name, gph, area, x, y, npc, skin } or nil
 local OFF_ROUTE = 0.6   -- a farm or node zone the route doesn't go through: this share of its worth
 local RARE_NODES = { ["Silver Vein"] = true, ["Gold Vein"] = true, ["Truesilver Deposit"] = true, ["Black Lotus"] = true }
+local farmFor, farmAt = {}, 0
 function ns.FarmFor(level)
+	-- (kept 10 s, by level and where you are: vendor and trainer tooltips ask on every hover; 2026-12-05, the review)
+	local now = GetTime and GetTime() or 0
+	local key = tostring(level) .. ":" .. tostring(C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player"))
+	for _, p in ipairs(ns.MyProfessions and ns.MyProfessions() or {}) do key = key .. ":" .. tostring(p.name) .. tostring(p.rank) end
+	if now - farmAt > 10 then farmFor, farmAt = {}, now end
+	if farmFor[key] == nil then farmFor[key] = ns.FarmForNow(level) or false end
+	return farmFor[key] or nil
+end
+function ns.FarmForNow(level)
 	local side = (UnitFactionGroup and UnitFactionGroup("player") == "Alliance") and "A" or "H"
 	local per = ns.qdb and ns.qdb.farms and ns.qdb.farms[side]
 	local skills = {}

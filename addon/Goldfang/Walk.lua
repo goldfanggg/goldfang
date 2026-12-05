@@ -331,15 +331,17 @@ function ns.WalkPath(cont, wx, wy, tx, ty)
 		local r, c = math.floor((i - 1) / C), (i - 1) % C
 		return math.sqrt((r - dr) ^ 2 + (c - dc) ^ 2)
 	end
-	local dist, from, h, nb, nc, seen = { [src] = 0 }, {}, {}, {}, {}, 0
-	push(h, guess(src), src)
+	-- (the heap as two arrays, costs and cells, as reach's: 2026-12-05, the review, a table per entry made thousands of
+	-- tables each search for the collector to clear)
+	local dist, from, hc, hi, nb, nc, seen = { [src] = 0 }, {}, {}, {}, {}, {}, 0
+	hpush(hc, hi, guess(src), src)
 	local found = false
-	while #h > 0 and seen < MAX_NODES do
-		local top = pop(h)
-		local i = top[2]
+	while hc[1] and seen < MAX_NODES do
+		local f, i = hc[1], hi[1]
+		hpop(hc, hi)
 		local d = dist[i]
 		-- (an entry a shorter way has since bettered: done with already)
-		if top[1] <= d + guess(i) + 1e-9 then
+		if f <= d + guess(i) + 1e-9 then
 		seen = seen + 1
 		pause(seen)
 		if i == dst then found = true; break end
@@ -349,7 +351,7 @@ function ns.WalkPath(cont, wx, wy, tx, ty)
 			local nd = d + nc[k] * (WET[at(g, j)] and SWIM or 1)
 			if not dist[j] or nd < dist[j] then
 				dist[j], from[j] = nd, i
-				push(h, nd + guess(j), j)
+				hpush(hc, hi, nd + guess(j), j)
 			end
 		end
 		end
@@ -401,7 +403,10 @@ function ns.WalkPump(ms)
 		if coroutine.status(j.co) == "dead" then
 			table.remove(queue, 1)
 			jobs[key] = nil
-			if ok and j.done then j.done(a, b) end
+			if j.done then
+				if ok then j.done(a, b) else j.done(nil) end   -- (2026-12-05, the review: an error left its askers waiting)
+			end
+			if not ok and ns.PathReportOnce then ns.PathReportOnce("walk", a) end
 		end
 		if clockMs() >= stop then break end
 	end

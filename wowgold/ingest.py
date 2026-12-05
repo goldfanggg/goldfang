@@ -382,6 +382,12 @@ TRAINER_KEY = re.compile(r"^[A-Z]+:[A-Za-z]+$")              # "PALADIN:Scourge"
 TRAINER_ROW = re.compile(r"^(\d+):(\d+)(?::(.*))?$")          # "level:cost[:u][:req;req]"
 
 
+# a row keyed by the trainer line's kind where its rank goes ("Battle Shout|available"): Goldfang before 0.29.30 read
+# Forever's trainer window the wrong way round (its ranks lost, one row per spell and kind). Never kept nor shipped: a
+# part list stops the full Classic one filling in (2026-12-05)
+TRAINER_KINDS = {"available", "unavailable", "used", "header"}
+
+
 def ingest_trainer_lists(con, db: dict) -> dict:
     """Your class trainers' lists as Goldfang read them (GoldfangDB.trainerLists["PALADIN:Scourge"] = {at, s = {["Holy
     Strike|Rank 2"] = "level:cost[:u][:req;req]"}}), kept per class and race for every character of it (Quests.lua
@@ -396,7 +402,7 @@ def ingest_trainer_lists(con, db: dict) -> dict:
         spells = rec.get("s")
         for spell, raw in (spells.items() if isinstance(spells, dict) else ()):
             m = TRAINER_ROW.match(raw) if isinstance(raw, str) else None
-            if not (isinstance(spell, str) and "|" in spell and m):
+            if not (isinstance(spell, str) and "|" in spell and m) or spell.rsplit("|", 1)[1] in TRAINER_KINDS:
                 continue
             rest = m.group(3) or ""
             if rest == "u" or rest.startswith("u:"):   # (what it needs first follows the mark, Goldfang 2026-11-28 on)
@@ -415,6 +421,8 @@ def trainer_lists(con) -> dict:
     try:
         for key, spell, level, cost, reqs in con.execute(
                 "SELECT class_race, spell_key, level, cost, reqs FROM addon_trainer_lists ORDER BY class_race, spell_key"):
+            if spell.rsplit("|", 1)[-1] in TRAINER_KINDS:
+                continue
             out.setdefault(key, {})[spell] = f"{int(level)}:{int(cost)}" + (f":{reqs}" if reqs else "")
     except sqlite3.OperationalError:   # (a database from before the table)
         return {}

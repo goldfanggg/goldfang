@@ -294,6 +294,9 @@ def test_the_train_step_waits_until_you_can_pay_for_a_spell():
     L.execute("MOCK.money = 6"); ns.GuideInvalidate()
     assert _due(ns) == ""                                                # 6c: nothing you can buy
     L.execute("MOCK.money = 50; MOCK.fire('PLAYER_MONEY')")
+    assert ns.GuideRefreshBusy()                                         # (worked out a frame at a time: 2026-12-05)
+    while ns.GuideRefreshBusy():
+        ns.GuidePassStep(1e9)
     why = _due(ns)
     assert why.startswith("Immolate, about 10c; 2 more for 2s 00c once you have it")
     L.execute("MOCK.money = 500"); ns.GuideInvalidate()
@@ -411,7 +414,7 @@ def test_a_nearly_full_log_suggests_a_grey_quest_then_the_furthest_along_the_rou
     assert out and out[0].e.id == 101 and "furthest along the route" in out[0].why
     L.execute("MOCK.lvl = 45")                                                   # now both grey: the grey one first
     out = list(ns.GuideUnneeded().values())
-    assert out and "grey" in out[0].why
+    assert out and "gray" in out[0].why
 
 
 def test_a_timed_quest_says_so():

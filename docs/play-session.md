@@ -92,15 +92,15 @@ everything works (or `/gf check`) says 0.29.30 on its first line.
 ## 11. The companion
 
 - [ ] Settings > Check for updates: "Up to date (0.29.30)", and "What's new in ..." lines under it after an update. (The lines show from the next update on.)
-- [ ] Settings > Get test builds early: ticking it shows what it means first; Not now leaves it off.
-- [ ] Get test builds: it stays ticked and says "On: new versions reach you first". (Untick it afterwards unless you want test builds.)
-- [ ] My dashboard opens your gold, levelling and auctions as charts.
+- [ ] Settings > Get beta builds: ticking it shows what it means first; Not now leaves it off.
+- [ ] Get beta builds: it stays ticked and says "On: beta builds reach you first". (Untick it afterwards unless you want beta builds.)
+- [ ] My dashboard opens your gold, leveling and auctions as charts.
 
 ## 12. Without the guide
 
 - [ ] Character screen > AddOns: untick Goldfang Guide, log in.
 - [ ] No errors; no arrow, guide step or quest pins; the Next box shows your gold steps.
-- [ ] Details: no Guide, Dungeons, Events or Reputation; Settings > Levelling guide says the guide is off and how to turn it back on.
+- [ ] Details: no Guide, Dungeons, Events or Reputation; Settings > Leveling guide says the guide is off and how to turn it back on.
 - [ ] Tick Goldfang Guide again afterwards.
 
 ## What to send

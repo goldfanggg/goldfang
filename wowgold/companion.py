@@ -329,24 +329,45 @@ class Tray:
             return
         try:
             st, cfg = UP.load_state(self.root), read_settings(self.root)
-            seen = {"issued": st.get("issued") or 0, "issued_early": st.get("issued_early") or 0}
+            seen = {"issued": st.get("issued") or 0, "issued_early": st.get("issued_early") or 0,
+                    "issued_url": st.get("issued_url") or 0}
             # (Stable, or test builds too: Settings > Get test builds early, 2026-12-04)
             m = UP.check_track(_version(), early=cfg.get("update_track") == "early", url=cfg.get("update_url"), seen=seen)
-            UP.save_state(self.root, issued=seen.get("issued") or 0, issued_early=seen.get("issued_early") or 0)   # (no older manifest after this one)
+            UP.save_state(self.root, issued=seen.get("issued") or 0, issued_early=seen.get("issued_early") or 0,
+                          issued_url=seen.get("issued_url") or 0)   # (no older manifest after this one)
             if not m:
                 UP.save_state(self.root, status="current", latest=_version())
+                return
+            # (2026-12-05, the review: an installer Windows or antivirus blocks failed the same way every hour, each time
+            # downloading again and saying "Updating..."; after 3 tries at one version only Check for updates tries it)
+            if not force and st.get("failed_version") == m["version"] and (st.get("fails") or 0) >= 3:
                 return
             UP.save_state(self.root, status="downloading", latest=m["version"], notes=str(m.get("notes") or "")[:2000])
             setup = UP.download(m, self.root / "work" / "updates")
             if not getattr(sys, "frozen", False):
                 UP.save_state(self.root, status="downloaded", latest=m["version"])
                 return   # (from source: never run an installer over it)
-            UP.save_state(self.root, status="installing", latest=m["version"])
-            first = str(m.get("notes") or "").split("\n")[0]
-            self.notify("Goldfang", f"Updating Goldfang to {m['version']}: back in a moment." + (f" New: {first}" if first else ""))
-            release_instance()
-            UP.install(setup, sha256=m["sha256"])
-            self.quit()
+            # (2026-12-05, the review: an update could end the program in the middle of the hourly run, its upload sent
+            # and not marked sent, so the same data went again; it waits for the run to finish, half an hour at most)
+            if not self.busy.acquire(timeout=1800):
+                UP.save_state(self.root, status="downloaded", latest=m["version"])
+                return
+            try:
+                UP.save_state(self.root, status="installing", latest=m["version"])
+                first = str(m.get("notes") or "").split("\n")[0]
+                self.notify("Goldfang", f"Updating Goldfang to {m['version']}: back in a moment." + (f" New: {first}" if first else ""))
+                release_instance()
+                try:
+                    UP.install(setup, sha256=m["sha256"])
+                except Exception:
+                    single_instance()   # (still running: one at a time again)
+                    fails = (st.get("fails") or 0) + 1 if st.get("failed_version") == m["version"] else 1
+                    UP.save_state(self.root, failed_version=m["version"], fails=fails)
+                    raise
+            except Exception:
+                self.busy.release()
+                raise
+            self.quit()   # (the run lock stays taken: nothing starts before the program ends)
         except Exception as e:  # noqa: BLE001  (an update must never stop the companion)
             UP.save_state(self.root, status="error", error=f"{type(e).__name__}: {e}"[:200])
         finally:
@@ -384,15 +405,28 @@ class Tray:
                 by = None
             stale = data.is_file() and (by is None or UP.newer(mine, by))   # (never over a newer one's: the owner's own)
             if have and not UP.newer(mine, have) and not stale:
+                sync_failed(self.root, None)
                 if updated:
                     self.notify("Goldfang", f"Goldfang updated to {mine}.")
                 return
+            before = toc_files(addon_dir(cfg).parent)
             install(self.root, cfg)
             if have and not UP.newer(mine, have):   # (only the data written again: nothing new to /reload for)
+                sync_failed(self.root, None)
                 return
-            self.notify("Goldfang", f"Goldfang updated to {mine}. In game, type /reload (or log in again) to use it.")
-        except Exception:  # noqa: BLE001
-            pass
+            # (new files or a new addon folder load only when the game starts: /reload isn't enough; 2026-12-05, the
+            # review: a 0.25 install updated with the game open has no Goldfang_Guide until a restart)
+            if toc_files(addon_dir(cfg).parent) - before:
+                self.notify("Goldfang", f"Goldfang updated to {mine}. Close the game and start it again to use it "
+                                        "(it has new files, which /reload doesn't load).")
+            else:
+                self.notify("Goldfang", f"Goldfang updated to {mine}. In game, type /reload (or log in again) to use it.")
+        except Exception as e:  # noqa: BLE001  (never stops the program: said in the window instead, status's problem)
+            # (2026-12-05, the review: a game folder that moved or can't be written left the old addon there with nothing
+            # said, and the hourly data went on into it)
+            sync_failed(self.root, f"{type(e).__name__}: {e}")
+            return
+        sync_failed(self.root, None)
 
     def watch_show(self):
         """another start of the program (the Start menu while it's in the tray) asks this one to show its window"""
@@ -506,6 +540,39 @@ class Tray:
 # The owner: "it currently feels like a work in progress app ... improve the UI ... so it feels polished"; chose a window
 # drawn like goldfang.gg (wowgold/ui/app.html through Windows' own web view, pywebview) and a short tray menu: Open
 # Goldfang, Refresh now, Quit. The first run is three steps there; the old setup window stays for a PC without the web view.
+def toc_files(addons: Path) -> set[str]:
+    """the files Goldfang's addons load, as their .toc files list them: {"Goldfang/Core.lua", ...}"""
+    out = set()
+    for name in ("Goldfang", "Goldfang_Guide"):
+        toc = addons / name / f"{name}.toc"
+        try:
+            lines = toc.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        out.add(f"{name}/")
+        out |= {f"{name}/{ln.strip()}" for ln in lines if ln.strip() and not ln.lstrip().startswith("#")}
+    return out
+
+
+def sync_failed(root: Path, error: str | None) -> None:
+    """the addon couldn't be put in the game folder (error), or it could (None): work/addon-sync.json, said by status"""
+    p = root / "work" / "addon-sync.json"
+    with contextlib.suppress(OSError):
+        if error is None:
+            p.unlink(missing_ok=True)
+        else:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(json.dumps({"t": int(time.time()), "error": error[:300]}), encoding="utf-8")
+
+
+def sync_problem(root: Path) -> str:
+    try:
+        e = json.loads((root / "work" / "addon-sync.json").read_text(encoding="utf-8")).get("error")
+    except (OSError, ValueError):
+        return ""
+    return f"Couldn't update the Goldfang addon in your game folder ({e}). Check the folder in Setup." if e else ""
+
+
 def save_last_run(root: Path, ok: bool) -> None:
     p = root / "work" / "companion-run.json"
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -514,7 +581,7 @@ def save_last_run(root: Path, ok: bool) -> None:
 
 # what an update is doing, from the last line its log has (2026-11-29, the owner: a first run with a quest addon's data
 # spent ~25 minutes building the levelling route with only "Updating..." to show for it)
-STAGES = (("addon:", "Finishing up"), ("report:", "Building your guide and levelling route"),
+STAGES = (("addon:", "Finishing up"), ("report:", "Building your guide and leveling route"),
           ("backup:", "Writing your weekly review"), ("prune:", "Saving a backup"), ("items:", "Tidying old data"),
           ("prices:", "Looking up item names"), ("api:", "Getting auction prices"), ("share:", "Getting auction prices"),
           ("reports:", "Sharing your data"), ("files (", "Reading your game's saved files"), ("=====", "Starting"))
@@ -692,7 +759,7 @@ def ours_only(fn):
     return run
 
 
-SHORT = {"prices": "prices", "sales": "sales", "levelling": "levelling", "loot": "drops", "errors": "errors"}
+SHORT = {"prices": "prices", "sales": "sales", "levelling": "leveling", "loot": "drops", "errors": "errors"}
 
 
 class Api:
@@ -724,6 +791,7 @@ class Api:
         out["last_run"] = lr.get("t")
         out["problem"] = ((lr.get("note") or "") if lr.get("ok", True)
                           else "The last update didn't finish. Goldfang tries again every hour.")
+        out["problem"] = sync_problem(root) or out["problem"]
         out["next_run"] = int(time.time() + seconds_to_next_run()) + 1   # (:35, not 12:34:59)
         out["prices_age"], out["characters"] = None, None
         try:
@@ -915,7 +983,11 @@ class Api:
             d = S.dashboard_login(self._root)
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "msg": f"Couldn't reach Goldfang just now ({type(e).__name__}). Try again in a minute."}
-        os.startfile(d["url"])   # noqa: S606  (our own page: share.DASHBOARD_PAGE)
+        try:
+            os.startfile(d["url"])   # noqa: S606  (our own page: share.DASHBOARD_PAGE)
+        except OSError:   # (no default browser: the address to open by hand)
+            return {"ok": True, "msg": f"Open {d['url']} in your browser. On your phone: goldfang.gg/me.html and the "
+                                       f"code {d['short']} (10 minutes)."}
         return {"ok": True, "msg": f"Opened in your browser. On your phone: goldfang.gg/me.html and the code {d['short']} "
                                    "(10 minutes)."}
 
@@ -1031,6 +1103,8 @@ def run_app(root: Path, show: bool, updated: bool = False) -> bool:
 
 MUTEX = "GoldfangCompanionRunning"   # (tools/companion.iss's AppMutex: the installer asks you to close it first)
 _mutex = None
+ALIVE_MUTEX = "GoldfangCompanionAlive"   # (held until the process ends: companion.iss's InitializeSetup waits for it)
+_alive = None
 
 
 APP_ID = "Goldfang.Companion"   # (tools/companion.iss gives its shortcuts the same AppUserModelID)
@@ -1063,7 +1137,13 @@ def single_instance() -> bool:
     import ctypes
     k = ctypes.windll.kernel32
     _mutex = k.CreateMutexW(None, False, MUTEX)
-    return k.GetLastError() != 183   # (ERROR_ALREADY_EXISTS)
+    first = k.GetLastError() != 183   # (ERROR_ALREADY_EXISTS)
+    global _alive
+    if first and not _alive:
+        # (2026-12-05, the review: an update lets go of MUTEX before it starts the installer, so setup didn't wait for
+        # the program to end; this one goes only with the process: companion.iss waits for it in a silent install)
+        _alive = k.CreateMutexW(None, False, ALIVE_MUTEX)
+    return first
 
 
 # ---------------------------------------------------------------------------- self-test (for the build)

@@ -20,7 +20,7 @@ def titles(rows):
 def test_settings_are_in_details_by_category_each_setting_in_one():
     L, ns = boot(ALTS)
     cats = [(c.key, c.label) for c in ns.SETTINGS.values()]
-    assert cats == [("goal", "Goal"), ("guide", "Levelling guide"), ("quests", "Quests and party"),
+    assert cats == [("goal", "Goal"), ("guide", "Leveling guide"), ("quests", "Quests and party"),
                     ("money", "Money and AH"), ("characters", "Characters"), ("display", "Display"), ("help", "Help")]
     seen = {}
     for key, label in cats:
@@ -39,7 +39,7 @@ def test_settings_are_in_details_by_category_each_setting_in_one():
     every = titles([dict(d) for d in ns.P.settingsItems("Tarn Ember").values()])
     assert sorted(every) == sorted(seen)
     for t, key in {"Name": "goal", "Reserve": "money", "Max AH price": "money", "Hold flips and gear snipes": "money",
-                   "AH panel": "money", "Tooltip lines": "money", "Lira Ember": "characters", "Levelling guide": "guide",
+                   "AH panel": "money", "Tooltip lines": "money", "Lira Ember": "characters", "Leveling guide": "guide",
                    "Route": "guide", "Mount money": "guide", "Auto-accept quests": "quests", "Party sync": "quests",
                    "Arrow": "display", "Size": "display", "Minimap pins": "display", "Bags row always": "display",
                    "Report a bug or an idea": "help", "Check everything works": "help", "What's new": "help"}.items():

@@ -418,7 +418,8 @@ local function visitOrder(order, log, here, px, py, zoneKey)
 	if not (here and px and ns.YardsBetween and ns.ArrowBearing) then visit = nil; return nil end
 	for i = 1, math.min(#order, 3) do   -- (a dungeon run, an event's or a reputation's quests: their own order)
 		local k = order[i].key
-		if k == "dungeon" or k == "event" or k == "rep" then visit = nil; return nil end
+		-- (a run's leftover hand-in isn't the run: 2026-12-05, the review, it called off the visit to its own town)
+		if (k == "dungeon" and not order[i].leftover) or k == "event" or k == "rep" then visit = nil; return nil end
 	end
 	local me = { area = here, x = px, y = py }
 	if visit then   -- left the place: the next one is worked out afresh
@@ -701,11 +702,27 @@ end
 -- arriving in Ironforge the first pass and the next ordered its stops differently)
 function ns.VisitOrder(order, log, here, px, py, zoneKey)
 	local had = visit
-	local orig = {}
-	for i = 1, #order do orig[i] = order[i] end
+	local orig, was = {}, {}
+	for i = 1, #order do
+		local t = order[i]
+		orig[i] = t
+		-- (what the first run writes on the steps, put back before the second: 2026-12-05, the review, "In X: stop 1 of N"
+		-- twice over in the reason, and "(for later)" on steps the second run didn't take early)
+		was[i] = { why = t.special and t.special.why, later = t.st and t.st.forLater }
+	end
+	local early = earlyTable()
+	local earlyWas = {}
+	for q, leg in pairs(early or {}) do earlyWas[q] = leg end
 	local r = visitOrder(order, log, here, px, py, zoneKey)
 	if had or not visit then return r end
-	for i = 1, #orig do orig[i].visit, orig[i].visitHead = nil, nil; order[i] = orig[i] end
+	for i = 1, #orig do
+		local t = orig[i]
+		t.visit, t.visitHead = nil, nil
+		if t.special then t.special.why = was[i].why end
+		if t.st then t.st.forLater = was[i].later end
+		order[i] = t
+	end
+	if early then for q in pairs(early) do if earlyWas[q] == nil then early[q] = nil end end end
 	for i = #orig + 1, #order do order[i] = nil end
 	order.visit = nil
 	return visitOrder(order, log, here, px, py, zoneKey)
@@ -745,9 +762,19 @@ end
 -- the merchant window closed during a visit: its vendor stop is done (you sold what you meant to)
 -- (and your gear wearing down past REPAIR_AT, or mended: the guide again, for the vendor stop)
 local f = CreateFrame("Frame")
-for _, e in ipairs({ "PLAYER_INTERACTION_MANAGER_FRAME_HIDE", "MERCHANT_CLOSED", "UPDATE_INVENTORY_DURABILITY", "AUCTION_HOUSE_CLOSED", "MAIL_CLOSED", "TRAINER_CLOSED" }) do
+for _, e in ipairs({ "PLAYER_INTERACTION_MANAGER_FRAME_HIDE", "MERCHANT_CLOSED", "UPDATE_INVENTORY_DURABILITY", "AUCTION_HOUSE_CLOSED", "MAIL_CLOSED", "TRAINER_CLOSED",
+		"PLAYER_INTERACTION_MANAGER_FRAME_SHOW", "TRAINER_SHOW" }) do
 	pcall(f.RegisterEvent, f, e)
 end
+-- the trainer whose window is open: its NPC id and whether it teaches a profession (2026-12-05, the review: closing the
+-- class trainer's window marked the profession's training stop done, and its profession never suggested again)
+local trainerOpen
+local function npcId()
+	local ok, guid = pcall(UnitGUID, "npc")
+	if not ok or type(guid) ~= "string" or (issecretvalue and issecretvalue(guid)) then return nil end
+	return tonumber(guid:match("^%a+%-%d+%-%d+%-%d+%-%d+%-(%d+)"))   -- (Creature-0-server-instance-zone-ID-spawn)
+end
+ns.VisitTrainerOpen = function(t) trainerOpen = t end   -- (tests)
 local wasWorn
 f:SetScript("OnEvent", function(_, event, kind)
 	if event == "UPDATE_INVENTORY_DURABILITY" then
@@ -760,11 +787,27 @@ f:SetScript("OnEvent", function(_, event, kind)
 		return
 	end
 	local T = Enum and Enum.PlayerInteractionType
+	if event == "TRAINER_SHOW" or (event == "PLAYER_INTERACTION_MANAGER_FRAME_SHOW" and T and kind == T.Trainer) then
+		local trade
+		if IsTradeskillTrainer then
+			local ok, v = pcall(IsTradeskillTrainer)
+			trade = ok and v and true or false
+		end
+		trainerOpen = { id = UnitGUID and npcId() or nil, trade = trade }
+		return
+	end
+	if event == "PLAYER_INTERACTION_MANAGER_FRAME_SHOW" then return end
 	local auction = event == "AUCTION_HOUSE_CLOSED" or (event == "PLAYER_INTERACTION_MANAGER_FRAME_HIDE" and T and kind == T.Auctioneer)
 	local mail = event == "MAIL_CLOSED" or (event == "PLAYER_INTERACTION_MANAGER_FRAME_HIDE" and T and kind == T.MailInfo)
 	local trainer = event == "TRAINER_CLOSED" or (event == "PLAYER_INTERACTION_MANAGER_FRAME_HIDE" and T and kind == T.Trainer)
 	if trainer then   -- (a trainer's window closed during a visit: the trainer stop is done, and not asked again)
-		if visit and visit.proftrain and not visit.profDone then
+		local was = trainerOpen
+		trainerOpen = nil
+		local pt = visit and visit.proftrain
+		-- (the stop's own trainer, by id; else one that teaches professions; neither known: not this one)
+		local this = pt and was and ((pt.whoId and was.id) and pt.whoId == was.id
+			or (not (pt.whoId and was.id)) and was.trade == true)
+		if this and not visit.profDone then
 			visit.profDone = true
 			local w = visit.proftrain.want
 			if w then profAsked()[w.key] = true end

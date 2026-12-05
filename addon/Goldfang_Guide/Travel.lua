@@ -195,6 +195,7 @@ local WALK_AGAIN, WALK_FOR = 100, 30
 -- (both had one more each time you'd gone 100 yards or the places changed, kept for the session: 2026-12-04, the owner:
 -- "trim and optimize". Past WALK_KEEP, the walks older than WALK_FOR go, and lastTo starts again)
 local WALK_KEEP = 128
+local LAST_NEAR = 400   -- yards: last walks from within this of you stand in while yours are worked out
 local function walksFrom(p, points)
 	local out = {}
 	for k, q in ipairs(points) do out[k] = between(p, q) end
@@ -215,6 +216,9 @@ local function walksFrom(p, points)
 	-- often; 25 yards and 15 seconds before, 2026-12-02: a search each time, the stutter)
 	local to = table.concat(parts, ":")
 	local key = math.floor(px / WALK_AGAIN) .. ":" .. math.floor(py / WALK_AGAIN) .. ":" .. to
+	-- (the last walks there from about here, LAST_NEAR: from the dock, not from you; 2026-12-05, the review: keyed by the
+	-- places alone, a zeppelin's dock-to-step walk could stand in for yours to the same step)
+	local near = math.floor(px / LAST_NEAR) .. ":" .. math.floor(py / LAST_NEAR) .. ":" .. to
 	local now = GetTime and GetTime() or 0
 	local c = walkCache[key]
 	if c and now - c.at < WALK_FOR then return c.out, true end
@@ -236,11 +240,11 @@ local function walksFrom(p, points)
 			end
 		end
 		walkCache[key] = { at = now, out = got }
-		if not lastTo[to] then
+		if not lastTo[near] then
 			lastN = lastN + 1
 			if lastN > WALK_KEEP then lastTo, lastN = {}, 1 end
 		end
-		lastTo[to] = got
+		lastTo[near] = got
 		return got
 	end
 	if not ns.WalkLater then return settle(ns.WalkFrom(pc, px, py, targets, limit)), true end
@@ -248,7 +252,7 @@ local function walksFrom(p, points)
 	ns.WalkLater("trv:" .. key, function() return ns.WalkFrom(pc, px, py, targets, limit) end, function(walked)
 		settle(walked)   -- (the guide's next look has it: not worked out again for it, that's the dear part)
 	end)
-	return lastTo[to] or out, false   -- (false: still being worked out; quickest says so)
+	return lastTo[near] or out, false   -- (false: still being worked out; quickest says so)
 end
 
 -- the quickest way from a to b on foot and by the flights you know: seconds, the first and last flight master (or

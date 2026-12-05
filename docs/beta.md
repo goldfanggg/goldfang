@@ -10,8 +10,9 @@ quest addons and players who don't, with the companion and without it. 5 to 10 r
 
 ## What to install
 
-- **With the companion (Windows):** run `GoldfangCompanionSetup.exe` from #beta-download. Windows warns that it isn't
-  code-signed yet: **More info**, then **Run anyway**. Its setup finds World of Warcraft and installs the addon. Turn
+- **With the companion (Windows):** run `GoldfangCompanionSetup.exe` from #beta-download. It's code-signed; while the
+  signature is new Windows may still warn: **More info**, then **Run anyway**. Tick **Get beta builds** in its settings
+  to get each new version first. Its setup finds World of Warcraft and installs the addon. Turn
   sharing on in its setup if you're happy to: that's how errors reach us, and it fills in your dashboard.
 - **Addon only:** unzip `Goldfang.zip` into `World of Warcraft\_forever_\Interface\AddOns\`. You update it yourself
   from the same link.
@@ -23,7 +24,7 @@ The companion keeps itself and the addon up to date. After an update, `/reload` 
 1. After logging in: **Details > Settings > Help > Check everything works**. Lines marked `x` or `!` are worth a post
    in #bug-reports.
 2. A new character: answer the welcome window's questions.
-3. Levelling: follow the Next box and the arrow for an evening, and open the world map to see the route line. Try
+3. Leveling: follow the Next box and the arrow for an evening, and open the world map to see the route line. Try
    **Details > Class quests** and **Details > Dungeons**.
 4. Auction house: **Scan prices**, hover a few items, post something from the Post tab.
 5. Mailbox: **Take all gold**. A merchant: sell junk from the vendor panel.

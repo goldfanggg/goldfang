@@ -308,6 +308,7 @@ local function receive(msg, who)
 		if not (m and m[own] and m[own][k]) then   -- you've walked it yourself: yours will do
 			if have and have[k] then
 				if c > have[k] then have[k] = c end   -- the most anyone's walked it, not added up (it's sent again)
+				m.pt = today()   -- (still being walked: kept; 2026-12-05, the review: it went 14 days after the last new one)
 			else
 				-- (the sender's cap first: one past it makes no room either; 2026-12-01, the review)
 				local capped = (mine[slot] or 0) >= FROM_ONE[kind] or (mine[kind] or 0) >= FROM_ONE_ALL[kind]

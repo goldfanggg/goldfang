@@ -5,7 +5,7 @@ Blizzard's UI Add-On Development Policy asks of every addon. The code is visible
 
 ## Data sources
 
-| Source | What Goldfang uses | Licence |
+| Source | What Goldfang uses | License |
 |---|---|---|
 | **Questie / QuestieDB** (Questie team and contributors) | Forever quests, NPCs, objects, items, spawn points, drop sources, zones, area-to-map ids, dungeon entrances, which items exist on Forever; Questie's list of quests not in the game | GPLv3 |
 | **cmangos classic-db** (CMaNGOS project) | Classic 1.12 drop rates, quest gold and XP, class trainer costs, vendor stock (shown as Classic estimates); creature positions, guards' and escorts' walking routes and the lifts (for the walking map) | GPLv3; its COPYRIGHT.md (non-commercial use of Blizzard's game content) ships with the dump in the companion |

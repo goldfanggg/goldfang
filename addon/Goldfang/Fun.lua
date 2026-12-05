@@ -261,7 +261,8 @@ local KINDS = {
 			end
 			return n
 		end },
-	gather = { fits = gathers, target = function() return 20 end,
+	gather = { fits = function() return gathers() and ns.data and type(ns.data.gathered) == "table" and next(ns.data.gathered) ~= nil end,
+		target = function() return 20 end,
 		words = function(n) return string.format("Gather %d times", n) end,
 		progress = function()
 			local n, from = 0, dayStart()
@@ -596,8 +597,8 @@ local ADVERT = { "www", "http", ".com", ".net", ".org", ".gg", ".io", "dotcom", 
 local SELLING = { "buy", "sell", "cheap", "shop", "store", "fast", "deliver", "boost" }
 function ns.BoardNameProblem(name)
 	name = type(name) == "string" and name:gsub("^%s+", ""):gsub("%s+$", "") or ""
-	if #name < NAME_MIN or #name > NAME_MAX then return string.format("%d to %d letters, numbers or spaces", NAME_MIN, NAME_MAX) end
-	if not name:match("^%a[%w ]*$") or name:find("  ", 1, true) then return "letters, numbers and single spaces only, starting with a letter" end
+	if #name < NAME_MIN or #name > NAME_MAX then return string.format("%d to %d characters: A to Z letters, numbers or spaces", NAME_MIN, NAME_MAX) end
+	if not name:match("^%a[%w ]*$") or name:find("  ", 1, true) then return "A to Z letters (no accents), numbers and single spaces only, starting with a letter" end
 	local low = name:lower()
 	for _, w in ipairs(ADVERT) do if low:find(w, 1, true) then return "no links or adverts" end end
 	if low:find("%d%d%d%d") then return "no long numbers" end
@@ -656,7 +657,7 @@ function ns.BoardCommand(arg)
 	elseif word == "off" then ns.SetBoard(false)
 	elseif word == "name" then
 		if rest == "" then
-			if ns.Print then ns.Print("usage: /gf board name <name> (3 to 16 letters, numbers or spaces)") end
+			if ns.Print then ns.Print("usage: /gf board name <name> (3 to 16 A to Z letters, numbers or spaces)") end
 		else
 			ns.SetBoardName(rest)
 		end

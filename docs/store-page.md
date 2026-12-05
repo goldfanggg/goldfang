@@ -5,11 +5,11 @@ A draft for the day testing is done: nothing is submitted until the owner says s
 | Field | Value |
 |---|---|
 | Name | Goldfang |
-| Summary | A gold planner for WoW Forever: your next gold steps on screen, an auction house panel, mail and vendor help, and an optional levelling guide. |
+| Summary | A gold planner for WoW Forever: your next gold steps on screen, an auction house panel, mail and vendor help, and an optional leveling guide. |
 | Main category | Auction & Economy |
 | Other categories | Quests & Leveling, Professions, Map & Minimap |
 | Game version | WoW Forever (Interface 16001) |
-| Licence | GPLv3 |
+| License | GPLv3 |
 | Logo | `dist/store-images/logo-400x400.png` (from docs/goldfang-icon.png) |
 | Screenshots | `dist/store-images/screenshot-0*.png` (1280x720, from the website's shots) |
 | Links | Website https://goldfang.gg, Discord https://discord.gg/FWYU4E5hZf, source https://github.com/goldfanggg/goldfang (once public) |
@@ -47,14 +47,16 @@ have, puts your next steps on screen, and keeps track of what actually paid.
 - Trophies, a jackpot when you loot something valuable, a daily bounty with a streak, and a gold race with your party.
 - Opt-in leaderboards on goldfang.gg, under a name you pick.
 
-**The levelling guide is optional**
+**The leveling guide is optional**
 Goldfang Guide comes in the same download: step by step along a route built from Forever's quests, with
 town visits in order, and dungeon, event and reputation guides. Untick it in the AddOns list to keep your usual
 guide; the gold side works the same.
 
-**The companion (optional, Windows)**
-A small app from goldfang.gg. Every hour it brings in your auction house's prices (no accounts or keys) and builds your
-plan from your own play. It keeps itself and the addon up to date.
+**The companion (optional, Windows, recommended)**
+A small app from goldfang.gg that turns Goldfang into a planner. Every hour it brings in your auction house's prices
+(no accounts or keys) and builds your plan from your own play. It opens your dashboard on goldfang.gg (your gold,
+leveling and auctions over time, beside everyone else's), puts you on the leaderboards, and keeps itself and the addon
+up to date. If you turn sharing on, your play makes the routes and prices better for everyone.
 
 **Privacy**
 The addon makes no internet connections. Sharing from the companion is off unless you turn it on, and you choose what

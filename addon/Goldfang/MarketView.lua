@@ -152,7 +152,7 @@ local SUPPLY_PILL = { sell = { "sell as you go", "warn" }, hold = { "dipped: hol
 	risen = { "risen: sell", "good" } }
 local SUPPLY_TIP = {
 	risen = "Up 10%+ in 2 days. Rises like this have mostly fallen back the next day (the advice scorecard): sell what you have into it.",
-	sell = "A levelling mat: sell what you gather as you go rather than holding it for raids.",
+	sell = "A leveling mat: sell what you gather as you go rather than holding it for raids.",
 	hold = "Down 10%+ lately. Dips like this have bounced more often than not (the advice scorecard): hold what you have a day rather than sell into it.",
 	watch = "Raid crafts use it. Steady for now: keep an eye on it as Dec 9 gets closer; the hourly snapshots will show any rise.",
 	wait = "Fire resistance gear. Molten Core has no date on Forever, so the Classic fire rush isn't due yet: don't stock it with mount gold.",

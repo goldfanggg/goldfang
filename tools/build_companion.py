@@ -3,10 +3,10 @@ dist/GoldfangCompanion-<version>.zip, then run the build's self-test and the spe
 
     python tools/build_companion.py
     python tools/build_companion.py --ci     # on a build server (.github/workflows/build-companion.yml): the release's
-                                             # quest data from release/ (committed), no speed check (it needs a game install)
+                                             # quest data from release-data/ (committed), no speed check (it needs a game install)
 
 The release's quest data, guide data and checked route (wowgold.release, from the addons installed on the owner's PC)
-are copied into release/ by each local build and committed, so the build server builds the same thing from the
+are copied into release-data/ by each local build and committed, so the build server builds the same thing from the
 repository alone (2026-12-04: free code signing for open-source projects needs a build from the source).
 
 Needs PyInstaller and pystray (pip install pyinstaller pystray). Bundles, read-only: the addon source, the Classic data
@@ -15,6 +15,7 @@ dump (cmangos classic-db, GPLv3), the addon test client (for the hourly dry run)
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -70,13 +71,13 @@ def icon(work: Path) -> Path:
     return ico
 
 
-RELEASE = ROOT / "release"
+RELEASE = ROOT / "release-data"   # (not "release": run from source, resource_root()/release is what wowgold.addon installs as packaged data)
 RELEASE_FILES = (("Goldfang/Quests.lua", "Quests.lua"), ("Goldfang_Guide/GuideData.lua", "GuideData.lua"), ("route.json", "route.json"))
 
 
 def release_data(ci: bool = False) -> list:
     """the release's data files: built now by wowgold.release (from this PC's installed addons and route cache) and
-    copied into release/ to be committed, or on a build server (ci) release/'s as committed"""
+    copied into release-data/ to be committed, or on a build server (ci) release-data/'s as committed"""
     if not ci:
         subprocess.run([sys.executable, "-m", "wowgold.release"], check=True, cwd=ROOT)
         RELEASE.mkdir(exist_ok=True)
@@ -85,7 +86,7 @@ def release_data(ci: bool = False) -> list:
     out = [RELEASE / name for _, name in RELEASE_FILES]
     missing = [f.name for f in out if not f.is_file()]
     if missing:
-        raise SystemExit(f"release/ has no {', '.join(missing)}: build once on the owner's PC and commit it")
+        raise SystemExit(f"release-data/ has no {', '.join(missing)}: build once on the owner's PC and commit it")
     return out
 
 
@@ -182,12 +183,25 @@ def unsigned_in(folder: Path, signtool: str | None) -> list:
     return [f for f in files if not (signtool and signed(f, signtool))]
 
 
+AZ_CLI = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Microsoft SDKs" / "Azure" / "CLI2" / "wbin"
+
+
+def sign_env() -> dict:
+    """the signing library signs in as you through the Azure CLI (az login): az on the PATH, even in a shell started
+    before it was installed (2026-12-05)"""
+    env = dict(os.environ)
+    if not shutil.which("az") and (AZ_CLI / "az.cmd").is_file():
+        env["PATH"] = str(AZ_CLI) + os.pathsep + env.get("PATH", "")
+    return env
+
+
 def sign(files: list, c: dict) -> None:
     """every file signed, 40 a call (SignTool takes a list); any failure stops the build"""
     work = Path(tempfile.mkdtemp(prefix="gfsign"))
     cmd = sign_command(c, work)
+    env = sign_env()
     for i in range(0, len(files), 40):
-        subprocess.run(cmd + [str(f) for f in files[i:i + 40]], check=True)
+        subprocess.run(cmd + [str(f) for f in files[i:i + 40]], check=True, env=env)
     shutil.rmtree(work, ignore_errors=True)
 
 
@@ -280,7 +294,7 @@ def installer(app: Path) -> Path | None:
         signs = ["/DSign", f"/Sgfsign={cmd}"]
     subprocess.run([str(exe), "/Q", f"/DVersion={version()}", f"/DSrc={app}", f"/DOut={DIST}",
                     f"/DIcon={icon(work)}", f"/DSmall={work / 'small.bmp'}", f"/DBig={work / 'big.bmp'}", *signs,
-                    str(ROOT / "tools" / "companion.iss")], check=True, cwd=ROOT)
+                    str(ROOT / "tools" / "companion.iss")], check=True, cwd=ROOT, env=sign_env())
     if c and not signed(out, c["signtool"]):
         raise SystemExit(f"signing: {out.name} isn't signed")
     shutil.rmtree(work, ignore_errors=True)

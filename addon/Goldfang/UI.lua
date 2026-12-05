@@ -598,7 +598,7 @@ function UI.StepPill(kind, step, current)
 	local p = PILL_FOR[step]
 	if not p then return nil end
 	if step == "done" then
-		return kind == "post" and "posted" or kind == "cancel" and "cancelled" or "bought", "good"
+		return kind == "post" and "posted" or kind == "cancel" and "canceled" or "bought", "good"
 	end
 	if step == "none" and kind == "snipe" then return "no deal", "mute" end
 	if step == "quote" and kind ~= "snipe" then return nil end

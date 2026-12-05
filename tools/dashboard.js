@@ -411,9 +411,9 @@
       var c5 = card(g, "Auction gold a day", "What sold, the last " + ((d.sales || {}).days || 30) + " days.");
       columns(c5, by.map(function (r) {
         return {label: dayLabel(r.day), value: r.gold, tipTitle: dayLabel(r.day),
-                tip: [[money(r.gold), "sold"], [num(r.sold), "sales"], [num(r.expired), "expired"], [num(r.cancelled), "cancelled"]]};
+                tip: [[money(r.gold), "sold"], [num(r.sold), "sales"], [num(r.expired), "expired"], [num(r.cancelled), "canceled"]]};
       }), {axis: gold, label: "Auction gold a day"});
-      asTable(c5, ["Day", "Gold", "Sold", "Expired", "Cancelled"], by.map(function (r) {
+      asTable(c5, ["Day", "Gold", "Sold", "Expired", "Canceled"], by.map(function (r) {
         return [dayLabel(r.day), money(r.gold), num(r.sold), num(r.expired), num(r.cancelled)]; }));
     }
     if (!h.length && !by.length) empty(sec, "Nothing yet.");
@@ -451,10 +451,10 @@
     "a third more to twice", "over twice as long"];
   function levelling(d) {
     var qd = d.quests || {}, pc = d.pace || [];
-    var sec = section("Levelling", qd.timed ? num(qd.timed) + " quests timed" + (qd.median_ratio ? "; on the same quests you take " +
+    var sec = section("Leveling", qd.timed ? num(qd.timed) + " quests timed" + (qd.median_ratio ? "; on the same quests you take " +
       (qd.median_ratio <= 1 ? Math.round((1 - qd.median_ratio) * 100) + "% less time than most players." :
        Math.round((qd.median_ratio - 1) * 100) + "% more time than most players.") : ".") : null);
-    if (!qd.timed && !(qd.by_band || []).length && !pc.length) return empty(sec, "Nothing shared yet: turn on Levelling in the companion's sharing.");
+    if (!qd.timed && !(qd.by_band || []).length && !pc.length) return empty(sec, "Nothing shared yet: turn on Leveling in the companion's sharing.");
     var g = grid(sec);
     if ((qd.by_band || []).length) {
       var c1 = card(g, "Quests done", "By the quest's level.");
@@ -523,7 +523,7 @@
     sec.appendChild(el("p", money(tt.gold) + " from " + num(sold) + " sales; " + (gone ? Math.round(sold / gone * 100) : 0) + "% of what you listed sold."));
     var c0 = card(sec, "What happened to what you listed");
     parts(c0, [{name: "Sold", value: sold, shown: num(sold), cls: "s-you"}, {name: "Expired", value: tt.expired || 0, shown: num(tt.expired), cls: "s-2"},
-               {name: "Cancelled", value: tt.cancelled || 0, shown: num(tt.cancelled), cls: "s-3"}], "Sold, expired and cancelled");
+               {name: "Canceled", value: tt.cancelled || 0, shown: num(tt.cancelled), cls: "s-3"}], "Sold, expired and canceled");
     var c1 = card(sec, "Your best sellers", "Gold made.");
     hbars(c1, sd.items.slice(0, 10).map(function (r) {
       return {label: itemName(r.item), value: r.gold, shown: money(r.gold), tip: [[money(r.gold), ""], [num(r.sold), "sold"], [num(r.expired), "expired"]]};

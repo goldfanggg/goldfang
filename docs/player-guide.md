@@ -1,7 +1,7 @@
 # Goldfang
 
 Goldfang is a gold planner for World of Warcraft Forever. It shows you the best way to make gold with the time you
-have, puts your next steps on screen, and keeps track of what paid. It comes with a levelling guide, a quest tracker
+have, puts your next steps on screen, and keeps track of what paid. It comes with a leveling guide, a quest tracker
 and panels for the auction house, the mailbox and vendors. GPLv3.
 
 > **New here?** Install it, answer the welcome window's few questions, then open the auction house once and click
@@ -15,18 +15,29 @@ and panels for the auction house, the mailbox and vendors. GPLv3.
 3. Open **Details > Settings > Help > Check everything works** (or type `/gf check`). You get one line per feature:
    `+` works, `!` is worth a look, `x` is missing.
 
-**Goldfang Guide** is listed under Goldfang. It's the levelling guide. If you'd rather use a different guide, untick
+**Goldfang Guide** is listed under Goldfang. It's the leveling guide. If you'd rather use a different guide, untick
 it: everything to do with gold keeps working.
 
 ## The companion (optional, Windows)
 
-The companion is a small app that runs in the background. Every hour it updates your auction prices and your plans
-(your route, crafting, flips, the weekly review). It also keeps itself and the addon up to date. Goldfang works without
-it, but it does a lot more with it.
+The companion is a small app that runs in the background, and we recommend it. Goldfang works without it, but it does
+a lot more with it:
+
+- **Prices every hour.** Your auction house's prices come in on the hour, with no accounts or keys.
+- **Your plans.** Your route with rates measured at your own pace, crafting, flips and snipes, each character's errands
+  and the weekly review, refreshed every hour.
+- **Your dashboard.** Click **My dashboard** in the companion to see your gold, leveling and auctions over time on
+  goldfang.gg, with a map of where you've been, beside everyone else's. There's nothing to sign up for. On a phone, type
+  the code it shows.
+- **The leaderboards.** Put a character on this week's goldfang.gg leaderboards (Details > Settings > Money and AH);
+  the companion sends it each hour.
+- **Updates.** It keeps itself and the addon up to date. Tick **Get beta builds** to get each new version first.
+- **Better for everyone.** With sharing on, your quest times, kill pace and prices go into everyone's routes and
+  prices, yours included. You choose what's shared: [the privacy page](PRIVACY.md).
 
 1. Log in to the game once with Goldfang on, so the companion has something to read.
-2. Run `GoldfangCompanionSetup.exe`. It isn't code-signed yet, so Windows may say "Windows protected your PC". Click
-   **More info**, then **Run anyway**.
+2. Run `GoldfangCompanionSetup.exe`. It's code-signed, but while the signature is new Windows may still say "Windows
+   protected your PC". Click **More info**, then **Run anyway**.
 3. Pick your World of Warcraft folder (the one with `_forever_` in it) and click **Save**.
 4. It sits by the clock. Right-click it to open its window or to **Refresh now** (new prices and plans now, not on the hour). In game, `/reload` after an update
    to see the new plan.
@@ -121,9 +132,9 @@ Goldfang's suggestions turned out (it says plainly when there's too little data 
 
 ![The weekly review: where your gold came from, and how the advice worked out](site/shots/review.png)
 
-## The levelling guide
+## The leveling guide
 
-The levelling guide is its own addon, **Goldfang Guide**. Untick it in the AddOns list to follow another guide. Gold
+The leveling guide is its own addon, **Goldfang Guide**. Untick it in the AddOns list to follow another guide. Gold
 features keep working, and what you play is still learned (and shared, if you share).
 
 ### How it works
@@ -139,11 +150,11 @@ where you actually are.
 
 ![Details > Guide: each step in order, and where to go for it](site/shots/guide.png)
 
-There are two routes, set per character (Details > Settings > Levelling guide > Route, or `/gf path`):
+There are two routes, set per character (Details > Settings > Leveling guide > Route, or `/gf path`):
 
 | Route | What it is |
 |---|---|
-| **Levelling** | The quickest way to 60, judged by each quest's kills, drops and walking. It stops at 60. |
+| **Leveling** | The quickest way to 60, judged by each quest's kills, drops and walking. It stops at 60. |
 | **Completionist** | Every quest, zone by zone, dungeon and group quests included. It carries on at 60. |
 
 ### Towns and travel
@@ -161,7 +172,7 @@ you might wear.
 
 ### Mount money
 
-**Mount money** (Settings > Levelling guide, or `/gf money on`) adds gold to the guide. With it on:
+**Mount money** (Settings > Leveling guide, or `/gf money on`) adds gold to the guide. With it on:
 
 - In the last few levels before 40, and at 60, the guide adds a farm stop when you're short for your mount. Each stop
   is about an hour.
@@ -179,7 +190,7 @@ It aims for your goal's gold at 40 and 1,000g at 60. **Gold at 60**, under it in
 - **Group and elite quests**: asked one at a time, when the guide reaches each.
 - **Skipped twice**: skip the same quest twice and it asks whether to leave it out for good.
 
-If you leave dungeon or group quests out, the Levelling route makes up their XP with spare quests in the zones you're
+If you leave dungeon or group quests out, the Leveling route makes up their XP with spare quests in the zones you're
 already in.
 
 ### Dungeons, events, reputation and professions
@@ -203,7 +214,7 @@ already in.
 - **When you die**, the arrow points back to your corpse, then returns to the guide.
 - **Find the nearest** (Details > Guide) points the arrow at the nearest repair, inn, flight master, bank, auction
   house, mailbox, stable master, food, ammo, reagents, poisons or trainer (or `/gf near repair`).
-- **Out-levelled quests** on the Levelling route are offered for dropping, one at a time, unless they're right where
+- **Out-leveled quests** on the Leveling route are offered for dropping, one at a time, unless they're right where
   you are or a later quest needs them.
 
 Bank characters don't get the guide.
@@ -249,7 +260,7 @@ Bank characters don't get the guide.
 | `/gf board on`, `/gf board off`, `/gf board name <name>` | The leaderboard on goldfang.gg, for this character |
 | `/gf ah`, `/gf vendor`, `/gf tooltip` | The AH panel, vendor panel or tooltip lines on or off |
 
-**Levelling guide** (with Goldfang Guide)
+**Leveling guide** (with Goldfang Guide)
 
 | Command | What it does |
 |---|---|

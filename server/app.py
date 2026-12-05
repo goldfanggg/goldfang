@@ -998,7 +998,7 @@ def name_problem(name) -> str:
     if "  " in n:
         return "two spaces in a row"
     if not NAME_RE.match(n):
-        return "3 to 16 letters, digits or spaces, starting with a letter"
+        return "3 to 16 A to Z letters (no accents), digits or spaces, starting with a letter"
     low = n.lower()
     flat = re.sub(r"[^a-z0-9]", "", low)
     words = low.split()

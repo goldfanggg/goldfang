@@ -58,6 +58,7 @@ function ns.GuideWhy()
 	s.me = ns.PlayerName and ns.PlayerName() or nil   -- (the guide's own lists are kept by this name)
 	s.level = UnitLevel and UnitLevel("player") or nil
 	s.xp, s.xpmax = UnitXP and UnitXP("player") or nil, UnitXPMax and UnitXPMax("player") or nil
+	if issecretvalue and (issecretvalue(s.xp) or issecretvalue(s.xpmax)) then s.xp, s.xpmax = nil, nil end
 	-- (not "UnitRace and UnitRace(...)": an "and" keeps only the first of what it returns, the race's name)
 	local race, cls
 	if UnitRace then race = select(2, UnitRace("player")) end

@@ -1307,6 +1307,10 @@ def write_quests(con, dst: Path, gather=None) -> Path | None:
     # (the levelling guide's part in its own folder, when it's installed: GuideData.lua, 2026-11-29)
     core, guide_part = QD.render_parts(db, int(time.time()))
     gdir = dst.parent / GUIDE_ADDON
+    if not gdir.is_dir() and (dst / "Guide.lua").is_file():
+        # (2026-12-05, the review: a Goldfang from before 0.25's split, the guide still inside it, the companion's
+        # own update of it off: the split data left its guide empty; it gets everything in Quests.lua, as it reads it)
+        core = QD.render(db, int(time.time()))
     if gdir.is_dir():
         gtmp = gdir / "GuideData.lua.tmp"
         gtmp.write_text(guide_part, encoding="utf-8")

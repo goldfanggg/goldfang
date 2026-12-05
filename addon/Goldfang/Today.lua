@@ -129,7 +129,7 @@ function ns.SummaryText(me, money)
 	if a and a.goal then
 		local g = a.goal
 		if g.owner and g.owner ~= me and ns.IsBank(me) then
-			add(string.format("%sPlan: %s. Here (your bank): buy, sell and post at the AH; no levelling.|r", GREY, ownerGoal(g)))
+			add(string.format("%sPlan: %s. Here (your bank): buy, sell and post at the AH; no leveling.|r", GREY, ownerGoal(g)))
 		elseif g.owner and g.owner ~= me then
 			add(string.format("%sPlan: %s. Here: level and gather, sell at the AH, and mail spare gold to %s.|r",
 				GREY, ownerGoal(g), g.owner:match("^(%S+)")))
@@ -848,7 +848,7 @@ local function cardLines(me, g)
 	if #legs > 0 then
 		right, route = string.format("Route ~%d h", math.floor((g.route.hours or 0) + 0.5)), table.concat(legs, "  |cffd4af37>|r  ")
 	elseif other and ns.IsBank(me) then
-		right, route = "", string.format("Your bank: buy, sell and post at the AH for %s. No levelling here.", ownerGoal(g))
+		right, route = "", string.format("Your bank: buy, sell and post at the AH for %s. No leveling here.", ownerGoal(g))
 	elseif other then
 		right, route = "", string.format("%s: level and gather here, and mail spare gold to %s.", ownerGoal(g), g.owner:match("^(%S+)"))
 	else

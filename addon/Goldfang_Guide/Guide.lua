@@ -99,7 +99,7 @@ local steps, side, legArea, legRace, legClass   -- parsed once per faction: { n,
 -- route is within a few gold of the richest). So two routes, and the gold is a toggle on top of either: Mount money
 -- (ns.MountMoney), the farm stops when you're behind for the 40 and 60 mounts and, after 60, the quests that pay well
 -- enough ("H.money", after the levelling route)
-local PATH_NAMES = { levelling = "Levelling", all = "Completionist" }
+local PATH_NAMES = { levelling = "Leveling", all = "Completionist" }
 ns.GUIDE_PATHS = { "levelling", "all" }
 -- the saved paths before 2026-11-25: Fast is Levelling with Mount money off; Gold and Balanced are Levelling with it on;
 -- the completionist's stays, Mount money not answered yet (asked: ns.GuideFirstAsk)
@@ -366,8 +366,8 @@ function ns.GuideFirstAsk()
 		else
 			S[me] = false
 			if ns.Print then
-				ns.Print("Guide: Levelling or Completionist for this character, and help with mount money? Answer in " ..
-					"the Next box. Until then it goes the Levelling way.")
+				ns.Print("Guide: Leveling or Completionist for this character, and help with mount money? Answer in " ..
+					"the Next box. Until then it goes the Leveling way.")
 			end
 		end
 	end
@@ -382,8 +382,8 @@ function ns.GuideFirstAsk()
 			answers[#answers + 1] = { text = PATH_NAMES[p[1]], hint = p[2], path = p[1],
 				choose = function() ns.SetGuidePath(p[1]) end }
 		end
-		return { kind = "path", title = "Levelling or Completionist?", answers = answers,
-			sub = "For this character. Until you pick, the guide goes the Levelling way; /gf path or " ..
+		return { kind = "path", title = "Leveling or Completionist?", answers = answers,
+			sub = "For this character. Until you pick, the guide goes the Leveling way; /gf path or " ..
 				ns.SettingPath("guide", "Route") .. " changes it." }
 	end
 	if money == nil then return moneyQuestion() end
@@ -1939,7 +1939,9 @@ function ns.GuideStepHold(order, log, level, here)
 	local fp = table.concat(ids, ",") .. "|" .. tostring(level) .. "|" .. tostring(here)
 	local first = order[1]
 	if not first then heldStep = nil; return end
-	if heldStep and heldStep.fp == fp and stepId(first) ~= heldStep.id then
+	-- (a town visit orders its own stops, and training before a long trip goes first: neither held back; 2026-12-05, the
+	-- review: "In Crossroads: 1 of 4" showed over the step you'd been walking to)
+	if heldStep and heldStep.fp == fp and stepId(first) ~= heldStep.id and not order.visit and not first.beforeTravel then
 		local at
 		for i, t in ipairs(order) do if stepId(t) == heldStep.id then at = i; break end end
 		if at then
@@ -1947,7 +1949,9 @@ function ns.GuideStepHold(order, log, level, here)
 			if not w and first.st and not first.special then local _, _, ww = ns.GuideText(first.st, log[first.st.q]); w = ww end
 			-- (only someone to talk to right by you: a hand-in or an accept. Not a kill or a loot because its mobs came
 			-- near: they're on the "Also here" row, and taking over the step was the change as you walk again)
+			-- (and a step of its own right here: a flight path, an item to use, a vendor: same 40 yards)
 			local talk = first.st and (first.st.k == "a" or first.st.k == "t") and not first.special
+				or (first.special and w and true)
 			local y = talk and w and ns.ArrowBearing and ns.ArrowBearing(w)
 			if not (y and y <= HOLD_NEAR) then
 				-- (the held step with its spot's other objectives: one block)
@@ -2120,6 +2124,24 @@ function ns.GuideInvalidate(keepStep)
 	if not keepStep then heldStep = nil end
 end
 ns.GuideMemo = function() return memo end   -- (the play-through's check)
+-- what you hold that decides steps beyond your log and level: the route's quest-starting items in your bags and your
+-- professions with their skill (2026-12-05, the review: looting a quest's starting item or learning a profession left
+-- its step skipped by light passes for up to MEMO_FOR)
+function ns.GuideHeldSig(S)   -- (through ns: GuideSteps is at Lua 5.1's 60 upvalues)
+	if not S.startItems then
+		local l, seen = {}, {}
+		for q in pairs(inGuide or {}) do
+			local id = startItem(q)
+			if id and not seen[id] then seen[id] = true; l[#l + 1] = id end
+		end
+		table.sort(l)
+		S.startItems = l
+	end
+	local out = {}
+	for _, id in ipairs(S.startItems) do if haveItem(id) then out[#out + 1] = id end end
+	for _, pr in ipairs(ns.MyProfessions and ns.MyProfessions() or {}) do out[#out + 1] = tostring(pr.name) .. (pr.rank or 0) end
+	return table.concat(out, ",")
+end
 ns.GuideParse = function() return parse() end   -- (the play-through's check)
 
 local function fromCache(c, n)
@@ -2178,6 +2200,7 @@ function ns.GuideSteps(n)
 	for id in pairs(log) do ids[#ids + 1] = id end
 	table.sort(ids)
 	local fp = table.concat(ids, ",") .. "|" .. level .. "|" .. tostring(path) .. "|" .. tostring(ns.MountMoney and ns.MountMoney())
+		.. "|" .. ns.GuideHeldSig(S)
 	local now = GetTime and GetTime() or 0
 	local light = memo and memo.S == S and memo.fp == fp and now - memo.at < MEMO_FOR and memo or nil
 	local rec = not light and { S = S, fp = fp, at = now, list = {} } or nil
@@ -2429,9 +2452,12 @@ function ns.GuideSteps(n)
 		end
 		if #runTodo == 0 and away == 0 then ns.db.dungeonPlan[ns.PlayerName and ns.PlayerName() or "?"] = nil end   -- done
 	end
+	-- (only hand-ins left, where the route passes them: the run no longer stands in the way of an event's or a
+	-- reputation's quests; 2026-12-05, the review: a gray or far hand-in kept them off for hours)
+	local running = run and #runTodo > 0
 	-- an event's guide you follow (Events.lua): its quests you can take now, first (it stays on: they open only while
 	-- the event is on, and the guide can't tell when that is)
-	local evPlan = not run and ns.EventPlanned and ns.EventPlanned() or nil
+	local evPlan = not running and ns.EventPlanned and ns.EventPlanned() or nil
 	if evPlan then
 		for _, s in ipairs(ns.EventSteps(evPlan.id)) do
 			local st = { k = s.k, q = s.q, leg = 0, dungeon = true, event = true }
@@ -2440,7 +2466,7 @@ function ns.GuideSteps(n)
 		end
 	end
 	-- a reputation plan (Reps.lua): its quests you can do now, first (it stays on for the ones that open later)
-	local repPlan = not run and ns.RepPlanned and ns.RepPlanned() or nil
+	local repPlan = not running and ns.RepPlanned and ns.RepPlanned() or nil
 	if repPlan then
 		for _, s in ipairs(ns.RepSteps(repPlan.id)) do
 			local st = { k = s.k, q = s.q, leg = 0, dungeon = true }
@@ -2669,7 +2695,11 @@ function ns.GuideSteps(n)
 			elseif t.train and t.beforeTravel then front[#front + 1] = t
 			else rest[#rest + 1] = t end
 		end
-		if #near + #mine == 0 then
+		-- (class quests held for a camp well over you aren't in the order but are still to come: 2026-12-05, the review,
+		-- it went off with them pending)
+		local heldCls = false
+		for _, h in ipairs(held) do if h.st and h.st.cls then heldCls = true; break end end
+		if #near + #mine == 0 and not heldCls then
 			clsFirst = false
 			if ns.SetClassFirst then ns.SetClassFirst(false, true) end
 			if ns.Print then ns.Print("Class quests first: none left for your level now, back to the route.") end
@@ -3015,7 +3045,9 @@ function ns.GuideStepsCached(n)
 	return fromCache(c, math.min(n or 3, c.n))
 end
 -- the steps yours to do now, as the last pass had them ({ {st, ...}, ... } or nil: Bags.lua, what quests still need)
-function ns.GuideTodo() return cache and cache.todo end
+-- (cache or showing: while a pass runs a frame at a time, the steps on show; 2026-12-05, the review: with cache alone,
+-- mid-pass the bags stopped keeping route quests' items and the cleanup could offer a quest the guide sends you to)
+function ns.GuideTodo() local c = cache or showing; return c and c.todo end
 
 -- your class's quests on the route, in its order (Details > Class quests, Classes.lua): { {q, name, lvl, from, done,
 -- inLog, now}, ... }. from: the level the guide offers it at (state(): CLASS_AHEAD); now: a step of it is yours to do
@@ -3023,7 +3055,8 @@ function ns.GuideTodo() return cache and cache.todo end
 function ns.GuideClassQuests()
 	local S, out, seen = parse(), {}, {}
 	local now = {}
-	for _, b in ipairs(cache and cache.cls or {}) do
+	local c = cache or showing
+	for _, b in ipairs(c and c.cls or {}) do
 		for _, t in ipairs(b) do if t.key == "class" then now[t.st.q] = true end end
 	end
 	local log = {}
@@ -3241,9 +3274,10 @@ local LOG_NEAR_FULL = 3   -- free slots: from here on, the cleanup also suggests
 -- objectives and the cleanup offered to drop it, so the play-through took it and dropped it 4,406 times)
 local function sending()
 	local out = {}
-	if not cache then return out end
-	for _, t in ipairs(cache.todo or {}) do if t.st and t.st.k ~= "a" then out[t.st.q] = true end end
-	for _, list in ipairs(cache.cls or {}) do
+	local c = cache or showing
+	if not c then return out end
+	for _, t in ipairs(c.todo or {}) do if t.st and t.st.k ~= "a" then out[t.st.q] = true end end
+	for _, list in ipairs(c.cls or {}) do
 		for _, t in ipairs(list) do if t.st and t.st.k ~= "a" then out[t.st.q] = true end end
 	end
 	return out
@@ -3265,13 +3299,13 @@ function ns.GuideUnneeded(entries)
 		elseif lvl and grey(lvl, level) and ns.GuidePath() ~= "all" then   -- (the completionist keeps them)
 			local w = ns.GuideWhere({ k = e.complete and "t" or "c", q = e.id }, e)
 			if not (w and here and w.area == here) then
-				out[#out + 1] = { e = e, why = "grey: no XP left in it, and it's elsewhere" }
+				out[#out + 1] = { e = e, why = "gray: no XP left in it, and it's elsewhere" }
 			elseif not ns.ReadyToHandIn(e) and not neededLater()[e.id] and not inClass[e.id] and not sending()[e.id] then
 				-- (on this map too, once the guide no longer sends you to it: its objectives aren't right here, LOW_NEAR;
 				-- never one a quest to come needs. 2026-11-27, the owner, as for the levelling route above)
 				local y = ns.ArrowBearing and ns.ArrowBearing(w)
 				if not (y and y <= LOW_NEAR) then
-					out[#out + 1] = { e = e, why = "over-levelled: grey now, the levelling route won't do it", over = true }
+					out[#out + 1] = { e = e, why = "over-leveled: gray now, the leveling route won't do it", over = true }
 				end
 			end
 		end
@@ -3297,7 +3331,7 @@ function ns.GuideUnneeded(entries)
 			end
 		end
 		if grey_ then
-			out[#out + 1] = { e = grey_, why = "your log is nearly full: grey, no XP left in it" }
+			out[#out + 1] = { e = grey_, why = "your log is nearly full: gray, no XP left in it" }
 		elseif far then
 			out[#out + 1] = { e = far, why = "your log is nearly full: its turn comes furthest along the route" }
 		end
@@ -3407,7 +3441,7 @@ end
 
 function ns.GuideItems()
 	if not ns.GuideOn() then
-		return { { title = "The levelling guide is off", sub = ns.SettingPath("guide", "Levelling guide") ..
+		return { { title = "The leveling guide is off", sub = ns.SettingPath("guide", "Leveling guide") ..
 			" (no guide at 60 or on a bank character)" } }
 	end
 	local list = ns.GuideSteps(3)
@@ -3650,6 +3684,8 @@ end
 -- (2026-11-28, the owner: a list one character recorded helps every character of that class and race.) The saved list
 -- is the account's: another character of your class and race may have read it, and its "known" marks are that
 -- character's (rec.who; a list from before the mark: yours)
+-- (a trainer line's kinds: serviceInfo, below; a recorded row with one where its rank goes was read the wrong way round)
+local SERVICE_KINDS = { available = true, unavailable = true, used = true, header = true }
 local function mineRec(rec)
 	return rec ~= nil and (rec.who == nil or rec.who == (ns.PlayerName and ns.PlayerName() or "?"))
 end
@@ -3705,7 +3741,7 @@ local function missingRecorded(own, shipped, upTo)
 		local name, sub = k:match("^(.-)|(.*)$")
 		local lv, c, rest = v:match("^(%d+):(%d+):?(.*)$")
 		lv = tonumber(lv)
-		if not (name and lv) then return end
+		if not (name and lv) or SERVICE_KINDS[sub] then return end   -- (a row read the wrong way round: serviceInfo)
 		top = math.max(top, lv)
 		-- ("u": the character who read it knew it; what it needs first follows, "u:a;b")
 		local used = rest == "u" or rest:sub(1, 2) == "u:"
@@ -3749,6 +3785,25 @@ function ns.TrainMissing(upTo)
 	return out
 end
 
+-- a trainer window's line: its name, rank ("Rank 2", or "" when the game doesn't say) and kind ("available", "unavailable",
+-- "used", "header"). Classic's client gives name, rank, kind; Forever's gives name, kind, icon, level as today's game does
+-- (2026-12-05: every list recorded on Forever was keyed "Battle Shout|available", one row per spell and kind, its ranks
+-- lost, and "nothing to learn here" never seen). There the rank is the one after the same spell's it needs first
+local function serviceInfo(i)
+	local name, a, b = GetTrainerServiceInfo(i)
+	if not (type(a) == "string" and SERVICE_KINDS[a] and not SERVICE_KINDS[b]) then return name, a, b end
+	if type(name) ~= "string" then return name, nil, a end
+	local rank = 0
+	for j = 1, (GetTrainerServiceNumAbilityReq and GetTrainerServiceNumAbilityReq(i)) or 0 do
+		local r = GetTrainerServiceAbilityReq(i, j)
+		local n, rk
+		if type(r) == "string" then n, rk = r:match("^(.-)%s*%(%a+ (%d+)%)$") end
+		if n == name and rk then rank = math.max(rank, tonumber(rk) + 1) end
+	end
+	return name, rank > 0 and ("Rank " .. rank) or "", a
+end
+ns.TrainerServiceInfo = serviceInfo   -- (tests)
+
 -- your class trainer's window: what it lists as known ("used"), or doesn't list, is passed over from now on (Forever's
 -- spells and ids may differ from Classic's); only the spells you could learn by now, and only when its list shows
 -- what's available (the trainer window's filters)
@@ -3763,7 +3818,7 @@ function ns.TrainerSeen()
 	-- rank still to learn counts over one you know (2026-11-23 review)
 	local listed, rows = {}, {}
 	for i = 1, GetNumTrainerServices() or 0 do
-		local name, sub, kind = GetTrainerServiceInfo(i)
+		local name, sub, kind = serviceInfo(i)
 		if name and kind ~= "header" then
 			listed[name .. "|" .. (sub or "")] = kind
 			if listed[name] == nil or listed[name] == "used" then listed[name] = kind end
@@ -3780,6 +3835,10 @@ function ns.TrainerSeen()
 					kind == "used" and ":u" or "", #reqs > 0 and (":" .. table.concat(reqs, ";")) or "")
 			end
 		end
+	end
+	for k, v in pairs(rows) do
+		local name, sub = k:match("^(.-)|(.*)$")
+		if sub == "" and rows[name .. "|Rank 2"] then rows[name .. "|Rank 1"], rows[k] = v, nil end
 	end
 	-- a weapon master, pet or riding trainer opens the same window: unless it lists some of your class's spells,
 	-- it says nothing about them (2026-11-23 review: every spell due was passed over for good)
@@ -3802,6 +3861,7 @@ function ns.TrainerSeen()
 	if key and next(rows) then
 		ns.db.trainerLists = ns.db.trainerLists or {}
 		local rec = ns.db.trainerLists[key] or { s = {} }
+		for k in pairs(rec.s) do if SERVICE_KINDS[k:match("|(.*)$") or ""] then rec.s[k] = nil end end
 		if not mineRec(rec) then   -- (another character's reading: the rows this visit doesn't give lose its "known" marks)
 			for k, v in pairs(rec.s) do rec.s[k] = (v:gsub("^(%d+:%d+):u:?", "%1:"):gsub(":$", "")) end
 		end
@@ -3986,8 +4046,10 @@ trainWatch:SetScript("OnEvent", function(_, event, a1)   -- your class trainer's
 	if event == "PLAYER_MONEY" then   -- enough now for a spell you couldn't pay for: the step comes back
 		if trainShort and GetMoney and GetMoney() >= trainShort then
 			trainShort = nil
-			ns.GuideInvalidate()
-			if ns.GuideChanged then ns.GuideChanged() end
+			-- (a whole pass, a frame at a time, the steps on show meanwhile: 2026-12-05, the speed check, a new character's
+			-- first spell paid for at once was the whole route in one frame, 18 ms)
+			memo, heldStep = nil, nil
+			ns.GuideRefreshLater()
 		end
 		return
 	end
@@ -4195,9 +4257,10 @@ end
 function ns.GuideHeld(all)
 	if not ns.GuideOn() then return nil end
 	ns.GuideSteps(3)
-	local key = cache and cache.chosen and cache.chosen.key
+	local c = cache or showing
+	local key = c and c.chosen and c.chosen.key
 	local out = {}
-	for _, h in ipairs(cache and cache.held or {}) do if all or h.key == key then out[#out + 1] = h end end
+	for _, h in ipairs(c and c.held or {}) do if all or h.key == key then out[#out + 1] = h end end
 	return #out > 0 and out or nil
 end
 
@@ -4205,7 +4268,8 @@ end
 function ns.GuideNearby()
 	if not ns.GuideOn() then return nil end
 	ns.GuideSteps(3)
-	return cache and cache.nearby
+	local c = cache or showing
+	return c and c.nearby
 end
 
 -- skip the current step's quest for this character (it won't be suggested again; /gf guide reset brings them back)
@@ -4327,6 +4391,7 @@ function ns.GuideRefreshLater()
 	if not cache and not showing then ns.GuideInvalidate(true); ns.GuideChanged(); return end
 	showing = cache or showing
 	cache = nil
+	holdAgain = false   -- (a pass replaced mid-way can't leave it on: 2026-12-05, the review)
 	-- (its own spare quests and path while it runs: a pass between its frames sees the ones of the steps on show)
 	pass = { co = coroutine.create(function() return ns.GuideSteps(showing.n) end), spare = spareOn, comp = completionist }
 end
@@ -4348,7 +4413,7 @@ function ns.GuidePassStep(ms)
 	end
 	pass, showing = nil, nil
 	if not ok then
-		cache = nil
+		cache, holdAgain = nil, false
 		error(err)
 	end
 	ns.GuideChanged()

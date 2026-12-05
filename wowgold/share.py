@@ -56,8 +56,8 @@ MAX_BUNDLE = 4_000_000                        # bytes, gzipped (the server's cap
 # the setting, its words, and the upload's kinds under it
 PARTS = {
     "prices": ("Auction prices you scan", ("scans",)),
-    "sales": ("How your auctions sold (sold, expired, cancelled; prices to 3 figures)", ("sales",)),
-    "levelling": ("Levelling: quest rewards and times, time and XP per zone, kill pace, routes you walked",
+    "sales": ("How your auctions sold (sold, expired, canceled; prices to 3 figures)", ("sales",)),
+    "levelling": ("Leveling: quest rewards and times, time and XP per zone, kill pace, routes you walked",
                   ("quests", "rates", "pace", "paths", "doors", "mobs", "places", "questtimes")),
     "loot": ("Drops and gathering: what mobs dropped, what nodes gave, and what an hour out in the world earns",
              ("kills", "drops", "nodes", "week")),
@@ -106,10 +106,15 @@ def _dpapi(data: bytes, protect: bool) -> bytes | None:
 def state(root: Path | None = None) -> dict:
     """{install, token, last: {part: last time sent}}; a new random install id the first time."""
     p = _state_path(root or project_root())
-    try:
-        s = json.loads(p.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        s = {}
+    s = {}
+    for _ in range(3):
+        try:
+            s = json.loads(p.read_text(encoding="utf-8"))
+            break
+        except FileNotFoundError:
+            break
+        except (OSError, ValueError):   # (2026-12-05, the review: read while being written; files are swapped in whole
+            time.sleep(0.2)             # now, and one being swapped in can be locked for a moment)
     if not s.get("install"):
         s = {"install": secrets.token_hex(12), "token": None, "last": {}}
         save_state(s, root)
@@ -135,7 +140,9 @@ def save_state(s: dict, root: Path | None = None) -> None:
         if sealed:
             out.pop("token")
             out["token_dp"] = base64.b64encode(sealed).decode()
-    p.write_text(json.dumps(out), encoding="utf-8")
+    tmp = p.with_name(p.name + ".tmp")
+    tmp.write_text(json.dumps(out), encoding="utf-8")
+    os.replace(tmp, p)   # (whole or not at all: a read never sees it half written)
 
 
 def _band(level) -> int | None:
@@ -618,7 +625,7 @@ def board_name_problem(name) -> str:
     if "  " in n:
         return "two spaces in a row"
     if not _NAME_RE.match(n):
-        return "3 to 16 letters, digits or spaces, starting with a letter"
+        return "3 to 16 A to Z letters (no accents), digits or spaces, starting with a letter"
     low = n.lower()
     flat = re.sub(r"[^a-z0-9]", "", low)
     words = low.split()
@@ -735,7 +742,8 @@ def send_board(con, db: dict, server: str = DEFAULT_SERVER, root: Path | None = 
     server = _safe_server(server)
     install, token = credentials(root, server)
     if install != s["install"]:   # (a new id from registering: the ids are made from it)
-        body, on, notes = board_payload(db, con, install, [], now, cid_key=key)
+        # (the old ids still go as "off": 2026-12-05, the review, else each character showed twice)
+        body, on, notes = board_payload(db, con, install, prev, now, cid_key=key)
     req = urllib.request.Request(server + "/v1/board", data=json.dumps(body, separators=(",", ":")).encode(), method="POST",
                                  headers={"Content-Type": "application/json", "X-Install": install, "X-Token": token})
     try:

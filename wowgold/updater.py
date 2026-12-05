@@ -125,7 +125,12 @@ def check_track(current: str, early: bool = False, url: str | None = None, fetch
     when no file could be read"""
     seen = {} if seen is None else seen
     if url:
-        return check(current, url, fetch, public_key, now, seen)
+        # (its own issue time: 2026-12-05, the review, a try-out's newer manifest was kept as Stable's, so with update_url
+        # taken out again latest.json read as "older than one seen before" until the next release)
+        s = {"issued": seen.get("issued_url") or 0}
+        m = check(current, url, fetch, public_key, now, s)
+        seen["issued_url"] = s["issued"]
+        return m
     files = [("issued", MANIFEST_URL)] + ([("issued_early", EARLY_URL)] if early else [])
     best, errors = None, []
     for key, u in files:

@@ -375,10 +375,18 @@ function ns.QDrops(itemID)
 end
 function ns.ZoneName(z) return z and db().zones[z] or nil end
 
+-- quests handed in this last moment (QUEST_TURNED_IN, below): the game marks one completed a moment after, and a
+-- follow-up offered at once read its quest before as not done, so the guide's auto-accept turned it down (2026-12-05,
+-- the review). JUST_FOR seconds: a repeatable one isn't flagged at all, and is takeable again after
+local justIn, JUST_FOR = {}, 5
+local function nowS() return GetTime and GetTime() or 0 end
 function ns.QuestDone(id)
 	local f = C_QuestLog and C_QuestLog.IsQuestFlaggedCompleted
-	return f and f(id) and true or false
+	if f and f(id) then return true end
+	local t = justIn[id]
+	return t ~= nil and nowS() - t < JUST_FOR
 end
+function ns.QuestJustTurnedIn(id) justIn[id] = nowS() end
 function ns.QuestInLog(id)
 	local f = C_QuestLog and C_QuestLog.GetLogIndexForQuestID
 	return f and f(id) ~= nil or false
@@ -1037,8 +1045,11 @@ local qf = CreateFrame("Frame")
 for _, e in ipairs({ "QUEST_ACCEPTED", "QUEST_TURNED_IN", "QUEST_REMOVED", "ZONE_CHANGED_NEW_AREA", "PLAYER_LEVEL_UP" }) do
 	pcall(qf.RegisterEvent, qf, e)
 end
-qf:SetScript("OnEvent", function(_, event)
+qf:SetScript("OnEvent", function(_, event, a1)
 	availCache, otherCache = nil, nil
+	if event == "QUEST_TURNED_IN" and type(a1) == "number" and not (issecretvalue and issecretvalue(a1)) then
+		ns.QuestJustTurnedIn(a1)
+	end
 	-- the game marks a quest completed a moment after QUEST_TURNED_IN: look again so its follow-up shows up
 	if event == "QUEST_TURNED_IN" and C_Timer then
 		C_Timer.After(2, function() availCache, otherCache = nil, nil; if ns.RefreshPins then pcall(ns.RefreshPins) end end)

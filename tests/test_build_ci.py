@@ -17,7 +17,7 @@ def test_the_build_server_uses_the_committed_release_data(tmp_path, monkeypatch)
     monkeypatch.setattr(BC, "RELEASE", tmp_path)
     ran = []
     monkeypatch.setattr(BC.subprocess, "run", lambda *a, **k: ran.append(a))
-    with pytest.raises(SystemExit, match="release/ has no"):
+    with pytest.raises(SystemExit, match="release-data/ has no"):
         BC.release_data(ci=True)
     for _, name in BC.RELEASE_FILES:
         (tmp_path / name).write_text("x")
@@ -26,8 +26,14 @@ def test_the_build_server_uses_the_committed_release_data(tmp_path, monkeypatch)
 
 def test_the_committed_release_data_and_the_workflow_are_there():
     for _, name in BC.RELEASE_FILES:
-        assert (ROOT / "release" / name).is_file(), name
+        assert (ROOT / "release-data" / name).is_file(), name
     wf = (ROOT / ".github" / "workflows" / "build-companion.yml").read_text(encoding="utf-8")
     assert "build_companion.py --ci" in wf and "4f92db520868ab4e" in wf and "upload-artifact" in wf
     req = (ROOT / "requirements.txt").read_text(encoding="utf-8")
     assert all(p in req for p in ("pyinstaller", "pywebview", "pythonnet", "cryptography", "lupa", "pystray"))
+
+
+def test_no_release_folder_in_the_project():
+    # run from source, resource_root()/release is what wowgold.addon installs as the companion's packaged data (Quests.lua,
+    # GuideData.lua, the route): a committed release/ there put the snapshot over the owner's own each run (2026-12-05)
+    assert not (ROOT / "release").exists() and (ROOT / "release-data" / "Quests.lua").is_file()

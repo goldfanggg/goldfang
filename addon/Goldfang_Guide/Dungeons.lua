@@ -111,7 +111,7 @@ local function money(c) return ns.UI and ns.UI.Plain(ns.MoneyShort(c or 0)) or t
 function ns.DungeonItems()
 	local level = UnitLevel and UnitLevel("player") or 1
 	local planned = ns.DungeonPlanned()
-	local items = { { header = "Dungeons", note = "the levels each is worth most at: its quests' XP you can take and that aren't grey" } }
+	local items = { { header = "Dungeons", note = "the levels each is worth most at: its quests' XP you can take and that aren't gray" } }
 	local refresh = function() if ns.RefreshDetails then ns.RefreshDetails() end end
 	for _, d in ipairs(ns.DungeonList()) do
 		local now = level >= d.lo and level <= d.hi

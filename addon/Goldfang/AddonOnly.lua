@@ -7,7 +7,7 @@ local _, ns = ...
 
 local GREY, WHITE = "|cff8d8b85", "|cffffffff"
 local NEEDS = {
-	route = "your levelling route and gold per hour by activity",
+	route = "your leveling route and gold per hour by activity",
 	crafting = "what to craft and what it takes to level your professions",
 	market = "what's rising and falling, raid prep, and what to sell",
 	flips = "flips and vendor flips found in the hourly AH data",
@@ -57,7 +57,7 @@ function ns.SetupItems(me)
 		onRightClick = function() ns.ShowSettings("goal") end }
 	local bank = ns.IsBank and ns.IsBank(me)
 	items[#items + 1] = { title = bank and (me .. " is a bank character") or ("Is " .. me .. " a bank character?"),
-		sub = bank and "No levelling or questing steps for it. Click to undo" or "Click if it only holds and sells (no levelling, questing or training steps)",
+		sub = bank and "No leveling or questing steps for it. Click to undo" or "Click if it only holds and sells (no leveling, questing or training steps)",
 		icon = "Interface\\Icons\\INV_Misc_Bag_10", pill = bank and "bank" or nil,
 		onClick = function() ns.SetBank(me, not bank) end }
 	items[#items + 1] = { title = "Panels at the auction house, mailbox and vendors",
@@ -112,7 +112,7 @@ function ns.AddonOnlyPlan(me)
 			onClick = function() ns.questPick = q.id; ns.PlanTab("quests") end }
 	end
 	if #here == 0 then items[#items + 1] = { text = GREY .. "Nothing to pick up in this zone at your level: see Quests for elsewhere.|r" } end
-	items[#items + 1] = { text = GREY .. "Your levelling route and the plan for your goal come from the Goldfang companion.|r" }
+	items[#items + 1] = { text = GREY .. "Your leveling route and the plan for your goal come from the Goldfang companion.|r" }
 	return items
 end
 

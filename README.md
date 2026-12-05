@@ -11,11 +11,11 @@ Goldfang comes in three parts:
 | | What it gives you |
 |---|---|
 | **Goldfang** (the addon, works on its own) | the Gold page, the auction house panel and its price scan, the mail and vendor panels, the quest tracker, your ledger and price tooltips |
-| **Goldfang Guide** (optional, same download) | the levelling guide; untick it to use a different guide |
-| **The companion** (optional Windows app) | the planner: your next steps toward the goal, your route, crafting plans, market moves, flips, each character's errands, and the weekly review |
+| **Goldfang Guide** (optional, same download) | the leveling guide; untick it to use a different guide |
+| **The companion** (optional Windows app, recommended) | the planner: hourly prices, your next steps toward the goal, your route, crafting plans, market moves, flips, each character's errands and the weekly review; plus your dashboard and the leaderboards on goldfang.gg |
 
-The companion runs in the background and refreshes the plan every hour. See [the companion](#the-companion-optional-windows)
-below.
+The companion runs in the background and refreshes the plan every hour. Goldfang works without it, but it does a lot
+more with it. See [the companion](#the-companion-optional-windows) below.
 
 GPLv3.
 
@@ -29,15 +29,15 @@ GPLv3.
 - **Change your mind any time** in Settings (in the Details window): the goal, how much gold to keep back, buying limits, which character is
   your bank.
 
-## Levelling and questing
+## Leveling and questing
 
-- **A levelling guide that pays**: its route is picked for the gold each level brings in, not just the XP. Step by
+- **A leveling guide that pays**: its route is picked for the gold each level brings in, not just the XP. Step by
   step (accept these quests, do their objectives, hand them in), and every step says why it's next. It reads your
   quest log, so it picks up wherever you are, whatever you've already done.
 - **A quest database** for every zone, with quest givers, objectives and turn-ins on your map and minimap, and a
   quest tracker.
 - **Quests ranked by the gold they pay for their XP**, so you know which ones are worth doing.
-- **Goldfang's own levelling route**, zone by zone in walking order, chosen for gold per level rather than XP alone.
+- **Goldfang's own leveling route**, zone by zone in walking order, chosen for gold per level rather than XP alone.
 - **Is this grind worth it?** While you fight, the Next box says what the mobs in front of you are worth per hour,
   and how busy the spot is (how many mobs other players are tagging).
 
@@ -93,17 +93,24 @@ The **Goldfang companion** is a small Windows tray app. Every hour it reads your
 history, works out the plan, and hands it to the addon (a `/reload` in game picks it up). It gives Goldfang:
 
 - your next steps toward the goal, and your route with rates measured at your own pace;
-- crafting plans, market moves, flips and snipes from hourly prices;
-- each character's errands, and the weekly review with the advice scorecard.
+- crafting plans, market moves, flips and snipes from your auction house's prices, brought in every hour with no
+  accounts or keys;
+- each character's errands, and the weekly review with the advice scorecard;
+- **your dashboard** on goldfang.gg: your gold, leveling and auctions over time, with a map of where you've been,
+  beside everyone else's. Click **My dashboard** in the companion; there's nothing to sign up for;
+- **the leaderboards** on goldfang.gg, under a name you pick, if you put a character on them;
+- one-click updates for itself and the addon (tick **Get beta builds** to get new versions first).
 
-With your permission, it can also share anonymous, combined data (drop rates, quest rewards, prices) so that every
-player gets better numbers. It's off unless you turn it on.
+**Sharing makes Goldfang better for everyone, you included.** If you turn it on, the companion sends anonymous play
+data (quest times, kill pace, drop rates, quest rewards, prices). Every player's routes are measured on that real play
+and their prices come from it, so the more people share, the faster the routes and the sharper the numbers. It's off
+unless you turn it on, and you choose what's shared.
 
 ## Install
 
 1. Unzip `Goldfang-<version>.zip` into `World of Warcraft\_forever_\Interface\AddOns\` (you get `Goldfang` and
    `Goldfang_Guide` folders).
-2. Start the game, tick Goldfang in the AddOns list, and log in. **Goldfang Guide**, listed under it, is the levelling
+2. Start the game, tick Goldfang in the AddOns list, and log in. **Goldfang Guide**, listed under it, is the leveling
    guide: untick it to follow another guide and keep only the gold side.
 3. Type `/gf check`: one line per feature, so you can see that everything works.
 
@@ -135,9 +142,9 @@ shared data. If you'd like to help:
 - **Donate**, if you want to: <!-- donation link: add once the page exists --> a one-off thank-you, nothing more. It
   unlocks nothing; everyone gets the same Goldfang.
 
-## Licence
+## License
 
-Goldfang is GPLv3 ([LICENSE](LICENSE)). It is built on public game data; the sources and their licences are in
+Goldfang is GPLv3 ([LICENSE](LICENSE)). It is built on public game data; the sources and their licenses are in
 [CREDITS.md](CREDITS.md). Shared data published by the Goldfang server is CC BY 4.0.
 
 World of Warcraft is a trademark of Blizzard Entertainment, Inc. Goldfang is not affiliated with Blizzard
