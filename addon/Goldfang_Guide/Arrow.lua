@@ -1,0 +1,452 @@
+-- Goldfang's arrow (release plan 8b): on screen, pointing at the guide's current step (Guide.lua), with how far it is.
+-- It only reads where you are and which way you face (C_Map.GetPlayerMapPosition, GetPlayerFacing), as any waypoint
+-- arrow does; it works across zones on the same continent. Drag it to move it; Settings > Arrow or /gf arrow hides it.
+local _, ns = ...
+
+local GREY, WHITE, GREEN, GOLD = "|cff8d8b85", "|cffffffff", "|cff5fbf5f", "|cffffd200"
+local ARRIVED = 10     -- yards: close enough, the arrow turns into a tick
+-- a 3D arrowhead on the ground ahead of you, seen from behind and above, at 64 headings (tools/make_arrow.py; 2026-11-16:
+-- the flat arrow "looks like it's pointing upwards and not forwards"): 8 x 8 frames, frame k turned k/64 of a circle left
+local ARROW = "Interface\\AddOns\\Goldfang\\Assets\\arrow.png"   -- (a PNG needs its extension)
+local FRAMES, COLS = 64, 8
+local TICK = "Interface\\RaidFrame\\ReadyCheck-Ready"
+local frame, target, label, why
+local passedIn   -- the step whose way in you've reached (ArrowUpdate): straight at it from then on
+
+local function settings()
+	ns.db.settings.arrowPos = ns.db.settings.arrowPos or {}
+	return ns.db.settings.arrowPos
+end
+
+local function build()
+	frame = CreateFrame("Frame", "GoldfangArrow", UIParent)
+	frame:SetSize(84, 84)
+	frame:SetFrameStrata("MEDIUM")
+	frame:SetMovable(true)
+	frame:SetClampedToScreen(true)
+	frame:EnableMouse(true)
+	frame:RegisterForDrag("LeftButton")
+	frame:SetScript("OnDragStart", function() frame:StartMoving() end)
+	frame:SetScript("OnDragStop", function()
+		frame:StopMovingOrSizing()
+		local p, _, rel, x, y = frame:GetPoint(1)
+		local s = settings()
+		s.point, s.rel, s.x, s.y = p, rel, x, y
+	end)
+	local s = settings()
+	frame:SetPoint(s.point or "TOP", UIParent, s.rel or "TOP", s.x or 0, s.y or -140)
+	local arrow = frame:CreateTexture(nil, "ARTWORK")
+	arrow:SetSize(76, 76)
+	arrow:SetPoint("TOP", 0, 0)
+	arrow:SetTexture(ARROW)
+	frame.arrow = arrow
+	-- under it: how far and who, "120 yd · Mottled Boar" (2026-11-25, the trimmed default, the owner: "1/2/3/4/6 are
+	-- good to go": the step, its coordinates and why it's the step went to the hover); a second line only when there's
+	-- no distance to give (where it is, then), you're inside and it isn't, or the step is in a camp well over you
+	local dist = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+	dist:SetPoint("TOP", arrow, "BOTTOM", 0, -8)   -- clear of its point when it points back at you
+	if dist.SetShadowOffset then dist:SetShadowOffset(1, -1) end
+	frame.dist = dist
+	local text = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+	text:SetPoint("TOP", dist, "BOTTOM", 0, -3)
+	text:SetWidth(280)
+	text:SetJustifyH("CENTER")
+	if text.SetShadowOffset then text:SetShadowOffset(1, -1) end
+	frame.text = text
+	frame:SetScript("OnEnter", function()
+		if not GameTooltip then return end
+		GameTooltip:SetOwner(frame, "ANCHOR_BOTTOM")
+		for i, l in ipairs(ns.ArrowTip()) do
+			if i == 1 then GameTooltip:AddLine(l, 1, 0.82, 0, true)
+			elseif l:find("^Drag") then GameTooltip:AddLine(l, 0.6, 0.6, 0.6, true)
+			else GameTooltip:AddLine(l, 1, 1, 1, true) end
+		end
+		GameTooltip:Show()
+	end)
+	frame:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+	local acc = 0
+	frame:SetScript("OnUpdate", function(_, dt)
+		acc = acc + (dt or 0)
+		if acc < 0.05 then return end
+		acc = 0
+		ns.ArrowUpdate()
+	end)
+	frame:Hide()
+end
+
+-- world position of a map point (x, y in 0-1): continent, north, west (yards)
+-- (Common.lua's, a sum from the map's corners: the arrow, the guide and the services ask this many times a frame,
+-- 2026-12-04's profiler; the game's own call if that's missing)
+local function world(mapID, x, y)
+	if ns.WorldOf then return ns.WorldOf(mapID, x, y) end
+	if not (C_Map and C_Map.GetWorldPosFromMapPos and CreateVector2D) then return nil end
+	local cont, pos = C_Map.GetWorldPosFromMapPos(mapID, CreateVector2D(x, y))
+	if cont and pos then return cont, pos.x, pos.y end
+end
+
+-- (ns.WorldPos, ns.PlayerWorld: Common.lua)
+
+-- where you are relative to the target: yards, the angle to turn the arrow (radians), or nil and why not
+function ns.ArrowBearing(t)
+	if not (t and C_Map and C_Map.GetBestMapForUnit) then return nil, nil, "no step" end
+	local tmap = t.map or (ns.qdb and ns.qdb.maps and ns.qdb.maps[t.area])   -- (map: a UI map's point, your corpse)
+	local mapID = C_Map.GetBestMapForUnit("player")
+	local pos = mapID and C_Map.GetPlayerMapPosition and C_Map.GetPlayerMapPosition(mapID, "player")
+	if not ((tmap or t.world) and pos) then return nil, nil, "no position here" end
+	local pc, pn, pw = world(mapID, pos:GetXY())
+	local tc, tn, tw
+	if t.world then   -- (a point in world yards: the way round, terrainVia below)
+		tc, tn, tw = t.world[1], t.world[2], t.world[3]
+	else
+		tc, tn, tw = world(tmap, t.x / 100, t.y / 100)
+	end
+	if not (pc and tc) then return nil, nil, "no position here" end
+	if pc ~= tc then return nil, nil, "on another continent" end
+	local dn, dw = tn - pn, tw - pw
+	local yards = math.sqrt(dn * dn + dw * dw)
+	local bearing = math.atan2(dw, dn)                       -- 0 north, counter-clockwise, as GetPlayerFacing
+	local facing = GetPlayerFacing and GetPlayerFacing() or 0
+	return yards, bearing - (facing or 0)
+end
+
+local yardsText = ns.YardsText   -- (Common.lua)
+
+-- the way round on foot (2026-12-01, the owner: stage 3 of the walking map, "work on improvements"): when the walk to
+-- the step is ROUND_OVER times its straight line or more (mountains, a cliff, a lake in the way: Walk.lua's map of WoW
+-- Forever's own terrain) and it's over ROUND_MIN yards, the arrow points ROUND_LOOK yards along the way, not over the
+-- hill. Worked out again when the step changes or you've moved ROUND_CELL yards, at most every ROUND_EVERY seconds
+local ROUND_OVER, ROUND_MIN, ROUND_LOOK, ROUND_CELL, ROUND_EVERY = 1.25, 120, 150, 50, 2
+-- (not for one ROUND_MAX yards off or more: a flight or a boat, the travel steps' (a search that far took 180 ms); and
+-- no way found isn't looked for again for ROUND_NONE seconds)
+local ROUND_MAX, ROUND_NONE = 3000, 30
+local roundCache, roundN, ROUND_KEEP = {}, 0, 16
+-- the walk from you to a target, round what's in the way: the one search for it (2026-12-04, the owner: "why arent the
+-- minimap, main map, arrow, and route all not using the same path?"): the arrow points along it and the map and minimap
+-- draw it (Pins.lua's way from you). Its cache entry ({ path = { {n, w}, ... }, len, cont }) when the walk is ROUND_OVER
+-- times the straight line or more, else nil; and true while it's still being worked out
+function ns.WayTerrain(t)
+	if not (t and ns.WalkPath and ns.PlayerWorld and ns.WorldPos) then return nil end
+	local pc, pn, pw = ns.PlayerWorld()
+	local tc, tn, tw = ns.WorldPos(t)
+	if not (pc and tc) or pc ~= tc then return nil end
+	local straight = math.sqrt((tn - pn) ^ 2 + (tw - pw) ^ 2)
+	if straight < ROUND_MIN or straight > ROUND_MAX then return nil end
+	local now = GetTime and GetTime() or 0
+	-- (by the target's 50-yard square: a walked route's nearest point moves as you do, and a key to the yard ran the
+	-- search several times a second)
+	local key = string.format("%d:%d:%d", tc, math.floor(tn / ROUND_CELL), math.floor(tw / ROUND_CELL))
+	local cell = math.floor(pn / ROUND_CELL) .. ":" .. math.floor(pw / ROUND_CELL)
+	-- (each target's way, the last ROUND_KEEP of them: back to one a moment later, its way's still there)
+	local c = roundCache[key]
+	local fresh = c and (c.cell == cell or now - c.at < ROUND_EVERY or (not c.path and now - c.at < ROUND_NONE))
+	if not fresh then
+		local function keep(path, len)
+			if roundN >= ROUND_KEEP then roundCache, roundN = {}, 0 end
+			if not roundCache[key] then roundN = roundN + 1 end
+			roundCache[key] = { cell = cell, at = GetTime and GetTime() or 0, path = path, len = len, cont = tc }
+			if ns.WayFound then ns.WayFound() end   -- (the map draws it: Pins.lua)
+			return roundCache[key]
+		end
+		if ns.WalkLater then
+			-- (a frame at a time, Walk.lua, 2026-12-02, the stutter; one at a time, so never more than one search
+			-- running however often the target changes: this target's last way meanwhile, else straight at it)
+			ns.WalkLater("arrow", function() return ns.WalkPath(tc, pn, pw, tn, tw) end, keep)
+			if not c then return nil, true end
+		else
+			c = keep(ns.WalkPath(tc, pn, pw, tn, tw))
+		end
+	end
+	if not (c.path and c.len and c.len >= straight * ROUND_OVER) then return nil end
+	return c
+end
+
+local function terrainVia(t)
+	local c = ns.WayTerrain(t)
+	if not c then return nil end
+	local _, pn, pw = ns.PlayerWorld()
+	local tc = c.cont
+	-- (the point ROUND_LOOK along it from the cell nearest you)
+	local best, bk
+	for k, p in ipairs(c.path) do
+		local d = (p[1] - pn) ^ 2 + (p[2] - pw) ^ 2
+		if not best or d < best then best, bk = d, k end
+	end
+	if not bk or bk >= #c.path then return nil end   -- (at its end: straight at it, not at yourself)
+	local left, x, y = ROUND_LOOK, pn, pw
+	for k = bk + 1, #c.path do
+		local p = c.path[k]
+		local d = math.sqrt((p[1] - x) ^ 2 + (p[2] - y) ^ 2)
+		if d >= left then
+			x, y = x + (p[1] - x) * left / d, y + (p[2] - y) * left / d
+			left = 0
+			break
+		end
+		x, y, left = p[1], p[2], left - d
+	end
+	return { world = { tc, x, y }, kind = "terrain", total = c.len }
+end
+ns.ArrowTerrainVia = terrainVia   -- (tests)
+
+-- show the sheet's frame for this turn (radians, anticlockwise = left), or the whole of another texture
+local function aim(turn)
+	local a = (turn or 0) % (2 * math.pi)
+	local k = math.floor(a / (2 * math.pi) * FRAMES + 0.5) % FRAMES
+	local col, row = k % COLS, math.floor(k / COLS)
+	local rows = math.ceil(FRAMES / COLS)
+	frame.arrow:SetTexture(ARROW)
+	frame.arrow:SetTexCoord(col / COLS, (col + 1) / COLS, row / rows, (row + 1) / rows)
+	return k
+end
+ns.ArrowFrame = function(turn)   -- (for the tests: which frame a turn shows)
+	local a = (turn or 0) % (2 * math.pi)
+	return math.floor(a / (2 * math.pi) * FRAMES + 0.5) % FRAMES
+end
+
+local function place()
+	if not target then return "" end
+	local zone = target.area and ns.ZoneName and ns.ZoneName(target.area)
+	return zone and string.format("%s %.1f, %.1f", zone, target.x, target.y) or ""
+end
+
+-- who or what it points at: the step's mob or NPC, else the step ("Your corpse", a /gf near service)
+local function who()
+	local w = target and target.who ~= "" and target.who or label
+	-- (one that walks a path: look along it, 2026-11-23; downstairs or upstairs, 2026-11-27: QuestDB.lua's words)
+	if w and target and ns.WhoWords then w = ns.WhoWords(target, w)
+	elseif w and target and target.walks then w = w .. " (walks a path)" end   -- (look along it: on hover)
+	return w
+end
+
+-- ---------------------------------------------------------------- an NPC that walks a route
+-- 2026-11-27, the owner (Deathguard Bartholomew by Brill): the game shows an addon no NPC's place, so the arrow points at
+-- the nearest point of the route they walk, and once you're on it, along it: round a loop the other way (you meet them
+-- coming), up and down a path towards its far end and back
+local ROUTE_NEAR = 30   -- yards from the route: on it, the arrow goes along it
+local ROUTE_LOOK = 25   -- yards along the route ahead of you it points at
+local ROUTE_END = 6     -- yards from a there-and-back route's end: turn round
+local sweep = {}        -- a there-and-back route's way you're going (by its first point): 1 to its end, -1 back
+
+-- where to look along the step's route (target.route: Guide.lua): a point {map, x, y, area}, whether you're on the route,
+-- and how far it is from you (yards); nil when you're not on its map
+function ns.RouteAim(t)
+	local r = t and t.route
+	local pts = r and r.pts
+	local tmap = pts and ns.qdb and ns.qdb.maps and ns.qdb.maps[r.area]
+	local size = tmap and ns.MapYards and ns.MapYards(tmap)
+	local pos = size and C_Map and C_Map.GetPlayerMapPosition and C_Map.GetPlayerMapPosition(tmap, "player")
+	if not (pos and size.w > 0 and size.h > 0 and #pts >= 4) then return nil end
+	local px, py = pos:GetXY()
+	if not (px and py) or (px == 0 and py == 0) then return nil end
+	local sx, sy = size.w / 100, size.h / 100   -- (yards a map percent across and down)
+	px, py = px * 100 * sx, py * 100 * sy
+	local Y = r._y   -- (the route in yards, kept on it)
+	if not Y or r._for ~= tmap then
+		Y = {}
+		for i = 1, #pts - 1, 2 do Y[#Y + 1] = pts[i] * sx; Y[#Y + 1] = pts[i + 1] * sy end
+		r._y, r._for = Y, tmap
+	end
+	local m = #Y / 2
+	local segs = r.loops and m or m - 1
+	local best, bk, bx, by
+	for k = 1, segs do
+		local b = k % m + 1
+		local ax, ay, cx, cy = Y[2 * k - 1], Y[2 * k], Y[2 * b - 1], Y[2 * b]
+		local dx, dy = cx - ax, cy - ay
+		local len = dx * dx + dy * dy
+		local u = len > 0 and math.max(0, math.min(1, ((px - ax) * dx + (py - ay) * dy) / len)) or 0
+		local x, y = ax + u * dx, ay + u * dy
+		local d = (x - px) ^ 2 + (y - py) ^ 2
+		if not best or d < best then best, bk, bx, by = d, k, x, y end
+	end
+	if not best then return nil end
+	local on = best <= ROUTE_NEAR * ROUTE_NEAR
+	if on then
+		local function gap(i, j) return math.sqrt((Y[2 * i - 1] - Y[2 * j - 1]) ^ 2 + (Y[2 * i] - Y[2 * j]) ^ 2) end
+		local dir = -1   -- (round a loop: against the way they walk it, the data's order)
+		if not r.loops then
+			-- up and down: on towards the end you're going to, turning at it (the far end, the first time)
+			local toStart = math.sqrt((bx - Y[2 * bk - 1]) ^ 2 + (by - Y[2 * bk]) ^ 2)
+			for k = 1, bk - 1 do toStart = toStart + gap(k, k + 1) end
+			local toEnd = math.sqrt((bx - Y[2 * bk + 1]) ^ 2 + (by - Y[2 * bk + 2]) ^ 2)
+			for k = bk + 1, m - 1 do toEnd = toEnd + gap(k, k + 1) end
+			local key = r.area .. ":" .. pts[1] .. "," .. pts[2]
+			dir = sweep[key] or (toEnd >= toStart and 1 or -1)
+			if dir == 1 and toEnd <= ROUTE_END then dir = -1 elseif dir == -1 and toStart <= ROUTE_END then dir = 1 end
+			sweep[key] = dir
+		end
+		local left, x, y = ROUTE_LOOK, bx, by
+		local v = dir == 1 and (bk % m + 1) or bk   -- (the next point that way)
+		for _ = 1, 2 * m + 2 do
+			local vx, vy = Y[2 * v - 1], Y[2 * v]
+			local d = math.sqrt((vx - x) ^ 2 + (vy - y) ^ 2)
+			if d >= left then
+				if d > 0 then x, y = x + (vx - x) * left / d, y + (vy - y) * left / d end
+				break
+			end
+			x, y, left = vx, vy, left - d
+			if not r.loops and ((dir == 1 and v == m) or (dir == -1 and v == 1)) then break end   -- (its end)
+			v = dir == 1 and (v % m + 1) or (v == 1 and m or v - 1)
+		end
+		bx, by = x, y
+	end
+	return { map = tmap, area = r.area, x = bx / sx, y = by / sy }, on, math.sqrt(best)
+end
+
+-- the why, when it says something (2026-11-25, the owner: on hover, and only when it's useful: "your log is full",
+-- "flying saves 4 min", not "here in Durotar, on your route"). The route's own order isn't news; the rest is kept.
+-- Each part of an "a · b" why is judged on its own
+local ROUTE_ORDER = { "^here in .+, on your route$", "^next on your route", "^your starting zone", "^then, in ",
+	"^after that, on your route$", "^then .+, the best for your level$", "^staying in " }
+function ns.UsefulWhy(s)
+	if type(s) ~= "string" or s == "" then return nil end
+	local keep = {}
+	for part in (s .. " · "):gmatch("(.-) · ") do
+		local news = part ~= ""
+		for _, pat in ipairs(ROUTE_ORDER) do if part:find(pat) then news = false; break end end
+		if news then keep[#keep + 1] = part end
+	end
+	return #keep > 0 and table.concat(keep, " · ") or nil
+end
+
+-- the arrow's hover: the step, who and where it is (coordinates), why (when it's useful), and how to move, skip or hide
+function ns.ArrowTip()
+	local t = { label or "Goldfang guide" }
+	local w = target and target.who ~= "" and target.who or nil
+	local at = place()
+	if w and w ~= label then t[#t + 1] = w .. (at ~= "" and (" · " .. at) or "") elseif at ~= "" then t[#t + 1] = at end
+	if target and target.floor and ns.FloorWords then t[#t + 1] = ns.FloorWords(target.floor, 2) end
+	if target and target.walks then
+		t[#t + 1] = (target.route and target.route.loops)
+			and "Walks a loop here: on it, the arrow goes round it the other way, to meet them"
+			or "Walks a path here: on it, the arrow goes along it to the end and back, to meet them"
+	end
+	local useful = ns.UsefulWhy(why)
+	if useful then t[#t + 1] = "Why: " .. useful end
+	t[#t + 1] = "Drag to move. Skip: the Next box's Skip, or right-click its step. Hide it: " ..
+		(ns.SettingPath and ns.SettingPath("display", "Arrow") or "Details > Settings > Display > Arrow")
+	return t
+end
+
+function ns.ArrowUpdate()
+	if not (frame and frame:IsShown()) then return end
+	-- on the way (Paths.lua): the way out of where you are, or the next bend of a route you've walked. This runs 20
+	-- times a second: if that fails, straight at the step, and the error is reported once, not a popup every tick
+	-- (2026-11-22, reviewing the learning)
+	local via
+	if ns.PathVia then
+		local ok, v = pcall(ns.PathVia, target)
+		if ok then via = v elseif ns.PathReportOnce then ns.PathReportOnce("the arrow's way (Paths.lua)", v) end
+	end
+	-- the way in only while it's on the way and not yet reached (2026-11-25 in game, the owner: "this arrow is pointing
+	-- to the wrong place": Devrak at the Crossroads, out in the open beside the inn you'd been in, sent you 66 yd off to
+	-- a door, and at it, still outside, "2 yd the way in" for good). A door no nearer the step than you are isn't its
+	-- way in; one you've reached is done with for this step (you're in, or the step wasn't indoors after all)
+	if via and via.kind == "door" and via.into then
+		if passedIn == target then
+			via = nil
+		else
+			local dv = ns.ArrowBearing(via)
+			local dt = ns.ArrowBearing(target)
+			local vc, vn, vw = ns.WorldPos(via)
+			local tc, tn, tw = ns.WorldPos(target)
+			local apart = vc and tc and vc == tc and math.sqrt((vn - tn) ^ 2 + (vw - tw) ^ 2) or nil
+			if dv and dv <= ARRIVED then
+				passedIn, via = target, nil
+			elseif apart and dt and apart > dt - ARRIVED then
+				via = nil
+			end
+		end
+	end
+	-- one that walks a route: its nearest point, and along it once you're on it (ns.RouteAim; reported once if it fails)
+	local aimAt, onRoute = target, false
+	if not via and target and target.route then
+		local ok, p, on = pcall(ns.RouteAim, target)
+		if ok and p then aimAt, onRoute = p, on
+		elseif not ok and ns.PathReportOnce then ns.PathReportOnce("the arrow along a walked route", p) end
+	end
+	-- (and round what's in the way on foot: terrainVia; not along a walked route you're on)
+	if not via and not onRoute then
+		local ok, v = pcall(terrainVia, aimAt)
+		if ok then via = v elseif ns.PathReportOnce then ns.PathReportOnce("the arrow's way round (Walk.lua)", v) end
+	end
+	local yards, turn, whyNot = ns.ArrowBearing(via or aimAt)
+	local name = who()
+	local tail = name and (GREY .. " · |r" .. WHITE .. name .. "|r") or ""
+	if via and yards then
+		aim(turn)
+		frame.arrow:SetAlpha(1)
+		-- (the way in: a step found indoors, 2026-11-22, the owner: quest givers inside buildings, the arrow should go to
+		-- the door first)
+		local how = via.kind == "door" and (via.into and "the way in" or "the way out")
+			or (via.kind == "danger" and ns.DangerWords and ns.DangerWords(via.camp))
+			or (via.kind == "terrain" and "the way round") or "along your route"
+		-- (the way round: the whole walk, not to its next bend)
+		frame.dist:SetText(GOLD .. yardsText(via.total or yards) .. "|r " .. GREY .. how .. "|r" .. tail)
+		frame.text:SetText("")
+		return
+	end
+	-- indoors, a kill or collect step isn't "here" by distance alone: it's through a wall or the roof (2026-11-22)
+	-- (unless it's indoors too: found there, Learn.lua)
+	local inside = target and target.objective and not target.inside and IsIndoors and IsIndoors()
+	if not yards then
+		aim(0)
+		frame.arrow:SetAlpha(0.3)
+		frame.dist:SetText(GREY .. (whyNot or "") .. "|r")
+		local at = place()   -- (no distance: where it is, then)
+		frame.text:SetText((name and (WHITE .. name .. "|r") or "") .. ((name and at ~= "") and (GREY .. " · |r") or "") .. GOLD .. at .. "|r")
+		return
+	end
+	frame.arrow:SetAlpha(1)
+	if onRoute then
+		-- on the route: no "You're here" (they may be anywhere on it), the way along it
+		aim(turn)
+		frame.dist:SetText(GOLD .. "On the path|r" .. tail)
+		-- (2026-12-01 in game, the owner: "follow what?": it's the path they walk, so it says so; the arrow points along it)
+		frame.text:SetText(GREY .. "you're on the path they walk: follow it the way the arrow points" .. "|r")
+	elseif yards <= ARRIVED and inside then
+		aim(turn)
+		frame.dist:SetText(GREY .. "outside: find the way out|r")
+		frame.text:SetText(name and (WHITE .. name .. "|r") or "")
+	elseif yards <= ARRIVED then
+		local o = ns.arrowOverride
+		if o and o.t == target and o.clear == "arrive" then   -- /gf near: there, back to the guide
+			if ns.Print then ns.Print("Arrived: " .. (label or "there") .. ".") end
+			ns.ArrowOverride(nil)
+			return
+		end
+		frame.arrow:SetTexture(TICK)
+		frame.arrow:SetTexCoord(0, 1, 0, 1)
+		frame.dist:SetText(GREEN .. "You're here|r" .. tail)
+		-- (over or under you: the stairs, 2026-11-27: the Brill inn's cellar is right under the bar)
+		local fl = target and target.floor and ns.FloorWords and ns.FloorWords(target.floor, 3)
+		frame.text:SetText(fl and (GOLD .. fl .. "|r") or "")
+	else
+		aim(turn)
+		-- (the step is in a camp well over you: no way round it, so say so, Danger.lua; on its own line under the
+		-- distance, "elite camp, level 18-19 (Razormane Berserker)": 2026-11-27, the owner, of "1,017 yd · Kreenig
+		-- Snarlsnout · among the level 18-19 elite Razormane Berserker" on one line: "is a lot of text for one line")
+		local tmap = target and (target.map or (ns.qdb and ns.qdb.maps and ns.qdb.maps[target.area]))
+		local camp = tmap and ns.DangerAt and ns.DangerAt(tmap, target.x, target.y)
+		local warn = camp and ("|cffff7f50" .. (camp.e and "elite camp" or "camp") .. ", level "
+			.. (camp.lo == camp.hi and camp.lo or (camp.lo .. "-" .. camp.hi)) .. (camp.name and (" (" .. camp.name .. ")") or "")
+			.. "|r") or ""
+		frame.dist:SetText(GOLD .. yardsText(yards) .. "|r" .. tail)
+		frame.text:SetText(warn)
+	end
+end
+
+-- point the arrow at a step: { area, x, y } in the quest database's zone and percent coordinates, or nil to hide it
+function ns.ArrowTarget(t, title, reason)
+	if not ns.db then return end
+	target, label, why = t, title, reason
+	local on = t ~= nil and ns.db.settings.arrow ~= false and not (IsInInstance and IsInInstance())
+	if not on then
+		if frame then frame:Hide() end
+		return
+	end
+	if not frame then build() end
+	frame:Show()
+	ns.ArrowUpdate()
+end
+
+function ns.ArrowShown() return frame ~= nil and frame:IsShown() end

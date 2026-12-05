@@ -1,0 +1,26 @@
+[Unit]
+Description=Goldfang shared-database server
+After=network.target
+
+[Service]
+User=goldfang
+Group=goldfang
+WorkingDirectory=/opt/goldfang
+# the price feed's admin key, GOLDFANG_ADMIN_KEY=... (root only, 600); without it the server has no price feed
+EnvironmentFile=-/etc/goldfang/admin.env
+# the address hashes' key, GOLDFANG_IP_SECRET=... (root only, 600; 2026-11-29): the server won't start without it
+EnvironmentFile=-/etc/goldfang/ip.env
+ExecStart=/usr/bin/python3 -m server.app --behind-proxy --port 8787 --db /var/lib/goldfang/server.sqlite
+Restart=always
+RestartSec=5
+# it only needs its own data folder
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=/var/lib/goldfang
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target

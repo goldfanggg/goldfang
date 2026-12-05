@@ -1,0 +1,13 @@
+[Unit]
+Description=Goldfang shared database: daily backup (14 kept)
+
+[Service]
+Type=oneshot
+User=goldfang
+Group=goldfang
+WorkingDirectory=/opt/goldfang
+ExecStart=/bin/sh -c 'mkdir -p /var/lib/goldfang/backups && /usr/bin/python3 -m server.app --db /var/lib/goldfang/server.sqlite --backup /var/lib/goldfang/backups/server-$(date +%%Y%%m%%d).sqlite && find /var/lib/goldfang/backups -name "server-*.sqlite" -mtime +14 -delete'
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/goldfang

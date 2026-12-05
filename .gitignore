@@ -1,0 +1,23 @@
+# Generated or large: the database, its backups, the Classic dump, pipeline working copies and logs
+data/
+work/
+/wowgold.sqlite
+reports/weekly-*.html
+
+# Python and test caches
+__pycache__/
+*.pyc
+.pytest_cache/
+*.tmp
+
+# Release packages
+dist/
+
+# the shared-database server's own data (local testing)
+server/data/
+
+# subagents' git worktrees
+.claude/worktrees/
+
+# your own settings (the companion writes its own in its data folder)
+wowgold.toml

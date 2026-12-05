@@ -1,0 +1,1046 @@
+-- Goldfang quests (2026-11-15: the owner asked for quest help in the app): lookups over Goldfang's own quest
+-- database (Quests.lua, built by the pipeline from public Forever quest data and Classic quest gold), and the Quests tab:
+-- what's available where you are, any quest, NPC or item by name, and for a quest who gives it, where its mobs and
+-- items are, where to hand it in and what it pays.
+local _, ns = ...
+
+local GREY, WHITE, GREEN, YELLOW, ORANGE, RED = "|cff8d8b85", "|cffffffff", "|cff5fbf5f", "|cffffd200", "|cffff8040", "|cffe06060"
+
+local function has(mask, n) return mask and math.floor(mask / 2 ^ (n - 1)) % 2 == 1 end
+local function db() return ns.qdb or { quests = {}, npcs = {}, objects = {}, items = {}, zones = {} } end
+
+-- Quests.lua keeps spawns as one string per NPC/object ("zone:x,y,x,y|zone:x,y") and a lone quest giver as a number,
+-- to save memory; these turn them back into {zone = {x, y, ...}} and {{npcs}, {objects}, {items}}, once each.
+-- kept (pins rebuild often), but bounded: past SPAWN_CACHE_MAX decoded rows it starts again (2026-11-15 review: a weak
+-- cache was freed and rebuilt on every pin rebuild)
+local SPAWN_CACHE_MAX = 500
+local spawnCache, spawnCount = { n = {}, o = {} }, 0
+local function spawns(kind, id, raw)
+	if type(raw) ~= "string" then return raw end
+	local c = spawnCache[kind][id]
+	if c then return c end
+	c = {}
+	for zone, list in raw:gmatch("(%d+):([^|]+)") do
+		local pts = {}
+		for v in list:gmatch("[^,]+") do pts[#pts + 1] = tonumber(v) end
+		c[tonumber(zone)] = pts
+	end
+	spawnCount = spawnCount + 1
+	if spawnCount > SPAWN_CACHE_MAX then spawnCache, spawnCount = { n = {}, o = {} }, 1 end
+	spawnCache[kind][id] = c
+	return c
+end
+local function givers(g)
+	if type(g) == "number" then return { { g } } end
+	return g
+end
+
+local function questFromTable(id, q)   -- a quest row as a table (older Quests.lua files)
+	if not q then return nil end
+	return { id = id, name = q[1], lvl = q[2], req = q[3], zone = q[4], start = givers(q[5]), finish = givers(q[6]), obj = q[7], pre = q[8],
+		nxt = q[9], money = q[10], xp = q[11], counts = q[12], src = q[13], pre1 = q[14], cls = q[15], gv = q[16], gx = q[17] }
+end
+-- NPCs, objects and items are one TAB-separated string each in Quests.lua (2026-11-15 memory pass: ~2.5 MB less than
+-- a table per row); split here when looked up. Tables (older files, tests) pass through.
+local function fields(raw)
+	if type(raw) ~= "string" then return raw end
+	local out, i = {}, 0
+	for f in (raw .. "\t"):gmatch("([^\t]*)\t") do
+		i = i + 1
+		if f ~= "" then out[i] = f end
+	end
+	return out
+end
+local function ids(s)
+	if type(s) ~= "string" then return s end
+	local out = {}
+	for v in s:gmatch("[^,]+") do out[#out + 1] = tonumber(v) end
+	return #out > 0 and out or nil
+end
+-- a row's name without splitting it (search scans every row)
+local function rowName(row)
+	if type(row) == "string" then return row:match("^[^\t]*") end
+	return row and row[1]
+end
+ns.QRowName = rowName
+
+-- "n,n;o,o;i,i" -> {{npcs}, {objects}, {items}}
+local function group(s)
+	if type(s) ~= "string" then return s end
+	local out, k = {}, 0
+	for part in (s .. ";"):gmatch("([^;]*);") do
+		k = k + 1
+		out[k] = ids(part)
+	end
+	return out
+end
+local function countsOf(s)
+	if type(s) ~= "string" then return s end
+	local out
+	for id, n in s:gmatch("(%d+)=(%d+)") do
+		out = out or {}
+		out[tonumber(id)] = tonumber(n)
+	end
+	return out
+end
+local N_ = tonumber
+
+-- decoded quests, kept while something holds them (weak values: the collector takes the rest), for the data they were
+-- read from (2026-11-27: a guide pass decoded the same quests over and over, ~45% of its ~32 ms). A quest's minutes
+-- aren't kept: they change as you play (Learn.lua), so Q.mins is worked out when read
+local qcache, qcacheFor = setmetatable({}, { __mode = "v" }), nil
+local minsMeta = { __index = function(Q, k)
+	if k == "mins" then
+		local est = rawget(Q, "_est")
+		return ns.QuestMinutes and ns.QuestMinutes(rawget(Q, "id"), est) or est
+	end
+end }
+function ns.Quest(id)
+	local quests = db().quests
+	if quests ~= qcacheFor then qcache, qcacheFor = setmetatable({}, { __mode = "v" }), quests end
+	local Q = qcache[id]
+	if Q then return Q end
+	local raw = quests[id]
+	if type(raw) ~= "string" then return questFromTable(id, raw) end
+	local q = fields(raw)
+	Q = setmetatable({ id = id, name = q[1], lvl = N_(q[2]), req = N_(q[3]), zone = N_(q[4]), start = group(q[5]), finish = group(q[6]),
+		obj = group(q[7]), pre = ids(q[8]), nxt = N_(q[9]), money = N_(q[10]), xp = N_(q[11]), counts = countsOf(q[12]),
+		src = N_(q[13]), pre1 = ids(q[14]), cls = N_(q[15]), gv = N_(q[16]), gx = N_(q[17]), races = N_(q[18]),
+		excl = ids(q[19]), grp = N_(q[20]), skill = N_(q[22] and q[22]:match("^%d+")),
+		skillRank = N_(q[22] and q[22]:match(":(%d+)$")), ev = N_(q[23]), timer = N_(q[24]), escort = q[25] == "1" or nil,
+		spread = q[26] == "1" or nil,   -- (its mobs spread over the zone: done as you go, Guide.lua)
+		need = ids(q[27]),   -- (the items it needs in your bags before an objective can be done, Guide.lua)
+		_est = tonumber(q[21]) }, minsMeta)   -- (mins: Learn.lua's, yours, else this estimate; minsMeta above)
+	qcache[id] = Q
+	return Q
+end
+-- a quest's level without splitting its row (the available-quests scan looks at every quest)
+local function questLevel(raw)
+	if type(raw) == "string" then return tonumber(raw:match("^[^\t]*\t([^\t]*)")) end
+	return raw and raw[2]
+end
+
+-- a quest's level without decoding the rest of it (the guide checks hundreds of steps)
+function ns.QuestLevelOf(id) return questLevel(db().quests[id]) end
+
+-- its spawns with where you found it (Learn.lua's ns.LearnedSpawnsOf: where you found it when the data has it in one
+-- place, else the data's with yours added), whether the newest place you found it was indoors (inside: reached by its
+-- way in, Paths.lua), and that place { area, x, y } (insideAt, when it was)
+local function placed(kind, id, raw)
+	local data = spawns(kind, id, raw)
+	if not ns.LearnedSpawnsOf then return data end
+	return ns.LearnedSpawnsOf(kind, id, data)
+end
+-- the path an NPC walks ("zone:x,y,x,y", in order: Quests.lua's 7th field), as {zone = {x, y, ...}}
+local function pathOf(raw)
+	if type(raw) ~= "string" or raw == "" then return nil end
+	local out
+	for zone, list in raw:gmatch("(%d+):([^|]+)") do
+		local pts = {}
+		for v in list:gmatch("[^,]+") do pts[#pts + 1] = tonumber(v) end
+		out = out or {}
+		out[tonumber(zone)] = pts
+	end
+	return out
+end
+
+-- whether a walked path goes round (2026-11-27): its last point leads back to its first in a step like its others.
+-- Else it's walked up and down (the data keeps a there-and-back route's way out only)
+function ns.PathLoops(pts)
+	local n = pts and #pts or 0
+	if n < 8 then return false end   -- (three points or fewer: there and back)
+	local steps = {}
+	for i = 1, n - 3, 2 do steps[#steps + 1] = math.sqrt((pts[i + 2] - pts[i]) ^ 2 + (pts[i + 3] - pts[i + 1]) ^ 2) end
+	table.sort(steps)
+	local mid = steps[math.floor((#steps + 1) / 2)]
+	return math.sqrt((pts[1] - pts[n - 1]) ^ 2 + (pts[2] - pts[n]) ^ 2) <= math.max(2 * mid, 0.3)
+end
+
+-- the words for where it is up or down (Quests.lua's floor: "d" downstairs, "u" upstairs), short and for the hover
+local FLOOR_WORDS = { d = { "downstairs", "Downstairs: in a cellar or on a floor below the ground round it",
+	"downstairs: take the stairs down" }, u = { "upstairs", "Upstairs: on a floor above the ground round it",
+	"upstairs: take the stairs up" },
+	-- (inside a dungeon, at its entrance: Quests.lua's "i", 2026-12-02; Forever's dungeons' givers and hand-ins)
+	i = { "inside", "Inside the dungeon: the arrow goes to its entrance", "inside the dungeon: go in" } }
+function ns.FloorWords(floor, which)
+	local w = floor and FLOOR_WORDS[floor]
+	return w and w[which or 1] or nil
+end
+
+-- who a step's place is, as the arrow and the Next box say it: "Captured Scarlet Zealot (downstairs)", "Deathguard
+-- Bartholomew (walks a path)"
+function ns.WhoWords(w, who)
+	who = who or (w and w.who ~= "" and w.who) or nil
+	if not (who and w) then return who end
+	if w.floor == "i" and w.dungeon then who = who .. " (inside " .. w.dungeon .. ")"
+	elseif w.floor and FLOOR_WORDS[w.floor] then who = who .. " (" .. FLOOR_WORDS[w.floor][1] .. ")" end
+	if w.walks then who = who .. (w.route and w.route.loops and " (walks a loop)" or " (walks a path)") end
+	return who
+end
+
+function ns.QNpc(id)
+	local n = fields(db().npcs[id])
+	if not n then return nil end
+	local sp, inside, last = placed("n", id, n[6])
+	return { id = id, kind = "n", name = n[1], min = tonumber(n[2]), max = tonumber(n[3]), zone = tonumber(n[4]), f = n[5],
+		spawns = sp, inside = inside or nil, insideAt = inside and last or nil, path = pathOf(n[7]),
+		outsideAt = inside == false and last or nil,   -- (where you found it outdoors: Paths.lua's way in passes it over)
+		floor = n[8] }   -- ("d" downstairs, "u" upstairs, "i" inside its zone, a dungeon: Quests.lua's 8th field; Guide.lua's pt.floor)
+end
+function ns.QObject(id)
+	local o = fields(db().objects[id])
+	if not o then return nil end
+	local sp, inside, last = placed("o", id, o[3])
+	return { id = id, kind = "o", name = o[1], zone = tonumber(o[2]), spawns = sp, inside = inside or nil,
+		insideAt = inside and last or nil, outsideAt = inside == false and last or nil, floor = o[4] }   -- (as an NPC's)
+end
+function ns.QItem(id)
+	local i = fields(db().items[id])
+	-- (vendors: who sells one nothing drops, Quests.lua's 4th field)
+	return i and { id = id, name = i[1] or "", npcs = ids(i[2]), objects = ids(i[3]), vendors = ids(i[4]) } or nil
+end
+-- ---- other languages (2026-11-30, the owner: "make Goldfang work on non-English clients": German, French, Spanish,
+-- Russian). Quests.lua's names are English; the game's quest log, units, zones and professions are in the client's
+-- language. So Goldfang goes by ids and by position where the game gives them, and by name only on an English client.
+function ns.EnglishClient()
+	local l = GetLocale and GetLocale()
+	return l == nil or l == "enUS" or l == "enGB"
+end
+
+-- which of the quest's mobs, objects or items each objective in your log is for: { [i] = { kind = "n"|"o"|"i", id,
+-- key = kind .. id, name, drop } } (an objective it can't tell is left out). Two ways, and they must agree:
+--   by name   the data's (English) name in the objective's text: an English client's way (a German log never has it)
+--   by place  the log lists a quest's kills ("monster"), objects ("object") and items ("item") in the data's order of
+--             each (the quest's own order, as the data keeps it): the k-th objective of a type is the k-th of that kind,
+--             only when the log has as many of that type as the data has of the kind and each one's count (2/6's 6)
+--             is the data's. A log without types (an older client) goes by place only for a quest of one kind, and
+--             only on a client not in English.
+-- An English client names first and places the rest; any other names only what placing left (a proper name, Barak
+-- Kodobane, reads the same in every language). Either way an objective neither can tell has no target, and the guide
+-- then takes all of the quest's candidates (GuideWhere's loose), never a wrong one.
+local KIND_OF_TYPE, KIND_KEY = { monster = 1, object = 2, item = 3 }, { "n", "o", "i" }
+local TARGET_CACHE_MAX = 300
+local targetCache, targetCount = {}, 0
+local function needOf(o)
+	if type(o.need) == "number" then return o.need end
+	local _, need = tostring(o.text or ""):match("(%d+)%s*/%s*(%d+)")
+	return tonumber(need)
+end
+function ns.ObjectiveTargets(Q, objs)
+	if not (Q and Q.obj and type(objs) == "table" and #objs > 0) then return {} end
+	local parts = { tostring(Q.id) }
+	for _, o in ipairs(objs) do parts[#parts + 1] = tostring(o.type or "") .. "\1" .. tostring(o.text or "") end
+	local ck = table.concat(parts, "\2")
+	if targetCache[ck] then return targetCache[ck] end
+	local lists = { {}, {}, {} }
+	for k = 1, 3 do
+		for _, id in ipairs(Q.obj[k] or {}) do
+			local x = (k == 1 and ns.QNpc(id)) or (k == 2 and ns.QObject(id)) or (k == 3 and ns.QItem(id)) or nil
+			lists[k][#lists[k] + 1] = { kind = KIND_KEY[k], id = id, key = KIND_KEY[k] .. id, name = x and x.name or "",
+				drop = k == 3 and x and x.npcs and #x.npcs > 0 or nil }
+		end
+	end
+	local out, taken = {}, {}
+	local function names()
+		for i, o in ipairs(objs) do
+			if not out[i] then
+				local text = tostring(o.text or "")
+				local what = text:match("^%s*(.-)%s*:%s*%d+%s*/%s*%d+%s*$") or text:match("^%s*%d+%s*/%s*%d+%s+(.-)%s*$") or text
+				local best, bl
+				for k = 1, 3 do
+					for _, t in ipairs(lists[k]) do
+						if t.name ~= "" and not taken[t.key] then
+							-- (the name as it is first, then the longest name inside the text: "Vile Familiar Head" is the
+							-- item, not the Vile Familiar)
+							local l = (t.name == what and 1e6) or (text:find(t.name, 1, true) and #t.name) or nil
+							if l and (not bl or l > bl) then best, bl = t, l end
+						end
+					end
+				end
+				if best then out[i], taken[best.key] = best, true end
+			end
+		end
+	end
+	local function places()
+		local typed, anyType = { {}, {}, {} }, false
+		for i, o in ipairs(objs) do
+			if o.type ~= nil then anyType = true end
+			local k = KIND_OF_TYPE[o.type]
+			if k then typed[k][#typed[k] + 1] = i end
+		end
+		if not anyType then
+			-- (no types: a client not in English only, where names can't do it; on English the names are surer)
+			if ns.EnglishClient() then return end
+			local only
+			for k = 1, 3 do
+				if #lists[k] > 0 then
+					if only then return end
+					only = k
+				end
+			end
+			if not only then return end
+			for i = 1, #objs do typed[only][i] = i end
+		end
+		for k = 1, 3 do
+			local idx, list = typed[k], lists[k]
+			if #idx > 0 and #idx == #list then
+				local ok = true
+				for j, i in ipairs(idx) do
+					local t, had = list[j], out[i]
+					local want, need = Q.counts and Q.counts[t.id], needOf(objs[i])
+					if (had and had ~= t) or (not had and taken[t.key]) or (want and need and want ~= need) then ok = false; break end
+				end
+				if ok then
+					for j, i in ipairs(idx) do if not out[i] then out[i], taken[list[j].key] = list[j], true end end
+				end
+			end
+		end
+	end
+	if ns.EnglishClient() then names(); places() else places(); names() end
+	targetCount = targetCount + 1
+	if targetCount > TARGET_CACHE_MAX then targetCache, targetCount = {}, 1 end
+	targetCache[ck] = out
+	return out
+end
+
+-- the same by the objective's text: { [text] = target } for a quest log entry (the guide passes texts around)
+function ns.ObjectiveTargetMap(Q, entry)
+	local out = {}
+	local objs = entry and entry.objectives
+	for i, t in pairs(ns.ObjectiveTargets(Q, objs)) do
+		local text = objs[i] and objs[i].text
+		if text then out[text] = t end
+	end
+	return out
+end
+
+-- the mob's name in "Plainstrider slain: 2/6" in the client's language, from the game's own words for it
+-- (QUEST_MONSTERS_KILLED, "%s slain: %d/%d"; a German client's "%s getötet: %d/%d"), or nil
+local killedPattern
+local function formatPattern(f)
+	local out, pos = {}, 1
+	while true do
+		local s, e, tok = f:find("%%(%d*%$?[sd])", pos)
+		if not s then break end
+		out[#out + 1] = (f:sub(pos, s - 1):gsub("%p", "%%%0"))
+		out[#out + 1] = tok:sub(-1) == "s" and "(.-)" or "%d+"
+		pos = e + 1
+	end
+	out[#out + 1] = (f:sub(pos):gsub("%p", "%%%0"))
+	return "^%s*" .. table.concat(out) .. "%s*$"
+end
+local killedSuffix = nil
+function ns.KilledName(text)
+	if killedPattern == nil then
+		local f = QUEST_MONSTERS_KILLED
+		killedPattern = (type(f) == "string" and f:find("%%%d*%$?s")) and formatPattern(f) or false
+	end
+	if not killedPattern or type(text) ~= "string" then return nil end
+	local name = text:match(killedPattern)
+	if name and name ~= "" then return name end
+	-- (Forever writes objectives count-first, "0/8 Ebenenschreiter getötet": the count off the front and the format's
+	-- own word after the name off the end; 2026-11-30 review)
+	if killedSuffix == nil then
+		local s = QUEST_MONSTERS_KILLED:match("%%%d*%$?s(.-):")
+		killedSuffix = s and s:gsub("^%s+", ""):gsub("%s+$", "") or false
+	end
+	local rest = text:match("^%s*%d+%s*/%s*%d+%s+(.-)%s*$")
+	if not rest or rest == "" then return nil end
+	if killedSuffix and killedSuffix ~= "" and #rest > #killedSuffix and rest:sub(-#killedSuffix) == killedSuffix then
+		rest = rest:sub(1, -#killedSuffix - 1):gsub("%s+$", "")
+		return rest ~= "" and rest or nil
+	end
+	return nil
+end
+
+-- the name to target an NPC by (the target button's /targetexact, which goes by the name the game shows): the data's on
+-- an English client; on another, the name the game showed you for that NPC id (Activity.lua notes it as you target or
+-- mouse over units, or talk to them), else nil: no button rather than one that finds nothing
+function ns.NpcTargetName(id)
+	if not id then return nil end
+	if ns.EnglishClient() then
+		local n = ns.QNpc(id)
+		return n and n.name ~= "" and n.name or nil
+	end
+	return (ns.npcNames and ns.npcNames[id]) or (ns.db and ns.db.npcNames and ns.db.npcNames[id]) or nil
+end
+
+-- who drops an item: {npc, rate, source, npc, rate, source, ...} (Quests.lua D: one "npc,rate,src,..." string)
+function ns.QDrops(itemID)
+	local d = ns.qdb and ns.qdb.drops and ns.qdb.drops[itemID]
+	if type(d) ~= "string" then return d end
+	local out = {}
+	for v in d:gmatch("[^,]+") do out[#out + 1] = tonumber(v) end
+	return out
+end
+function ns.ZoneName(z) return z and db().zones[z] or nil end
+
+function ns.QuestDone(id)
+	local f = C_QuestLog and C_QuestLog.IsQuestFlaggedCompleted
+	return f and f(id) and true or false
+end
+function ns.QuestInLog(id)
+	local f = C_QuestLog and C_QuestLog.GetLogIndexForQuestID
+	return f and f(id) ~= nil or false
+end
+
+-- where something is: "Zone 51.5, 30.9" (the zone with most spawn points; preferring `zone` if it's there), or the zone
+function ns.QWhere(x, zone)
+	if not x then return nil end
+	local best, n = nil, 0
+	for z, pts in pairs(x.spawns or {}) do
+		if z == zone then best, n = z, math.huge end
+		if #pts > n then best, n = z, #pts end
+	end
+	if best then
+		local pts = x.spawns[best]
+		return string.format("%s %.1f, %.1f", ns.ZoneName(best) or "?", pts[1], pts[2]), best, pts[1], pts[2]
+	end
+	return ns.ZoneName(x.zone)
+end
+
+local myRace, myClass
+local function me()
+	if not myRace then
+		-- (not "UnitRace and UnitRace(...)": an and-expression keeps only the first return value)
+		local race, class
+		if UnitRace then
+			local _, file, id = UnitRace("player")
+			race = id
+			-- Skyborne (Forever's new race, both sides): the quest data's bit is 2^32 for the Alliance's, 2^33 for the
+			-- Horde's, whatever id the client gives the race (2026-11-17)
+			if file == "Skyborne" then
+				race = (UnitFactionGroup and UnitFactionGroup("player") == "Alliance") and 33 or 34
+			end
+		end
+		if UnitClass then class = select(3, UnitClass("player")) end
+		myRace, myClass = race, class
+	end
+	return myRace, myClass
+end
+
+-- the professions quests ask for, by skill line (the quest data's requiredSkill), as the skills list names them
+local SKILL_LINES = { [129] = "First Aid", [164] = "Blacksmithing", [165] = "Leatherworking", [171] = "Alchemy", [182] = "Herbalism",
+	[185] = "Cooking", [186] = "Mining", [197] = "Tailoring", [202] = "Engineering", [333] = "Enchanting", [356] = "Fishing",
+	[393] = "Skinning" }
+ns.SkillLineNames = SKILL_LINES   -- (Professions.lua: a profession by its skill line on any client language, 2026-11-30)
+-- do you have the profession a quest needs, at its rank? (2026-11-22: quests for a profession were offered to everyone;
+-- true when the game won't say or it's a skill Goldfang doesn't read)
+local function hasSkill(line, rank)
+	local name = SKILL_LINES[line]
+	if not (name and ns.MyProfessions and ns.CanReadProfessions and ns.CanReadProfessions()) then return true end
+	for _, p in ipairs(ns.MyProfessions()) do
+		if p.name == name then return (p.rank or 0) >= (rank or 0) end
+	end
+	return false
+end
+
+-- could you pick it up now: your class, race and profession, prerequisites done, not done, not in your log, your level
+function ns.QuestEligible(q, level)
+	if not q or ns.QuestDone(q.id) or ns.QuestInLog(q.id) then return false end
+	if q.req and level and q.req > level then return false end
+	local race, class = me()
+	if q.cls and q.cls > 0 and class and not has(q.cls, class) then return false end
+	-- the other faction's quests (an account with both has both in Quests.lua): race mask, bit = race id
+	if q.races and q.races > 0 and race and not has(q.races, race) then return false end
+	if q.skill and not hasSkill(q.skill, q.skillRank) then return false end
+	for _, p in ipairs(q.pre or {}) do if not ns.QuestDone(p) then return false end end
+	-- one of the quests it rules out is done or in your log (another trainer's Call of Fire; the other race's chain)
+	for _, x in ipairs(q.excl or {}) do if ns.QuestDone(x) or ns.QuestInLog(x) then return false end end
+	if q.pre1 then
+		local any = false
+		for _, p in ipairs(q.pre1) do if ns.QuestDone(p) then any = true end end
+		if not any then return false end
+	end
+	return true
+end
+
+-- the highest quest level that's grey (no XP) at your level: the game's own steps, wider as you level (7 under you at
+-- 20, 11 at 50; 2026-11-17: the guide's flat 6 dropped quests that were still green)
+function ns.GreyLevel(level)
+	if level <= 5 then return 0 end
+	if level <= 39 then return level - 5 - math.floor(level / 10) end
+	if level <= 59 then return level - 1 - math.floor(level / 5) end
+	return level - 9
+end
+
+-- is your race one of these (race bits, 2^(race id - 1))? (the guide's starting zones; true if the game won't say)
+function ns.RaceIn(mask)
+	local race = me()
+	return not race or not mask or has(mask, race)
+end
+
+-- is your class one of these (class bits, 2^(class id - 1))? (the guide's class quests; true if the game won't say)
+function ns.ClassIn(mask)
+	local _, class = me()
+	return not class or not mask or has(mask, class)
+end
+
+-- who gives a quest: its first NPC, else its first object (a chest, a book, a present under a tree)
+local function giverOf(q)
+	local s = q.start
+	return s and ((s[1] and s[1][1] and ns.QNpc(s[1][1])) or (s[2] and s[2][1] and ns.QObject(s[2][1]))) or nil
+end
+
+-- the zone a quest is in: its own, else where its giver stands (2026-11-22: objects too; quests begun at one, as the
+-- Winter Veil presents are, showed "?")
+local function questZone(q)
+	if q.zone and q.zone > 0 and ns.ZoneName(q.zone) then return q.zone end
+	local n = giverOf(q)
+	if n then
+		local _, z = ns.QWhere(n)
+		return z or n.zone
+	end
+end
+
+-- somewhere to pick it up: an NPC or object gives it, or it's begun by an item that's in your bags (2026-11-22: 381
+-- quests begun by an item were offered to everyone, and ~170 that nothing in the data starts showed as "?"; the
+-- item counts as there when the game won't say)
+local function startOK(q)
+	local s = q.start
+	if not s then return false end
+	if (s[1] and s[1][1]) or (s[2] and s[2][1]) then return true end
+	if not (s[3] and s[3][1]) then return false end
+	local count = (C_Item and C_Item.GetItemCount) or GetItemCount
+	if not count then return true end
+	for _, item in ipairs(s[3]) do
+		if (count(item) or 0) > 0 then return true end
+	end
+	return false
+end
+
+-- a low quest from another race's starting zone (the guide's starting zones, Quests.lua's starts): your faction may take
+-- it, but it's not one to send you across the world for, so "Other zones" leaves it out (2026-11-22: an Orc at level 1
+-- was shown Deathknell's and Camp Narache's quests); shown when you're there
+local function otherRacesStart(q)
+	local starts = db().starts
+	if not starts or (q.lvl or 99) > (db().startMax or 14) then return false end
+	-- where its giver stands (as the guide reads it), else the giver's zone or the quest's (no spawn points in the data)
+	local g = giverOf(q)
+	local mask
+	for z in pairs(g and g.spawns or {}) do
+		if starts[z] then mask = starts[z]; break end
+	end
+	if not (g and next(g.spawns or {})) then mask = (g and g.zone and starts[g.zone]) or (q.zone and starts[q.zone]) end
+	return mask ~= nil and not ns.RaceIn(mask)
+end
+
+-- quests you could pick up: {here = in this zone, other = elsewhere around your level}, by level. The ones here are
+-- cached (it looks at every quest; the map pins ask often): until a quest is accepted, turned in or abandoned, or you
+-- change zone or level (2026-11-15 perf pass). The ones elsewhere only with withOther (the Quests tab), not kept
+-- (2026-11-21 memory pass: they were ~300 KB held for one view). 2026-11-23 profile: with the Quests tab open, every
+-- money or bag change scanned all quests again (most of the Next box's refresh time), so those are kept too while the
+-- tab is in use: dropped with the others, and once nothing has asked for them for OTHER_KEEP seconds
+local OTHER_KEEP = 60
+local availCache, otherCache
+function ns.InvalidateQuests() availCache, otherCache = nil, nil end
+function ns.AvailableQuests(level, zoneName, withOther)
+	local key = tostring(level) .. "|" .. tostring(zoneName)
+	local now = GetTime and GetTime() or 0
+	local fresh = availCache and availCache.key == key
+	if withOther then
+		if fresh and otherCache and otherCache.key == key and availCache.here == otherCache.here then
+			otherCache.at = now
+			return availCache.here, otherCache.other
+		end
+	else
+		if otherCache and now - otherCache.at > OTHER_KEEP then otherCache = nil end
+		if fresh then return availCache.here, {} end
+	end
+	local here, other = ns.ScanAvailableQuests(level, zoneName, not withOther)
+	availCache = { key = key, here = here }
+	otherCache = withOther and { key = key, here = here, other = other, at = now } or nil
+	return here, other
+end
+
+function ns.ScanAvailableQuests(level, zoneName, hereOnly)
+	local here, other = {}, {}
+	for id, raw in ns.Rows(db().quests) do
+		-- 2026-11-22: a quest without a level isn't "around your level" (read as 0, it showed as "[?] Rekindle | ?" to
+		-- levels 1-6 only: the dry run's level 1 character)
+		local lvl = questLevel(raw)
+		local q = lvl and lvl >= level - 6 and lvl <= level + 5 and ns.Quest(id)
+		-- (2026-11-22: a world event's quests are its own guide's, Details > Events; they only open while it's on, and a
+		-- few showed at every level: the Winter Veil presents)
+		if q and not q.ev and ns.QuestEligible(q, level) and startOK(q) then
+			local z = questZone(q)
+			q.where = z
+			if z and ns.ZoneName(z) == zoneName then here[#here + 1] = q
+			elseif not hereOnly and not otherRacesStart(q) then other[#other + 1] = q end
+		end
+	end
+	local by = function(a, b)
+		if (a.lvl or 0) ~= (b.lvl or 0) then return (a.lvl or 0) < (b.lvl or 0) end
+		if (a.money or 0) ~= (b.money or 0) then return (a.money or 0) > (b.money or 0) end
+		return (a.id or 0) < (b.id or 0)   -- ties in one order, not the data's (2026-11-22)
+	end
+	table.sort(here, by)
+	table.sort(other, by)
+	return here, other
+end
+
+-- names containing `text` (case-insensitive): {quests, npcs, items}, at most `limit` each
+function ns.QuestSearch(text, limit)
+	limit = limit or 15
+	local t = (text or ""):lower()
+	local out = { quests = {}, npcs = {}, items = {} }
+	if t == "" then return out end
+	local num = tonumber(t)
+	for kind, key in pairs({ quests = "quests", npcs = "npcs", items = "items" }) do
+		for id, row in ns.Rows(db()[key]) do
+			if #out[kind] >= limit then break end
+			local nm = rowName(row)
+			if (num and id == num) or (type(nm) == "string" and nm:lower():find(t, 1, true)) then out[kind][#out[kind] + 1] = id end
+		end
+		table.sort(out[kind])
+	end
+	return out
+end
+
+-- your questing gold per XP (the route's: Today's rate / your questing XP an hour), what a quest is measured against
+function ns.QuestGoldRate(me)
+	local p = ns.data and ns.data.plan
+	local qr = p and p.questRoute and p.questRoute[me or ns.PlayerName()]
+	local a = p and p.advice and p.advice[me or ns.PlayerName()]
+	local gph
+	for _, r in ipairs(a and a.goal and a.goal.rates or {}) do
+		if (r.label or ""):find("^Quest") then gph = r.gph end
+	end
+	return (gph and qr and qr.xph and qr.xph > 0) and gph / qr.xph or nil
+end
+
+-- copper per XP a quest pays all in (quest gold, rewards at what they sell for, the loot of its kills), or nil
+function ns.QuestGPX(q)
+	if q.gv and q.gx and q.gx > 0 then return q.gv / q.gx end
+	if q.money and q.xp and q.xp > 0 then return q.money / q.xp end
+end
+
+local function goldPill(q, rate)
+	local g = ns.QuestGPX(q)
+	if not (g and rate) then return nil end
+	if g >= 1.2 * rate then return "good gold", "good" end
+	if g < 0.5 * rate then return "low gold", "mute" end
+end
+
+local function levelColor(lvl, level)
+	if not lvl or not level then return WHITE end
+	local d = lvl - level
+	return d >= 5 and RED or d >= 3 and ORANGE or d >= -2 and YELLOW or d >= -8 and GREEN or GREY
+end
+
+-- its place in Goldfang's own route (Quests.lua), or nil: the guide skips it
+function ns.GuideOrder(id) return ns.qdb and ns.qdb.guide and ns.qdb.guide[id] or nil end
+
+local function questRow(q, level, sub, rate)
+	local gold = q.gv or q.money
+	if ns.GuideOrder(q.id) then sub = (sub and (sub .. " · ") or "") .. "|cff5fbf5fGoldfang route|r" end
+	local pill, style = goldPill(q, rate)
+	local gpx = ns.QuestGPX(q)
+	return { title = levelColor(q.lvl, level) .. "[" .. (q.lvl or "?") .. "]|r " .. q.name,
+		sub = sub, value = gold and gold > 0 and ns.UI.Coin(gold, true) or nil,
+		pill = pill or ((q.gx or q.xp) and ((q.gx or q.xp) .. " xp") or nil), pillStyle = style or "mute",
+		icon = "Interface\\GossipFrame\\AvailableQuestIcon",
+		tip = gpx and string.format("All in: %s for %s XP (%.1f copper per XP%s). Quest gold %s; the rest is rewards at what they sell for and the loot of the mobs it makes you kill.",
+			ns.UI.Plain(ns.Money(gold or 0)), q.gx or q.xp or "?", gpx,
+			rate and string.format("; your questing makes %.1f", rate) or "", ns.UI.Plain(ns.Money(q.money or 0))) or nil,
+		onClick = function() ns.questPick = q.id; ns.RefreshPlan() end }
+end
+
+-- the best-paying quests you can pick up here: those paying 1.2x your questing gold per XP, best first
+function ns.BestQuestsHere(me, n)
+	local level = UnitLevel("player") or 1
+	local zone = ns.CurrentZone() or ""
+	local rate = ns.QuestGoldRate(me)
+	if not rate then return {} end
+	local here = ns.AvailableQuests(level, zone)
+	local best = {}
+	for _, q in ipairs(here) do
+		local g = ns.QuestGPX(q)
+		if g and g >= 1.2 * rate and (q.gv or q.money or 0) > 0 then best[#best + 1] = q end
+	end
+	table.sort(best, function(a, b)
+		local ga, gb = ns.QuestGPX(a), ns.QuestGPX(b)
+		if ga ~= gb then return ga > gb end
+		return (a.id or 0) < (b.id or 0)
+	end)
+	while #best > (n or 3) do table.remove(best) end
+	return best, rate
+end
+
+local function giverText(g)
+	if not g then return nil end
+	local n = g[1] and g[1][1] and ns.QNpc(g[1][1])
+	if n then return n.name .. (ns.QWhere(n) and (" (" .. ns.QWhere(n) .. ")") or "") end
+	local o = g[2] and g[2][1] and ns.QObject(g[2][1])
+	if o then return o.name .. (ns.QWhere(o) and (" (" .. ns.QWhere(o) .. ")") or "") end
+	local i = g[3] and g[3][1]
+	if i then return (ns.QItem(i) and ns.QItem(i).name or ns.ItemName(i)) .. " (an item)" end
+end
+
+-- the detail of one quest (back: what "< Back" does; the Quests tab's list by default)
+local function detailItems(items, id, level, back)
+	local q = ns.Quest(id)
+	if not q then return end
+	local ev = q.ev and ns.EventName and ns.EventName(q.ev)
+	items[#items + 1] = { header = q.name, note = string.format("level %s%s%s%s", q.lvl or "?", q.req and (", from " .. q.req) or "",
+		ns.QuestDone(id) and " · done" or ns.QuestInLog(id) and " · in your log" or "", ev and (" · " .. ev .. ": Details > Events") or "") }
+	items[#items + 1] = { title = "< Back", icon = "Interface\\Buttons\\UI-SpellbookIcon-PrevPage-Up",
+		onClick = back or function() ns.questPick = nil; ns.RefreshPlan() end }
+	local start = giverText(q.start)
+	if start then items[#items + 1] = { title = "Get it from " .. start, icon = "Interface\\GossipFrame\\AvailableQuestIcon" } end
+	local zone = questZone(q)
+	for _, nid in ipairs(q.obj and q.obj[1] or {}) do
+		local n = ns.QNpc(nid)
+		if n then
+			local c = q.counts and q.counts[nid]
+			items[#items + 1] = { title = string.format("Kill %s%s", c and (c .. " x ") or "", n.name),
+				sub = string.format("level %s%s · %s", n.min or "?", (n.max and n.max ~= n.min) and ("-" .. n.max) or "", ns.QWhere(n, zone) or "?"),
+				icon = "Interface\\Icons\\Ability_Warrior_Cleave" }
+		end
+	end
+	for _, oid in ipairs(q.obj and q.obj[2] or {}) do
+		local o = ns.QObject(oid)
+		if o then items[#items + 1] = { title = "Use " .. o.name, sub = ns.QWhere(o, zone) or "?", icon = "Interface\\Icons\\INV_Misc_Gear_01" } end
+	end
+	for _, iid in ipairs(q.obj and q.obj[3] or {}) do
+		local it = ns.QItem(iid)
+		local c = q.counts and q.counts[iid]
+		local from = {}
+		for k, nid in ipairs(it and it.npcs or {}) do
+			if k > 3 then from[#from + 1] = "..."; break end
+			local n = ns.QNpc(nid)
+			if n then from[#from + 1] = n.name .. (ns.QWhere(n, zone) and (" (" .. ns.QWhere(n, zone) .. ")") or "") end
+		end
+		for k, oid in ipairs(it and it.objects or {}) do
+			if k > 2 then break end
+			local o = ns.QObject(oid)
+			if o then from[#from + 1] = o.name .. (ns.QWhere(o, zone) and (" (" .. ns.QWhere(o, zone) .. ")") or "") end
+		end
+		items[#items + 1] = { item = iid, title = string.format("Collect %s%s", c and (c .. " x ") or "", (it and it.name ~= "" and it.name) or ns.ItemName(iid)),
+			sub = #from > 0 and ("From " .. table.concat(from, ", ")) or "Where: not in the data", showItem = true }
+	end
+	local fin = giverText(q.finish)
+	if fin then items[#items + 1] = { title = "Hand in to " .. fin, icon = "Interface\\GossipFrame\\ActiveQuestIcon" } end
+	if q.money or q.xp then
+		items[#items + 1] = { title = "Pays", sub = (q.xp and (q.xp .. " XP") or "") .. " (Classic data; your own turn-ins replace it once the companion has seen them)",
+			value = q.money and ns.UI.Coin(q.money, true) or nil, icon = "Interface\\Icons\\INV_Misc_Coin_01" }
+	end
+	if q.nxt and ns.Quest(q.nxt) then
+		items[#items + 1] = questRow(ns.Quest(q.nxt), level, "Next in the chain")
+	end
+end
+
+-- for Details > Events (Events.lua): a quest's detail with its own way back, and who gives it
+ns.QuestDetail = detailItems
+ns.QuestGiverText = giverText
+
+-- the Quests tab
+function ns.QuestItems(me)
+	local items = {}
+	if not ns.HasRows(db().quests) then
+		return { { text = "No quest data yet: reinstall Goldfang (its Quests.lua holds the quest database), then /reload." } }
+	end
+	local level = UnitLevel("player") or 1
+	if ns.questPick then
+		detailItems(items, ns.questPick, level)
+		return items
+	end
+	items[#items + 1] = { title = ns.questSearch and ("Search: \"" .. ns.questSearch .. "\"") or "Search quests, NPCs and items",
+		sub = ns.questSearch and "Click to search again" or "By name or ID", icon = "Interface\\Icons\\INV_Misc_Spyglass_03",
+		onClick = function()
+			ns.Prompt("Search quests, NPCs and items:", ns.questSearch or "", function(t)
+				t = strtrim and strtrim(t or "") or (t or "")
+				ns.questSearch = t ~= "" and t or nil
+				ns.RefreshPlan()
+			end)
+		end,
+		onRightClick = function() ns.questSearch = nil; ns.RefreshPlan() end, tip = "Right-click to clear the search." }
+	if ns.questSearch then
+		local r = ns.QuestSearch(ns.questSearch)
+		if #r.quests > 0 then
+			items[#items + 1] = { header = "Quests" }
+			for _, id in ipairs(r.quests) do
+				local q = ns.Quest(id)
+				local ev = q.ev and ns.EventName and ns.EventName(q.ev)
+				items[#items + 1] = questRow(q, level, (ns.ZoneName(questZone(q)) or "?") .. (ev and (" · " .. ev) or "")
+					.. (ns.QuestDone(id) and " · done" or ""), ns.QuestGoldRate(me))
+			end
+		end
+		if #r.npcs > 0 then
+			items[#items + 1] = { header = "NPCs" }
+			for _, id in ipairs(r.npcs) do
+				local n = ns.QNpc(id)
+				items[#items + 1] = { title = n.name, sub = string.format("level %s · %s", n.min or "?", ns.QWhere(n) or "?"),
+					icon = "Interface\\Icons\\INV_Misc_Head_Human_01" }
+			end
+		end
+		if #r.items > 0 then
+			items[#items + 1] = { header = "Items" }
+			for _, id in ipairs(r.items) do
+				local it = ns.QItem(id)
+				local who = {}
+				for k, nid in ipairs(it.npcs or {}) do
+					if k > 3 then break end
+					local n = ns.QNpc(nid)
+					if n then who[#who + 1] = n.name end
+				end
+				items[#items + 1] = { item = id, title = it.name ~= "" and it.name or ns.ItemName(id), showItem = true,
+					sub = #who > 0 and ("Dropped by " .. table.concat(who, ", ")) or "Not dropped by anything in the data" }
+			end
+		end
+		if #r.quests + #r.npcs + #r.items == 0 then items[#items + 1] = { text = "Nothing matches." } end
+		return items
+	end
+	local zone = ns.CurrentZone() or ""
+	local here, other = ns.AvailableQuests(level, zone, true)
+	local rate = ns.QuestGoldRate(me)
+	-- most gold per XP first (every quest takes you the same way to the goal level; the gold is what differs)
+	-- or in the guide's route order (Settings: the sort row below), quests the guide skips last
+	local guideSort = ns.db and ns.db.settings.questSort == "guide"
+	local function byGold(list)
+		local out = {}
+		for i, q in ipairs(list) do out[i] = q end
+		table.sort(out, function(a, b)
+			if guideSort then
+				local oa, ob = ns.GuideOrder(a.id) or math.huge, ns.GuideOrder(b.id) or math.huge
+				if oa ~= ob then return oa < ob end
+			end
+			local ga, gb = ns.QuestGPX(a) or -1, ns.QuestGPX(b) or -1
+			if ga ~= gb then return ga > gb end
+			if (a.lvl or 0) ~= (b.lvl or 0) then return (a.lvl or 0) < (b.lvl or 0) end
+			return (a.id or 0) < (b.id or 0)   -- ties in one order, not the data's (2026-11-22)
+		end)
+		return out
+	end
+	local order = guideSort and "Goldfang route order" or "most gold per XP first"
+	items[#items + 1] = { title = "Sorted: " .. order, sub = "Click for " .. (guideSort and "most gold per XP first" or "Goldfang route order"),
+		icon = "Interface\\Icons\\INV_Misc_Map_01", onClick = function()
+			ns.db.settings.questSort = guideSort and "gold" or "guide"
+			ns.RefreshPlan()
+		end }
+	items[#items + 1] = { header = "Available here", note = (zone ~= "" and (zone .. ", ") or "") .. order }
+	if #here == 0 then items[#items + 1] = { text = "Nothing you can pick up in this zone right now." } end
+	for i, q in ipairs(byGold(here)) do
+		if i > 25 then break end
+		items[#items + 1] = questRow(q, level, "From " .. (giverText(q.start) or "?"), rate)
+	end
+	if #other > 0 then
+		items[#items + 1] = { header = "Other zones for your level", note = order }
+		for i, q in ipairs(byGold(other)) do
+			if i > 20 then break end
+			items[#items + 1] = questRow(q, level, ns.ZoneName(q.where) or "?", rate)
+		end
+	end
+	return items
+end
+
+-- Auto-accept and auto turn-in (2026-11-22, the owner: "add auto accept as an option in settings", then "add auto
+-- turn-in too"; each off by default, Settings). When you talk to a quest giver, one step per window the game shows:
+--   turn-in  a finished quest in its list is opened, its "Continue" page goes on, and it's handed in when there's no
+--            reward to choose (with a choice the window waits for you; Goldfang's mark shows the best); never one that
+--            costs gold to hand in
+--   accept   a quest it offers is opened and accepted: while the guide is on, only the guide's, and only when it has you
+--            take it now (ns.GuideTakesNow: 2026-11-22, the owner: "it should only pick up quests that are part of the
+--            guide"; 2026-12-03, not a level 27 one at 18), else any; grey and repeatable ones
+--            are left for you
+-- Hand-ins come first (a follow-up opens once its quest is in).
+-- One talk to an NPC is one visit (2026-11-23 review): Shift held when it starts, or pressed during it, stops both
+-- until you walk away; each quest is opened once a visit (a full log or a reward to choose would open it again and
+-- again, hiding the NPC's flight master or vendor page); a quest page is accepted only when Goldfang opened it from
+-- the list, or the NPC opened it itself (a giver with one quest, a follow-up after a hand-in), never one you clicked,
+-- one a party member shared or one an item started; nothing is accepted with a full log.
+local visit = { t = nil }
+local function now() return (GetTime and GetTime()) or (time and time()) or 0 end
+local function npcGUID() return UnitGUID and UnitGUID("npc") or nil end
+local function visitFor(event)
+	local g, t = npcGUID(), now()
+	if visit.t == nil or visit.guid ~= g or (visit.closed and t - visit.closed > 1) then
+		visit = { t = t, guid = g, paused = false, tried = {}, picked = {}, list = false }
+	end
+	visit.closed = nil
+	if IsShiftKeyDown and IsShiftKeyDown() then visit.paused = true end
+	return visit
+end
+local function auto(kind, v)
+	local s = ns.db and ns.db.settings
+	return s and s[kind] == true and not v.paused
+end
+
+local function logFull()   -- (the quests in it, headers left out: as the Next box counts them)
+	local log = ns.QuestLogEntries and ns.QuestLogEntries()
+	return log ~= nil and #log >= (ns.QuestLogMax and ns.QuestLogMax() or 20)
+end
+
+-- the quest id of the older list's quest i (QUEST_GREETING), where the client gives it (GetAvailableQuestInfo's 5th
+-- value), else nil
+local function availableID(i)
+	if not GetAvailableQuestInfo then return nil end
+	local ok, _, _, _, _, id = pcall(GetAvailableQuestInfo, i)
+	return ok and type(id) == "number" and id > 0 and not (issecretvalue and issecretvalue(id)) and id or nil
+end
+
+-- is this a quest to take? (id, else the title: the older list gives names only. The data's titles are English: on a
+-- client in another language a title alone is never the guide's, so it's left for you; 2026-11-30)
+-- (the guide's, and one it has you take now: ns.GuideTakesNow, 2026-12-03; a level 27 dungeon quest went in at 18)
+local function wanted(id, title)
+	if not (ns.GuideOn and ns.GuideOn() and ns.GuideHas) then return true end   -- no guide (a bank, 60, off): any
+	local takes = ns.GuideTakesNow or ns.GuideHas
+	if id then return takes(id) end
+	if type(title) ~= "string" or not ns.EnglishClient() then return false end
+	for qid, row in ns.Rows(db().quests) do
+		if rowName(row) == title and takes(qid) then return true end
+	end
+	return false
+end
+ns.AutoWanted = wanted   -- (tests)
+
+-- a quest page the NPC opened itself: not grey for you (Goldfang's level for it), not a daily, not from a player
+local function npcOpened(id, itemStart)
+	if itemStart and itemStart ~= 0 then return false end
+	if UnitIsPlayer and (UnitIsPlayer("npc") or UnitIsPlayer("questnpc")) then return false end   -- shared
+	if (QuestIsDaily and QuestIsDaily()) or (QuestIsWeekly and QuestIsWeekly()) then return false end
+	local lvl = id and ns.QuestLevelOf and ns.QuestLevelOf(id)
+	local me = UnitLevel and UnitLevel("player") or 1
+	if lvl and lvl > 0 and lvl <= ns.GreyLevel(me) then return false end
+	return true
+end
+
+-- what an NPC you talk to offers, for the guide (ns.GuideNotOffered: a step whose giver this is and who doesn't offer
+-- its quest to you is passed over). Read-only: it only reads the window the game shows
+local function seenOffers(event)
+	if not ns.GuideNotOffered then return end
+	local g = UnitGUID and UnitGUID("npc")
+	local npc = type(g) == "string" and tonumber(g:match("^Creature%-%d+%-%d+%-%d+%-%d+%-(%d+)"))
+	if not npc then return end
+	local offered = {}
+	if event == "GOSSIP_SHOW" and C_GossipInfo and C_GossipInfo.GetAvailableQuests then
+		for _, q in ipairs(C_GossipInfo.GetAvailableQuests() or {}) do if q.questID then offered[q.questID] = true end end
+		for _, q in ipairs(C_GossipInfo.GetActiveQuests and C_GossipInfo.GetActiveQuests() or {}) do
+			if q.questID then offered[q.questID] = true end
+			if q.isComplete then return end   -- (a hand-in here may open what you're after: judge after it)
+		end
+	elseif event == "QUEST_GREETING" and GetNumAvailableQuests and GetAvailableTitle then
+		for i = 1, GetNumActiveQuests and GetNumActiveQuests() or 0 do
+			if GetActiveTitle and select(2, GetActiveTitle(i)) then return end   -- (a hand-in first: as above)
+		end
+		-- (each by its id where the game gives it, else its title: the data's titles are English, so on a client in
+		-- another language a list without ids says nothing, rather than every quest there "not offered"; 2026-11-30)
+		for i = 1, GetNumAvailableQuests() or 0 do
+			local id = availableID(i)
+			if id then offered[id] = true
+			elseif ns.EnglishClient() then offered["t:" .. tostring(GetAvailableTitle(i))] = true
+			else return end
+		end
+	elseif event == "TRAINER_SHOW" or event == "MERCHANT_SHOW" then
+		-- (straight to their trainer or shop window: nothing to offer you; a giver with a quest for you lists it first.
+		-- Not a quest page you clicked: that shows one quest of several)
+	else
+		return
+	end
+	pcall(ns.GuideNotOffered, npc, offered)
+end
+local offerWatch = CreateFrame("Frame")
+pcall(offerWatch.RegisterEvent, offerWatch, "TRAINER_SHOW")
+pcall(offerWatch.RegisterEvent, offerWatch, "MERCHANT_SHOW")
+offerWatch:SetScript("OnEvent", function(_, event) seenOffers(event) end)
+
+local function autoEvent(event, arg1)
+	if event == "GOSSIP_SHOW" or event == "QUEST_GREETING" then seenOffers(event) end
+	if event == "GOSSIP_CLOSED" or event == "QUEST_FINISHED" then
+		visit.closed = now()
+		return
+	end
+	local v = visitFor(event)
+	local accept, turnin = auto("autoAccept", v), auto("autoTurnIn", v)
+	if event == "GOSSIP_SHOW" or event == "QUEST_GREETING" then v.list = true end
+	if not (accept or turnin) then return end
+	if event == "QUEST_DETAIL" then
+		if not (accept and AcceptQuest) or logFull() then return end
+		local id, title = GetQuestID and GetQuestID() or nil, GetTitleText and GetTitleText() or nil
+		if id == 0 then id = nil end
+		local key = id or ("t:" .. tostring(title))
+		if v.picked[key] or v.picked["t:" .. tostring(title)]
+			or (not v.list and not v.tried[key] and wanted(id, title) and npcOpened(id, arg1)) then
+			v.tried[key] = true
+			AcceptQuest()
+		end
+	elseif event == "QUEST_PROGRESS" then   -- the "Continue" page of a quest you're handing in
+		if turnin and CompleteQuest and IsQuestCompletable and IsQuestCompletable() then CompleteQuest() end
+	elseif event == "QUEST_COMPLETE" then   -- its reward page
+		if not (turnin and GetQuestReward) then return end
+		local choices = GetNumQuestChoices and GetNumQuestChoices() or 0
+		local cost = GetQuestMoneyToGet and GetQuestMoneyToGet() or 0
+		if choices <= 1 and (cost or 0) <= 0 then
+			v.list = false   -- (a follow-up page the game opens next is the NPC's)
+			GetQuestReward(choices)
+		end
+	elseif event == "GOSSIP_SHOW" then
+		local G = C_GossipInfo
+		if not G then return end
+		if turnin and G.GetActiveQuests and G.SelectActiveQuest then
+			for _, q in ipairs(G.GetActiveQuests() or {}) do
+				if q.isComplete and q.questID and not v.tried["in" .. q.questID] then
+					v.tried["in" .. q.questID] = true
+					G.SelectActiveQuest(q.questID)
+					return
+				end
+			end
+		end
+		if accept and not logFull() and G.GetAvailableQuests and G.SelectAvailableQuest then
+			for _, q in ipairs(G.GetAvailableQuests() or {}) do
+				if not q.isTrivial and not q.repeatable and not q.isRepeatable and q.questID and not v.tried[q.questID]
+					and wanted(q.questID) then
+					v.tried[q.questID], v.picked[q.questID] = true, true
+					G.SelectAvailableQuest(q.questID)
+					return
+				end
+			end
+		end
+	elseif event == "QUEST_GREETING" then   -- (the older quest list some givers use)
+		if turnin and GetNumActiveQuests and GetActiveTitle and SelectActiveQuest then
+			for i = 1, GetNumActiveQuests() or 0 do
+				local title, done = GetActiveTitle(i)
+				local key = "in:" .. tostring(title)
+				if done and not v.tried[key] then
+					v.tried[key] = true
+					SelectActiveQuest(i)
+					return
+				end
+			end
+		end
+		if accept and not logFull() and GetNumAvailableQuests and SelectAvailableQuest then
+			for i = 1, GetNumAvailableQuests() or 0 do
+				local trivial, _, repeatable = false, nil, false
+				if GetAvailableQuestInfo then trivial, _, repeatable = GetAvailableQuestInfo(i) end
+				local title = GetAvailableTitle and GetAvailableTitle(i)
+				local key = "t:" .. tostring(title)
+				if not trivial and not repeatable and not v.tried[key] and wanted(availableID(i), title) then
+					v.tried[key], v.picked[key] = true, true
+					SelectAvailableQuest(i)
+					return
+				end
+			end
+		end
+	end
+end
+ns.AutoAcceptEvent = autoEvent   -- (tests)
+ns.AutoVisitEnd = function() visit = { t = nil } end   -- (tests: walk away)
+
+local af = CreateFrame("Frame")
+for _, e in ipairs({ "QUEST_DETAIL", "QUEST_PROGRESS", "QUEST_COMPLETE", "GOSSIP_SHOW", "QUEST_GREETING",
+	"GOSSIP_CLOSED", "QUEST_FINISHED" }) do
+	pcall(af.RegisterEvent, af, e)
+end
+af:SetScript("OnEvent", function(_, event, a1) autoEvent(event, a1) end)
+
+local qf = CreateFrame("Frame")
+for _, e in ipairs({ "QUEST_ACCEPTED", "QUEST_TURNED_IN", "QUEST_REMOVED", "ZONE_CHANGED_NEW_AREA", "PLAYER_LEVEL_UP" }) do
+	pcall(qf.RegisterEvent, qf, e)
+end
+qf:SetScript("OnEvent", function(_, event)
+	availCache, otherCache = nil, nil
+	-- the game marks a quest completed a moment after QUEST_TURNED_IN: look again so its follow-up shows up
+	if event == "QUEST_TURNED_IN" and C_Timer then
+		C_Timer.After(2, function() availCache, otherCache = nil, nil; if ns.RefreshPins then pcall(ns.RefreshPins) end end)
+	end
+end)

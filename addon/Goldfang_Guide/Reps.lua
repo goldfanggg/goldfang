@@ -1,0 +1,121 @@
+-- Reputation (release plan 8c, 2026-11-17): for each faction, the quests that give it (still to do, and what they're
+-- worth) and the repeatable turn-ins; plan one and the guide does its quests first while your level fits.
+-- Details > Reputation; /gf rep <name>. From Quests.lua's ns.qdb.rep (the quest data's reputation rewards).
+local _, ns = ...
+
+-- names when the game doesn't give one (a faction you haven't met yet)
+local NAMES = { [21] = "Booty Bay", [47] = "Ironforge", [54] = "Gnomeregan Exiles", [59] = "Thorium Brotherhood",
+	[67] = "Horde", [68] = "Undercity", [69] = "Darnassus", [72] = "Stormwind", [76] = "Orgrimmar", [81] = "Thunder Bluff",
+	[87] = "Bloodsail Buccaneers", [92] = "Gelkis Clan Centaur", [93] = "Magram Clan Centaur", [169] = "Steamwheedle Cartel",
+	[270] = "Zandalar Tribe", [349] = "Ravenholdt", [369] = "Gadgetzan", [469] = "Alliance", [470] = "Ratchet",
+	[529] = "Argent Dawn", [530] = "Darkspear Trolls", [576] = "Timbermaw Hold", [577] = "Everlook", [609] = "Cenarion Circle",
+	[729] = "Frostwolf Clan", [730] = "Stormpike Guard", [749] = "Hydraxian Waterlords", [809] = "Shen'dralar",
+	[909] = "Darkmoon Faire", [910] = "Brood of Nozdormu", [2778] = "Windshapers", [2779] = "High Order",
+	[2586] = "Azeroth Commerce Authority", [2587] = "Durotar Supply and Logistics" }
+local function plural(n, word) return n .. " " .. word .. (n == 1 and "" or "s") end
+
+local function side() return (UnitFactionGroup and UnitFactionGroup("player") == "Alliance") and "A" or "H" end
+local function me() return ns.PlayerName and ns.PlayerName() or "?" end
+
+-- a faction's name and your standing: name, standing label or nil, value into it, its size
+function ns.RepStanding(id)
+	local name, _, standing, lo, hi, val
+	if GetFactionInfoByID then name, _, standing, lo, hi, val = GetFactionInfoByID(id) end
+	local label = standing and _G["FACTION_STANDING_LABEL" .. standing] or nil
+	return name or NAMES[id] or ("Faction " .. id), label, (val and lo) and (val - lo) or nil, (hi and lo) and (hi - lo) or nil
+end
+
+-- { {q, amount, repeat}, ... } for a faction (Quests.lua's order: by level)
+function ns.RepQuests(id)
+	local out = {}
+	local raw = ns.qdb and ns.qdb.rep and ns.qdb.rep[side()] and ns.qdb.rep[side()][id]
+	for q, r, amt in (raw or ""):gmatch("(%d+)(r?):(%d+)") do out[#out + 1] = { q = tonumber(q), amount = tonumber(amt), rep = r == "r" } end
+	return out
+end
+
+-- what's left: quests not done, their reputation, and the repeatable turn-ins
+local function left(id)
+	local n, amount, repeats = 0, 0, 0
+	for _, x in ipairs(ns.RepQuests(id)) do
+		if x.rep then repeats = repeats + 1
+		elseif not (ns.QuestDone and ns.QuestDone(x.q)) then n, amount = n + 1, amount + x.amount end
+	end
+	return n, amount, repeats
+end
+
+function ns.RepPlanned()
+	local id = ns.db and ns.db.repPlan and ns.db.repPlan[me()]
+	if not id then return nil end
+	return { id = id, name = (ns.RepStanding(id)) }
+end
+
+function ns.PlanRep(id)
+	ns.db.repPlan = ns.db.repPlan or {}
+	ns.db.repPlan[me()] = id
+	if ns.GuideInvalidate then ns.GuideInvalidate() end
+	if ns.GuideChanged then ns.GuideChanged() end
+end
+
+-- the plan's steps: each quest still to do, accept (if someone gives it), its objectives (if any), hand in
+function ns.RepSteps(id)
+	local out = {}
+	for _, x in ipairs(ns.RepQuests(id)) do
+		if not x.rep and not (ns.QuestDone and ns.QuestDone(x.q)) then
+			local Q = ns.Quest(x.q)
+			if Q then
+				if Q.start then out[#out + 1] = { k = "a", q = x.q } end
+				local obj = Q.obj
+				if obj and ((obj[1] and #obj[1] > 0) or (obj[2] and #obj[2] > 0) or (obj[3] and #obj[3] > 0)) then
+					out[#out + 1] = { k = "c", q = x.q }
+				end
+				out[#out + 1] = { k = "t", q = x.q }
+			end
+		end
+	end
+	return out
+end
+
+-- Details > Reputation
+function ns.RepItems()
+	local planned = ns.RepPlanned()
+	local rows = {}
+	for id in pairs(ns.qdb and ns.qdb.rep and ns.qdb.rep[side()] or {}) do
+		local n, amount, repeats = left(id)
+		if n > 0 or repeats > 0 then rows[#rows + 1] = { id = id, n = n, amount = amount, repeats = repeats } end
+	end
+	table.sort(rows, function(a, b) return a.amount > b.amount end)
+	local items = { { header = "Reputation", note = "the quests that give each, still to do; plan one and the guide does them first" } }
+	local refresh = function() if ns.RefreshDetails then ns.RefreshDetails() end end
+	for _, r in ipairs(rows) do
+		local name, label, into, size = ns.RepStanding(r.id)
+		local on = planned and planned.id == r.id
+		items[#items + 1] = {
+			title = name,
+			sub = string.format("%s%s left · %d reputation%s", label and (label .. (into and size and string.format(" %d/%d", into, size) or "") .. " · ") or "",
+				plural(r.n, "quest"), r.amount, r.repeats > 0 and (" · " .. plural(r.repeats, "repeatable turn-in")) or ""),
+			pill = on and "planned" or nil, pillStyle = "warn",
+			click = on and "Click: stop the plan." or "Click: plan it (the guide does its quests first while your level fits).",
+			onClick = function() ns.PlanRep(not on and r.id or nil); refresh() end,
+		}
+	end
+	return items
+end
+
+-- /gf rep <name>: plan it; /gf rep stop
+function ns.RepCommand(arg)
+	arg = (arg or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+	if arg == "" or arg == "stop" then
+		ns.PlanRep(nil)
+		if ns.Print then ns.Print("Reputation plan: off (Details > Reputation lists them).") end
+		return
+	end
+	for id in pairs(ns.qdb and ns.qdb.rep and ns.qdb.rep[side()] or {}) do
+		local name = (ns.RepStanding(id)):lower()
+		if name:find(arg, 1, true) then
+			ns.PlanRep(id)
+			if ns.Print then ns.Print("Reputation plan: " .. ns.RepStanding(id) .. ". The guide does its quests first while your level fits.") end
+			return
+		end
+	end
+	if ns.Print then ns.Print("No faction called \"" .. arg .. "\" (Details > Reputation lists them).") end
+end

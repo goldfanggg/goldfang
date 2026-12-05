@@ -1,0 +1,355 @@
+-- Goldfang: the arrow goes round camps of mobs well over your level (2026-11-25, the owner: "shouldn't the pathing just
+-- avoid those areas rather than have me walk through them?").
+--
+-- ns.qdb.camps (Quests.lua, wowgold.camps): per area, the camps of mobs that aren't friendly to your side, each a circle
+-- with its levels. A camp is in the way when its lowest level is DANGER_OVER or more over yours (an elite counts
+-- ELITE_PLUS more), the straight line to where the arrow's going passes within its edge plus PAD yards, and neither you
+-- nor the target is in it (you're already there; or the step is in it, and the Next box says so). The arrow then points
+-- at a spot past its side, the shorter way round; as you walk, it's worked out again (Paths.lua's ns.PathVia).
+local _, ns = ...
+
+local DANGER_OVER = 3   -- levels over you
+local ELITE_PLUS = 3    -- an elite counts this many levels more
+local PAD = 20          -- yards round a camp's edge: about how close a mob that much over you notices you
+local SIDE = 1.3        -- the spot to aim for: this far out from the camp's middle, in radii (plus PAD)
+local DEPTH = 3         -- camps in a row: the spot past one checked against the next this many times
+
+-- each area's camps, parsed once into arrays (2026-12-04, the owner: "trim and optimize ... where the same processes can
+-- be consolidated": the arrow's way round, the hold and its in-the-way list each kept a table per camp of their own,
+-- 1.5 MB after login): A.n camps, A.x[k], A.y[k], A.r[k] (map percent), A.lo, A.hi, A.e (elite), A.f (side), A.name;
+-- once the map's size is known, A.w, A.h and A.X, A.Y, A.R (yards, the circle with PAD). A camp as a table ({x, y, r,
+-- lo, hi, e, f, name}: the words, a hold's reason) is made when it's asked for, once (campRec). The last PARSED_KEEP
+-- areas are kept (the guide's holds look at camps all over the world at login: every area's was ~1 MB at 60; parsing
+-- one again is a pattern over a short string)
+local PARSED_KEEP = 8
+local parsed, parsedOrder = {}, {}
+local function campsOf(area)
+	local A = parsed[area]
+	if A then return A end
+	parsedOrder[#parsedOrder + 1] = area
+	if #parsedOrder > PARSED_KEEP then parsed[table.remove(parsedOrder, 1)] = nil end
+	A = { n = 0, x = {}, y = {}, r = {}, lo = {}, hi = {}, e = {}, f = {}, name = {}, rec = {} }
+	local raw = ns.qdb and ns.qdb.camps and ns.qdb.camps[area]
+	local n = 0
+	for x, y, r, lo, hi, e, f, name in tostring(raw or ""):gmatch("([%d%.]+),([%d%.]+),([%d%.]+),(%d+),(%d+),(%d),(%a*),([^;]*)") do
+		n = n + 1
+		A.x[n], A.y[n], A.r[n], A.lo[n], A.hi[n] = tonumber(x), tonumber(y), tonumber(r), tonumber(lo), tonumber(hi)
+		A.e[n], A.f[n], A.name[n] = e == "1", f, name
+	end
+	A.n = n
+	parsed[area] = A
+	return A
+end
+local function campRec(A, k)
+	local c = A.rec[k]
+	if not c then
+		c = { x = A.x[k], y = A.y[k], r = A.r[k], lo = A.lo[k], hi = A.hi[k], e = A.e[k], f = A.f[k], name = A.name[k] }
+		A.rec[k] = c
+	end
+	return c
+end
+
+-- whether a mob of this name makes an elite camp in an area: true (elite), false (a camp, not elite), nil (no camp)
+function ns.CampElite(area, name)
+	local A, found = campsOf(area), nil
+	for k = 1, A.n do
+		if A.name[k] == name then
+			if A.e[k] then return true end
+			found = false
+		end
+	end
+	return found
+end
+
+local function areaOfMap(map)
+	return ns.AreaOfMap and ns.AreaOfMap(map) or nil
+end
+
+-- a map's size in yards (its corners in the world), cached
+local sizes = {}
+local function mapYards(map)
+	local s = sizes[map]
+	if s ~= nil then return s and s[1], s and s[2] end
+	sizes[map] = false
+	if not (C_Map and C_Map.GetWorldPosFromMapPos and CreateVector2D) then return nil end
+	local c0, a = C_Map.GetWorldPosFromMapPos(map, CreateVector2D(0, 0))
+	local c1, b = C_Map.GetWorldPosFromMapPos(map, CreateVector2D(1, 1))
+	if not (c0 and a and c1 and b) then return nil end
+	local w, h = math.abs(b.y - a.y), math.abs(b.x - a.x)   -- (world x runs north, y west)
+	if w <= 0 or h <= 0 then return nil end
+	sizes[map] = { w, h }
+	return w, h
+end
+
+local function mine()
+	local f = UnitFactionGroup and UnitFactionGroup("player")
+	return f == "Horde" and "H" or (f == "Alliance" and "A" or nil)
+end
+
+-- an area's camps with their places in yards on its map (w, h its size): A, or nil (no size)
+local function withYards(A, w, h)
+	if not (w and h) then return nil end
+	if A.w ~= w or A.h ~= h then
+		A.w, A.h, A.X, A.Y, A.R = w, h, {}, {}, {}
+		for k = 1, A.n do
+			A.X[k], A.Y[k], A.R[k] = A.x[k] * w / 100, A.y[k] * h / 100, A.r[k] * (w + h) / 200 + PAD
+		end
+	end
+	return A
+end
+
+-- the camps in your way at your level on a map: { A = its area's camps, k, k, ... } (the camps' numbers)
+local listed, listedN = {}, 0
+local function dangers(map)
+	local level = UnitLevel and UnitLevel("player") or 1
+	local side = mine()
+	local key = map .. ":" .. level .. ":" .. tostring(side)
+	if listed[key] then return listed[key] end
+	listedN = listedN + 1
+	if listedN > PARSED_KEEP then listed, listedN = {}, 1 end   -- (each map at each level: a few at a time)
+	local out = {}
+	local area = areaOfMap(map)
+	local A = area and withYards(campsOf(area), mapYards(map))
+	if A then
+		out.A = A
+		for k = 1, A.n do
+			if A.f[k] ~= side and A.lo[k] + (A.e[k] and ELITE_PLUS or 0) >= level + DANGER_OVER then out[#out + 1] = k end
+		end
+	end
+	listed[key] = out
+	return out
+end
+
+-- the first camp the line from a to b passes through (the nearest along it), skipping any a or b is in: its number
+local function firstIn(list, ax, ay, bx, by)
+	local dx, dy = bx - ax, by - ay
+	local len2 = dx * dx + dy * dy
+	if len2 <= 0 then return nil end
+	local A = list.A
+	local X, Y, R = A.X, A.Y, A.R
+	local best, bt
+	for _, k in ipairs(list) do
+		local x, y, r2 = X[k], Y[k], R[k] * R[k]
+		local inA = (x - ax) ^ 2 + (y - ay) ^ 2 <= r2
+		local inB = (x - bx) ^ 2 + (y - by) ^ 2 <= r2
+		if not (inA or inB) then
+			local t = ((x - ax) * dx + (y - ay) * dy) / len2
+			if t > 0 and t < 1 then
+				local qx, qy = ax + t * dx, ay + t * dy
+				if (x - qx) ^ 2 + (y - qy) ^ 2 < r2 and (not bt or t < bt) then best, bt = k, t end
+			end
+		end
+	end
+	return best
+end
+
+local function inAny(list, x, y)
+	local A = list.A
+	for _, k in ipairs(list) do if (A.X[k] - x) ^ 2 + (A.Y[k] - y) ^ 2 <= A.R[k] * A.R[k] then return true end end
+	return false
+end
+
+-- where to head instead of straight from (px, py) to (tx, ty) on map (percent), to go round camps well over you:
+-- { x, y (percent), camp = {name, lo, hi, e} } or nil (the way is clear, or there's no data)
+function ns.DangerVia(map, px, py, tx, ty)
+	local list = map and dangers(map)
+	if not list or #list == 0 then return nil end
+	local A = list.A
+	local w, h = A.w, A.h
+	local ax, ay, bx, by = px * w / 100, py * h / 100, tx * w / 100, ty * h / 100
+	local d = firstIn(list, ax, ay, bx, by)
+	if not d then return nil end
+	local first = d
+	local wx, wy
+	for _ = 1, DEPTH do
+		-- the two spots past its sides, square to the line; the one with the shorter way, and not in another camp
+		local dx, dy = bx - ax, by - ay
+		local len = math.sqrt(dx * dx + dy * dy)
+		local nx, ny = -dy / len, dx / len
+		local out = A.R[d] * SIDE + PAD
+		local bxx, byy, bl
+		for s = 1, -1, -2 do
+			local cx, cy = A.X[d] + s * nx * out, A.Y[d] + s * ny * out
+			local l = math.sqrt((cx - ax) ^ 2 + (cy - ay) ^ 2) + math.sqrt((bx - cx) ^ 2 + (by - cy) ^ 2)
+			if inAny(list, cx, cy) then l = l * 4 end
+			if not bl or l < bl then bxx, byy, bl = cx, cy, l end
+		end
+		wx, wy = bxx, byy
+		-- another camp on the way to that spot: round that one first
+		local nxt = firstIn(list, ax, ay, wx, wy)
+		if not nxt or nxt == d then break end
+		d, bx, by = nxt, wx, wy
+	end
+	return { x = wx * 100 / w, y = wy * 100 / h, camp = campRec(A, d or first) }
+end
+
+-- "the level 16-18 Sunscale Scytheclaw" (the arrow's words for a way round)
+function ns.DangerWords(c)
+	if not c then return "" end
+	local lv = c.lo == c.hi and tostring(c.lo) or (c.lo .. "-" .. c.hi)
+	return "round the level " .. lv .. (c.e and " elite " or " ") .. (c.name or "mobs")
+end
+
+-- a target in a camp well over you (the step is there: no way round): its words, or nil
+function ns.DangerAt(map, x, y)
+	local list = map and dangers(map)
+	if not list or #list == 0 then return nil end
+	local A = list.A
+	local bx, by = x * A.w / 100, y * A.h / 100
+	for _, k in ipairs(list) do
+		if (A.X[k] - bx) ^ 2 + (A.Y[k] - by) ^ 2 <= A.R[k] * A.R[k] then return campRec(A, k) end
+	end
+	return nil
+end
+
+-- ---------------------------------------------------------------- the guide's hold
+-- 2026-11-27, the owner, on a level 6 Undead priest sent to Seeking Refuge: an escort (level 7) whose giver, Bareth
+-- Dawnstone, stands on the edge of the Vile Fin camp, murlocs of 7 to 10. The route picks quests by their own level and
+-- nothing looked at the mobs where they're done. Now a quest whose giver or objectives are in a camp well over you, by
+-- the arrow's check (its lowest level, an elite ELITE_PLUS more, DANGER_OVER or more over you; HOLD_OVER for an escort,
+-- which drags you through what's round it), is held until the level that's no longer so (Guide.lua's state).
+-- "In the camp" is tighter than the arrow's circle: HOLD_MIN or more of the camp's mob's own spawns within HOLD_NEAR
+-- yards (HOLD_NEAR_ESCORT for an escort) of the spot. A camp's circle reaches round all of a mob's spawns linked in a
+-- chain, so a wide one covers fields with none in them (the circle alone held 560 of the Horde route's 1,491 quests:
+-- Fields of Grief's pumpkins in the Vile Fin Minor Oracles' circle; 2026-11-27, the play-through: +58 to +78 h to 60,
+-- every race). Guide.lua's HOLDS says which quests are held (as shipped, escorts). A mob
+-- the quest data has no spawns for counts by its circle only when that's small (HOLD_NEAR across). Nor a mob over
+-- HOLD_TOP (Forever's level 9999 NPCs) or HOLD_ODD over the quest (a town's NPCs the data gives no side: the level 55
+-- Brackenwall Smashers by the givers of Brackenwall Village, a Horde town), nor a named mob (HOLD_POP), nor the other side's NPCs (the arrow goes round
+-- their guards; for a hold they held Ratchet's quests for Isaac Pearson, an Alliance level 22 standing by the givers).
+-- The quest's own objective mobs don't count against it while their camp's highest is no more than HOLD_BAND over the
+-- quest's level: killing them is the quest, and the quest's level already gates it. Over that (a level 7 quest for
+-- level 12 mobs' drops) they count as any camp does.
+local HOLD_OVER = 2           -- levels over you: an escort's
+local HOLD_BAND = 1           -- levels over the quest's own: its objective mobs up to this are the quest, not a danger
+local HOLD_SHARE = 0.5        -- of an objective's spawns: this share of them in camps over you and it's held
+local HOLD_NEAR, HOLD_NEAR_ESCORT = 60, 100   -- yards: a camp's mobs this near a spot...
+local HOLD_MIN = 3            -- ...this many of their spawns (one or two: a wanderer)
+local HOLD_POP = 5            -- a mob with fewer spawns than this on the map is a named one, not a camp
+local HOLD_TOP = 63           -- levels: a camp over this isn't one (no mob is)
+local HOLD_ODD = 10           -- levels over the quest's own: a camp this far over isn't what it's done among
+local HOLD_AREAS = 4          -- areas whose mobs' spawns are kept (the hold is worked out once a quest)
+
+-- an area's camps in yards (campsOf, withYards), or false (no camps, or no map size)
+local function areaList(area)
+	local map = ns.qdb and ns.qdb.maps and ns.qdb.maps[area]
+	local A = map and campsOf(area)
+	if not (A and A.n > 0) then return false end
+	return withYards(A, mapYards(map)) or false
+end
+
+-- the spawns on an area of each camp's mob, in yards: { [name] = { x, y, x, y, ... } } (false: the quest data hasn't
+-- that mob); the last HOLD_AREAS areas asked about
+local mobPts, mobOrder = {}, {}
+-- every camp's mob name -> its NPC id (a number), or ids ({...}: a name several NPCs share), from one look through the
+-- quest data's NPCs (2026-12-04, the owner's stutter: each area not among the last HOLD_AREAS looked through all of them
+-- again, and a route goes back and forth between areas: three quarters of the guide's first pass at login)
+local idsByName, idsFor = nil, nil
+local function campIds()
+	if idsByName and idsFor == ns.qdb then return idsByName end
+	idsByName, idsFor = {}, ns.qdb
+	local names = {}
+	-- (the names straight from the camps' text: every area's camps parsed and kept was 1.5 MB)
+	for _, raw in pairs(ns.qdb and ns.qdb.camps or {}) do
+		for name in tostring(raw):gmatch("[%d%.]+,[%d%.]+,[%d%.]+,%d+,%d+,%d,%a*,([^;]*)") do names[name] = true end
+	end
+	for id, row in ns.Rows(ns.qdb and ns.qdb.npcs or {}) do
+		local nm = ns.QRowName and ns.QRowName(row)
+		if nm and names[nm] then
+			local t = idsByName[nm]
+			if t == nil then idsByName[nm] = id
+			elseif type(t) == "table" then t[#t + 1] = id
+			else idsByName[nm] = { t, id } end
+		end
+	end
+	return idsByName
+end
+local function mobsOf(area, A)
+	local m = mobPts[area]
+	if m then return m end
+	m = {}
+	local byName, seen = campIds(), {}
+	local function add(nm, id)
+		local n = ns.QNpc(id)
+		local pts = n and n.spawns and n.spawns[area]
+		if pts then
+			local t = m[nm] or {}
+			m[nm] = t
+			for i = 1, #pts - 1, 2 do t[#t + 1] = pts[i] * A.w / 100; t[#t + 1] = pts[i + 1] * A.h / 100 end
+		end
+	end
+	for k = 1, A.n do
+		local nm = A.name[k]
+		if not seen[nm] then
+			seen[nm] = true
+			local ids = byName[nm]
+			if type(ids) == "table" then for _, id in ipairs(ids) do add(nm, id) end
+			elseif ids then add(nm, ids) end
+		end
+	end
+	mobOrder[#mobOrder + 1] = area
+	if #mobOrder > HOLD_AREAS then mobPts[table.remove(mobOrder, 1)] = nil end
+	mobPts[area] = m
+	return m
+end
+
+-- is (x, y) (yards) in camp k, for the hold: HOLD_MIN of its mob's spawns within near yards
+local function holdsIn(A, k, mobs, x, y, near)
+	local cx, cy, R = A.X[k], A.Y[k], A.R[k]
+	if (cx - x) ^ 2 + (cy - y) ^ 2 > (R + near) ^ 2 then return false end
+	local pts = mobs[A.name[k]]
+	if not pts then return R - PAD <= HOLD_NEAR and (cx - x) ^ 2 + (cy - y) ^ 2 <= R * R end
+	if #pts < HOLD_POP * 2 then return false end
+	local n, n2 = 0, near * near
+	for i = 1, #pts - 1, 2 do
+		if (pts[i] - x) ^ 2 + (pts[i + 1] - y) ^ 2 <= n2 then
+			n = n + 1
+			if n >= HOLD_MIN then return true end
+		end
+	end
+	return false
+end
+
+-- a quest's giver or one of its objectives, its spawns ({ [area] = {x, y, x, y, ...} }): the level from which it's clear
+-- of camps well over you, and the camp that holds it till then (0, nil: never held). escort: HOLD_OVER levels, not
+-- DANGER_OVER. own: { [mob name] = true }, the quest's objective mobs, and qlvl its level (HOLD_BAND above). Works for
+-- any level (the guide asks at yours): a spot in a camp whose lowest is lo (an elite's lo + ELITE_PLUS) is held while
+-- lo >= your level + over, so until lo - over + 1. Several spawns: held while HOLD_SHARE of them are
+function ns.DangerLift(spawns, escort, own, qlvl)
+	local over = escort and HOLD_OVER or DANGER_OVER
+	local near = escort and HOLD_NEAR_ESCORT or HOLD_NEAR
+	local lifts = {}
+	for area, pts in pairs(spawns or {}) do
+		local A = areaList(area)
+		local mobs = A and mobsOf(area, A)
+		for i = 1, #pts - 1, 2 do
+			local best, bk = 0, nil
+			if A then
+				local x, y = pts[i] * A.w / 100, pts[i + 1] * A.h / 100
+				for k = 1, A.n do
+					local lo, nm = A.lo[k], A.name[k]
+					local l = lo + (A.e[k] and ELITE_PLUS or 0) - over + 1
+					if l > best and A.f[k] == "" and lo <= HOLD_TOP and not (qlvl and lo >= qlvl + HOLD_ODD)
+						and not (own and own[nm] and qlvl and A.hi[k] <= qlvl + HOLD_BAND) and holdsIn(A, k, mobs, x, y, near) then
+						best, bk = l, k
+					end
+				end
+			end
+			lifts[#lifts + 1] = { best, bk and campRec(A, bk) }
+		end
+	end
+	if #lifts == 0 then return 0, nil end
+	table.sort(lifts, function(a, b) return a[1] > b[1] end)
+	local l = lifts[math.max(1, math.ceil(#lifts * HOLD_SHARE))]
+	return l[1], l[2]
+end
+
+-- "the Vile Fin Muckdweller camp, level 9-10" (a hold's words)
+function ns.DangerCampWords(c)
+	if not c then return "" end
+	local lv = c.lo == c.hi and tostring(c.lo) or (c.lo .. "-" .. c.hi)
+	return "the " .. (c.name or "mobs") .. (c.e and " elite" or "") .. " camp, level " .. lv
+end
+
+-- (tests)
+ns.DangerReset = function() parsed, parsedOrder, listed, listedN, sizes, mobPts, mobOrder, idsByName = {}, {}, {}, 0, {}, {}, {}, nil end

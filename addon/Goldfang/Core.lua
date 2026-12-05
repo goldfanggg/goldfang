@@ -1,0 +1,1007 @@
+-- Goldfang core: saved data, session and gold tracking, gathering log, deposit log, slash commands.
+-- Read-only observer: it never buys, posts, cancels, moves items or sends anything anywhere.
+local addonName, ns = ...
+-- (Goldfang Guide, the levelling guide's own addon, shares this namespace: its Link.lua. 2026-11-29, the split)
+GoldfangNS = ns
+
+local GetMoney, GetTime, time, floor = GetMoney, GetTime, time, math.floor
+local DB_VERSION = 1
+local KEEP_SECONDS = 60 * 86400   -- the pipeline keeps long-term history; the addon keeps 60 days
+local HEAVY_DAYS = 14              -- per-minute, loot-window and gathering rows (many per hour of play; 21 until the
+                                   -- 2026-11-29 memory pass, the owner: "do the memory follow-up too")
+-- ...and at most HEAVY_MAX of each (2026-11-27: 20,000 and 15,000, ~10 MB at the caps; the companion reads them hourly)
+local HEAVY_MAX = 5000
+-- live prices (the AH's cheapest, from price scans and Snipe): the last LIVE_DAYS, the LIVE_MAX most recent items.
+-- Snipe auto-scan sees every item on the AH, so unpruned it reached 6,400 items (~1 MB) by 2026-11-16; the companion
+-- keeps the full history in its database.
+local LIVE_DAYS, LIVE_MAX = 7, 2500   -- (4,000 until the 2026-11-29 memory pass: ~690 KB over two rulesets)
+-- Each is a string, "price:at" or "price:at:qty" (2026-11-21 memory pass, the owner: "do the live prices too": a table
+-- each was ~220 bytes, 0.9 MB for 4,000). Read and write them with ns.Live and ns.SetLive; older saved data (a table
+-- each) is turned into strings at login, and ns.Live still reads a table.
+local function liveString(price, at, q)
+	price, at = floor(tonumber(price) or 0), floor(tonumber(at) or 0)
+	if price <= 0 or at <= 0 then return nil end
+	q = tonumber(q)
+	return q and string.format("%d:%d:%d", price, at, floor(q)) or string.format("%d:%d", price, at)
+end
+
+-- The activity log's rows, a string each (2026-11-27, the owner: "go ahead with the memory fixes"): a table each was
+-- ~650 bytes, and 1,916 minutes and 1,158 loot windows were 1.8 MB of the 10.6 MB after login. Fields ";"-separated,
+-- an empty one nil; a loot window's items and mobs "id:n,id:n". Older saved data, a table a row, is made strings at
+-- login (below); ns.MinuteRow and ns.LootRow read either, as the companion's wowgold.ingest does
+local function field(v) return v == nil and "" or tostring(v) end
+local function idCounts(t)
+	if type(t) ~= "table" then return "" end
+	local out = {}
+	for id, n in pairs(t) do out[#out + 1] = tostring(id) .. ":" .. tostring(n) end
+	table.sort(out)
+	return table.concat(out, ",")
+end
+local function splitRow(s)
+	local out, i = {}, 0
+	for f in (s .. ";"):gmatch("([^;]*);") do i = i + 1; out[i] = f end
+	return out
+end
+local function num(v) return v and v ~= "" and tonumber(v) or nil end
+local function text(v) return v and v ~= "" and v or nil end
+local function countsOf(v)
+	if not v or v == "" then return nil end
+	local t = {}
+	for id, n in v:gmatch("(%d+):([%d.]+)") do t[tonumber(id)] = tonumber(n) end
+	return t
+end
+function ns.MinuteString(r)
+	return table.concat({ field(r.t), field(r.c), field(r.f), field(r.x), field(r.m), field(r.z), field(r.d), field(r.s),
+		field(r.tp), field(r.sn), field(r.op) }, ";")
+end
+function ns.MinuteRow(r)
+	if type(r) ~= "string" then return r end
+	local f = splitRow(r)
+	return { t = num(f[1]), c = text(f[2]), f = num(f[3]), x = num(f[4]), m = num(f[5]), z = text(f[6]), d = num(f[7]),
+		s = num(f[8]), tp = num(f[9]), sn = num(f[10]), op = num(f[11]) }
+end
+function ns.LootString(r)
+	return table.concat({ field(r.t), field(r.c), field(r.k), field(r.coin), field(r.z), idCounts(r.items), idCounts(r.n) }, ";")
+end
+function ns.LootRow(r)
+	if type(r) ~= "string" then return r end
+	local f = splitRow(r)
+	return { t = num(f[1]), c = text(f[2]), k = text(f[3]), coin = num(f[4]), z = text(f[5]), items = countsOf(f[6]) or {},
+		n = countsOf(f[7]) }
+end
+-- a row's time, any list's (a session's start)
+function ns.RowTime(r)
+	if type(r) == "string" then return tonumber(r:match("^(%d+)")) end
+	return type(r) == "table" and (r.start or r.t) or nil
+end
+local function liveParse(l)
+	if type(l) == "string" then
+		local p, at, q = l:match("^(%d+):(%d+):?(%d*)$")
+		if p then return tonumber(p), tonumber(at), tonumber(q) end
+	elseif type(l) == "table" then
+		return tonumber(l.price), tonumber(l.at), tonumber(l.q)
+	end
+end
+
+-- the AH prices seen on the ruleset you're on (2026-11-27: each ruleset has its own auction houses): db.live the Normal
+-- ruleset's (as before the split), db.liveSets[ruleset] each other's. make: create it if it isn't there
+function ns.LiveTable(make)
+	local db = ns.db
+	if not db then return nil end
+	local rs = ns.Ruleset and ns.Ruleset() or "Normal"
+	if rs == "Normal" then
+		if make then db.live = db.live or {} end
+		return db.live
+	end
+	if make then
+		db.liveSets = db.liveSets or {}
+		db.liveSets[rs] = db.liveSets[rs] or {}
+	end
+	return db.liveSets and db.liveSets[rs]
+end
+
+-- the AH's cheapest we saw for an item: price, when (time()), how many were listed (price scans only); nil if none
+function ns.Live(itemID)
+	local live = ns.LiveTable()
+	if not (live and itemID) then return nil end
+	return liveParse(live[itemID])
+end
+function ns.SetLive(itemID, price, at, q)
+	if not (itemID and ns.db) then return end
+	local s = liveString(price, at or time(), q)
+	if not s then return end
+	ns.LiveTable(true)[itemID] = s
+end
+
+ns.events = CreateFrame("Frame")
+ns.handlers = {}
+ns.openInteractions = 0
+
+-- ------------------------------------------------------------------------- helpers
+
+function ns.Money(copper)
+	if not copper then return "-" end
+	copper = floor(copper + 0.5)
+	local sign = ""
+	if copper < 0 then sign, copper = "-", -copper end
+	local g, s, c = floor(copper / 10000), floor(copper / 100) % 100, copper % 100
+	if g > 0 then
+		return string.format("%s%dg %02ds %02dc", sign, g, s, c)
+	elseif s > 0 then
+		return string.format("%s%ds %02dc", sign, s, c)
+	end
+	return string.format("%s%dc", sign, c)
+end
+
+-- For the summary: gold amounts drop the copper ("9g 83s"); under 1g it's ns.Money.
+function ns.MoneyShort(copper)
+	if not copper then return "-" end
+	if math.abs(copper) < 10000 then return ns.Money(copper) end
+	local sign = copper < 0 and "-" or ""
+	local s = floor(math.abs(copper) / 100 + 0.5)
+	return string.format("%s%dg %02ds", sign, floor(s / 100), s % 100)
+end
+
+-- "1g 20s", "50s", "75c", "2g", "0" -> copper (nil if unreadable)
+function ns.ParseMoney(str)
+	str = (str or ""):lower():gsub("%s+", "")
+	if str == "" then return nil end
+	if str:match("^%d+$") then return tonumber(str) * 10000 end   -- bare number = gold
+	local total, matched = 0, false
+	for n, unit in str:gmatch("(%d+)([gsc])") do
+		matched = true
+		total = total + tonumber(n) * (unit == "g" and 10000 or unit == "s" and 100 or 1)
+	end
+	if not matched or str:gsub("%d+[gsc]", "") ~= "" then return nil end
+	return total
+end
+
+-- An item's name: the pipeline's, else the game's (once the client has seen the item), else "item 1234".
+function ns.ItemName(itemID)
+	local d = ns.data
+	local n = d and d.names and d.names[itemID]
+	-- the pipeline's "item 1234" (an item Blizzard's API doesn't know) is no name: ask the game
+	if n and not n:match("^item %d+$") then return n end
+	local get = (C_Item and C_Item.GetItemNameByID) or (C_Item and C_Item.GetItemInfo) or GetItemInfo
+	local ok = function(g) return type(g) == "string" and not (issecretvalue and issecretvalue(g)) and g ~= "" end
+	local g = get and get(itemID)
+	if ok(g) then return g end
+	-- not loaded yet: ask the game for it, and show the name once it comes (2026-11-23: a new character's vendor sales
+	-- read "item 4917" on Review; the game names any item, it just hadn't fetched that one)
+	if C_Item and C_Item.RequestLoadItemDataByID and type(itemID) == "number" then
+		pcall(C_Item.RequestLoadItemDataByID, itemID)
+		ns.namesAsked = ns.namesAsked or {}
+		ns.namesAsked[itemID] = true
+		g = get(itemID)
+		if ok(g) then return g end
+	end
+	return n or ("item " .. itemID)
+end
+
+-- a name asked for above has come: the windows on screen again (once, a moment later: items come in bursts)
+do
+	local nf, due = CreateFrame("Frame"), false
+	pcall(nf.RegisterEvent, nf, "GET_ITEM_INFO_RECEIVED")
+	pcall(nf.RegisterEvent, nf, "ITEM_DATA_LOAD_RESULT")
+	nf:SetScript("OnEvent", function(_, _, itemID)
+		if not (ns.namesAsked and itemID and ns.namesAsked[itemID]) then return end
+		ns.namesAsked[itemID] = nil
+		if due or not (C_Timer and C_Timer.After) then return end
+		due = true
+		C_Timer.After(0.5, function()
+			due = false
+			if GoldfangDetailsFrame and GoldfangDetailsFrame:IsShown() and ns.RefreshDetails then pcall(ns.RefreshDetails) end
+			if ns.RefreshTracker then pcall(ns.RefreshTracker) end
+		end)
+	end)
+end
+
+function ns.Print(msg)
+	DEFAULT_CHAT_FRAME:AddMessage("|cffd4af37Goldfang|r: " .. tostring(msg))
+end
+
+-- On Forever, UnitName("player") returns the first name and the surname separately (as other
+-- addons on Forever handle it); the full name ("Name Surname") is what every other data source uses.
+function ns.PlayerName()
+	local name, surname = UnitName("player")
+	if surname and surname ~= "" then
+		local sep = Constants and Constants.CharacterNameSeparatorConsts
+			and Constants.CharacterNameSeparatorConsts.CHARACTERNAME_SURNAME_SEPARATOR or " "
+		return name .. sep .. surname
+	end
+	return name
+end
+
+-- The zone you're in, by name as the quest data spells it (English), from the map id, so a German or French client
+-- logs and matches the same names (release plan section 1). Falls back to the game's own zone text.
+local zoneByMap
+function ns.CurrentZone()
+	local get = C_Map and C_Map.GetBestMapForUnit
+	local mid = get and get("player")
+	local q = ns.qdb
+	if mid and q and q.maps and q.zones then
+		if not zoneByMap then
+			zoneByMap = {}
+			local areas = {}
+			for area in pairs(q.maps) do areas[#areas + 1] = area end
+			table.sort(areas)
+			-- (the game's zone text picks between areas on one map only on an English client; elsewhere the lowest area
+			-- id is kept, as it is on English for every map but the one you're on now; 2026-11-30)
+			local real = GetRealZoneText and GetRealZoneText()
+			for _, area in ipairs(areas) do
+				local m, name = q.maps[area], q.zones[area]
+				if name and (not zoneByMap[m] or name == real) then zoneByMap[m] = name end
+			end
+		end
+		if zoneByMap[mid] then return zoneByMap[mid] end
+	end
+	return GetRealZoneText and GetRealZoneText() or nil
+end
+
+function ns.CharKey()
+	local realm = GetRealmName and GetRealmName() or ""
+	return ns.PlayerName() .. " - " .. realm
+end
+
+-- (ns.Ruleset: Pack.lua, loaded first, as the generated files pick their ruleset's data with it)
+
+-- the game's own record of the mode you're in (C_GameRules.GetCurrentGameModeRecordID), kept for diagnosis
+function ns.GameModeID()
+	local f = C_GameRules and C_GameRules.GetCurrentGameModeRecordID
+	if type(f) ~= "function" then return nil end
+	local ok, v = pcall(f)
+	if ok and type(v) == "number" and not (issecretvalue and issecretvalue(v)) then return v end
+	return nil
+end
+
+-- a saved character row's ruleset: as it said at login, else Normal for a row from before the field whose realm was the
+-- old "... PvE" one; nil when neither says
+function ns.RowRuleset(r)
+	if type(r) ~= "table" then return nil end
+	if type(r.ruleset) == "string" and r.ruleset ~= "" then return r.ruleset end
+	if type(r.realm) == "string" and r.realm:find("PvE$") then return "Normal" end
+	return nil
+end
+
+-- A character's ruleset ("Name Surname"): you're on yours; another's as its last login recorded it (GoldfangDB.chars,
+-- keyed "Name - Realm", its newest row that says), else the companion's (plan.rulesets). An unknown one counts as Normal:
+-- the owner's older characters predate the field, and each tags itself at its next login.
+function ns.CharRuleset(name)
+	if name ~= nil and name == ns.PlayerName() then return ns.Ruleset() or "Normal" end
+	if type(name) ~= "string" then return "Normal" end
+	local best, bestT
+	local prefix = name .. " - "
+	for key, r in pairs(ns.db and ns.db.chars or {}) do
+		if type(key) == "string" and key:sub(1, #prefix) == prefix then
+			local rs = ns.RowRuleset(r)
+			if rs and (not bestT or (r.t or 0) > bestT) then best, bestT = rs, r.t or 0 end
+		end
+	end
+	if best then return best end
+	local known = ns.data and ns.data.plan and ns.data.plan.rulesets
+	return type(known) == "table" and known[name] or "Normal"
+end
+
+-- on the ruleset you're on (you always are)
+function ns.SameRuleset(name)
+	return ns.CharRuleset(name) == (ns.Ruleset() or "Normal")
+end
+
+-- a {character = value} table with only this ruleset's characters (a new table; anything not keyed by a name is kept)
+function ns.OnMyRuleset(t)
+	local out = {}
+	for k, v in pairs(t or {}) do
+		if type(k) ~= "string" or ns.SameRuleset(k) then out[k] = v end
+	end
+	return out
+end
+
+local function On(event, fn)
+	ns.handlers[event] = fn
+	pcall(ns.events.RegisterEvent, ns.events, event)
+end
+ns.events:SetScript("OnEvent", function(_, event, ...)
+	local fn = ns.handlers[event]
+	if fn then fn(...) end
+end)
+
+-- ------------------------------------------------------------------------- saved variables
+
+-- 2026-11-15: Ledgerwright became Goldfang. The game loads a save file only under its addon's own name, so the
+-- pipeline copies Ledgerwright's into our Migrate.lua (ns.migrate); it's imported once, keeping anything Goldfang
+-- logged before it arrived.
+local function CarryOver()
+	local old = ns.migrate
+	ns.migrate = nil
+	if type(old) ~= "table" or (GoldfangDB and GoldfangDB.migratedFrom) then return end
+	for k, v in pairs(GoldfangDB or {}) do
+		if type(v) == "table" and type(old[k]) == "table" and v[1] ~= nil then
+			for _, x in ipairs(v) do table.insert(old[k], x) end
+		elseif old[k] == nil then
+			old[k] = v
+		end
+	end
+	old.migratedFrom = { name = "Ledgerwright", at = time(), saved = ns.migrateAt }
+	GoldfangDB = old
+	ns.carriedOver = true
+end
+
+local function InitDB()
+	CarryOver()
+	GoldfangDB = GoldfangDB or {}
+	local db = GoldfangDB
+	db.version = db.version or DB_VERSION
+	db.sessions = db.sessions or {}
+	db.gathered = db.gathered or {}
+	db.deposits = db.deposits or {}
+	db.minutes = db.minutes or {}   -- activity log (Activity.lua): per-minute field time, XP and earned money
+	db.quests = db.quests or {}     -- quest turn-ins with their XP and gold rewards
+	db.loot = db.loot or {}         -- loot windows: fishing / node / mob, items and coin
+	db.outcomes = db.outcomes or {} -- how your auctions ended, from the mailbox (Outcomes.lua)
+	db.purchases = db.purchases or {} -- everything you bought, any window (Accounting.lua; did flips pay?)
+	db.vendorSales = db.vendorSales or {} -- what you sold to vendors (Accounting.lua)
+	db.settings = db.settings or {}
+	if db.settings.tooltip == nil then db.settings.tooltip = true end
+	db.settings.showOnLogin = nil   -- (gone: the window comes back as you left it)
+	-- one goal per ruleset (2026-11-27, the owner: "yes, separate goal per ruleset", Settings.lua's ns.MyGoal): the one
+	-- goal of before was set on the Normal characters, so it's Normal's, moved once (a newer one wins if both are there)
+	local old = db.settings.goal
+	if type(old) == "table" then
+		db.settings.goals = type(db.settings.goals) == "table" and db.settings.goals or {}
+		local cur = db.settings.goals.Normal
+		if type(cur) ~= "table" or (old.at or 0) > (cur.at or 0) then db.settings.goals.Normal = old end
+	end
+	db.settings.goal = nil
+	-- prune old rows, each list rebuilt in one pass (2026-11-15 review: removing from the front was quadratic, and a
+	-- grinder's per-minute and loot rows reached many MB). The heavy two keep HEAVY_DAYS and at most HEAVY_MAX rows: the
+	-- companion reads them hourly into its own history.
+	local now = time()
+	local function prune(list, keep, max)
+		if not list then return end
+		local cutoff, out = now - keep, {}
+		for _, r in ipairs(list) do
+			if (ns.RowTime(r) or 0) >= cutoff then out[#out + 1] = r end
+		end
+		local from = max and #out > max and (#out - max + 1) or 1
+		for i = 1, #list do list[i] = nil end
+		for i = from, #out do list[#list + 1] = out[i] end
+	end
+	for _, list in ipairs({ db.sessions, db.deposits, db.quests, db.outcomes, db.purchases, db.vendorSales }) do
+		prune(list, KEEP_SECONDS)
+	end
+	-- (the gathering log too: only the companion reads it, ~430 KB at 60 days. 2026-11-29 memory pass)
+	prune(db.gathered, HEAVY_DAYS * 86400, HEAVY_MAX)
+	prune(db.minutes, HEAVY_DAYS * 86400, HEAVY_MAX)
+	prune(db.loot, HEAVY_DAYS * 86400, HEAVY_MAX)
+	-- (older saved data: a table a row, made strings: ns.MinuteString, ns.LootString)
+	for i, r in ipairs(db.minutes) do if type(r) == "table" then db.minutes[i] = ns.MinuteString(r) end end
+	for i, r in ipairs(db.loot) do if type(r) == "table" then db.loot[i] = ns.LootString(r) end end
+	local function pruneLive(live)
+		local cutoff, keep = now - LIVE_DAYS * 86400, {}
+		for id, l in pairs(live) do
+			local p, at, q = liveParse(l)
+			if p and at and at >= cutoff then
+				if type(l) ~= "string" then live[id] = liveString(p, at, q) end   -- older saved data: a table each
+				keep[#keep + 1] = { id, at }
+			else
+				live[id] = nil
+			end
+		end
+		if #keep > LIVE_MAX then
+			table.sort(keep, function(x, y) return x[2] > y[2] end)
+			for i = LIVE_MAX + 1, #keep do live[keep[i][1]] = nil end
+		end
+	end
+	if type(db.live) == "table" then pruneLive(db.live) end
+	if type(db.liveSets) == "table" then   -- (each other ruleset's)
+		for _, live in pairs(db.liveSets) do if type(live) == "table" then pruneLive(live) end end
+	end
+	ns.db = db
+end
+
+-- ------------------------------------------------------------------------- sessions & gold
+
+local function StartSession()
+	local db = ns.db
+	-- close a session left open by a crash / disconnect, using its last heartbeat
+	for _, s in ipairs(db.sessions) do
+		if not s.stop then
+			s.stop, s.stopMoney, s.unclean = s.last or s.start, s.lastMoney or s.startMoney, true
+			s.stopLevel, s.stopXP = s.lastLevel, s.lastXP
+		end
+	end
+	local now = time()
+	ns.session = { char = ns.CharKey(), start = now, startMoney = GetMoney(), last = now, lastMoney = GetMoney(),
+		level = UnitLevel("player"), zone = ns.CurrentZone() or nil,
+		startLevel = UnitLevel("player"), startXP = UnitXP("player"),
+		lastLevel = UnitLevel("player"), lastXP = UnitXP("player") }
+	table.insert(db.sessions, ns.session)
+end
+
+-- Time out in the world: not resting (cities and inns are rest areas) and not AFK where the client says so.
+-- fieldSecs / fieldMoney measure what playing out in the world earns; marketMoney is AH, mail, bank and trade.
+function ns.IsOutInWorld()
+	return not (IsResting and IsResting()) and not (UnitIsAFK and UnitIsAFK("player"))
+end
+
+local lastTick
+local function FieldTick()
+	local s, now = ns.session, GetTime()
+	if s and lastTick then
+		if ns.IsOutInWorld() then s.fieldSecs = (s.fieldSecs or 0) + math.min(now - lastTick, 120) end   -- cap: no credit for a stall
+	end
+	lastTick = now
+end
+
+-- 2026-11-15: on Forever, GetMoney() reads 0 during PLAYER_LOGOUT and UnitLevel() can read a level lower (30 of 71
+-- sessions ended "with 0 gold"). So the session keeps money, level and XP current as they change, and logout records
+-- those last values rather than asking the game then.
+local function NoteLive()
+	local s = ns.session
+	if not s then return end
+	s.lastMoney = GetMoney()
+	local lvl, xp = UnitLevel("player"), UnitXP("player")
+	if type(lvl) == "number" and lvl >= (s.lastLevel or 0) then s.lastLevel, s.lastXP = lvl, xp end
+end
+ns.NoteLive = NoteLive
+
+local function Heartbeat()
+	local s = ns.session
+	if s then
+		FieldTick()
+		s.last = time()
+		NoteLive()
+	end
+end
+
+function ns.SessionStats()
+	local s = ns.session
+	if not s then return nil end
+	local hours = math.max((time() - s.start) / 3600, 1 / 60)
+	local delta = GetMoney() - s.startMoney
+	return delta, delta / hours, time() - s.start
+end
+
+-- What one looted item is worth, as the pipeline values loot (wowgold.activity.item_values): the AH price after the cut
+-- where the item sells every day, else what a vendor pays; the better of the two.
+function ns.LootValue(itemID)
+	local it = ns.data and ns.data.items and ns.data.items[itemID]
+	local vendor = (ns.VendorPrice and ns.VendorPrice(itemID)) or 0
+	local ah = (it and it.p and (it.s or 0) >= 1) and it.p * 0.95 or 0
+	return math.max(vendor, ah)
+end
+
+-- What this session earned out in the world (2026-11-14: "mail things to my bank ... tracked as profit from that
+-- session"): coin and quest gold, plus what you looted at what it sells for, counted when you loot it. Mailing it to the
+-- bank, or selling it later on another character, doesn't change it: that only turns loot into gold.
+-- Returns earned, coin, loot (copper), and earned per hour.
+function ns.SessionEarned()
+	local s = ns.session
+	if not s or not ns.db then return nil end
+	local loot, log = 0, ns.db.loot or {}
+	for i = #log, 1, -1 do
+		local l = ns.LootRow(log[i])
+		if (l.t or 0) < s.start then break end
+		if l.c == s.char then
+			for id, q in pairs(l.items or {}) do loot = loot + q * ns.LootValue(tonumber(id) or id) end
+		end
+	end
+	local coin = math.max(0, s.fieldMoney or 0)
+	local hours = math.max((time() - s.start) / 3600, 1 / 60)
+	return coin + loot, coin, loot, (coin + loot) / hours
+end
+
+-- ------------------------------------------------------------------------- gathering log
+-- Counts of your gathered-mat items (list comes from the pipeline). A count that goes UP while no
+-- mail/AH/bank/merchant/trade window is open is logged as gathered. Everything else just rebaselines.
+
+local baseline = {}
+
+local function GatheredItems()
+	local d = ns.data
+	return d and d.gathered or {}
+end
+
+local function CountBags(itemID)
+	return C_Item.GetItemCount(itemID, false, false, false, false) or 0
+end
+
+function ns.Rebaseline()
+	for _, id in ipairs(GatheredItems()) do
+		baseline[id] = CountBags(id)
+	end
+end
+
+function ns.OnBagsChanged()
+	local now = time()
+	local zone = ns.CurrentZone() or nil
+	for _, id in ipairs(GatheredItems()) do
+		local count = CountBags(id)
+		local before = baseline[id]
+		if before and count > before and ns.openInteractions == 0 then
+			table.insert(ns.db.gathered, { t = now, char = ns.CharKey(), item = id, qty = count - before, zone = zone })
+		end
+		baseline[id] = count
+	end
+end
+
+-- ------------------------------------------------------------------------- deposit log
+-- When you create an auction (by any means, e.g. another addon's Post button), the next money drop within a
+-- few seconds is the deposit. Logged with the auction ID; the pipeline matches it to the item.
+
+local pendingAuction, pendingAt, moneyBefore   -- auction created, waiting for the money drop
+local lastDrop, lastDropAt                     -- money drop, waiting for the auction-created event
+local MATCH_WINDOW = 5
+
+local function LogDeposit(auctionID, copper)
+	table.insert(ns.db.deposits, { t = time(), char = ns.CharKey(), auctionID = auctionID, copper = copper })
+end
+
+local function OnAuctionCreated(auctionID)
+	if lastDropAt and GetTime() - lastDropAt < MATCH_WINDOW then
+		LogDeposit(auctionID, lastDrop)
+		lastDrop, lastDropAt = nil, nil
+	else
+		pendingAuction, pendingAt = auctionID, GetTime()
+	end
+end
+
+local MARKET = {}   -- interaction windows whose money is trading, not earning: filled below
+local MERCHANT = Enum and Enum.PlayerInteractionType and Enum.PlayerInteractionType.Merchant
+local openKinds = {}
+-- money landing this soon after a trade, mailbox, AH or bank window closes is still that window's (2026-11-30, the
+-- owner: "make sure we're not counting any gold that's earn't through trades or random mail"; "avoid goldbuyers
+-- leading the board": a finished trade's gold can arrive just after its window closes, and would have read as earned)
+local MARKET_GRACE = 5
+local marketClosedAt = nil
+local function AtMarket()
+	for kind in pairs(openKinds) do
+		if MARKET[kind] then return true end
+	end
+	return marketClosedAt ~= nil and GetTime() - marketClosedAt < MARKET_GRACE
+end
+
+local function OnMoney()
+	local m = GetMoney()
+	local s = ns.session
+	if s then s.lastMoney = m end
+	if s and moneyBefore and m ~= moneyBefore then
+		local delta = m - moneyBefore
+		if AtMarket() then
+			s.marketMoney = (s.marketMoney or 0) + delta
+		elseif MERCHANT and openKinds[MERCHANT] then
+			-- vendor sales turn loot (already valued when looted) into gold; buys and repairs land here too
+			s.vendorMoney = (s.vendorMoney or 0) + delta
+		elseif delta < 0 then
+			-- money spent out in the world (a trainer, a flight): spending, not a lower earning rate
+			s.spentMoney = (s.spentMoney or 0) + delta
+		else
+			s.fieldMoney = (s.fieldMoney or 0) + delta   -- quest rewards, looted coin
+			if ns.OnFieldMoney then ns.OnFieldMoney(delta) end
+		end
+	end
+	if moneyBefore and m < moneyBefore then
+		if pendingAt and GetTime() - pendingAt < MATCH_WINDOW then
+			LogDeposit(pendingAuction, moneyBefore - m)
+			pendingAuction, pendingAt = nil, nil
+		else
+			lastDrop, lastDropAt = moneyBefore - m, GetTime()
+		end
+	end
+	moneyBefore = m
+	Heartbeat()
+	if ns.OnMoneyChangedUI then ns.OnMoneyChangedUI() end
+end
+
+-- ------------------------------------------------------------------------- interaction windows
+
+local WATCHED = {}
+local function WatchInteraction(name)
+	local v = Enum and Enum.PlayerInteractionType and Enum.PlayerInteractionType[name]
+	if v then WATCHED[v] = true end
+end
+for _, n in ipairs({ "MailInfo", "Auctioneer", "Banker", "CharacterBanker", "AccountBanker", "Merchant",
+	"TradePartner", "GuildBanker", "VoidStorageBanker" }) do
+	WatchInteraction(n)
+	local v = Enum and Enum.PlayerInteractionType and Enum.PlayerInteractionType[n]
+	if v and n ~= "Merchant" then MARKET[v] = true end   -- the merchant has its own bucket (vendorMoney)
+end
+
+-- ------------------------------------------------------------------------- our own Lua errors
+-- Kept (the same error once, with a count) so Today can say "Goldfang error" and the pipeline log has it, instead of
+-- you needing a screenshot. Only errors from Goldfang's own files; everything else goes on to the handler there was
+-- before (the default one, or an error addon's), untouched.
+local pendingErrors = {}   -- errors before ADDON_LOADED (ns.db isn't there yet)
+function ns.NoteError(msg)
+	if type(msg) ~= "string" or not msg:find("Goldfang", 1, true) then return end
+	if not ns.db then
+		if #pendingErrors < 20 then pendingErrors[#pendingErrors + 1] = msg end
+		return
+	end
+	-- (a Lua error's own file and line first, "Plan.lua:1814: ...", without the folders; anything else whole, the
+	-- folders shortened: 2026-12-01, a missing-file message was cut down to just "Bindings.xml")
+	local m = msg:match("^Interface[\\/]AddOns[\\/]Goldfang[\\/](.-:%d+:.*)$")
+		or msg:gsub("Interface[\\/]AddOns[\\/]", "")
+	m = m:sub(1, 240)
+	ns.db.errors = ns.db.errors or {}
+	for _, e in ipairs(ns.db.errors) do
+		if e.m == m then e.n, e.t = (e.n or 1) + 1, time(); return end
+	end
+	local meta = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
+	table.insert(ns.db.errors, { t = time(), m = m, n = 1, v = meta and meta(addonName, "Version") or nil })
+	while #ns.db.errors > 20 do table.remove(ns.db.errors, 1) end
+end
+
+-- this version's errors in the last day: {m, n, t}; since: only those since then (Today: since you logged in or reloaded;
+-- 2026-11-24 in game: an error already fixed kept showing all day, the version number unchanged between builds)
+local loadedAt = time and time() or 0
+function ns.RecentErrors(since)
+	local out, meta = {}, (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
+	local v = meta and meta(addonName, "Version") or nil
+	for _, e in ipairs(ns.db and ns.db.errors or {}) do
+		if time() - (e.t or 0) < 86400 and (not v or e.v == v) and (e.t or 0) >= (since or 0) then out[#out + 1] = e end
+	end
+	return out
+end
+function ns.ErrorsThisSession() return ns.RecentErrors(loadedAt) end
+
+if geterrorhandler and seterrorhandler then
+	local before = geterrorhandler()
+	seterrorhandler(function(msg, ...)
+		pcall(ns.NoteError, msg)
+		if before then return before(msg, ...) end
+	end)
+end
+-- !BugGrabber loads first and makes seterrorhandler a no-op; it announces each error it catches instead
+if BugGrabber and EventRegistry and EventRegistry.RegisterCallback then
+	EventRegistry:RegisterCallback("BugGrabber.BugGrabbed", function(_, id)
+		local e = BugGrabber.GetErrorByID and BugGrabber:GetErrorByID(id)
+		if e and e.message then pcall(ns.NoteError, e.message) end
+	end, ns)
+end
+
+-- once the saved data exists: the errors queued before it, and BugGrabber's from this session (load-time errors)
+local function FlushErrors()
+	local q = pendingErrors
+	pendingErrors = {}
+	for _, m in ipairs(q) do pcall(ns.NoteError, m) end
+	if BugGrabber and BugGrabber.GetDB and BugGrabber.GetSessionId then
+		local ok, all = pcall(BugGrabber.GetDB, BugGrabber)
+		local session = BugGrabber:GetSessionId()
+		for _, e in ipairs(ok and all or {}) do
+			if e.session == session and type(e.message) == "string" and not ns.seenGrabbed then
+				pcall(ns.NoteError, e.message)
+			end
+		end
+		ns.seenGrabbed = true
+	end
+end
+
+-- ------------------------------------------------------------------------- events
+
+On("ADDON_LOADED", function(name)
+	if name ~= addonName then return end
+	InitDB()
+	FlushErrors()
+	if ns.carriedOver then
+		ns.Print("carried over your Ledgerwright data (goal, bank role, purchases, history). Untick Ledgerwright in the AddOns list.")
+	end
+	ns.events:UnregisterEvent("ADDON_LOADED")
+end)
+
+-- each character as the game says it is (release plan section 1: faction, realm and class from the game, not assumed)
+local function NoteCharacter()
+	ns.db.chars = ns.db.chars or {}
+	local race = UnitRace and select(3, UnitRace("player")) or nil
+	local class = UnitClass and select(2, UnitClass("player")) or nil
+	ns.db.chars[ns.CharKey()] = { faction = UnitFactionGroup and UnitFactionGroup("player") or nil, race = race, class = class,
+		realm = GetRealmName and GetRealmName() or nil, level = UnitLevel("player"), t = time(),
+		region = GetCurrentRegion and ({ "us", "kr", "eu", "tw" })[GetCurrentRegion()] or nil,
+		-- (2026-11-27: each ruleset is its own world, ns.Ruleset; the game's mode record too, for /gf check and diagnosis)
+		ruleset = ns.Ruleset(), mode = ns.GameModeID() }
+end
+
+On("PLAYER_LOGIN", function()
+	if ns.PickRulesetSets then ns.PickRulesetSets() end   -- (Pack.lua: when the ruleset wasn't known as the files loaded)
+	pcall(NoteCharacter)
+	StartSession()
+	moneyBefore = GetMoney()
+	ns.Rebaseline()
+	C_Timer.NewTicker(60, Heartbeat)
+	if ns.OnLogin then ns.OnLogin() end
+end)
+
+
+On("PLAYER_LOGOUT", function()
+	if ns.FlushActivity then ns.FlushActivity() end   -- the partial minute and any loot still settling
+	local s = ns.session
+	if s then
+		FieldTick()
+		s.stop = time()
+		s.last, s.stopMoney = s.stop, s.lastMoney
+		s.stopLevel, s.stopXP = s.lastLevel, s.lastXP
+	end
+end)
+On("PLAYER_XP_UPDATE", function() NoteLive() end)
+On("PLAYER_LEVEL_UP", function() if C_Timer then C_Timer.After(1, NoteLive) else NoteLive() end end)
+
+On("PLAYER_MONEY", OnMoney)
+On("BAG_UPDATE_DELAYED", function()
+	ns.OnBagsChanged()
+	if ns.OnBagsChangedUI then ns.OnBagsChangedUI() end
+end)
+On("AUCTION_HOUSE_AUCTION_CREATED", OnAuctionCreated)
+On("PLAYER_INTERACTION_MANAGER_FRAME_SHOW", function(kind)
+	if WATCHED[kind] then ns.openInteractions = ns.openInteractions + 1; openKinds[kind] = true end
+end)
+On("PLAYER_INTERACTION_MANAGER_FRAME_HIDE", function(kind)
+	if WATCHED[kind] then
+		if MARKET[kind] then marketClosedAt = GetTime() end
+		openKinds[kind] = nil
+		ns.openInteractions = math.max(0, ns.openInteractions - 1)
+		if ns.openInteractions == 0 then ns.Rebaseline() end
+	end
+end)
+
+-- ------------------------------------------------------------------------- scale (release plan 8c)
+-- one size for Goldfang's own frames: the Next box, the arrow and its buttons, the two windows (Settings > Size, /gf scale)
+local SCALED = { "GoldfangTracker", "GoldfangArrow", "GoldfangDetailsFrame", "GoldfangItemButton",
+	"GoldfangTargetButton" }
+ns.SCALES = { 0.8, 0.9, 1, 1.1, 1.25, 1.5 }
+function ns.ApplyScale()
+	local s = ns.db and ns.db.settings.scale or 1
+	for _, name in ipairs(SCALED) do
+		local f = _G[name]
+		local secure = name:find("Button$") and InCombatLockdown and InCombatLockdown()   -- (secure buttons: out of combat)
+		if f and f.SetScale and not secure and f:GetScale() ~= s then f:SetScale(s) end
+	end
+end
+local scaleWatch, scaleAcc = CreateFrame("Frame"), 0
+scaleWatch:SetScript("OnUpdate", function(_, dt)   -- (frames are made as they're first needed: a look each second)
+	scaleAcc = scaleAcc + (dt or 0)
+	if scaleAcc < 1 then return end
+	scaleAcc = 0
+	if ns.db then ns.ApplyScale() end
+end)
+
+function ns.SetScale(v)
+	v = tonumber(v)
+	if not v then return false end
+	ns.db.settings.scale = math.max(0.6, math.min(1.6, v))
+	ns.ApplyScale()
+	return true
+end
+
+-- ------------------------------------------------------------------------- slash commands
+
+SLASH_GOLDFANG1, SLASH_GOLDFANG2 = "/gf", "/goldfang"
+-- the levelling guide's commands (Goldfang Guide, its own addon since 2026-11-29): without it, they say where it is
+local GUIDE_CMDS = { guide = true, stay = true, steps = true, leaveout = true, unskip = true, path = true, dungeon = true,
+	event = true, events = true, rep = true, group = true, dungeons = true, cleanup = true, skip = true, arrow = true }
+SlashCmdList.GOLDFANG = function(msg)
+	local raw = strtrim(msg or "")
+	msg = raw:lower()
+	if not ns.HasGuide and GUIDE_CMDS[msg:match("^(%S+)") or ""] then
+		ns.Print("that's the levelling guide's: tick Goldfang Guide in the AddOns list (the AddOns button on the character " ..
+			"screen) to use it.")
+		return
+	end
+	if msg == "" then   -- (Details at Today, or closed if it's open: 2026-12-03, two layers)
+		if ns.TogglePlan then ns.TogglePlan() end
+	elseif msg == "tooltip" then
+		ns.db.settings.tooltip = not ns.db.settings.tooltip
+		ns.Print("tooltip lines " .. (ns.db.settings.tooltip and "on" or "off"))
+	elseif msg:match("^reserve") then
+		local v = ns.ParseMoney(msg:gsub("^reserve%s*", ""))
+		if v then
+			ns.db.settings.reserve = v
+			ns.Print("keeping " .. ns.Money(v) .. " out of the craft budget")
+			if ns.RefreshPlan then ns.RefreshPlan() end
+		else
+			ns.Print("reserve is " .. ns.Money(ns.Reserve and ns.Reserve() or 0) .. ". Set it with e.g. /gf reserve 50s or /gf reserve 1g")
+		end
+	elseif msg == "crowd" then
+		if ns.CrowdDebug then ns.CrowdDebug() end
+	elseif msg == "holds" then
+		ns.db.settings.holds = not ns.HoldsOn()
+		ns.Print(ns.HoldsOn() and "hold flips and gear snipes on: they can sit for days before they sell."
+			or "hold flips and gear snipes paused (quick flips, trade-goods snipes and resets stay on).")
+		if ns.AHInvalidate then ns.AHInvalidate("flip") end
+		if ns.RefreshPlan then ns.RefreshPlan() end
+	elseif msg == "train" then   -- what the guide thinks you could train, and what it last read from your trainer
+		if ns.TrainReport then ns.TrainReport() end
+	elseif msg == "check" then
+		if ns.PrintSelfCheck then ns.PrintSelfCheck() end
+	elseif msg == "hour" or msg:match("^hour%s+%d+") then   -- got an hour? (Gold.lua)
+		if ns.HourPrint then ns.HourPrint(tonumber(msg:match("(%d+)")) or 60) end
+	elseif msg == "watch" or msg:match("^watch%s") then   -- price alerts for an item (Gold.lua): a link or a name
+		local arg = strtrim(raw:sub(6))
+		local id = ns.ItemFromText and ns.ItemFromText(arg)
+		if not id then
+			local n = 0
+			for _ in pairs(ns.Watched and ns.Watched() or {}) do n = n + 1 end
+			ns.Print(string.format("/gf watch <item link or name>: Goldfang tells you when it's 20%%+ under its usual price " ..
+				"(you watch %d; Details > Gold lists them).", n))
+		else
+			local on = ns.WatchToggle(id)
+			ns.Print(((ns.ItemName and ns.ItemName(id)) or ("item " .. id)) .. (on and ": watching its price (Details > Gold)." or ": not watching it now."))
+			if ns.RefreshDetails then ns.RefreshDetails() end
+		end
+	elseif msg == "new" or msg == "whatsnew" then   -- (Welcome.lua)
+		if ns.WhatsNewOpen then ns.WhatsNewOpen(true) end
+	elseif msg == "board" or msg:match("^board ") then   -- the leaderboard on goldfang.gg (Fun.lua)
+		if ns.BoardCommand then ns.BoardCommand(raw:sub(7)) end
+	elseif msg == "brag" then   -- your week, to copy into the Discord (Fun.lua)
+		if ns.Brag then ns.Brag() end
+	elseif msg == "tour" then   -- the first-time tour again (Fun.lua)
+		if ns.Tour then ns.Tour() end
+	elseif msg == "trophies" then   -- (Fun.lua, 2026-11-30)
+		if ns.ShowDetails then ns.ShowDetails("trophies") end
+	elseif msg == "bounty" then
+		local s = ns.BountyText and ns.BountyText()
+		ns.Print(s and (s .. ".") or "No bounty today (Details > Settings > Money and AH > Daily bounty).")
+	elseif msg == "race" then
+		local s = ns.RaceLine and ns.RaceLine()
+		ns.Print(s and s:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "") or "No gold race: it runs in a party where others have Goldfang.")
+	elseif msg == "welcome" then
+		if ns.WelcomeOpen then ns.WelcomeOpen() end
+	elseif msg == "why" then   -- what the guide was thinking, saved for its author to play again (Goldfang_Guide's Why.lua)
+		if ns.GuideWhy then ns.GuideWhy() else ns.Print("/gf why needs Goldfang Guide ticked in the AddOns list.") end
+	elseif msg == "bug" or msg == "report" or msg == "idea" then   -- (Report.lua; not "route": that's Details' Route)
+		if ns.ReportOpen then ns.ReportOpen(msg == "idea" and "idea" or "bug") end
+	elseif msg == "scan" then   -- the AH price scan (Scan.lua), as the AH panel's "Scan prices" button
+		local ok, why   -- (2026-11-24: "ns.ScanStart and ns.ScanStart()" kept only the first value: why was always nil)
+		if ns.ScanStart then ok, why = ns.ScanStart() end
+		ns.Print(ok and ("AH scan: " .. why .. ".") or ("Can't scan: " .. (why or "not loaded") .. "."))
+	elseif msg == "bank" then
+		local me = ns.PlayerName()
+		local on = not (ns.IsBank and ns.IsBank(me))
+		ns.SetBank(me, on)
+		ns.Print(on and (me .. " is now a bank character: no levelling, questing or training steps for it. /gf bank again to undo.")
+			or (me .. " is a normal character again."))
+	elseif msg == "settings" or msg:match("^settings ") then
+		-- the Settings, in the Details window (2026-11-27): /gf settings guide opens a category (its key or the start
+		-- of its name: goal, guide, quests, money, characters, display)
+		local want, cat = strtrim(msg:sub(10)):lower(), nil
+		if want ~= "" then
+			for _, c in ipairs(ns.SETTINGS or {}) do
+				if not cat and (c.key == want or c.label:lower():sub(1, #want) == want) then cat = c.key end
+			end
+		end
+		if ns.PlanTab then ns.PlanTab(cat and ("settings_" .. cat) or "settings") end
+	elseif msg == "details" or msg == "summary" or msg == "today" or msg == "gold" or msg == "route" or msg == "market" or msg == "smithing" or msg == "crafting" or msg == "flips" or msg == "alts" or msg == "week" or msg == "stats" or msg == "quests" or msg == "plan" or msg == "characters" or msg == "review" then
+		-- the window's tabs (details = Market, summary = Today, as before the tabs)
+		local tab = msg == "details" and "market" or msg == "summary" and "today" or msg == "crafting" and "smithing" or msg
+		if ns.PlanTab then ns.PlanTab(tab) end
+	elseif msg == "reset" then
+		ns.db.settings.window = nil
+		if ns.db.settings.details then ns.db.settings.details.point, ns.db.settings.details.rel = nil, nil end
+		ns.Print("window positions reset; /reload to apply")
+	elseif msg == "ah" then
+		ns.db.settings.ahPanel = ns.db.settings.ahPanel == false
+		ns.Print("AH panel " .. (ns.db.settings.ahPanel and "opens with the auction house" or "off"))
+	elseif msg == "vendor" then
+		ns.db.settings.vendorPanel = ns.db.settings.vendorPanel == false
+		ns.Print("vendor panel " .. (ns.db.settings.vendorPanel and "opens at merchants" or "off"))
+	elseif msg:match("^maxprice") then
+		local pct, range = ns.SetMaxPricePct(msg:gsub("^maxprice%s*", ""))   -- (one setter with Settings: Plan.lua)
+		if pct then
+			ns.Print(string.format("Buy tab max price = %d%% of the plan's price", pct))
+		else
+			ns.Print("usage: /gf maxprice 120  (percent of the plan's price, " .. range .. ")")
+		end
+	elseif msg == "guide" then   -- the levelling guide on or off
+		ns.db.settings.guide = ns.db.settings.guide == false
+		if ns.GuideInvalidate then ns.GuideInvalidate(); ns.GuideChanged() end
+		ns.Print("Levelling guide " .. (ns.db.settings.guide ~= false and "on" or "off"))
+	elseif msg == "guide reset" then   -- the steps you skipped, back
+		if ns.GuideResetSkips then ns.GuideResetSkips() end
+		-- (2026-11-22 review: quests left out on all your characters stay out, as you said Yes to them; it says where they
+		-- come back)
+		local out = ns.GuideLeftOutCount and ns.GuideLeftOutCount() or 0
+		ns.Print("Guide: skipped steps are back." .. (out > 0 and string.format(
+			" %d %s left out on all your characters (Details > Guide brings %s back).", out, out == 1 and "quest is" or "quests are",
+			out == 1 and "it" or "them") or ""))
+	elseif msg == "stay" then   -- keep the guide in this zone, or follow the route again
+		if ns.GuideStay then ns.GuideStay() end
+	elseif msg == "near" or msg:match("^near ") then   -- the arrow to the nearest repair, inn, trainer... (Services.lua)
+		if ns.Near then ns.Near(msg:sub(6)) end
+	elseif msg == "steps" then   -- the guide's full step list (Details > Guide)
+		if ns.ShowDetails then ns.ShowDetails("guide") end
+	elseif msg == "leaveout yes" or msg == "leaveout no" then   -- the guide's question after two skips (Guide.lua)
+		if not (ns.GuideLeaveOut and ns.GuideLeaveOut(msg == "leaveout yes")) then ns.Print("Guide: nothing to answer.") end
+	elseif msg == "learned" then   -- what Goldfang has learned from your play so far (Learn.lua)
+		if ns.LearnReport then ns.LearnReport() end
+	elseif msg == "unskip" then   -- bring back the last step you skipped
+		local ok, why = true, nil
+		if ns.GuideUnskip then ok, why = ns.GuideUnskip() end
+		if not ok and not why then ns.Print("Guide: nothing skipped.") end   -- (why: it said so, a quest left out everywhere)
+	elseif msg == "scale" or msg:match("^scale ") then   -- the size of Goldfang's frames (Settings > Size)
+		-- 2026-11-22: an older "^scale" branch above caught this first and set only the window's own scale, which
+		-- ns.ApplyScale then put back to Settings > Size within a second; that branch is gone
+		if ns.SetScale(msg:match("^scale%s+(%S+)")) then
+			ns.Print(string.format("Size: %d%%", math.floor(ns.db.settings.scale * 100 + 0.5)))
+			if ns.RefreshPlan then ns.RefreshPlan() end
+		else
+			ns.Print(string.format("Size: %.2f (/gf scale 0.6 to 1.6)", ns.db.settings.scale or 1))
+		end
+	elseif msg == "path" or msg:match("^path ") then   -- the route: levelling or completionist
+		-- (2026-11-25, the paths collapsed: Levelling or Completionist, and Mount money on top, /gf money; the old names
+		-- still work: fast is Levelling, gold and balanced Levelling with Mount money on)
+		local want = msg:match("^path%s+(%S+)")
+		local map = { levelling = "levelling", leveling = "levelling", level = "levelling", all = "all",
+			completionist = "all", complete = "all", fast = "levelling", gold = "levelling", balanced = "levelling" }
+		if want and ns.SetGuidePath and ns.SetGuidePath(map[want]) then
+			if (want == "gold" or want == "balanced" or want == "fast") and ns.SetMountMoney then ns.SetMountMoney(want ~= "fast") end
+			ns.Print("Guide: the " .. ns.GuidePathName() .. " route" .. (ns.MountMoney() and ", Mount money on." or "."))
+		else
+			ns.Print("Guide route: " .. (ns.GuidePathName and ns.GuidePathName() or "Levelling") .. " (/gf path levelling or completionist)")
+		end
+	elseif msg == "money" or msg:match("^money ") then   -- Mount money on or off (Settings > Mount money)
+		local want = msg:match("^money%s+(%S+)")
+		local on
+		if want == "on" or want == "yes" then on = true elseif want == "off" or want == "no" then on = false
+		elseif not want then on = not ns.MountMoney() end
+		if on ~= nil and ns.SetMountMoney then
+			ns.SetMountMoney(on)
+			ns.Print("Mount money " .. (on and "on: farm stops when you're behind for the level 40 and 60 mounts, and the " ..
+				"quests after 60 that pay well." or "off."))
+		else
+			ns.Print("Mount money: " .. (ns.MountMoney() and "on" or "off") .. " (/gf money on or off)")
+		end
+	elseif msg == "dungeon" or msg:match("^dungeon ") then   -- plan a dungeon run, or what's at its best now
+		if ns.DungeonCommand then ns.DungeonCommand(msg:sub(9)) end
+	elseif msg == "autoaccept" then   -- auto-accept quests on or off (Settings)
+		ns.db.settings.autoAccept = not ns.db.settings.autoAccept
+		ns.Print("Auto-accept quests: " .. (ns.db.settings.autoAccept and "on (hold Shift to stop it for one)" or "off"))
+	elseif msg == "autoturnin" then   -- auto turn-in on or off (Settings)
+		ns.db.settings.autoTurnIn = not ns.db.settings.autoTurnIn
+		ns.Print("Auto turn-in quests: " .. (ns.db.settings.autoTurnIn and "on (a reward to choose waits for you; hold Shift to stop it for one)" or "off"))
+	elseif msg == "event" or msg:match("^event ") or msg == "events" then   -- follow a world event's guide (Events.lua)
+		if ns.EventCommand then ns.EventCommand(msg == "events" and "" or msg:sub(7)) end
+	elseif msg == "class" or msg:match("^class ") then   -- your class quests first, or back to the route (Classes.lua)
+		if ns.ClassCommand then ns.ClassCommand(msg:sub(7)) end
+	elseif msg == "rep" or msg:match("^rep ") then   -- plan a faction's reputation quests
+		if ns.RepCommand then ns.RepCommand(msg:sub(5)) end
+	elseif msg == "xp" then   -- XP per hour, time to level, time per level
+		if ns.PaceReport then ns.PaceReport() end
+	elseif msg == "group" then   -- group and elite quests in the guide, or solo
+		ns.db.settings.groupQuests = ns.db.settings.groupQuests == false
+		if ns.db.settings.groupQuests then ns.db.groupChoice = nil end   -- (on again: each asked afresh)
+		if ns.GuideInvalidate then ns.GuideInvalidate(); ns.GuideChanged() end
+		ns.Print("Guide: group quests " .. (ns.db.settings.groupQuests ~= false and "in (asked once each)" or "out (solo)"))
+	elseif msg == "goal60" or msg:match("^goal60 ") then   -- Mount money's target at 60
+		local v = ns.ParseMoney and ns.ParseMoney(msg:match("^goal60%s+(.+)$") or "")
+		if v and v > 0 and ns.SetGoal60(v) then
+			ns.Print("Gold at 60: " .. ns.UI.Plain(ns.MoneyShort(v)) .. " (Mount money aims for it).")
+		else
+			ns.Print("Gold at 60: " .. ns.UI.Plain(ns.MoneyShort(ns.db.settings.goal60 or 10000000)) .. " (/gf goal60 1000g)")
+		end
+	elseif msg == "dungeons" then   -- dungeon quests in the route, or solo questing only
+		ns.db.settings.dungeonQuests = ns.db.settings.dungeonQuests == false
+		if ns.GuideInvalidate then ns.GuideInvalidate(); ns.GuideChanged() end
+		ns.Print("Guide: dungeon quests " .. (ns.db.settings.dungeonQuests ~= false and "in your route" or "out (solo questing only)"))
+	elseif msg == "cleanup" then   -- the quests in your log the guide won't use
+		if ns.GuideCleanup then ns.GuideCleanup() end
+	elseif msg == "bags" then   -- the least valuable thing in your bags, in the Next box always or only when nearly full
+		if ns.BagsToggle then ns.BagsToggle() end
+	elseif msg == "skip" then   -- skip the guide's current step
+		if ns.GuideSkip then ns.GuideSkip() end
+	elseif msg == "arrow" then   -- the arrow on or off
+		ns.db.settings.arrow = ns.db.settings.arrow == false
+		if ns.GuideChanged then ns.GuideChanged() end
+		ns.Print("Arrow " .. (ns.db.settings.arrow ~= false and "on" or "off"))
+	elseif msg == "next" then   -- the Next box on or off
+		ns.db.settings.questTracker = ns.db.settings.questTracker == false
+		if ns.db.settings.questTracker then ns.db.settings.trackerCollapsed = nil end
+		if ns.RefreshTracker then ns.RefreshTracker() end
+		ns.Print("Next box " .. (ns.db.settings.questTracker and "on" or "off: /gf next brings it back"))
+	elseif msg == "session" then
+		local delta, perHour, secs = ns.SessionStats()
+		if delta then
+			ns.Print(string.format("this session: %s in %d min (%s / hour)", ns.Money(delta), floor(secs / 60), ns.Money(perHour)))
+		end
+	else
+		ns.Print("/gf - toggle the window · /gf today|plan|settings - the summary · /gf gold|route|quests|crafting|market|flips|characters|review - a Details section · /gf hour 60 - got an hour? a gold plan for it · /gf watch <item> - tell me when it's cheap · /gf check - does everything work on this client · /gf bug (or /gf idea) - report a bug, a route oddity or an idea · /gf new - what's new · /gf welcome - the welcome and its questions · /gf reserve 50s - gold to keep out of the budget · /gf bank - mark this character as a bank (no levelling steps) · /gf holds - hold flips and gear snipes on/off (off by default) · /gf guide - levelling guide on/off · /gf path levelling|completionist - the guide's route · /gf money on|off - mount money stops · /gf skip - skip the guide's step · /gf bags - the least valuable thing in your bags (click sells at a vendor, shift-click deletes) ·/gf stay - keep the guide in this zone · /gf arrow - arrow on/off · /gf next - Next box on/off · /gf ah - AH panel on/off · /gf vendor - merchant panel on/off · /gf maxprice 120 - Buy tab max price, % of the plan's price · /gf scale 0.8 - size of the window, Next box, arrow and buttons (or Ctrl+wheel) · /gf reset - reset window position · /gf session - gold this session · /gf learned - what Goldfang has learned from your play · /gf tooltip - toggle tooltip lines")
+	end
+end

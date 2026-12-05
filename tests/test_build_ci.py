@@ -1,0 +1,33 @@
+"""The build server's build (2026-12-04): the companion built from the repository alone, for free open-source code
+signing. tools/build_companion.py --ci takes the release's data from release/ (committed) instead of remaking it."""
+import importlib.util
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("build_companion", ROOT / "tools" / "build_companion.py")
+BC = importlib.util.module_from_spec(spec)
+sys.modules["build_companion"] = BC
+spec.loader.exec_module(BC)
+
+
+def test_the_build_server_uses_the_committed_release_data(tmp_path, monkeypatch):
+    monkeypatch.setattr(BC, "RELEASE", tmp_path)
+    ran = []
+    monkeypatch.setattr(BC.subprocess, "run", lambda *a, **k: ran.append(a))
+    with pytest.raises(SystemExit, match="release/ has no"):
+        BC.release_data(ci=True)
+    for _, name in BC.RELEASE_FILES:
+        (tmp_path / name).write_text("x")
+    assert [f.name for f in BC.release_data(ci=True)] == ["Quests.lua", "GuideData.lua", "route.json"] and ran == []
+
+
+def test_the_committed_release_data_and_the_workflow_are_there():
+    for _, name in BC.RELEASE_FILES:
+        assert (ROOT / "release" / name).is_file(), name
+    wf = (ROOT / ".github" / "workflows" / "build-companion.yml").read_text(encoding="utf-8")
+    assert "build_companion.py --ci" in wf and "4f92db520868ab4e" in wf and "upload-artifact" in wf
+    req = (ROOT / "requirements.txt").read_text(encoding="utf-8")
+    assert all(p in req for p in ("pyinstaller", "pywebview", "pythonnet", "cryptography", "lupa", "pystray"))

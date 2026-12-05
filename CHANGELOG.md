@@ -1,0 +1,807 @@
+# Changelog
+
+## 0.29.30 (2026-12-04): the stutter
+
+### Fixed
+- Stutter (the owner's profiler, Goldfang spiking while walking). Measured in the dry run with real map positions (dryrun.run(real_map=True)), 0.29.29 against this:
+  - Minimap route: every leg was worked out again each second as you walked (the learned way's search and smoothing), about half of Goldfang's time. Legs between two steps are kept while the steps stay put; the leg from you is redone after 15 yd or when the next step changes.
+  - Nearest vendor, repairer, mailbox, ammo and food: every spawn of a kind was placed with two map calls and sorted, for each kind, on each look. Now your position is read once, the spawns' world places are kept, and only the 8 nearest are kept in order. The restock line is kept 2 s while you're within 30 yd and your bags, money and gear haven't changed.
+  - Map to world: a point's world position is a sum from the map's corners (asked of the game once a map), not a game call and a new vector each time.
+  - Camps: an area not among the last 4 had the camp check read through every NPC in the quest data again. A one-off index from camp mob name to NPC ids replaces that scan (~280 KB). The guide's first pass at login: ~285 ms to ~145 ms.
+  - Guide: each pass works out 8 steps, whoever asks, so the map and minimap read the cached steps and never start a pass of their own (a pass for the Next box's 3 left the map's 8 short, and the map made a whole pass in one frame every second). The "near you" rules look at the 8, as the play-through always has (limited to 3, a Human took 1.6 h longer to 60), so the game now matches what's measured. Gold-to-come is worked out once per route read.
+  - Next box redraw: 8.3 ms to 1.9 ms; the redraw when a pass ends: 6.8 ms to 2.3 ms.
+- One route for the arrow, the world map and the minimap (the owner: "why arent the minimap, main map, arrow, and route all not using the same path?"). ns.GuideWay works out each leg once, in the arrow's order: learned way and doors (Paths.lua), round camps well over you (Danger.lua, new for the lines), else on foot by the walking map. Legs are kept 30 s while their ends stay put. The leg from you is the arrow's own terrain search (ns.WayTerrain, split from Arrow.lua's terrainVia), so the world map no longer starts a second search for it; it is redone after 15 yd, or once that search lands. During a minute's walk with the map open: 1 walk search for the lines (shared with the arrow) instead of 6.
+- Trim and consolidate (the owner: "Let's trim and optimize. Look for other methods like the pathing where the same processes can be consolidated"). Measured in the dry run with real map positions:
+  - One walk search per spot (Walk.lua): the guide's travel times and the nearest vendor/repairer/mailbox/ammo/food each searched from you again. A search depends only on the cell it starts from, so it's kept (2 at most, 30 s after last asked) and carried on as far as each question needs. Answers identical to a fresh search (test against the old one on random questions). A minute's walk: the walk searches' frames 117 -> 22, their time ~320 -> ~48 ms. Its heap is two arrays and its done cells are marked in place (no table per entry, one table not two).
+  - Camps (Danger.lua): the arrow's way round, the hold and the in-the-way list each kept a table per camp. Now each area is parsed once into arrays, the last 8 areas kept; a camp's table is made only when words or a hold's reason need it. The camp-name index holds a lone id as a number.
+  - Sell list (Plan.lua SellFromBags): looked through every priced item (~15,000, unpacked) twice per guide pass to find what's in your bags; now it looks up what's in your bags. The tracker's summary after a guide pass: 11 -> 2 ms.
+  - Nearest service places: only your continent's and your side's are kept (6 values each, not 7).
+  - Decoded spawns kept: 500 (3,000 filled to ~0.9 MB at login).
+  - Travel walk caches: they gained an entry every 100 yards for the session; past 128, expired ones go.
+  - Memory after login (owner's data): 13,034 -> 11,671 KB; at level 60 13,828 -> 11,803 KB. After the dry run's whole session: 16,176 -> 13,729 KB (level 60: 16,750 -> 13,806).
+- Dry run: real map positions are the default (run(real_map=True)); the memory tests now hold with them.
+- Minimap route (the owner: "can the minimap be lines between dots and fewer dots? ... hard to see nodes for gathering"): thin lines cut at the minimap's edge and a dot only at each step, not a dot every few yards.
+
+### Added
+- Release tracks (the owner: "they can self opt in but give a reasonable notification on what that means"): Stable (latest.json, everyone, as before) and Early (early.json, test builds). Companion Settings > Get test builds early shows what that means (less testing, report on Discord, can turn off, keep your build until Stable catches up) before turning it on. Testers take whichever track is newer (updater.check_track; each track remembers its own newest manifest). publish_companion.py puts a build on Early, `--promote` moves Early's build to Stable (same file, signed again; never backwards), `--stable` does both at once, `--resign` re-signs both. The fixed download links follow Stable.
+- Release notes with every update (the owner: "I see you're not providing notes with the releases"): publish_companion.py puts the version's What's new lines (ns.WHATS_NEW) in the signed manifest and refuses to publish without them, or with one over 90 characters (`--notes=` overrides). The companion keeps them and lists them under Check for updates ("What's new in 0.29.30:"), and the updating notice names the first.
+- Speed check (tools/speedcheck.py; the owner: "add the laggy build check"): this build's addon and the last published one played in the test client on today's data (Orc 19 Barrens, Human 12 Westfall, a new character, level 60; login, every view, a session's events, two minutes' walking with the minimap and with the map open). Work is counted in Lua instructions (dryrun run(count=True); the slicing clock runs on them too), so it's the same every run and on any PC. Fails on a play moment 20% and ~2 ms slower, a walking frame 25% and ~0.5 ms heavier or over ~8 ms, or memory 400 KB / 4% up. build_companion.py runs it (dist/speed-<v>.json); publish_companion.py won't publish a failed build, re-checks if the addon changed since, `--slower-ok` overrides; a publish makes that build the one to beat (tools/speed_baseline.json). 0.29.30 against 0.29.29: 42–54% less work in every case; 0.29.29 against 0.29.30 fails (91 problems, a map-open frame of 8.3 ms).
+- Play-through: ns.WorldReset with its other resets once its maps get their places (the map corners and service places kept since login).
+- Dry run: `real_map=True` places each map in its own box with CreateVector2D. By default every point is in one spot and nothing is placed, which is why these costs never showed there. With real positions, memory after login is ~13 MB with the owner's data, against a 12 MB budget measured without them.
+
+## 0.29.29 (2026-12-04): the step holds while you walk
+
+### Changed
+- Guide: the step you're walking to holds (ns.GuideStepHold). The order is decided again only at a step's boundary: the step done or skipped, your quest log changed, a level, a new zone, or a decision of yours (GuideInvalidate; not the walking pass, GuideRefreshLater), or someone to talk to within 40 yd. The "near you" rules (a hand-in or a quest to take close by, the camp's shortest way round, an inn to make home) had re-ordered the steps every 60 yards walked. Played to 60 with the guide asked again a third and two thirds along each walk of 300+ yd: an Orc's step changed mid-walk 42 times before, 21 after; time to 60 unchanged.
+
+### Added
+- Play-through: GF_WALK_CHECK=1 ("changed mid-walk"), homes set and hearths used counted, and GF_TRAVEL_TUNE to compare the inn and hearth rules. Binding where the area's next hand-ins are, a least saving for the hearth and an hour's look-ahead were each measured slower (0.2 to 0.9 h to 60) and stay off; Travel.lua keeps them as options.
+
+### Fixed
+- Play-through: after its first bind the test client named both your inn and where you stood "here", so the guide took you as home everywhere and never asked again: one home in 1-60 (17 for an Orc once fixed).
+
+## 0.29.28 (2026-12-04): two layers, your dashboard, a minimap button
+
+### Added
+- Minimap button (MinimapButton.lua): click for Details, right-click for Settings, drag round the edge; Settings > Display > Minimap button hides it. A plain button on the Minimap frame, so button bags gather it.
+- Minimap: the guide's route as a trail of dots inside the minimap's circle (the world map's legs, cached a second; ns.DrawMiniRoute).
+- Companion: **My dashboard** for everyone (companion.DASHBOARD on; GF_DASHBOARD=0 hides it): your numbers on goldfang.gg beside everyone's, as charts, with your history day by day and a map of where you've walked (server/dash.py, tools/dashboard.js).
+
+### Fixed
+- Dashboard: "Your auctions, the last 30 days" counted every sale ever (a sale's day is an epoch second; it was compared with a day number).
+
+### Changed
+- Windows: two layers. The Next box never steps aside; its Open is **Details** (at Today) with a gear for Settings. Today and Plan are Details' first pages (the goal card on Today); the middle window that opened in place of the box and folded back with "-" is gone. `/gf` opens or closes Details; an old open middle window opens Details at Today once.
+- Travel: fly, hearth or walk is weighed on the same footing (both sides' walks worked out, else both straight lines), and the choice shown for a step's place sticks until another way is 60 s quicker or can't be done (ns.TravelPick, SWITCH_SECS). It flipped between "Fly to The Barrens" and "Hearth to The Crossroads" every few seconds at Orgrimmar's flight master.
+- Map: a dark line under the route line, so it reads on light maps (gold on the Barrens' gold was invisible).
+- Companion: "Update now" is **Refresh now** (Last/Next refresh), "Update the addon" is **Reinstall the addon** with a line saying what it does, the status reads "Prices and plans up to date"; "Check for updates" alone is about new versions.
+- Docs: the player guide and the beta guide give the click for Check everything works and Report a bug (Details > Settings > Help) before the command.
+
+## 0.29.27 (2026-12-03): less memory for the route
+
+### Changed
+- Guide: the route keeps no steps for another race's starting zone or another class's quests (every pass skipped them, a quarter of the route); the guide still knows their quests (inGuide, inClass, the first step's kind, the chains; acceptAt false where the first accept was one of them). Each step's quest, leg and kind are one number (kq: quest * 8192 + leg * 4 + kind), one array of 4,096 fewer. 83-84 KB less at login (dry run, fresh install: Orc 1 7,010 -> 6,927 KB, Human 30 7,308 -> 7,224, Orc 30 7,298 -> 7,214).
+
+### Fixed
+- Guide: the grind check (GrindDue) counted another class's quests as the next quest to wait for. Played to 60, Orc 123.7 h and Human 118.9 h, both unchanged step for step.
+
+## 0.29.26 (2026-12-03): quest items you can't use yet, the map's route line
+
+### Fixed
+- Guide: an item in your bags that starts a quest is a "use it" step only once you can take the quest: its required level, the quests before it, your class and race (ns.QuestEligible), and no more than 5 levels over you (ns.GuideCanTake). Note Scrap (The Offering Stone, level 23, needs 20) was a step at 18, and the game wouldn't use it. Played to 60: Orc 123.7, Scourge 122.3, Human 118.9 (+0.2), Night Elf 120.5 h (+0.3), the play-through no longer starting such quests early.
+- Map: the route line's legs go the way on foot where you haven't walked them: the walking map's way when it's 1.25 times the straight line or more and the leg is 120-3,000 yd, as the arrow's (Walk.lua's search a frame at a time, one leg after another, kept by the ends' 50-yard squares; the line straight till it's found, then drawn again). It was straight point to point while the arrow went round.
+- Map: the next steps on another map are drawn where they fall on the one you're viewing (ns.MapPosOfWorld: a map's world corners), a city's on its zone's, the next zone's on a continent's; the line starts at you when you're anywhere on that map, a city in it too. Each map had drawn its own steps only, so the line was in pieces or missing.
+
+## 0.29.25 (2026-12-03): quicker route
+
+### Changed
+- Guide: quests are offered up to 5 levels over you (RED_GAP 4 -> 5; the planner's copy in routetime too); their objectives still wait until their mobs are within 2 levels. Played to 60 (warrior): group Human 122.7 -> 118.7 h, Night Elf 122.2 -> 120.2, Orc 124.7 -> 123.7, Scourge 123.3 -> 122.3; solo Human 146.4 -> 145.4, Night Elf 145.4 -> 145.5, Orc 155.6 -> 153.7, Scourge 153.5 -> 151.1. The longest gap between trainer visits grows by about a level. 3, 6 and 7 were measured slower.
+- Guide: a quest to take within 300 yd (was 150) comes before a step 600 yd or more off (TAKE_NEAR).
+
+## 0.29.24 (2026-12-03): clicks, not commands
+
+### Added
+- Next box: a row for a plan leading the guide (a dungeon run, an event's guide, a reputation plan, class quests first): "<name> · click to stop", a second click within 10 s stops it ("Click again to end your <dungeon> run"), as Drop does.
+- Next box: "Staying in <zone> · click to follow the route" while you've kept the guide in a zone; "Arrow: <who> · click for the guide again" while the arrow points at a trainer, vendor or node instead of the step.
+- Next box: "<dungeon> is at its best now · click to plan the run" (not with Dungeon quests off) and "<event> is on · click to follow its guide", the context row's last choices (only when nothing else needs the row).
+- Details > Professions: a rank ready to train is clickable: the arrow to the nearest trainer of it.
+- `/gf dungeon` takes the usual short names: rfc, wc, dm/vc, sfk, bfd, stocks, gnomer, rfk, sm, rfd, ulda, zf, mara, st, brd, lbrs/ubrs, dme/dmw/dmn, scholo, strat.
+- Details > Gold: "Watch an item" row: a box takes a name or a shift-clicked item (bags, chat link); the watch command's lookup moved to `ns.ItemFromText` for both.
+- Details > Settings > Help (a new category; the Details window 540 -> 560 px tall for its sidebar entry): Report a bug or an idea, Check everything works, What's new, The tour, What Goldfang has learned.
+- Details > Settings > Display: "Bags row always" (what `/gf bags` toggled).
+- Details > Guide: "Find the nearest" (repair, innkeeper, flight master, your class trainer, mailbox, food and drink, bank, auction house): a click points the arrow there.
+- Market: paused hold flips have a "Turn hold flips back on" row.
+
+### Changed
+- No commands in the Next box, the step reasons, the arrow's hover or the guide's Settings text: the reasons drop "(/gf dungeon stop)", "(/gf class stop)", "(/gf stay to follow the route)" and "(/gf cleanup)"; skip tooltips point at Details > Guide > Undo the last skip; the arrow's hover at Details > Settings > Display > Arrow; the Drop row says "(N more after it)". The gold side too: the budget line, AH and crafting texts say "your reserve" or point at Settings; the tour's Help card, the welcome and the first-login chat line point at Report and Settings > Help.
+
+## 0.29.23 (2026-12-03): dungeon-only objectives, auto-accept by level
+
+### Fixed
+- Guide: with Dungeon quests on, a dungeon quest whose objectives come from nothing out in the world (a boss's drop: Arugal Must Die's Head of Arugal) waits for its dungeon's run, as one whose outside mobs are all elite already did. The route's step pointed at the quest giver, the only place it had; the run's step says "In <dungeon>" and points at the entrance.
+- Auto-accept: takes a guide quest only when the guide has you take it now (an accept step of it on your path that's yours now, or in a dungeon run, event guide or reputation plan you follow; a quest the route has no accept step for as before). It took any quest on the route: Arugal Must Die (level 27) at 18, talking to its giver for the quests due there.
+
+## 0.29.22 (2026-12-03): class quests list, class quests first
+
+### Added
+- Details > Class quests: your class's quests on the route in its order, each with its level and a state: done, now (a step of it is yours to do now), in log, at N (the level the guide offers it at: 2 under its level, 3 under below level 10, not under its required level) or later (an earlier part first); where to go for the ones not done.
+- Class quests first (that page's toggle, or `/gf class`, `/gf class stop`; per character): every class quest step you can do now goes ahead of the route and of a planned dungeon run, the ones within 300 yd first, then in the route's order; a trainer right here stays ahead. It turns itself off once none is left for your level, and says so in chat. Reason shown: "your class quests first (/gf class stop)".
+
+### Changed
+- Memory: the service NPC lists (repair, food, flight masters and so on) are decoded with your side's and both sides' NPCs only, not the other side's (class trainers still all); the guide's route keeps each quest's first step kind only where it isn't the accept. A fresh install after login: 7,219 KB to 6,984 KB (the dry run's limit raised to 7,400 KB).
+
+## 0.29.21 (2026-12-03): dungeon run leftovers
+
+### Changed
+- Dungeons: once a planned run's own part is done (no quest inside left to take or do), its remaining steps (hand-ins elsewhere) are placed as class-quest steps are: after a route step within 300 yd of the NPC, else with the route's steps in that zone, else after the place you're at, on another continent when the route goes there. They were all first, so after Ragefire Chasm a player in Tirisfal was sent back by zeppelin for three hand-ins. The run ends by itself once they're handed in; reason shown: "from your <dungeon> run, on your way".
+- Dungeons: chain quests kept per dungeon guide cut from 12 to 8 each way (memory headroom; trims the level 60 dungeons, the Alliance Deadmines and Uldaman).
+
+## 0.29.20 (2026-12-02): dungeon quest chains
+
+### Fixed
+- Dungeons: each dungeon guide includes the chains its quests are in: the quests before them (all of `pre`, the first of `pre1`) and after (`next`), up to 5 each way and the nearest 12, your side's, takeable by the top of the dungeon's levels and no more than 10 under its lowest, each follow-up at most 5 levels over the one before. Ragefire Chasm had Hidden Enemies' part inside but not Thrall's part and Lieutenant's Insignia before it (so it was never offered) nor the two hand-ins after.
+- Dungeons: a chain quest's objectives outside the dungeon are steps of their own (`C` in the guide data): shown and pointed to where they are, not "In <dungeon>", and they don't make a quest count as a dungeon quest.
+
+## 0.29.19 (2026-12-02): arrow, training, /gf why
+
+### Added
+- Guide: `/gf why` saves a snapshot of the guide's state (position, level, quest log with objective counts, completed quests, settings, skips, flight paths, hearth, spells to train, next 8 steps with reasons) to the saved file, last 5 kept; never sent.
+
+### Changed
+- Guide: training goes first when your class trainer is within 500 yd and the route's next step is at least 3x as far (or on another continent); the flight or boat out goes after it. Play-through to 26: one long trip back to a trainer instead of two, same longest gap (6 levels).
+- Sharing: the install token is stored encrypted with Windows DPAPI; a plain one is sealed when first read.
+- Party sync: party members' routes are dropped 14 days after they were last sent.
+- Companion: the old save file's migration is parsed as data, never run as code.
+
+### Fixed
+- Arrow: walked-route points within 50 yd of you, or behind the one nearest you, count as reached; beside a route, the line from you may stray by your distance from it, so you walk on beside it rather than across to it.
+- Bug reports: race and class were always blank (a Lua `and` kept only the first return value).
+
+## 0.29.18 (2026-12-02): security review
+Security review of the addon, companion, website and share server.
+
+### Added
+- Companion: a link to a personal dashboard on goldfang.gg (testers only; off for everyone else).
+
+### Fixed
+- Companion: the window's JS bridge answers only allow-listed calls from its own page; dropped files and links no longer open in it.
+- Updater: the downloaded installer is re-hashed (SHA-256) just before it runs; an update manifest older than the last one seen is refused.
+- Sharing: an in-game sharing choice can't be dated ahead to override the one made in the companion.
+- Auctions: sale and expiry results are read only from auction-house mail, not player mail made to look like it.
+- Target and item buttons: names put into their macros are reduced to one line and length-capped.
+
+## 0.29.17 (2026-12-02): 10 to 15 hours quicker to 60
+New levelling routes for both factions.
+
+### Changed
+- Route planner: kill XP computed at the mob's level vs the player's, as the game and the play-through do (was quest level for both, ~60% high), so routes no longer take under-level quests and run out at 59.
+- Route planner: routes are planned and checked on the quest data shipped with the release (the data the in-game guide decides by).
+- Route: play-through hours to 60: Orc 123.6 (was 138.1), Undead 124.1 (137.4), Human 124.5 (134.1), Night Elf 124.0 (135.4).
+- Route: solo (Group quests off): Orc 157.7, Undead 157.0, Human 149.2, Night Elf 149.4 h; 4 to 10 h quicker.
+
+### Fixed
+- Next box: the "beside you" step and arriving-in-town ordering are applied on the first pass, so the first answer no longer changes a moment later.
+
+## 0.29.16 (2026-12-02): no more stutter
+
+### Changed
+- Route planner: plans the levelling route slightly past level 60's XP so it doesn't run out at 59 (takes effect once the route check accepts such a route).
+
+### Fixed
+- Guide: next steps recomputed only for steps that can still change (3-7 ms), not from route step 1 on every quest kill and every 60 yd walked (0.25-0.5 s freeze from level 40).
+- Guide: full passes (after a hand-in, accept or level-up) are spread over frames at a few ms each; the shown steps stay until the new ones are ready. Verified over two play-throughs (~4,100 steps).
+- Guide: nearest trainer/vendor on foot and travel planning search the walking map a couple of ms per frame and refresh after 100 yd moved (was 25 yd; up to 130 ms at once).
+- Next box: an on-the-way hand-in no longer jumps ahead of a next step that is itself a hand-in right beside you.
+- Target button: names the nearest mobs your quests need within 300 yd, as the row under the Next box does (was quest-log order, map-wide; near ones could be left out).
+- UI: What's new and Welcome windows raise to the front with a solid background (another addon's window drew through them).
+
+## 0.29.15 (2026-12-02): Alliance route, unplanned objectives
+
+### Changed
+- Route: new Alliance route on the newest quest data: play-through 5 h quicker to 60 for Human, 3.5 h for Night Elf, ~9 h quicker solo (Night Elf reaches 25 slightly later).
+
+### Fixed
+- Route: objectives the route was planned without get a step just before the hand-in (Kits and Cats, Meet the Elders, 11 others); they and their follow-ups had stayed in the log (+7-10 h to 60).
+
+## 0.29.14 (2026-12-02): WoW Forever's dungeons
+
+### Added
+- Dungeons: guides for Forever's own dungeons (Hall of Thanes, Ruins of Lordaeron, Excavation Site: Wetlands, City of Dalaran, the Drowned City, Krol'dok Stronghold, Alcaz Prison, Blackmaw Hold).
+- Dungeons: each Forever dungeon guide has its entrance, best levels and quests in order (pick-ups, run, hand-ins).
+- Dungeons: quest givers/hand-ins that stand only inside a dungeon (47 NPCs, 17 objects, Classic dungeons too) are placed at its entrance, "(inside Alcaz Prison)"; they were unplaced.
+
+### Changed
+- Selling rules: which items exist on Forever is taken from the quest data and the auction house only.
+
+### Fixed
+- Dungeons: Forever dungeon quests count as dungeon quests (were open-world; the Horde route, solo too, had A Lost Memento, which starts from a Blackmaw Hold drop); excluded when Dungeon quests is off.
+
+## 0.29.13 (2026-12-02): one checked route for everyone
+
+### Changed
+- Route: every player follows the release's route (played through to 60, kept only if not slower); the companion no longer replans hourly when the quest-data addon is installed (5-9 h slower).
+- Route: own quest times, drops and prices still go into the quest data built locally; only the route is fixed.
+- Route: the list of quests not in Forever ships with the release, so they stay excluded whichever addons are installed.
+
+### Fixed
+- Updater: every update installs its quest data and route into the game (was first install only, leaving players without the quest-data addon on old quests and route).
+
+## 0.29.12 (2026-12-02): the way round, quests really in the game
+
+### Added
+- Arrow: when the walk is at least 25% longer than the straight line (mountain, cliff, lake), points along the walk, says "the way round" and gives the walk's length; recomputed at most every 2 s.
+- Guide: records who gives and takes each quest, and where, as you play (local only), to fill quests the data has no giver for.
+
+### Changed
+- Walking map: inhabited spots cut off from the land round them are joined where 200 yd or less away (lift tops, walkways, ramps); service NPCs off the main ground 18 -> 2 of 1,132.
+- Route planner / Play-through: walking follows terrain (per-zone walk vs straight-line ratio over a lattice from the walking map); play-through hours to 60 rose ~9 h on every route.
+- Route: the Completionist route is always the newest build (every placeable quest; no time comparison).
+
+### Fixed
+- Route: quests not in Forever excluded (the quest data's own Forever list: Classic Era, not Season of Discovery, plus placeholders): 2,632 quests, ~30 per side at 50-59 (Hinterlands, Feralas Missions).
+- Route: quests with no starter in the data use the item the game's item table says starts them (554 items; The Old Key, Farholde Scouting Report, Memories of Rockard now placed).
+- Route: an item found inside another item (Ship Schedules in a Pirate's Footlocker) is placed by what drops the container.
+
+## 0.29.11 (2026-12-02): fights at your level, the real walk
+
+### Changed
+- Guide: objectives wait until you're within 2 levels of their mobs (count-weighted level of mobs near the quest level, or the quest level if higher); step says "come back at level N (its mobs are level N-M)".
+- Guide: mob level for that excludes friendly talk-to NPCs and Forever's level 9999 ones (e.g. Harpy Raiders now at 14, not 12); quests can still be picked up early.
+- Route planner / Play-through: fights at the mob's own level: fight and rest +20% per level over you (-5% under), occasional deaths from 3+ over, game XP for the level gap (was always a mob 1 level under).
+- Walking map: built from Forever's terrain (too-steep ground is a wall, deep water a swim, open sea and lava excluded), joined by lifts and guard/escort paths (tunnels, bridges, streets).
+- Guide: trainers and other services are the nearest on foot (from the Barrens' edge: Razor Hill, 1,944 yd walked, not Valley of Trials, 848 yd straight / 2,825 walked); walk vs fly decided on the walk.
+- Route: new Alliance route (warrior play-through: Night Elf 118.2 -> 115.6 h, Human 117.5 -> 118.2 h; solo Human 141.3 -> 137.9 h, Night Elf 141.5 -> 138.7 h).
+- Route: the Horde keeps its route (the new one was 5 h slower).
+
+### Fixed
+- Guide: Forever NPCs with no faction in the data, among a town's NPCs or giving/taking quests, are no longer flagged as hostile camps (135 warnings removed).
+
+## 0.29.10 (2026-12-01): the new routes, for real
+
+### Changed
+- Route check: also plays the route with Group quests off; a slower solo route keeps the previous one.
+- Route: new Horde route (Orc 114.4 -> 109.6 h, Undead 111.7 -> 108.7 h; solo Orc 159.7 -> 147.3 h, Undead 157.3 -> 144.0 h).
+- Route: the Alliance keeps its route (new one slower: Human 106.9 -> 107.9 h, solo 131.7 -> 138.0 h).
+
+### Fixed
+- Companion: the route-planner version (part of the route cache key) wasn't bumped, so 0.29.9's routes never reached players; it is now, and the release build refuses a route from an older planner.
+- Route: 0.29.4 to 0.29.9 had shipped the route checked on 28 November.
+- Guide: "Get the flight path" now requires that path by name on the flight map, or its flight master talked to (was any path in the zone plus Forever's discovered flag; missed Ratchet after the Crossroads).
+
+## 0.29.9 (2026-12-01): a solo route
+
+### Added
+- Route: a solo route planned without group and elite quests, used when Group quests is off (was the normal route minus those, so you ground from the mid 40s).
+- Route: solo play-through: Tauren warrior 163.6 -> 152.0 h, Orc hunter 164.4 -> 153.7 h, Undead mage 164.5 -> 151.8 h; Group quests on unchanged.
+- Route: quests started by an item an object holds (Chen's Empty Keg, The Admiral's Orders, Lonebrow's Journal; 32 quests) and their follow-ups; the step sends you to the object, then to use the item.
+- Route: the Completionist route ends with a sweep of every quest its journey left (greyed capital quests, one-step trips, leftover starting-zone quests); quests on no route: Horde 219 -> 42, Alliance -> 53.
+
+### Changed
+- Route: a mob-dropped starting item isn't farmed for; if you hold one, the step says to use it.
+- Route: 0.29.9 play-through, Group quests on: Horde 1.7-4.0 h quicker (Tauren warrior 116.7 -> 113.0, Orc hunter 117.2 -> 113.3, Undead mage 115.6 -> 113.9, Troll priest 116.0 -> 114.3).
+- Route: 0.29.9 play-through: Alliance same to 0.9 h quicker; solo 11-13 h quicker than 0.29.8 on both sides (Human warrior 141.9 -> 129.2, Tauren warrior 163.6 -> 152.4).
+
+## 0.29.8 (2026-12-01): elite items
+
+### Changed
+- Route: a quest whose item drops only from elites is an elite quest (asked before adding, excluded solo); 622 quests newly marked, mostly named elites and dungeon bosses (e.g. Ceasing Operations).
+- Route: items handed over by a friendly NPC don't make a quest elite.
+
+## 0.29.7 (2026-12-01): training
+
+### Changed
+- Guide: a class quest in a zone the route visits later waits until you're there (a level 10 warrior in Mulgore was sent 3,491 yd to the Barrens); 0.3-1.3 h quicker to 60 for most classes.
+
+### Fixed
+- Training: the step repeated after training: Forever gives no spell names by id (old GetSpellInfo), so the class trainer was never recognised; names now from newer APIs first, trainer also known by NPC.
+- Training: once the trainer window shows nothing learnable, the step waits for a level with new spells.
+- Arrow: near a pathing NPC it says "you're on the path they walk: follow it the way the arrow points" (was an unclear "follow it round the other way").
+- Target buttons: follow the Next box immediately when it's moved (lagged ~1 s or until the next refresh).
+
+## 0.29.6 (2026-12-01): target buttons
+
+### Added
+- Next box: target buttons for each mob/NPC your quests need within 120 yd (the step's first, then nearest); click targets it (with the star if Mark the guide's target is on); the targeted one is lit.
+- Next box: target buttons update only out of combat (game restriction for secure buttons); toggle in Details > Settings > Quests and party > Target buttons.
+
+### Changed
+- Settings: Goal's Character and Characters list the current character and every one seen on the ruleset, not only those the companion has read.
+
+## 0.29.5 (2026-12-01): quest notes
+
+### Added
+- Guide: quest notes under the Next box step for what objectives don't say: targets spawned by killing or using something (with odds, e.g. ~1 kill in 20), escorts, timed quests, items from objects.
+- Guide: quest notes derived from the Classic server's open world data, in Goldfang's own words; ~290 quests have one.
+- Bug reports: `/gf bug` has a fourth kind, Quest tip; tips become quest notes.
+- Sharing: quests players get stuck on (sharing on) are listed for the author, to get notes next.
+- `/gf check`: separates errors from this session and from earlier today (earlier in amber with the time); a missing-file error notes that a full game restart (after updating mid-game) clears it.
+
+### Changed
+- Guide: across quests, when one quest's target is a named mob and another quest's mobs surround it, the step goes to the named mob first and the rest are "on the way" (rule was per quest).
+
+### Fixed
+- Errors: the full error message is kept (only folders shortened); missing-file errors were cut to the file name.
+
+## 0.29.4 (2026-12-01): no leftover files, real herb skills
+
+### Fixed
+- Updater: "Binding CLICK GoldfangItemButton:LeftButton ... loaded more than once": pre-0.27 files (old Bindings.xml) in the companion install were copied into Goldfang's folder.
+- Updater: the installer clears old files before an update, and the addon is copied from each .toc's file list, so leftovers can't reach the game.
+- Professions: herbs in Today's "pick herbs you pass" use the node's real skill (was guessed from item level: Briarthorn (70) at Herbalism 61); one source everywhere: Forever's figure, else Classic's.
+
+## 0.29.3 (2026-12-01): security fixes
+
+### Added
+- Security: SECURITY.md describes how to report a security problem privately.
+
+### Changed
+- Addon: the AddOns list website link goes to goldfang.gg.
+
+### Fixed
+- Party sync: one party member can add no more saved routes than Goldfang sends (300 per map, 3,000 total, per session); data over the cap evicts nothing.
+- Companion: the hourly addon check runs Lua in a tighter sandbox (no escape via the registry or bytecode).
+- Leaderboards: character ids are keyed with a secret that never leaves the PC; old ids are removed on the next update.
+- Website: the leaderboard page loads its script from a file (the CSP allows no inline scripts).
+- Updater: the update manifest carries a signed expiry, so a stale copy can't be replayed to block updates.
+- Server: installs from one network on the same day count once in shared numbers.
+- Server: shared numbers weight each install by days shared and agreement with others (quest gold, prices); outliers get no weight; a shared number's daily movement is capped.
+
+## 0.29.2 (2026-11-30): more in /gf check
+
+### Added
+- `/gf check`: reports the game language, which profession window's recipe tooltips have shown this session, and how many gold race messages the party has sent (no names).
+
+## 0.29.1 (2026-11-30): fixes
+
+### Fixed
+- Professions: the crafting check works in the newer profession window, enchants included.
+- Gold race: never counts you against yourself; a party becoming a raid pauses it instead of ending it; sends less often on joins and leaves.
+- Tour: the last card's button reads Done.
+- Daily bounty: a streak broken by a missed day shows 0; a session past midnight counts toward the new day's bounty.
+- Daily bounty: posts made in quick succession all count for the "post" bounty.
+- Trophies: opening Details > Trophies first no longer announces every trophy on the first check; "Saddled up" no longer recomputes the route on every loot.
+- Guide: on non-English clients, count-first kill objectives ("1/4 Präriewolf getötet") are worded without the game's "slain" word.
+
+## 0.29.0 (2026-11-30): leaderboards and more
+
+### Added
+- Leaderboards: on goldfang.gg, opt-in per character (`/gf board on`, Details > Settings > Money and AH): weekly world gold, gold/hour (3+ h), longest bounty streak, by region and level band.
+- Leaderboards: only gold earned in the world counts (quests, loot), never trades, mail, AH or vendor sales of unlooted items; opting out removes you at the next companion update.
+- Leaderboards: display names are filtered for links and adverts and reviewed before showing ("A player" until then).
+- Gold page: your weekly gold/hour as a percentile of other players in your level band, from shared data.
+- Prices: tooltips show the last 7 days' low, high and trend (rising, falling, steady).
+- Professions: crafting check on recipe tooltips: mat cost vs sale price, or sell the mats instead.
+- Localisation: the guide matches objectives by order and type, and professions are read by id, so German, French, Spanish and Russian clients work.
+- `/gf brag`: the week in one line to copy into Discord.
+- Tour: four short cards after the welcome window (`/gf tour`).
+
+### Changed
+- Gold tracking: money arriving within a few seconds of closing a trade, mailbox, AH or bank window counts as trading, not earned.
+- Route planner: the companion's route builder uses the route checker's levelling times (riding from 40, kills slower as you level).
+
+## 0.28.0 (2026-11-30): gold race, trophies, bounties
+
+### Added
+- Gold race: in a party with other Goldfang users, the Next box shows each member's world gold this session; chat names the winner when a party of 10+ min breaks up; party addon messages; `/gf race`.
+- Trophies: 14 (gold milestones, first sales, profitable flip, good day, bounty streak and more); a card on earning one; Details > Trophies, `/gf trophies`; past achievements counted silently.
+- Jackpot: looting an item worth at least max(1g, 10s x level) plays a coin shower and sound.
+- Daily bounty: one small daily gold challenge (post, sell, gather or earn in the world) with a day streak; on the Gold page, at login and `/gf bounty`.
+- Settings: Daily bounty and Gold race in a party (Money and AH); Trophies and jackpots (Display).
+
+## 0.27.2 (2026-11-30): undercut alerts
+
+### Added
+- Auctions: undercut alerts: a login chat line naming undercut auctions and by how much ("Linen Cloth by 4c"); also listed in the Gold page's Selling section.
+- Auctions: undercuts compare your listings (as last seen) with the cheapest seen since posting (own scans or hourly prices), only where reposting 1c under stays at or above your floor.
+- Auctions: the Cancel tab cancels undercut auctions for reposting; Settings > Money and AH > Undercut alerts toggles the chat line.
+
+## 0.27.1 (2026-11-29): guide data moved to the guide
+
+### Changed
+- Guide: guide-only data (route, danger camps, trainer lists, dungeon/event/reputation guides; ~400 KB of 2.2 MB) moved to Goldfang Guide's GuideData.lua; the companion writes both files each run.
+- Performance: with Goldfang Guide disabled, Goldfang uses ~1.7 MB less after login (7.5 MB vs 9.2 MB).
+- Mount money: a shortfall over 40 h shows the farm that opens near the mount's level and its time ("Easier later: from level 35 ...") instead of a huge number.
+- XP pace: time to a level assumes XP/hour rising with level (a level 15: ~128 h to 40 -> ~81 h).
+- Gathering: picks the current zone first when it has the node.
+- Saved data: AH scans kept for the companion 12 -> 4, gathering log 60 -> 14 days, per-minute and loot logs 21 -> 14 days, live prices 4,000 -> 2,500 items per ruleset.
+
+## 0.27.0 (2026-11-29): the guide as its own addon
+
+### Added
+- Guide: the levelling guide is a separate addon, Goldfang Guide (steps, arrow, map pins and route, travel and town visits, dungeon/event/reputation guides, item and target buttons, party sync).
+
+### Changed
+- Goldfang: gold features work with the guide disabled (Today, Gold page, AH/mail/vendor panels, Mount money, weekly review, quest tracker).
+- Goldfang: with the guide disabled, Settings and the welcome show only what applies, guide commands say where it is, and `/gf check` reports whether it's loaded.
+- Learning: play data is still recorded (and shared, if levelling sharing is on) without the guide.
+- Updater: the companion installs both folders and removes old guide files from the Goldfang folder.
+
+## 0.26.5 (2026-11-29): farms on your own side
+
+### Fixed
+- Mount money: farms picked by the Gold page, Got an hour? and farm stops exclude the other faction's starting and faction-only zones (a level 15 Troll was sent to Elwynn Forest).
+
+## 0.26.4 (2026-11-29): spare update key
+
+### Added
+- Updater: the companion trusts a second, offline update-signing key alongside the first, so updates continue if the first is lost.
+
+## 0.26.3 (2026-11-29): dungeon quests in the dungeon, mail tab
+
+### Changed
+- Route: with Dungeon quests on, a quest whose objectives are also in its dungeon and whose outside mobs are all elite camps waits for the run (picked up on the way, run suggested at its level).
+- Route: examples: Deviate Hides, Smart Drinks, Power Stones, Collecting Memories, Researching the Corruption; quests with ordinary outside mobs (Blueleaf Tubers) stay on the route.
+- Mail: the Mail panel switches to the Send Mail tab itself when a send needs it.
+
+## 0.26.2 (2026-11-29): arrow to the objective, not the giver
+
+### Fixed
+- Arrow: a quest item named differently by the game and the quest data (Kolkar Leaders' "Kodobane's Head") pointed at the giver; it now points at the dropping mob.
+- Arrow: in a multi-quest step the giver's spot is used only when no other quest has a location.
+- Arrow: an item many mobs drop isn't sought at a one-off boss's spot (Centaur Bracers vs Warlord Krom'zar); points at the nearest common mob.
+
+## 0.26.1 (2026-11-29): farm stops by the same figures
+
+### Changed
+- Mount money: farm stops use the companion's measured shortfall (training, holdings, real earnings), as the Gold page, Today and Next box do (were route quest gold only; could differ by 60g).
+- Mount money: each farm stop is ~1 h: timed from arrival, ends after 1 h there or an hour's gold made, with a chat summary; the Next box shows minutes left.
+- Mount money: one farm stop per level in the 5 levels before 40; one per day at 60.
+
+## 0.26.0 (2026-11-29): gold first
+
+### Added
+- Today: leads with gold (guide on): gold, session earnings and gold/hour, mount money, next quick win (sellable bag items, a flip, a cheap wanted item); click opens Details > Gold.
+- Loot: Worth keeping: one chat line for loot that sells well on the AH (at least 10s x level and 2x vendor price), so it isn't vendored.
+- Gold: last session summary at login (duration, world earnings, AH/mail/trade totals, gold/hour); also on Details > Gold with the week's AH sales and flip results ("Did it pay?").
+- Mail: with a bank character (`/gf bank` on it), a town visit's AH stop becomes a mailbox stop to mail AH goods to the bank; the Mail panel sends them.
+- Professions: profession training as a town stop when a rank is due, or, without two professions, the best-paying gathering profession ahead; asked once.
+- Mount money: vendor items and trainer spells show their effect ("Mount money 30g -> 26g of 100g").
+- Prices: node tooltips say when the ore/herb is a raid mat before raids, up since raids opened, or just rose.
+- Settings: Money and AH toggles for Worth keeping and Last session at login.
+
+### Changed
+- Mount money: the Gold page, Next box and Today use the companion's figures (training, holdings, real earnings) when it has your goal.
+- Mount money: farm stops prefer zones on your route and your current zone.
+
+## 0.25.0 (2026-11-29): gold while you level
+
+### Added
+- Gold page: Details > Gold (`/gf gold`): mount money (have, route quests remaining, shortfall, quickest fix), gathering that pays ahead, worth gathering here, best AH selling times, cheap now.
+- Gold page: Got an hour? plans a 30 min-2 h session: post bags, affordable flips, planned crafts, then the best gold/hour; `/gf hour 30` prints it in chat.
+- Mount money: town visits add an AH stop when bags hold enough to sell; the vendor stop says what to keep for the AH.
+- Next box: status line shows mount money and, where you can gather, local node values.
+- Prices: mining/herb node tooltips (world and minimap) show value at current prices and whether it's worth the stop; no arrow to nodes (the game doesn't expose node spawns).
+- Welcome: names the best-paying gathering professions for your levelling zones (characters without two professions).
+- Auctions: the Post tab posts no more than sells within the auction duration; shows when your AH sells most.
+- Prices: alerts via `/gf watch <item>` and your crafting's next mats, when one is listed 20%+ under its usual price.
+
+### Changed
+- Sharing: Share everything is the recommended choice (sales and drops improve the gold advice).
+- Mount money: farm stops never pick rare nodes (Silver, Gold, Truesilver veins).
+
+## 0.24.4 (2026-11-29)
+
+### Added
+- Welcome: a window for new characters: overview, guide questions (route, mount money, dungeon and group quests) and sharing; Skip keeps current settings.
+- What's new: a short list once per new version after login; `/gf new` reopens it.
+- Sharing: the choice made in game (welcome or What's new) reaches the companion on its next update; the newest choice wins.
+- Companion: shows progress while updating and when the first route build is slow.
+
+## 0.24.3 (2026-11-29): security fixes
+
+### Added
+- Guide: hand-ins that need a quest item used first say so ("Use Symbol of Life on Deathguard Falgan, then hand in ..."); the item button holds it.
+
+### Fixed
+- Companion: the hourly self-check could be made to run a program via a crafted character name written by another addon; names are treated as text and checks can't touch files or programs.
+- Party sync: incoming data sanitised (no colour codes, textures, links), range-checked, redrawn at most once a second.
+- Party sync: outgoing messages fit the game's size limit, so a full quest log no longer silences you.
+- Bags: shift-click deletes a grey; better items need a second shift-click within 5 s, naming the item; items not yet loaded are never suggested.
+- Mail: checks each item is still in its slot before attaching it.
+- Bug reports: no party names; folder paths, Windows user name, BattleTags and email addresses stripped; time rounded to the hour.
+- Companion: the window reads its database without blocking the hourly update ("database table is locked"), answers only its own page and opens only Goldfang links.
+- Companion: web requests refuse redirects to another site or plain http, and oversized responses.
+- Saved data: a character name with an accent, or a reserved word, can no longer corrupt the data file.
+
+## 0.24.2 (2026-11-29)
+
+### Fixed
+- Companion: notifications show "Goldfang Companion" and the Goldfang icon (was the executable name and an inverted icon).
+- Companion: the hourly update no longer fails on a truncated Blizzard API response for one item; that item is retried next run.
+
+## 0.24.1 (2026-11-29)
+
+### Changed
+- Updater: the companion's first self-update; no other changes.
+
+## 0.24.0 (2026-11-28): first beta
+From two weeks of play on a new Horde character and a PvP-ruleset character.
+
+### Added
+- Bug reports: `/gf bug`, `/gf idea` or Details > Report attach version, location, guide steps, `/gf check` problems and recent errors (no names), shown first.
+- Bug reports: sent via the companion (Send this) or given as text to paste in Discord.
+- Guide: Skip button on the current step (right-click the step also skips).
+- Guide: kill quests whose mobs share a place are done together; thinly spread ones are done "as you go" (a row shown while you're in the zone).
+- Guide: "Buy <item>" with the vendor for quest items nothing drops.
+- Guide: over-levelled (grey) quests on the Levelling route are offered for dropping.
+- Guide: "Before you head out" (repair, sell greys, bag space, mail AH goods to the bank) and "Before you leave" by hearth/flight/boat (log objectives within ~250 yd first).
+- Arrow: routes round camps of mobs 3+ levels over you, with an "elite camp" warning line; an escort starting beside one waits until you've levelled.
+- Arrow: says when a step's NPC/object is in a cellar or upper floor ("take the stairs down"); pathing NPCs are met along their path, drawn on the world map.
+- Bags: when bags fill, the least valuable item (any quality) is shown: click to sell at a vendor, shift-click to delete; quest items, possible upgrades, reagents, food and tools excluded.
+- Training: class trainer lists are recorded when opened, so Train knows what's new on Forever; shared across characters of a class; the release ships the lists recorded so far.
+- Training: placed where the route passes your trainer, first when you're already there; `/gf train` says what's due.
+- Travel: talking to a flight master learns his path; an unlearned path is asked for, with the reason.
+- Travel: flies you to the dock when sooner; takes the Undercity-Grom'gol zeppelin when quicker than going round.
+- Target button: a "Goldfang Target" macro kept up to date for the step, for action bars (the button can't be clicked from a macro on Forever); also sets the gold star.
+- UI: a "g" badge at the top-left of every Goldfang window (main, Details, Next box, AH, vendor, mail panels).
+- Auctions: Scan prices shows progress ("Scanning: 40%") and reports if the AH closes before it finishes.
+- Prices: no Battle.net keys needed: the companion gets every AH's prices hourly from Goldfang's price feed (US and EU), with region-wide sales.
+- Prices: the feed carries each AH's history: weekly trend, two-day dips and rises, the week's low and high, pre-raid price.
+- Companion: Windows installer (GoldfangCompanionSetup): no admin prompt, Start menu entry, start with Windows, uninstaller in Settings > Apps that asks before removing data.
+- Companion: new window: 3-step first run (game folder, sharing, start with Windows), then status (last/next update, price age, characters, sharing), Update now, Weekly review, Settings.
+- Sharing: per-kind settings under "Share my game data" (auction prices, auction outcomes, levelling, drops and gathering, error reports) in setup and tray; each on by default.
+- Sharing: kill pace (typical seconds between kills per class and level band) is shared with levelling, for route timing.
+- Sharing: learned play data is sent only when changed and stored server-side; quest times published once 3 players have done a quest.
+- Sharing: the checkbox and tray say how data is published: aggregates only, CC BY 4.0, no names.
+- Auctions: auction data credited to Blizzard Entertainment where it shows.
+
+### Changed
+- Next box: four rows with the guide on; the arrow reads "120 yd · who"; Today puts the guide first and folds gold and other characters.
+- Guide: one NPC stop is one step (accepts and hand-ins together, three quests named, "+N more"); a step lists every objective at its spot with counts.
+- Guide: away from home with town stops next and more outside after, nearer out-of-town stops come first when shorter, then hearth home.
+- Guide: town visits in a fixed order; picks up town quests the route needs later; adds a vendor stop at 4 or fewer free bag slots or 30% or lower durability.
+- Guide: a quest to take beside you comes before a long walk; nearby objectives first when the step is far; timed quests and escorts never taken ahead of a long walk.
+- Arrow: indoors, points at the exit only when it's nearer than the target; never "the way in" for an NPC met outdoors.
+- Route: excludes Legacy Rewards, Field of Honor weeklies, Craftsman's Writs, the Horde's Hillsbrad round trips at 27-30 and the Alliance's Ashenvale trip at 29.
+- Route: no longer changes with AH prices; a new route replaces yours only once checked to be no slower.
+- Quest times: the clock stops after 1 min with no moving, fighting, looting, casting or XP.
+- UI: key bindings named "Goldfang: ..."; the button tooltip says where they are.
+- UI: distances formatted consistently ("9,905 yd"); invisible quest markers named for the place ("Crown Guard Tower").
+- Settings: moved into Details, by category, with a scroll bar.
+- UI: windows restore as left ("Open at login" removed); Details reopens on its last section beside the main window after a reload; windows come to the front on click.
+- `/gf check`: starts with Goldfang's version.
+- Rulesets: Normal and PvP characters have separate goals, plans and AH prices; totals say whose characters they count.
+- Raid prep: the list is raid consumables (flasks, protection potions, fire resistance mats, elixirs, raid buff foods) with dates spelled out; one raid buff food always listed.
+- Raid prep: raid mats held off the AH Dec 2-8 unless still falling; Dec 9-23 each posted once 10% over its pre-raid price; the rest on the last day.
+- Companion: tray menu reduced to Open Goldfang, Update now and Quit.
+
+### Fixed
+- Travel: "Hearth to ..." with the hearthstone on cooldown: Forever exposes the cooldown under a newer API, now read; last hearth time remembered.
+- Guide: the Skip button opened the window instead of skipping.
+- Guide: quest log cleanup could offer to drop a class quest the guide still needed.
+- Buttons: dragging the target or item button in combat no longer raises a "protected function" error.
+- Guide: a class quest every trainer gives pointed to the first trainer in the data, not the one in your zone.
+- Training: "Nothing to train" at a trainer with new spells.
+- Arrow: said an NPC was outside when you were both inside.
+- Guide: sent you to hearth with quests still to do beside you.
+- Companion: an auction listed twice in one hourly snapshot stopped that snapshot from saving.
+- Companion: a run stopped part way (the scheduled task's 30 min limit) no longer blocks the next one.
+
+## 0.23.0 (2026-11-16)
+From the first in-game test.
+
+### Added
+- Guide: step-by-step levelling guide on Goldfang's own route (accept, objectives, hand in) at the top of the Next box with an on-screen arrow; follows the quest log; `/gf skip`.
+- UI: one window on screen: the Next box opens into Today, Plan and Settings (Open, or `/gf`) and folds back; Details stays the large window.
+- Auctions: Snipe builds a list: auto-scan continues and adds each deal (with a sound) to a list to buy or skip; gear finds persist across rescans.
+- Guide: class quest chains (taming, totems, forms, pet, stances) when your level fits; trainer and hand-ins first, objectives in another zone after the current one.
+- Guide: a class quest several trainers give is one step at the nearest; mutually exclusive chains never both offered; dungeon class quests excluded; a quest whose next part is done counts as done.
+- Guide: the Skyborne start on Zephras Isle with their own steps (their quests were missing from the data).
+- Arrow: death helper: as a ghost, points at your corpse (or the spirit healer when out of reach).
+- Guide: quest log cleanup: the Next box shows log fullness and offers one-click drops (game confirms) for off-route and grey quests; `/gf cleanup`; accept steps warn on a full log.
+- Professions: Details > Professions: rank and next training (Next box line when due), the node that still levels mining/herbalism and its best zones (click for arrow), skinnable beasts, crafting climb.
+- Reputation: Details > Reputation (`/gf rep <faction>`): remaining quests and their value, repeatable turn-ins; a planned faction's quests done first while your level fits.
+- Dungeons: Details > Dungeons (`/gf dungeon`): your side's quests per dungeon, best levels (by XP of takeable quests), a planned run (pick-ups, entrance, hand-ins); Next box flags one at its best.
+- Party sync: party members' guide steps in the Next box; your step says when someone still needs the quest ("share it") or is on it; party addon messages only (Settings > Party sync).
+- Travel: steps for a boat/zeppelin to another continent, learning a flight path you pass, "fly to" for far steps, "hearth to" (item button holds the hearthstone), "make this inn your home".
+- Travel: flight paths learned from the flight map and home from when you set it; `/gf skip` passes on a travel step; Settings > Travel steps turns them off.
+- Route: three paths per character (`/gf path gold|fast|completionist`): Gold (gold per level), Fast (XP/min; ~20% quicker to 60 for ~12% less gold), Completionist (every quest, continues at 60).
+- Guide: quests whose objectives are in another zone or a dungeon get their own step.
+- UI: Settings > Size (`/gf scale 1.2`) scales the Next box, arrow, buttons and windows together.
+- Map: the route on the world map: the next steps as a numbered line from you, the current step's objective areas shaded (Settings > Route on the map).
+- Guide: "Grind to level N" when the route has nothing for your level, at the best gold/hour mob farm (with the companion) or the nearest mobs of your level.
+- Training: a Train step when your class trainer has new spells (with costs), after the current zone (first if 4 levels behind or the trainer is near); visiting clears it; `/gf skip` defers it.
+- Guide: restock line when low on ammo (hunters) or food and drink with a vendor within 200 yd.
+- Buttons: quest item and target buttons by the arrow, one press each, bindable (Key Bindings > AddOns > Goldfang); shift-drag to move.
+- Guide: full step list (Details > Guide, `/gf steps`): next steps, current zone, class quests, zones left (click to go next), skipped steps (click to restore); `/gf unskip`.
+- XP pace: XP/hour over the last hour played, time to next level and the last level's time in the Next box; `/gf xp` lists time per level.
+- Guide: "While you're here": an objective of a carried quest within 100 yd, or a later route giver within 60 yd, shown in the Next box (and once in chat).
+- Guide: group quests (elite mobs, or Classic's group flag) marked "(group quest)"; Settings > Group quests (`/gf group`) excludes them solo.
+- Quests: reward choices show their sale value, best marked (vendor, or AH when it pays more); never picks for you.
+- Travel: `/gf near`: arrow to the nearest repair, inn, flight master, bank, AH, mailbox, stable, food, ammo, reagents, poisons, class or profession trainer.
+- Next box: its own minimise and close; `/gf next` brings it back.
+- Prices: realm sales: the companion tells sold listings from expired or cancelled ones hourly on your AH; busy items planned on realm and region sales.
+- Prices: items that sell region-wide but mostly expire on your realm are flagged on tooltips and excluded from flips and Snipe; 2 weeks backfilled from saved snapshots.
+- Prices: the realm-to-region sales scale is measured from your own AH each run, not a fixed number.
+- Learning: Learn from your play (Settings; local only): walked paths, cave/building exits, quest mob spots, real NPC/object positions, quest durations, skips and stalls.
+- Arrow: uses learned data: in a cave points at the exit, follows walked routes without big detours, aims where quest mobs mostly are, no "You're here" through a cave roof.
+- Map: the route line follows walked paths (from inside a cave, out of its mouth first) and updates while the map is open.
+- Arrow: givers/objects found indoors are reached via their entrance ("NN yd the way in", map line through the door); pointed at directly from inside the same building.
+- Learning: the walked-route store keeps learning when full (least recently walked evicted); the weekly report lists the guide's trouble spots.
+- Guide: a quest skipped twice (any character) asks "Leave it out from now on?"; Yes applies to all characters (listed in Details > Guide), No isn't asked again; `/gf leaveout yes|no`.
+- Quest times: once done, your own time (median of last five, clamped to 0.25-4x the estimate) replaces the estimate in the guide and the companion's Fast path.
+- Party sync: shares learned walked routes and exits with the party (kept separate, capped, never relayed); needs Party sync and Learn from your play.
+- `/gf learned`: summary of learned data (routes, exits, party data, placed NPCs/objects, mob spots, quest times, skips, stalls) and whether learning is on.
+- Guide: an "As you go" row for other log quests whose mobs are right around you; their own stop drops once they're done.
+- Guide: escorts (~40, by "Escort ..."/"Protect ..." objectives) marked "(escort)", never taken early, done as soon as taken.
+- Guide: dungeon quests in every path, asked once on first encounter; Settings > Dungeon quests, `/gf dungeons`.
+- Route: the paths become a scale, Fast, Balanced, Gold, Completionist; Balanced and Gold target mount money (100g at 40, 1,000g at 60), weighing quests by XP and gold in farming time.
+- Mount money: Balanced and Gold add a farm stop when you're behind and continue after 60 with quests that pay well enough.
+- Route planner: the companion computes the best mob farm per level (Classic coin and drop rates at AH prices; on Forever; no own-faction NPCs, dungeons or battlegrounds).
+- Settings: Gold at 60 row (default 1,000g); `/gf goal60 800g`.
+- Route planner: gold routes count the goal character's gathering professions (skill assumed to keep pace with level).
+- Mount money: farm stops include gathering and skinning: the best of mob farms (skinning counted) and gatherable mining/herb nodes near your level; node gold/hour = AH price at gathering-route pace.
+- Arrow: the target button puts a gold star (raid mark) on the guide's mob via the game's target-marker command (direct marking is blocked on Forever); Settings > Mark the guide's mob.
+- Guide: a quest-starting item in your bags (Dull Storm Orb) makes the first step "use it", with the item button; the route plans hand-in-only quests where their item drops.
+- Guide: timed quests show their limit ("timed: 30 min", from the Classic world data); taken only if the estimate incl. the walk to hand-in fits 60% of it; never early; done at once.
+- Route: of 29 timed quests, one (Mana Surges) is excluded.
+- Guide: each group or elite quest asked once ("Do it?"), the answer applying to all characters; Settings > Group quests off excludes all, on asks afresh.
+- Guide: with 3 or fewer free log slots, suggests a quest to drop (grey first, else the one furthest along the route; never a done or still-needed one).
+- Route: plans for Forever's 40-quest log (was 20): a quest given here but done in another zone within ~6 levels is taken now, "Accept X (for later)", "do it in <zone>"; ~53 quests per path.
+- Guide: for-later accepts warn "a group quest: bring help or leave it" or "level N: may be too hard for now"; objectives 3+ levels over say "level N: may be hard".
+- Arrow: NPCs who walk a path: points at the nearest point of it ("<name> walks a path here: look along it"); Next box says "(walks a path)".
+- Route: Forever's own quests (The Adventurer, The Great Outdoors, Camping 101) included at their camps; Camping 101 only for your professions.
+- Next box: new levelling layout: goal with level, progress and bar; one iconed line per step; the current step as an amber card with who and live distance (coords and reason in tooltip).
+- Next box: gold steps on one line (hover for all, click for Today); "Right now" on one line; quests folded under "Quests n/40"; restock and cleanup lines kept; guide off shows the gold plan.
+- Arrow: kill steps go to the camp with most mobs per walk; a camp worked out (1 min, none in view, out of combat, enemy nameplates on) is set aside for 5 min.
+- Buttons: the quest item button looks ahead (next steps' item, or any unfinished log quest's); with a use target, one click targets the nearest and uses it (out of combat; in combat, on your target).
+- Publishing: the public repo build runs `python -m wowgold.publiccheck` and stops on names, emails, usernames, accounts, keys, or other addons named in player text or credited as a source.
+- Guide: auto-accept (Settings, `/gf autoaccept`; off by default): takes on-guide quests (any with the guide off), never grey or repeatable ones.
+- Guide: auto turn-in (Settings, `/gf autoturnin`; off by default): reward choices wait for you; nothing that costs gold is handed in.
+- Events: guides (Details > Events, `/gf event <name>`) for Winter Veil, Hallow's End, Lunar Festival, Love is in the Air, Children's Week, Midsummer, Harvest Festival, Darkmoon Faire and more.
+- Events: also the Stranglethorn fishing contest, Scourge Invasion and Ahn'Qiraj war effort; usual dates, "on now" from the game calendar; a followed event's quests come first, at 60 too.
+- Route: two routes, Levelling (former Fast) and Completionist, with a Mount money toggle (Settings > Route / Mount money; `/gf path levelling|completionist`, `/gf money on|off`).
+- Mount money: adds farm/gather stops when behind for the 40 and 60 mounts and, on Levelling, well-paying post-60 quests; new characters asked both questions at first login.
+
+### Changed
+- Guide: loops like a guide: picks up a camp's quests, hands talk-to quests straight back, objectives nearest first, hands in on the way, then follow-ups; max 16 open at once.
+- Guide: quests well over your level wait for a later loop; hand-ins in another zone wait for the end of the zone.
+- Guide: objectives at the same spot are one step ("kill the scouts · collect their badges"), arrow on the nearest.
+- Route: reworked so each camp is done in one visit: givers at visited camps included if on the way or paying as well (incl. quests up to 5 levels under, still full XP).
+- Route: chains continue, a needed quest gets its earlier part, the next part waits for the one before; far-above quests (event, world PvP takeable at 1) wait.
+- Route: a map shared with a dungeon entrance still counts as the current zone.
+- Guide: quests count as too low when the game greys them (gap widens with level), not at a flat 6 levels under.
+- Guide: each race starts in its own starting zone; drop-started quests have no accept step; repeatable, profession and event quests excluded.
+- Performance: over a third less memory (~4.4 MB less after login with full saved data): quest DB, prices, posting rules, item data, names, Snipe list and mob values packed many rows per string.
+- Performance: other characters' plans, trainers and Stats data built on first use; seen AH prices saved compactly (converted at first login); unreadable lazy data reported in the error list.
+- Quests: quests, the guide and trainers ship for both factions, so a new character of either faction has them from first login; trainers always your own side's.
+- Quests: offered only to eligible classes, races and professions (missing marks filled from Classic data and class files); item-started quests shown once the item is held; unstartable ones hidden.
+- Quests: another race's starting-zone quests show only when you're there; a present under a tree names the tree's location instead of "?".
+- Setup: first run suggests a goal (Mount at 40): click to take, right-click to pick your own; Settings marks it as a suggestion.
+- Settings: Max AH price is one setting with one range, 50-300%, in Settings and `/gf maxprice` (was 100-300 vs 50-500).
+- UI: `/gf scale` and Ctrl+wheel set Settings > Size for everything; the window opens on the Next box at any size.
+- Route: rebuilt as one journey: starting zone, then zone by zone, each in one sweep (a camp finished before moving on, returns only for chains); a continent's zones together before the boat/zeppelin.
+- Route: Completionist is that journey with every quest; Gold/Fast are the same journey with the best-paying quests (gold or XP per minute incl. walk) plus enough to stay on level.
+- Route: Fast also drops quests slower than grinding, and prefers a route that reaches 60 on quests over grinding the last level.
+- Route: Durotar for Orc/Troll in one pass (valley, Sen'jin and islands, Razor Hill, north); the old route went out and back from Razor Hill ~12 times.
+- Route: vs a well-known guide's route to 60 by Goldfang's estimates: ~90 h on Gold/Fast vs 120, about half the zone changes, no more walking per quest.
+- Guide: follows the route's order (the rest of the current zone, then the next zone); no longer switches zone for slightly better pay.
+- Route: excludes the other faction's levelling zones (a Horde route went to Westfall and Duskwood), the Duskwood Missions (repeatable) and quests with nowhere to start.
+- Route: kill quests on the same mobs done together, kills counted once (the most any needs); Gold/Fast keep on-the-way quests (Plainstrider Menace, The Zhevra).
+- Route: Desolace in three visits on Gold (was 6-8): a zone with much just over your level counts the return trip, so the route arrives when most is open.
+- Route: Alliance goes from the starting zone via Stormwind to Westfall, then Loch Modan, Redridge, Darkshore, Ashenvale (had started in Loch Modan and gone back to Westfall twice).
+- Route: back-to-back stays in the same zone merged into one step list.
+- Guide: a ready hand-in that's under a 30% detour on the way to the next step is done first (was within 120 yd only).
+- Guide: in a camp, a quest's own target (named mob, objects) among spread mobs goes first, the rest on the way in (Lieutenant Benedict in Tiragarde Keep).
+- Route: walking timed by each zone's real size (was 1,200 yd for all; Hillsbrad ~4,850, Barrens ~10,000), measured in game at login for the companion, Classic sizes until then.
+- Route: walking faster from 40 (mounted); Hillsbrad walks about as much per quest as other guides; reviewed times to 60 rise to ~110 h at real walking cost.
+- Route: doing one quest of a set that opens another does the whole set (all three Un'Goro pylons and Making Sense of It).
+- Route: each path built with several long-trip trim strengths (and none), each measured to 60 (+3 min per zone visit), the best kept (Human Fast had been 2 h slower).
+- Route: Gold/Fast drop poorly paying quests needing a long walk of their own (fourth Elixir of Agony, A Host of Evil); chains lose only trailing parts; walking per quest -6%, 85 zone visits per race.
+- Route: an escort giver's other quests are taken before setting off (Oasis with Tooga's escort).
+- Route: Gold/Fast carry spare solo quests in visited zones, offered only after declining or skipping dungeon/group quests until that XP is made up (~90% -> 104-110% of the XP for 60).
+- Guide: replans the next up to 6 objective stops in a zone as the shortest way to the next accept/hand-in; switches only when 10%+ shorter; never reorders timed quests or escorts.
+- Guide: when the order changed, the Next box says "the shortest way round from where you are".
+- Route: swimming counts ~1.5x slower over water you've swum in (~100 yd squares recorded locally).
+- Route: nearby stops planned as one loop back to the camp (0.2-0.8% less walking on all six paths); far stops not pulled ahead of a camp's follow-ups.
+- Guide: a step's giver who doesn't offer the quest (nothing to hand in first) is skipped with a chat note and retried after a level (Pa'zula's A Pain in the Neck needs Enchanting).
+- Route: Fast tries its quest choice with less spare XP per level, and Gold's choice, keeping the quickest (Orc 107 h vs 111; ~4 h quicker than Gold).
+- Guide: your level estimate counts kill XP from quests, not just hand-ins.
+- Guide: a quest giver standing where you're doing objectives is talked to first (Sarkoth with the scorpids and cactus apples).
+- Guide: a hand-in in the next town waits until the current area is done; a starting area's takeable quests are done there, not on a later visit.
+- Guide: at an area's end, what's left there first, then hand-ins elsewhere nearest first, each with what it opens.
+- Route: areas on one map flow on: carried hand-ins done as the route passes, the next area starts from where you are, chains continue (Valley of Trials, Sen'jin, then Razor Hill).
+- Route: ~200 more quests per side: ~1,000 quests per side with no XP in the quest data are planned at their level's usual XP; camp quests also kept when they level as fast as the area.
+- Route: quests left out at used camps 148 -> 70 (Horde), 124 -> 63 (Alliance); the rest are group/elite, dungeon chains, capital deliveries and other-zone quests.
+- Route audit: `python -m wowgold.routeaudit` (same-map areas as one stretch): givers walked past, early exits and backtracks 90 -> 31 (Horde), 85 -> 42 (Alliance).
+- Route audit: covers the Fast and Completionist paths; a capital counts as one area; Alliance Gold trips away 21 -> 12.
+- Arrow: indoor walking is remembered, so an NPC in the same building (a trainer in the Den) is pointed at directly, and from outside via the way in.
+- Training: the Train step lists spells your money covers, oldest first ("2 more for 2s once you have it"), and stays hidden while you can't afford any.
+- Party sync: listens only to the party channel (a whisper from anyone was taken as a party step).
+- Guide: As you go only for other quests' mobs within ~130 yd (was 200) and at least two spawn spots.
+- Route: stalled steps count as slow as the stall (up to 4 h), so Fast puts them later or drops them.
+- Quest times: the release keeps the estimates, and its drop rates are Classic's, never from your own looting.
+- Guide: objectives 2+ levels over you wait for the end of the area.
+- Guide: breadcrumbs are taken only when the route goes where they end, and carried until then; ones a later quest needs unchanged.
+- Guide: auto-accept/turn-in: Shift held when you start talking, or at any point, stops them until you walk away.
+- Mount money: existing characters migrate: Fast -> Levelling, Gold/Balanced -> Levelling with Mount money, Completionist asked about Mount money once.
+
+### Fixed
+- Setup: no longer asks for a goal the companion already plans; "Back to the default" shows the default goal.
+- UI: no internal file names shown in game; tied quests in the Quests tab keep a stable order.
+- Target button: only shown for something targetable (not a boat or dungeon entrance).
+- Quests: reward marks appear once the game loads an item it didn't know.
+- Today: always shows Goldfang's own errors, with or without the companion, and shows the guide without it.
+- UI: other characters' cards show their actual goal, not always "mount".
+- Guide: `/gf skip` on a grind step says why there's nothing to skip to.
+- `/gf check`: knows Completionist keeps the guide on at 60, never shows a negative age, and explains no steps for a faction the companion hasn't seen.
+- Guide: characters level 1-6 aren't offered quests with no level.
+- Learning: a route search to a spot your walking never reached could loop forever and freeze the game; it now terminates, gives up early on over-long routes, and rebuilds only after new walking.
+- Learning: looting one of several objects (or talking to one copy of an NPC) no longer hides the others; found places are merged with the data's, replacing it only where it had one place.
+- Quest times: own times were applied twice (companion and in game); now once, in game.
+- Guide: "left out" quests restored from Details > Guide return on every character; "Leave it out?" works with learning off.
+- Learning: stalls count only while playing (not AFK, in a city or inn, or dead); the typical stall counts, not the longest.
+- Quest times: a `/reload` keeps the timing of quests already accepted.
+- Party sync: no longer checks the sender's name against the party (Forever names could fail it).
+- Learning: nothing recorded while falling or on a boat/zeppelin; "the way out" picks the exit toward the step; a moment under an arch or in a tunnel isn't indoors.
+- Learning: "the way out" stops once you're outside; party exits keep updating when the store is full.
+- Guide: auto-accept takes only quests Goldfang opened from the giver's list or a page the NPC opens itself; clicked, shared, item-started and grey quests are left to you.
+- Guide: auto-accept opens each quest once per visit and takes nothing with a full log, so the NPC's flight master, vendor or inn page isn't blocked.
+- Training: a weapon master, pet or riding trainer no longer clears class spell tracking; spells labelled differently ("Passive") count as taught.
+- Travel: a flight path counts as known only when the game says so, else Goldfang's own record.
+- Events: the game calendar is loaded after login, so an event can show "on now".
+- Raid prep: the hold before Dec 9 and "post now" in raid week follow today's date even if the companion ran days ago; the Next box says when prices predate raids.
+- Guide: dropping a quest from the Next box is two clicks ("Drop", "Yes, drop"), with no game popup.
+- Quests: the Quests tab no longer rescans every quest on each money/bag change while open (~7x less work); raid prep says "tomorrow", not "in 1 days".
+- Training: with older quest data, only the class trainer's window counts as having trained.
+- Professions: the Level up step's skinning loot fits your skill: item level = lowest level of the mobs it comes from, from Classic data (Brilliant Chromatic Scale was suggested at 27).
+- Professions: skinning suggestions never list cloth (Classic data has Wool Cloth skinned from Sheep).
+- Route: a breadcrumb you don't have no longer blocks its quest (Sergra Darkthorn held back Plainstrider Menace and The Zhevra for an Orc); one in your log is still handed in first.
+- Arrow: as a ghost just after release it pointed at the spirit healer (corpse not yet placed); rechecks every 2 s and switches to the corpse.
+- Guide: a quest with only a hand-in left (A Simmering Storm) counts as ready: its hand-in shows, never "Drop".
+- Guide: an objective with no location in the data (The Binding's voidwalker) is placed at the hand-in.
+- Learning: "Paths.lua failed: attempt to compare ... a secret number value": Forever's secret speed value now counts as unknown.
+- Guide: a ready hand-in whose NPC is in town is the next step, on the route or not; off-route ones elsewhere are done with the zone; finished quests with a hand-in on your map never offered to drop.
+- Travel: "Make this inn your home" never appeared (the inn's distance was lost); home is read from the game so your current inn isn't offered; `/gf scan` says why it can't start.
+- Route: Crystals of Power: an item lying on the ground isn't a rare drop (read as 90 min and 173,600 XP of kills); quest kill XP capped to what fits in the quest's time.
+- UI: item names the game hadn't loaded are requested and the window refreshes on arrival ("item 4917" on Review).
+- Professions: read via the newer professions API when the old skills list is missing (a warlock with Skinning and Mining read none and was offered an enchanting quest).
+
+## 0.22.0 (2026-11-15)
+Fixes from a full pre-release review.
+
+### Changed
+- Setup: first run works with no saved data, no API keys (prices from own scans) and no quest addon; welcome line in chat; window opens on first login without the companion.
+- UI: empty sections say what they need.
+- Auctions: the AH panel without the companion posts bags at scanned prices; Buy, Flip and Snipe say what they need.
+- Auctions: all posting, buying and flips go through Goldfang's AH panel; no step sends you to another addon; `/gf maxprice` sets the Buy tab's limit.
+- Next box: starts in an easy-to-find spot and lists 6 quests ("+ N more"); the Mail panel is draggable; the vendor panel opens only when there's something to sell or buy.
+- Trainers: Alliance trainers in your own capitals.
+- Companion: weekly report shows the real realm, faction and price source and credits Blizzard; a failed step shows as failed; smaller download with third-party licences included.
+- Companion: Battle.net data leaves the database after 23 days, so no copy, backups included, is older than 30.
+- Server: shared database hardened against bad uploads; sale prices sent to 3 significant figures, times to the hour; https only.
+
+### Fixed
+- Auctions: the price scan reads the full dump in small batches (no freeze), falls back to paging, and won't run during Snipe auto-scan.
+- Auctions: Snipe's timer stops when auto-scan is off; hold warnings stay quiet during scans.
+- Robustness: an event the client lacks can't stop a file loading; saved data trimmed of old detail; map pins and tracker update less often; only your own spell casts handled.
+
+### Removed
+- Auctions: the copy-a-search box and `/gf search`.
+
+## 0.21.0 (2026-11-15)
+
+### Added
+- Companion: Windows tray app that refreshes Goldfang's data hourly, warns when something stops, and has a first-run setup; no Python or scheduled tasks needed.
+- Sharing: opt-in shared database combining players' quest rewards, drops and prices; only numbers several players agree on are published (CC BY 4.0).
+- Sharing: error reports, with names and paths removed.
+
+## 0.20.0
+
+### Added
+- Auctions: Scan prices in the AH panel (`/gf scan`): every item's cheapest price and quantity, for tooltips and posting.
+
+### Changed
+- Goldfang: works without the companion: first-run setup; Today, Plan, Quests, Settings, Next box, mail, accounting, AH and vendor panels all standalone.
+- Goldfang: other addons optional everywhere; Goldfang's own sale estimates when their data isn't there.
+
+## 0.19.0
+
+### Added
+- Route: Goldfang's own levelling route, ranked by gold per level, in walking order (Details > Route, Quests sort).
+- Data: both factions; trainers, vendors and mining zones from public data; region and AH detected automatically; zone names work on non-English clients.
+
+## 0.18.x
+
+### Added
+- Review: advice scorecard (Details > Review): how Goldfang's calls turned out.
+- Prices: calls follow the evidence: a 10%+ two-day dip tends to bounce (hold or buy); a 10%+ rise tends to fall back (sell into it, don't buy).
+- Raid prep: raid-week watch: pre-raid prices, hold mats the week before, post what's up in raid week.
+
+### Changed
+- Performance: quest data uses a third less memory.
+
+## 0.17.x
+
+### Added
+- `/gf check` self-check; next-goal ideas once a goal is reached.
+
+### Changed
+- UI: new layout: the Next box on screen, a summary (Today, Plan, Settings) and a Details window.
+
+## 0.16.x and earlier
+
+### Added
+- Quests: quest database, tracker, map and minimap pins, drop tooltips.
+- Gold: built-in prices, accounting, posting rules and mail.
+- Auctions: AH panel (post, buy, flip, snipe); vendor panel; mail panel with take-all.

@@ -1,0 +1,249 @@
+<title>Goldfang Play Session</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Inter:wght@400;500;600&display=swap">
+<style>
+/* Layout: one narrow column of numbered sections (the session's real order), a sticky progress bar on top */
+:root {
+  --bg: #f4f2ec; --panel: #ffffff; --fg: #23201a; --muted: #6d665a; --line: #ddd6c8;
+  --gold: #a87407; --gold-soft: #f3e3bd; --ok: #2f7d3b; --ok-soft: #dcefdc; --bad: #b3361f; --bad-soft: #f7dcd5;
+  --display: "Barlow Condensed", "Arial Narrow", sans-serif; --body: "Inter", system-ui, sans-serif;
+  --mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #15140f; --panel: #1f1d17; --fg: #ece6d8; --muted: #a39b8a; --line: #36322a;
+  --gold: #e3b341; --gold-soft: #3a2f14; --ok: #7cc987; --ok-soft: #1d3320; --bad: #ef8a73; --bad-soft: #3d1f18; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #15140f; --panel: #1f1d17; --fg: #ece6d8; --muted: #a39b8a; --line: #36322a;
+  --gold: #e3b341; --gold-soft: #3a2f14; --ok: #7cc987; --ok-soft: #1d3320; --bad: #ef8a73; --bad-soft: #3d1f18; color-scheme: dark }
+body { background: var(--bg); color: var(--fg); font: 15px/1.5 var(--body); }
+.wrap { max-width: 760px; margin: 0 auto; padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-block: 0 48px; }
+body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); z-index: 10; background: var(--bg); }
+header { padding-block: 28px 8px; }
+h1 { font: 700 2.2rem/1.05 var(--display); letter-spacing: .01em; margin: 0; text-wrap: balance; }
+h1 span { color: var(--gold); }
+.intro { color: var(--muted); margin: 8px 0 0; max-width: 62ch; }
+.bar { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 5; background: var(--bg); padding-block: 12px;
+  border-bottom: 1px solid var(--line); display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.meter { flex: 1 1 200px; height: 8px; background: var(--line); border-radius: 4px; overflow: hidden; display: flex; }
+.meter i { display: block; height: 100%; }
+.meter .m-ok { background: var(--ok); } .meter .m-bad { background: var(--bad); }
+.count { font: 600 .95rem var(--body); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.count b { color: var(--bad); font-weight: 600; }
+button { font: 600 .85rem var(--body); border: 1px solid var(--line); background: var(--panel); color: var(--fg);
+  border-radius: 6px; padding: 7px 12px; cursor: pointer; }
+button:hover { border-color: var(--gold); }
+button:focus-visible, .choice:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+.primary { background: var(--gold); border-color: var(--gold); color: var(--bg); }
+.toast { font-size: .85rem; color: var(--ok); min-width: 6ch; }
+section { margin-top: 26px; }
+h2 { font: 700 1.35rem/1.2 var(--display); margin: 0 0 8px; display: flex; gap: 10px; align-items: baseline; }
+h2 .n { color: var(--gold); font-variant-numeric: tabular-nums; }
+h2 .s { margin-left: auto; font: 500 .8rem var(--body); color: var(--muted); font-variant-numeric: tabular-nums; }
+ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+li { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px;
+  display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; align-items: start; }
+li.ok { border-color: var(--ok); background: var(--ok-soft); }
+li.bad { border-color: var(--bad); background: var(--bad-soft); }
+.text { min-width: 0; }
+.text code { font: .88em var(--mono); background: var(--gold-soft); padding: 1px 4px; border-radius: 3px; }
+.text .hint { display: block; color: var(--muted); font-size: .85rem; margin-top: 2px; }
+.choices { display: flex; gap: 4px; }
+.choice { border: 1px solid var(--line); background: transparent; color: var(--muted); border-radius: 5px;
+  padding: 4px 9px; font-size: .8rem; }
+li.ok .choice.c-ok { background: var(--ok); border-color: var(--ok); color: var(--panel); }
+li.bad .choice.c-bad { background: var(--bad); border-color: var(--bad); color: var(--panel); }
+.note { grid-column: 1 / -1; width: 100%; box-sizing: border-box; font: .88rem var(--body); color: var(--fg);
+  background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; resize: vertical; }
+li:not(.bad) .note { display: none; }
+.send { margin-top: 32px; color: var(--muted); font-size: .9rem; }
+@media (max-width: 480px) { li { grid-template-columns: 1fr; } h1 { font-size: 1.8rem; } }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+
+<div class="wrap">
+  <header>
+    <h1><span>Goldfang</span> play session</h1>
+    <p class="intro">Everything since 0.25, in the order you meet it in a normal session (about two hours), the newest
+      guide work first. Before you start: the companion is on 0.29.30, you've <code>/reload</code>ed, and Details &gt; Settings &gt;
+      Help &gt; Check everything works says that version. Mark each line <strong>Works</strong> or <strong>Problem</strong>; a
+      problem gets a box for what you saw. Your marks stay in this browser.</p>
+  </header>
+  <div class="bar" role="region" aria-label="Progress">
+    <div class="meter" aria-hidden="true"><i class="m-ok" id="mOk"></i><i class="m-bad" id="mBad"></i></div>
+    <span class="count" id="count">0 of 0 checked</span>
+    <button class="primary" id="copy" type="button">Copy summary for Claude</button>
+    <button id="reset" type="button">Clear marks</button>
+    <span class="toast" id="toast" aria-live="polite"></span>
+  </div>
+  <main id="list"></main>
+  <p class="send">Anything odd: a screenshot, what Check everything works says, or Report a bug in game (Details &gt;
+    Settings &gt; Help). On a stutter, <code>/gf why</code> right after it. Then paste the summary to Claude.</p>
+  <textarea id="fallback" class="note" style="display:none" rows="8" aria-label="Summary to copy"></textarea>
+</div>
+
+<script>
+const SECTIONS = [
+  ["Logging in (your main)", [
+    ["What's new for 0.29.30 shows once, five short lines."],
+    ["Character screen > AddOns: Goldfang, with Goldfang Guide under it, both ticked."],
+    ["One chat line \"you've earned N trophies already\" (not a burst of cards), then today's bounty."],
+    ["A \"last session (...)\" line, and \"N of your auctions are undercut\" if any are."],
+    ["The Next box is on screen with a Details button; Details opens Today, Plan and the rest beside it."],
+    ["A Goldfang button on the minimap: click opens Details, right-click opens Settings."]]],
+  ["Smooth play (the 0.29.30 fixes)", [
+    ["Walk for five minutes with the guide on: no stutter or hitch.", "If you get one, note where you were and what was open, then /gf why."],
+    ["The same with the world map open: no stutter."],
+    ["Fly one flight path: no hitch when you land."],
+    ["The route on the minimap is thin lines with a dot at each step; gathering nodes stay easy to see."],
+    ["The arrow, the world map's line and the minimap's line all go the same way."],
+    ["Near a camp of mobs well over your level: all three go round it, not through.", "Only if you pass one."],
+    ["A mountain, cliff or lake in the way: the arrow says \"the way round\" and gives the whole walk's length."],
+    ["Walking to a step, it stays put: the Next box doesn't swap to something else halfway."]]],
+  ["Questing with the guide", [
+    ["Target buttons under the Next box for mobs or NPCs your quests need within 120 yards; a click targets the nearest."],
+    ["A quest note under the step for an escort, a timed quest, or a target that only appears after another kill."],
+    ["A quest you finish early is handed in when its NPC is the next step, not after a trip elsewhere."],
+    ["Quest givers within ~300 yards are visited before a long walk, not after."],
+    ["Quests up to 5 levels over you are picked up as you pass; their objectives wait until you're within 2 levels of the mobs."],
+    ["An item that starts a quest waits in your bags until you can take it, then the guide has you use it."],
+    ["Class trainer near and the next step a long trip away: training comes first. Once it has nothing new, no more trips there."],
+    ["Fly or hearth: the guide picks one and sticks with it, no flip-flopping."],
+    ["Hearth advice: it binds where the area's hand-ins are, and hearths only when that saves real time."],
+    ["The Skip button on a step: the step goes and the next one comes up."],
+    ["Auto-accept only takes a guide quest once the guide would have you take it."],
+    ["Details > Class quests: your class's quests in order; \"Do my class quests first\" puts them ahead of the route."]]],
+  ["Next box suggestions and Details", [
+    ["The Next box suggests a dungeon at its best, or an event that's on: a click plans it; clicking the row twice stops it.", "Only when one fits your level."],
+    ["Details > Guide: Find the nearest repair, inn, flight master or trainer points the arrow there."],
+    ["Professions: click a rank that's ready and the arrow points at the nearest trainer."],
+    ["Details > Gold: Watch an item by typing its name or shift-clicking it."],
+    ["Details > Settings > Help: report a bug, check everything works, what's new and the tour, all by clicking."]]],
+  ["The Gold page", [
+    ["Today's first row is your gold (\"Gold: ... \u00b7 this session ...\"), then \"Mount .../... \u00b7 Next: ...\"."],
+    ["Details > Gold: Today's bounty on top, then How you compare, Got an hour?, Mount money, Gathering that pays, Selling, Did it pay?", "How you compare only shows once 5+ sharing players are at your level."],
+    ["On a low-level character, Mount money's shortfall says \"Easier later: from level 35, ...\" rather than hundreds of hours."],
+    ["At level 35-39 with Mount money on: a farm stop \"... for your mount (about an hour)\", with minutes left once you're there.", "Only at those levels."],
+    ["Details > Trophies lists 14, the earned ones with a date."]]],
+  ["Looting and gathering", [
+    ["Loot something that sells well: \"worth keeping: ...\" once."],
+    ["Loot something worth 1g+ (10s a level): \"Jackpot!\", coins falling, a card at the top."],
+    ["Hover a mining or herb node: its worth, and \"worth the stop\" or why not."],
+    ["If today's bounty is gathering, it counts up on the Gold page and says \"bounty done\" when it's met."]]],
+  ["A town visit", [
+    ["Arriving: the visit lists hand-ins, accepts, trainer (if due), vendor (if bags are full or gear is worn)."],
+    ["With Mount money on and AH goods in your bags: an AH stop (or a mailbox stop with a bank character)."],
+    ["A profession rank due: \"Train Journeyman ...\" as a stop; asked once."]]],
+  ["Auction house, mailbox, vendor, trainer", [
+    ["Hover any item: a \"7 days: low ... high ... rising/falling/steady\" line."],
+    ["Post tab: \"posting N of M\" where more than sells is in your bags."],
+    ["Cancel tab lists your undercut auctions (the ones the login line named). Snipe and Flip work as before."],
+    ["On the Inbox tab, the Mail panel's send switches to Send Mail and sends in the same click."],
+    ["Vendor or trainer: hover something costing 1g+: \"Mount money 30g -> 26g of 100g\"."]]],
+  ["Professions", [
+    ["Open a profession and hover a recipe: \"Mats ~... \u00b7 sells ~... \u00b7 +... each\" or \"Sell the mats instead\".", "If nothing shows at all, screenshot the profession window."],
+    ["Today's gathering suggestions match your herb or mining skill (no Briarthorn at Herbalism 61)."]]],
+  ["With your party", [
+    ["Both on 0.29.30, in a party: a \"Race: You +... \u00b7 <name> +...\" row in the Next box."],
+    ["Leave the party after 10+ minutes: \"gold race over: ... won\", and the winner's \"Gold rush\" trophy."]]],
+  ["The companion", [
+    ["Settings > Check for updates: \"Up to date (0.29.30)\", and \"What's new in ...\" lines under it after an update.", "The lines show from the next update on."],
+    ["Settings > Get test builds early: ticking it shows what it means first; Not now leaves it off."],
+    ["Get test builds: it stays ticked and says \"On: new versions reach you first\".", "Untick it afterwards unless you want test builds."],
+    ["My dashboard opens your gold, levelling and auctions as charts."]]],
+  ["Without the guide", [
+    ["Character screen > AddOns: untick Goldfang Guide, log in."],
+    ["No errors; no arrow, guide step or quest pins; the Next box shows your gold steps."],
+    ["Details: no Guide, Dungeons, Events or Reputation; Settings > Levelling guide says the guide is off and how to turn it back on."],
+    ["Tick Goldfang Guide again afterwards."]]],
+];
+const KEY = "gf-play-session-v2";
+let state = {};
+try { state = JSON.parse(localStorage.getItem(KEY) || "{}") || {}; } catch (e) { state = {}; }
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {} };
+const esc = s => s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const codeify = s => esc(s).replace(/(\/gf [a-z]+(?: [a-z]+)?(?: &lt;a name&gt;| www\.x\.com)?|\/reload)/g, "<code>$1</code>");
+const list = document.getElementById("list");
+const total = SECTIONS.reduce((n, s) => n + s[1].length, 0);
+
+SECTIONS.forEach(([title, items], si) => {
+  const sec = document.createElement("section");
+  sec.innerHTML = `<h2><span class="n">${si + 1}.</span> ${esc(title)} <span class="s" id="s${si}"></span></h2><ul></ul>`;
+  const ul = sec.querySelector("ul");
+  items.forEach(([text, hint], ii) => {
+    const id = `${si}-${ii}`;
+    const li = document.createElement("li");
+    li.dataset.id = id;
+    li.innerHTML = `<div class="text">${codeify(text)}${hint ? `<span class="hint">${codeify(hint)}</span>` : ""}</div>
+      <div class="choices" role="group" aria-label="Result">
+        <button type="button" class="choice c-ok" data-v="ok" aria-pressed="false">Works</button>
+        <button type="button" class="choice c-bad" data-v="bad" aria-pressed="false">Problem</button>
+        <button type="button" class="choice c-na" data-v="" aria-label="Clear this line">–</button>
+      </div>
+      <textarea class="note" id="note-${id}" rows="2" placeholder="What happened instead?"></textarea>`;
+    ul.appendChild(li);
+  });
+  list.appendChild(sec);
+});
+
+function paint() {
+  let ok = 0, bad = 0;
+  document.querySelectorAll("li[data-id]").forEach(li => {
+    const v = (state[li.dataset.id] || {}).v || "";
+    li.className = v;
+    li.querySelectorAll(".choice").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.v === v && v !== "")));
+    const note = li.querySelector(".note");
+    if (document.activeElement !== note) note.value = (state[li.dataset.id] || {}).note || "";
+    if (v === "ok") ok++; else if (v === "bad") bad++;
+  });
+  SECTIONS.forEach((s, si) => {
+    const done = s[1].filter((_, ii) => (state[`${si}-${ii}`] || {}).v).length;
+    document.getElementById("s" + si).textContent = `${done}/${s[1].length}`;
+  });
+  document.getElementById("mOk").style.width = (ok / total * 100) + "%";
+  document.getElementById("mBad").style.width = (bad / total * 100) + "%";
+  document.getElementById("count").innerHTML = `${ok + bad} of ${total} checked` + (bad ? ` · <b>${bad} problem${bad > 1 ? "s" : ""}</b>` : "");
+}
+
+list.addEventListener("click", e => {
+  const b = e.target.closest(".choice"); if (!b) return;
+  const id = b.closest("li").dataset.id;
+  state[id] = Object.assign({}, state[id], { v: b.dataset.v });
+  if (!b.dataset.v) delete state[id];
+  save(); paint();
+  if (b.dataset.v === "bad") b.closest("li").querySelector(".note").focus();
+});
+list.addEventListener("input", e => {
+  if (!e.target.classList.contains("note")) return;
+  const id = e.target.closest("li").dataset.id;
+  state[id] = Object.assign({ v: "bad" }, state[id], { note: e.target.value });
+  save();
+});
+
+function summary() {
+  const lines = ["Play session:"];
+  let ok = 0;
+  SECTIONS.forEach(([title, items], si) => items.forEach(([text], ii) => {
+    const s = state[`${si}-${ii}`] || {};
+    if (s.v === "ok") ok++;
+    if (s.v === "bad") lines.push(`PROBLEM ${si + 1}. ${title}: ${text}` + (s.note ? `\n  -> ${s.note.trim()}` : ""));
+  }));
+  const open = total - ok - lines.length + 1;
+  lines.splice(1, 0, `${ok} work, ${lines.length - 1} problem(s), ${open} not checked yet.`);
+  return lines.join("\n");
+}
+const toast = t => { const el = document.getElementById("toast"); el.textContent = t; setTimeout(() => el.textContent = "", 2500); };
+document.getElementById("copy").addEventListener("click", () => {
+  const text = summary();
+  const fb = document.getElementById("fallback");
+  const show = () => { fb.style.display = "block"; fb.value = text; fb.focus(); fb.select(); toast("Select and copy the text below"); };
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(() => toast("Copied"), show);
+  else show();
+});
+let armed = false;
+document.getElementById("reset").addEventListener("click", e => {
+  if (!armed) { armed = true; e.target.textContent = "Click again to clear"; setTimeout(() => { armed = false; e.target.textContent = "Clear marks"; }, 3000); return; }
+  state = {}; save(); paint(); armed = false; e.target.textContent = "Clear marks"; toast("Cleared");
+});
+paint();
+</script>

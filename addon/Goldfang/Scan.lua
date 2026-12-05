@@ -1,0 +1,198 @@
+-- Goldfang AH price scan (release plan section 6, 2026-11-15; the owner chose "full dump, else timer"): every item's
+-- cheapest price and how many are listed, saved for the price tooltips, the post floor and the pipeline's own price
+-- history (not Battle.net API data, so it can be kept past 30 days, and it works with no PC companion at all).
+--   * C_AuctionHouse.ReplicateItems where the client has it: the whole AH in one call (the game allows it every
+--     15 minutes), read when REPLICATE_ITEM_LIST_UPDATE says it's ready;
+--   * else the browse the Snipe tab uses (every item's cheapest listing), and its next pages on a timer, PAGE_GAP
+--     seconds apart, until the AH says it's all there. It stops when you close the AH.
+-- One click starts it. It reads prices only: it never buys, bids or posts.
+local _, ns = ...
+
+local GREY, GREEN = "|cff8d8b85", "|cff5fbf5f"
+local PAGE_GAP = 2            -- seconds between browse pages (the Snipe auto-scan's pace)
+local REPLICATE_EVERY = 15 * 60
+local KEEP_SCANS = 4          -- saved scans (each ~5,000 items as one string); older ones go (the companion reads them
+                               -- hourly into its history: 12 were ~530 KB of saved data, 2026-11-29 memory pass)
+local scan = nil              -- { mode, t, n, rows = {[item] = {min, qty}}, done, total/read (dump), pages (browse) }
+
+-- tell the AH panel how it's going (2026-11-27, the owner: "how do I know when it's done? Can we have some progress
+-- feedback?"): the Scan prices button shows it while it runs
+local function progress() if ns.OnScanProgress then ns.OnScanProgress() end end
+
+local function secret(v) return issecretvalue and issecretvalue(v) end
+local function AH() return C_AuctionHouse end
+function ns.ScanCanReplicate() return AH() and AH().ReplicateItems and AH().GetNumReplicateItems and AH().GetReplicateItemInfo and true or false end
+
+local function add(item, unit, qty)
+	if not item or not unit or unit <= 0 or secret(item) or secret(unit) then return end
+	local r = scan.rows[item]
+	if not r then
+		r = { min = unit, qty = 0 }
+		scan.rows[item] = r
+		scan.n = scan.n + 1
+	elseif unit < r.min then
+		r.min = unit
+	end
+	r.qty = r.qty + (qty or 1)
+end
+
+-- the finished scan: live prices for everything seen, and one compact row per scan ("item:min:qty;...")
+local function finish(stopped)
+	if not (scan and ns.db) then return end
+	scan.done = true
+	ns.db.scans = ns.db.scans or {}
+	local parts = {}
+	for item, r in pairs(scan.rows) do
+		ns.SetLive(item, math.floor(r.min), scan.t, r.qty)
+		parts[#parts + 1] = item .. ":" .. math.floor(r.min) .. ":" .. r.qty
+	end
+	-- (r: the ruleset whose auction house it was, when not Normal; 2026-11-27, each ruleset has its own)
+	local rs = ns.Ruleset and ns.Ruleset()
+	table.insert(ns.db.scans, { t = scan.t, mode = scan.mode, n = scan.n, d = table.concat(parts, ";"),
+		r = rs and rs ~= "Normal" and rs or nil })
+	while #ns.db.scans > KEEP_SCANS do table.remove(ns.db.scans, 1) end
+	ns.db.lastScan = { t = scan.t, mode = scan.mode, n = scan.n, r = rs and rs ~= "Normal" and rs or nil }
+	if ns.Print then
+		ns.Print(stopped and string.format("AH scan stopped (auction house closed): kept the %d items it had priced. Scan again for the rest.", scan.n)
+			or string.format("AH scan done: %d items priced (%s). /reload or log out to save it for the companion.", scan.n,
+				scan.mode == "dump" and "full dump" or "browse"))
+	end
+	progress()
+end
+
+-- the dump, DUMP_BATCH rows a frame (2026-11-15 review: all at once froze the client on a busy realm)
+local DUMP_BATCH, DUMP_WAIT = 1000, 30
+local function readDump(from)
+	local A = AH()
+	local total = A.GetNumReplicateItems() or 0
+	scan.total = total
+	local to = math.min(total - 1, from + DUMP_BATCH - 1)
+	for i = from, to do
+		-- name, texture, count, quality, usable, level, levelType, minBid, minIncrement, buyout, bid, highBidder,
+		-- bidderFullName, owner, ownerFullName, saleStatus, itemID, hasAllInfo
+		local _, _, count, _, _, _, _, _, _, buyout, _, _, _, _, _, _, itemID = A.GetReplicateItemInfo(i)
+		if itemID and buyout and buyout > 0 and count and count > 0 then add(itemID, buyout / count, count) end
+	end
+	scan.read = to + 1
+	if to >= total - 1 then
+		finish()
+	else
+		progress()
+		C_Timer.After(0, function() if scan and not scan.done then readDump(to + 1) end end)
+	end
+end
+
+local startBrowse
+
+-- browse pages: only the ones this scan asked for (one request out at a time), not Snipe's pages or your own searches
+local function onBrowse(results)
+	if not scan.pending then return end
+	scan.pending = false
+	scan.pages = (scan.pages or 0) + 1
+	for _, r in ipairs(results or {}) do
+		local id = r.itemKey and r.itemKey.itemID
+		if id and not r.containsOwnerItem then add(id, r.minPrice, r.totalQuantity) end
+	end
+	local A = AH()
+	local full = A.HasFullBrowseResults and A.HasFullBrowseResults()
+	if full or not A.RequestMoreBrowseResults then
+		finish()
+	else
+		progress()
+		C_Timer.After(PAGE_GAP, function()
+			if scan and not scan.done and not scan.pending and ns.AHIsOpen and ns.AHIsOpen() then
+				scan.pending = true
+				A.RequestMoreBrowseResults()
+			end
+		end)
+	end
+end
+
+-- start a scan: the full dump when the client has it and it's been 15 minutes, else the paged browse
+function ns.ScanStart()
+	if not (ns.AHIsOpen and ns.AHIsOpen()) then return false, "open the auction house first" end
+	if scan and not scan.done then return false, "a scan is already running" end
+	if ns.SnipeAutoOn and ns.SnipeAutoOn() then return false, "stop Snipe's auto-scan first (both page through the AH)" end
+	local A = AH()
+	scan = { t = time(), n = 0, rows = {} }
+	local last = ns.db and ns.db.lastDump or 0
+	if ns.ScanCanReplicate() and time() - last >= REPLICATE_EVERY then
+		scan.mode = "dump"
+		if ns.db then ns.db.lastDump = time() end
+		A.ReplicateItems()
+		local this = scan
+		C_Timer.After(DUMP_WAIT, function()   -- no dump came (the server may ignore it): browse instead
+			if scan == this and not this.done and this.mode == "dump" and this.n == 0 then
+				if ns.Print then ns.Print("AH scan: the whole-AH read didn't come, so it's browsing page by page instead (a few minutes; keep the AH open).") end
+				startBrowse()
+			end
+		end)
+		progress()
+		return true, "reading the whole AH in one go (keep it open; the Scan prices button shows how far it's got)"
+	end
+	startBrowse()
+	return true, "browsing the AH page by page (a few minutes; keep it open; the Scan prices button shows how far it's got)"
+end
+
+startBrowse = function()
+	local A = AH()
+	scan.mode, scan.pending = "browse", true
+	progress()
+	local F, S = Enum.AuctionHouseFilter, Enum.AuctionHouseSortOrder
+	local filters = {}
+	if F and F.PoorQuality and F.ArtifactQuality then
+		for i = F.PoorQuality, F.ArtifactQuality do filters[#filters + 1] = i end
+	end
+	A.SendBrowseQuery({ searchString = "", sorts = { { sortOrder = S and S.Price or 0, reverseSort = false },
+		{ sortOrder = S and S.Name or 1, reverseSort = false } }, filters = filters, itemClassFilters = {} })
+end
+
+-- the last full scan, if it was of the auction house of the ruleset you're on (r: none = Normal)
+function ns.LastScan()
+	local l = ns.db and ns.db.lastScan
+	if not l then return nil end
+	local rs = ns.Ruleset and ns.Ruleset() or "Normal"
+	return (l.r or "Normal") == rs and l or nil
+end
+
+function ns.ScanStatus()
+	if not scan then
+		local l = ns.LastScan()
+		return l and string.format("%sLast scan: %d items, %s ago|r", GREY, l.n or 0, ns.Ago and ns.Ago(l.t) or "a while") or (GREY .. "Not scanned yet|r")
+	end
+	if scan.done then return string.format("%sScanned %d items|r", GREEN, scan.n) end
+	return string.format("%sScanning (%s): %d items so far|r", GREY, scan.mode == "dump" and "full dump" or "page by page", scan.n)
+end
+function ns.ScanRunning() return scan ~= nil and not scan.done end
+
+-- the Scan prices button's label: how far the scan has got while it runs
+local function thousands(n) return (tostring(math.floor(n)):reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")) end
+function ns.ScanLabel()
+	if not ns.ScanRunning() then return "Scan prices" end
+	if scan.mode == "dump" then
+		if not scan.total or scan.total == 0 then return "Scanning: waiting for the AH..." end
+		return string.format("Scanning: %d%%", math.floor(100 * (scan.read or 0) / scan.total))
+	end
+	if (scan.pages or 0) == 0 then return "Scanning: first page..." end
+	return string.format("Scanning: page %d, %s items", scan.pages + 1, thousands(scan.n))
+end
+
+local f = CreateFrame("Frame")
+for _, e in ipairs({ "REPLICATE_ITEM_LIST_UPDATE", "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED", "AUCTION_HOUSE_BROWSE_RESULTS_ADDED",
+	"AUCTION_HOUSE_CLOSED", "PLAYER_INTERACTION_MANAGER_FRAME_HIDE" }) do
+	pcall(f.RegisterEvent, f, e)
+end
+f:SetScript("OnEvent", function(_, event, a1)
+	if not scan or scan.done then return end
+	if event == "REPLICATE_ITEM_LIST_UPDATE" and scan.mode == "dump" and not scan.dumping then
+		scan.dumping = true
+		readDump(0)
+	elseif event == "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED" and scan.mode == "browse" then
+		onBrowse(AH().GetBrowseResults())
+	elseif event == "AUCTION_HOUSE_BROWSE_RESULTS_ADDED" and scan.mode == "browse" then
+		onBrowse(a1)
+	elseif event == "AUCTION_HOUSE_CLOSED" or (event == "PLAYER_INTERACTION_MANAGER_FRAME_HIDE"
+		and a1 == (Enum.PlayerInteractionType and Enum.PlayerInteractionType.Auctioneer or 21)) then
+		if scan.n > 0 then finish(true) else scan.done = true; progress() end   -- keep what it had read
+	end
+end)

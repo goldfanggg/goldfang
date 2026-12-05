@@ -1,0 +1,29 @@
+## Interface: 16001
+## Title: Goldfang Guide
+## Notes: Goldfang's levelling guide: step by step along Goldfang's own route, with travel, town visits, dungeon, event and reputation guides, and party sync. Turn it off here to keep only Goldfang's gold side.
+## Author: Vzi
+## X-License: GPLv3
+## X-Website: https://goldfang.gg
+## Version: 0.29.30
+## Category-enUS: Auctions
+## Group: Goldfang
+## Dependencies: Goldfang
+## IconTexture: Interface\AddOns\Goldfang\Assets\icon.png
+
+Link.lua
+GuideData.lua
+Guide.lua
+Visit.lua
+Arrow.lua
+Danger.lua
+Travel.lua
+Leave.lua
+Dungeons.lua
+Classes.lua
+Events.lua
+Reps.lua
+Buttons.lua
+Party.lua
+PathSync.lua
+Pins.lua
+Why.lua

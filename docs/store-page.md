@@ -1,0 +1,66 @@
+# Goldfang: the store page (CurseForge and Wago)
+
+A draft for the day testing is done: nothing is submitted until the owner says so. Updated 2026-11-30 for 0.29.0.
+
+| Field | Value |
+|---|---|
+| Name | Goldfang |
+| Summary | A gold planner for WoW Forever: your next gold steps on screen, an auction house panel, mail and vendor help, and an optional levelling guide. |
+| Main category | Auction & Economy |
+| Other categories | Quests & Leveling, Professions, Map & Minimap |
+| Game version | WoW Forever (Interface 16001) |
+| Licence | GPLv3 |
+| Logo | `dist/store-images/logo-400x400.png` (from docs/goldfang-icon.png) |
+| Screenshots | `dist/store-images/screenshot-0*.png` (1280x720, from the website's shots) |
+| Links | Website https://goldfang.gg, Discord https://discord.gg/FWYU4E5hZf, source https://github.com/goldfanggg/goldfang (once public) |
+| Description | docs/store-description.html (paste into the editor's source view), or the text below |
+| File | `dist/Goldfang-<version>.zip` (`python -m wowgold.release`): the `Goldfang` and `Goldfang_Guide` folders |
+
+The companion isn't uploaded to the addon stores: it's a Windows program, so it goes on the website's Download page.
+The description says where to get it.
+
+---
+
+**Goldfang** is a gold planner for World of Warcraft Forever. It shows you the best way to make gold with the time you
+have, puts your next steps on screen, and keeps track of what actually paid.
+
+**Your gold, on screen**
+- The Next box and Today lead with your gold: what this session has earned, your mount money and the next quick win.
+- Loot that sells well gets a chat line, so it doesn't end up at a vendor by mistake.
+- Item tooltips show what an item sells for, how fast, and its last 7 days' low and high.
+
+**The Gold page**
+- **Got an hour?** plans a session that fits your time: post what's in your bags, work your flips, make your crafts,
+  then the best farm or gathering for your level.
+- **Mount money**: what you have, what you're short, and where to farm the rest.
+- **Gathering that pays** in the levels ahead, **when to sell**, **what's cheap now**, and **Did it pay?**
+- **How you compare**: your gold an hour against other Goldfang players at your level.
+
+**At the auction house, mailbox and vendors**
+- Post, Cancel, Buy, Flip and Snipe tabs, and Scan prices. It won't post under your floor price, holds your stock
+  through a dip, and posts no more than sells in an auction's time.
+- Undercut alerts when someone lists under you.
+- Mail: take all gold or everything, and send your other characters what they need. Vendors: sell junk, buy materials.
+- Recipe tooltips say whether crafting pays, or whether to sell the mats instead.
+
+**For fun**
+- Trophies, a jackpot when you loot something valuable, a daily bounty with a streak, and a gold race with your party.
+- Opt-in leaderboards on goldfang.gg, under a name you pick.
+
+**The levelling guide is optional**
+Goldfang Guide comes in the same download: step by step along a route built from Forever's quests, with
+town visits in order, and dungeon, event and reputation guides. Untick it in the AddOns list to keep your usual
+guide; the gold side works the same.
+
+**The companion (optional, Windows)**
+A small app from goldfang.gg. Every hour it brings in your auction house's prices (no accounts or keys) and builds your
+plan from your own play. It keeps itself and the addon up to date.
+
+**Privacy**
+The addon makes no internet connections. Sharing from the companion is off unless you turn it on, and you choose what
+to share. Exactly what's sent: https://goldfang.gg/privacy.html
+
+Works on English, German, French, Spanish and Russian game clients (Goldfang's own text is in English). GPLv3. Not
+affiliated with Blizzard Entertainment.
+
+Help: type `/gf check` in game first. Questions and bugs: the Goldfang Discord, https://discord.gg/FWYU4E5hZf

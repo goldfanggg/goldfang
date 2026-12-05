@@ -1,0 +1,59 @@
+## Interface: 16001
+## Title: Goldfang
+## Notes: Gold planner for WoW Forever: your next steps to a goal from questing, grinding, crafting and the AH; quest database, map pins and tracker; AH, mail and vendor panels (one click = one action). Works on its own; the optional Goldfang companion adds hourly AH data and your history. No automation, no network.
+## Author: Vzi
+## X-License: GPLv3
+## X-Website: https://goldfang.gg
+## Version: 0.29.30
+## Category-enUS: Auctions
+## IconTexture: Interface\AddOns\Goldfang\Assets\icon.png
+## SavedVariables: GoldfangDB
+## OptionalDeps: TradeSkillMaster, Auctionator
+
+Pack.lua
+Data.lua
+Prices.lua
+Quests.lua
+Status.lua
+Migrate.lua
+Core.lua
+Common.lua
+WalkData.lua
+Walk.lua
+UI.lua
+Tooltip.lua
+Market.lua
+Auctions.lua
+Outcomes.lua
+Accounting.lua
+Activity.lua
+Plan.lua
+Today.lua
+Route.lua
+Crafting.lua
+MarketView.lua
+Characters.lua
+Review.lua
+Settings.lua
+AddonOnly.lua
+Window.lua
+QuestDB.lua
+Bags.lua
+Paths.lua
+Learn.lua
+Services.lua
+Professions.lua
+Rewards.lua
+Pace.lua
+Details.lua
+MinimapButton.lua
+Tracker.lua
+Check.lua
+Report.lua
+Welcome.lua
+Gold.lua
+Fun.lua
+AH.lua
+Scan.lua
+Vendor.lua
+Mail.lua

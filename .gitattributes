@@ -1,0 +1,3 @@
+# run on Linux hosts: Unix line endings whatever the checkout
+server/deploy/* text eol=lf
+*.sh text eol=lf

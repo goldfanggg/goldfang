@@ -1,0 +1,1137 @@
+"""The Goldfang companion (release plan section 7, 2026-11-15; the owner chose a tray app): one program for players
+that does what the toolkit does with no Python, no Task Scheduler and no setup by hand.
+
+  * a tray icon by the clock: Run now, Open the weekly report, Setup, Share my data (on/off), Quit;
+  * the pipeline every hour (at :35, as the scheduled task did), its log in <home>/work/pipeline.log;
+  * the pipeline-down alerts (wowgold.watchdog) as the tray's own notifications;
+  * a first-run setup: find World of Warcraft Forever, install Goldfang into it, prices from the price feed (your own Battle.net API keys only under Advanced), share
+    data (off unless you tick it), start with Windows.
+Data lives in %LOCALAPPDATA%\\Goldfang when packaged (WOWGOLD_HOME); the addon source, the Classic data and the test
+client are inside the program (paths.resource_root).
+
+    python -m wowgold.companion              # run it (the packaged GoldfangCompanion.exe does the same)
+    python -m wowgold.companion --selftest D # check a build: resources, imports, a dry run; writes D/selftest.json
+    python -m wowgold.companion --run-once [pipeline args]   # one pipeline run without the tray
+"""
+from __future__ import annotations
+
+import contextlib
+import datetime as dt
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+import traceback
+from pathlib import Path
+
+APP = "Goldfang"
+RUN_AT_MINUTE = 35
+
+
+# said beside the sharing checkbox and when sharing is turned on (release plan section 4: contributors agree how their
+# uploads are published; the server stamps the same licence on the published file, server.app.LICENSE)
+SHARE_TERMS = ("What you share is combined with other players' data, and only the combined numbers are published, "
+               "free for anyone to reuse under CC BY 4.0. No names. Details: PRIVACY.md.")
+
+
+def home() -> Path:
+    """The data folder: WOWGOLD_HOME if set, else %LOCALAPPDATA%\\Goldfang when packaged, else the project folder."""
+    if os.environ.get("WOWGOLD_HOME"):
+        return Path(os.environ["WOWGOLD_HOME"])
+    if getattr(sys, "frozen", False):
+        base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / APP
+        os.environ["WOWGOLD_HOME"] = str(base)
+        return base
+    from .paths import project_root
+    return project_root()
+
+
+# ---------------------------------------------------------------------------- settings (wowgold.toml in the home)
+def read_settings(root: Path) -> dict:
+    import tomllib
+    p = root / "wowgold.toml"
+    try:
+        return tomllib.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _toml_value(v) -> str:
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, (int, float)):
+        return str(v)
+    # a JSON string is a valid TOML basic string; the characters as they are (an emoji in a folder name became a JSON
+    # surrogate pair, which TOML refuses, and the next save lost the settings; 2026-11-29)
+    return json.dumps(str(v), ensure_ascii=False)
+
+
+def write_settings(root: Path, s: dict) -> Path:
+    """wowgold.toml: top-level keys first, then one [table] per dict (all the pipeline reads)."""
+    root.mkdir(parents=True, exist_ok=True)
+    lines = [f"{k} = {_toml_value(v)}" for k, v in s.items() if not isinstance(v, dict) and v is not None]
+    for k, v in s.items():
+        if isinstance(v, dict):
+            lines += ["", f"[{k}]"] + [f"{kk} = {_toml_value(vv)}" for kk, vv in v.items() if vv is not None]
+    p = root / "wowgold.toml"
+    p.write_text("# Goldfang companion settings (the setup writes this; edit it if you like)\n" + "\n".join(lines) + "\n", encoding="utf-8")
+    return p
+
+
+def setup_done(root: Path) -> bool:
+    return (root / "data" / "companion.json").is_file()
+
+
+# ---------------------------------------------------------------------------- the work
+def run_pipeline(root: Path, args: list | None = None) -> int:
+    """One pipeline run, its output appended to work/pipeline.log (as tools/run_pipeline.pyw does)."""
+    log = root / "work" / "pipeline.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    if log.exists() and log.stat().st_size > 2_000_000:
+        log.write_text(log.read_text(encoding="utf-8", errors="replace")[-1_000_000:], encoding="utf-8")
+    with open(log, "a", encoding="utf-8") as fh, contextlib.redirect_stdout(fh), contextlib.redirect_stderr(fh):
+        print(f"\n===== {dt.datetime.now():%Y-%m-%d %H:%M:%S} (companion) =====", flush=True)
+        try:
+            from . import pipeline
+            return pipeline.main(args or [])
+        except SystemExit as e:   # argparse: --help exits 0 (code None), a bad argument 2
+            return 0 if e.code is None else int(e.code) if isinstance(e.code, int) else 1
+        except Exception:  # noqa: BLE001  (the tray keeps going; the log has it)
+            traceback.print_exc()
+            return 1
+
+
+def check_alerts(root: Path) -> list[dict]:
+    """The pipeline-down alerts (wowgold.watchdog) to show now; the watchdog's own state file keeps them from repeating."""
+    from . import watchdog as W
+    from .pipeline import load_config
+    state_path = root / "work" / "watchdog.json"
+    try:
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        state = {}
+    now = int(time.time())
+    found = W.problems(root / load_config(root)["db_path"], now)
+    if now - int(state.get("lastCheck", 0)) > W.AWAKE_GAP_H * 3600:
+        found = [p for p in found if p["key"] not in ("stopped", "noah")]
+    say, state = W.decide(found, state, now)
+    state["lastCheck"] = now
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text(json.dumps(state), encoding="utf-8")
+    return say
+
+
+def seconds_to_next_run(now: dt.datetime | None = None) -> float:
+    now = now or dt.datetime.now()
+    nxt = now.replace(minute=RUN_AT_MINUTE, second=0, microsecond=0)
+    if nxt <= now:
+        nxt += dt.timedelta(hours=1)
+    return (nxt - now).total_seconds()
+
+
+PS_QUOTES = str.maketrans({"‘": "'", "’": "'", "‚": "'", "‛": "'"})   # (PowerShell's other single quotes)
+
+
+def autostart(on: bool) -> Path | None:
+    """A shortcut in your Startup folder (start with Windows), made with Windows' own scripting (no extra tools)."""
+    startup = Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
+    lnk = startup / "Goldfang Companion.lnk"
+    if not on:
+        if lnk.exists():
+            lnk.unlink()
+        return None
+    target = sys.executable if getattr(sys, "frozen", False) else sys.executable.replace("python.exe", "pythonw.exe")
+    args = "--tray" if getattr(sys, "frozen", False) else "-m wowgold.companion --tray"   # (by the clock, no window)
+    # (a ' in a path, C:\\Users\\O'Brien, doubled for PowerShell's quotes; its curly quotes, which it takes as quotes too,
+    # made plain first: 2026-12-02, the security review)
+    q = lambda s: str(s).translate(PS_QUOTES).replace("'", "''")
+    ps = (f"$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{q(lnk)}');$s.TargetPath='{q(target)}';"
+          f"$s.Arguments='{q(args)}';$s.WorkingDirectory='{q(Path(target).parent)}';$s.Save()")
+    subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps], check=False,
+                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=30)
+    return lnk
+
+
+def save_credentials(client_id: str, secret: str) -> None:
+    """Your Battle.net API keys as your own Windows environment variables (never written into a file), for this
+    program now and after a restart."""
+    for k, v in (("BLIZZARD_CLIENT_ID", client_id), ("BLIZZARD_CLIENT_SECRET", secret)):
+        if v:
+            os.environ[k] = v
+            subprocess.run(["setx", k, v], check=False, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
+# ---------------------------------------------------------------------------- setup window (tkinter, part of Python)
+def setup_window(root: Path) -> bool:
+    """The first-run setup. Returns True when saved."""
+    import tkinter as tk
+    from tkinter import filedialog, ttk
+    from .paths import find_forever_client
+    s = read_settings(root)
+    try:
+        found = str(find_forever_client(s.get("install_dir")).parent)
+    except Exception:  # noqa: BLE001
+        found = s.get("install_dir") or ""
+    w = tk.Tk()
+    w.title("Goldfang setup")
+    w.resizable(False, False)
+    pad = {"padx": 10, "pady": 4}
+    frm = ttk.Frame(w, padding=12)
+    frm.grid()
+    ttk.Label(frm, text="Goldfang companion", font=("Segoe UI", 13, "bold")).grid(column=0, row=0, columnspan=3, sticky="w")
+    ttk.Label(frm, text="Runs every hour in the background and keeps Goldfang's data fresh.").grid(column=0, row=1, columnspan=3, sticky="w")
+    ttk.Label(frm, text="World of Warcraft folder:").grid(column=0, row=2, sticky="w", **pad)
+    wow = tk.StringVar(value=found)
+    ttk.Entry(frm, textvariable=wow, width=48).grid(column=1, row=2, **pad)
+    ttk.Button(frm, text="Browse...", command=lambda: wow.set(filedialog.askdirectory() or wow.get())).grid(column=2, row=2, **pad)
+    inst = tk.BooleanVar(value=True)
+    ttk.Checkbutton(frm, text="Install or update the Goldfang addon there", variable=inst).grid(column=0, row=3, columnspan=3, sticky="w", **pad)
+    # prices (2026-11-25, the owner: players won't make API keys): the price feed, Blizzard's AH data worked out by
+    # Goldfang's author (wowgold.pricefeed), downloaded every hour; your own keys only under Advanced, for developers
+    ttk.Label(frm, text="Prices: auction house data from Blizzard Entertainment, sent by Goldfang every hour. Nothing to set up.",
+              wraplength=520).grid(column=0, row=4, columnspan=2, sticky="w", **pad)
+    cid, sec = tk.StringVar(value=os.environ.get("BLIZZARD_CLIENT_ID", "")), tk.StringVar()
+    adv = ttk.Frame(frm)
+    ttk.Label(adv, text="For developers: your own Battle.net API keys (not needed).").grid(column=0, row=0, columnspan=2, sticky="w")
+    ttk.Label(adv, text="client id:").grid(column=0, row=1, sticky="e", **pad)
+    ttk.Entry(adv, textvariable=cid, width=40).grid(column=1, row=1, **pad)
+    ttk.Label(adv, text="secret:").grid(column=0, row=2, sticky="e", **pad)
+    ttk.Entry(adv, textvariable=sec, width=40, show="*").grid(column=1, row=2, **pad)
+
+    def advanced():
+        if adv.winfo_ismapped():
+            adv.grid_remove()
+        else:
+            adv.grid(column=0, row=5, columnspan=3, sticky="w")
+    ttk.Button(frm, text="Advanced...", command=advanced).grid(column=2, row=4, **pad)
+    share = tk.BooleanVar(value=bool((s.get("share") or {}).get("enabled")))
+    ttk.Checkbutton(frm, text="Share my game data with the Goldfang shared database (no names; see 'Preview')",
+                    variable=share).grid(column=0, row=6, columnspan=2, sticky="w", **pad)
+    msg = tk.StringVar()
+    # what to share, each on its own (2026-11-28, the owner: "a few sharing settings ... behind a share all toggle"):
+    # folded under "What to share...", every kind on unless turned off
+    from . import share as S
+    on = S.parts_on(s.get("share"))
+    kinds = ttk.Frame(frm)
+    part_vars = {}
+    for n, (k, (words, _)) in enumerate(S.PARTS.items()):
+        part_vars[k] = tk.BooleanVar(value=k in on)
+        ttk.Checkbutton(kinds, text=words, variable=part_vars[k]).grid(column=0, row=n, sticky="w", padx=(24, 6), pady=1)
+
+    def what_to_share():
+        if kinds.winfo_ismapped():
+            kinds.grid_remove()
+        else:
+            kinds.grid(column=0, row=7, columnspan=3, sticky="w")
+
+    def preview():
+        try:
+            from . import share as S
+            from .db import connect
+            from .pipeline import load_config
+            con = connect(root / load_config(root)["db_path"])
+            chosen = {k for k, v in part_vars.items() if v.get()}
+            msg.set("An upload would hold: " + S.summary(S.bundle(con, S.state(root).get("last"), parts=chosen)))
+        except Exception as e:  # noqa: BLE001
+            msg.set(f"Nothing to preview yet ({type(e).__name__})")
+    ttk.Button(frm, text="Preview", command=preview).grid(column=2, row=6, **pad)
+    ttk.Button(frm, text="What to share...", command=what_to_share).grid(column=2, row=8, sticky="e", **pad)
+    # (what contributors agree to: release plan section 4, the shared data's licence)
+    ttk.Label(frm, text=SHARE_TERMS, wraplength=520, foreground="#555").grid(column=0, row=8, columnspan=2, sticky="w",
+                                                                           padx=(24, 6))
+    start = tk.BooleanVar(value=True)
+    ttk.Checkbutton(frm, text="Start with Windows", variable=start).grid(column=0, row=9, columnspan=3, sticky="w", **pad)
+    ttk.Label(frm, textvariable=msg, wraplength=520).grid(column=0, row=10, columnspan=3, sticky="w", **pad)
+    saved = [False]
+
+    def save():
+        s["install_dir"] = wow.get().strip() or None
+        sh = s.setdefault("share", {})
+        sh["enabled"] = bool(share.get())
+        for k, v in part_vars.items():
+            sh[k] = bool(v.get())
+        write_settings(root, s)
+        if cid.get().strip() and sec.get().strip():
+            save_credentials(cid.get().strip(), sec.get().strip())
+        try:
+            if inst.get():
+                from .addon import install
+                from .paths import discover
+                from .pipeline import load_config
+                cfg = load_config(root)
+                where = install(root, cfg)
+                note = "" if discover(cfg.get("install_dir"), cfg.get("account")).saved_variables.is_dir() else (
+                    " Log in to the game once with Goldfang ticked in the AddOns list; the companion picks it up from there.")
+                msg.set(f"Goldfang installed to {where}.{note}")
+        except Exception as e:  # noqa: BLE001
+            msg.set(f"Couldn't install the addon: {e}")
+            return
+        autostart(bool(start.get()))
+        (root / "data").mkdir(parents=True, exist_ok=True)
+        (root / "data" / "companion.json").write_text(json.dumps({"setup": int(time.time())}), encoding="utf-8")
+        saved[0] = True
+        w.after(800, w.destroy)
+    ttk.Button(frm, text="Save", command=save).grid(column=2, row=11, sticky="e", **pad)
+    w.mainloop()
+    return saved[0]
+
+
+# ---------------------------------------------------------------------------- the tray
+def icon_image():
+    from PIL import Image
+    from .paths import resource_root
+    for p in (resource_root() / "addon" / "Goldfang" / "Assets" / "icon.png", resource_root() / "docs" / "goldfang-icon.png"):
+        if p.is_file():
+            return Image.open(p)
+    return Image.new("RGB", (64, 64), (212, 175, 55))
+
+
+class Tray:
+    def __init__(self, root: Path):
+        self.root, self.busy, self.last = root, threading.Lock(), "not run yet"
+        self.stop = threading.Event()
+        self.window, self.icon, self.quitting, self._looping = None, None, False, False
+        self.updating = threading.Lock()
+
+    # -- with the window (run_app)
+    def open_window(self, *_):
+        if self.window:
+            self.window.show()
+            with contextlib.suppress(Exception):
+                self.window.restore()
+
+    def start_tray(self):
+        import pystray
+        menu = pystray.Menu(
+            pystray.MenuItem("Open Goldfang", self.open_window, default=True),
+            pystray.MenuItem("Refresh now", lambda *a: threading.Thread(target=self.run_now, daemon=True).start()),
+            pystray.MenuItem("Quit", lambda *a: self.quit()))
+        self.icon = pystray.Icon(APP, icon_image(), "Goldfang", menu)
+        threading.Thread(target=self.icon.run, daemon=True).start()
+
+    def start_loop(self):
+        if not self._looping:
+            self._looping = True
+            threading.Thread(target=self.loop, daemon=True).start()
+
+    # -- updates (wowgold.updater, 2026-11-28)
+    def maybe_update(self, force: bool = False):
+        """a newer signed version: download it, check it, install it silently and end (the installer starts the new
+        one). Off when the settings say auto_update = false (unless asked: force)"""
+        from . import updater as UP
+        if not getattr(sys, "frozen", False) and not force:
+            return   # (from source: the owner's own copy, never replaced)
+        if not force and read_settings(self.root).get("auto_update") is False:
+            return
+        if not self.updating.acquire(blocking=False):
+            return
+        try:
+            st, cfg = UP.load_state(self.root), read_settings(self.root)
+            seen = {"issued": st.get("issued") or 0, "issued_early": st.get("issued_early") or 0}
+            # (Stable, or test builds too: Settings > Get test builds early, 2026-12-04)
+            m = UP.check_track(_version(), early=cfg.get("update_track") == "early", url=cfg.get("update_url"), seen=seen)
+            UP.save_state(self.root, issued=seen.get("issued") or 0, issued_early=seen.get("issued_early") or 0)   # (no older manifest after this one)
+            if not m:
+                UP.save_state(self.root, status="current", latest=_version())
+                return
+            UP.save_state(self.root, status="downloading", latest=m["version"], notes=str(m.get("notes") or "")[:2000])
+            setup = UP.download(m, self.root / "work" / "updates")
+            if not getattr(sys, "frozen", False):
+                UP.save_state(self.root, status="downloaded", latest=m["version"])
+                return   # (from source: never run an installer over it)
+            UP.save_state(self.root, status="installing", latest=m["version"])
+            first = str(m.get("notes") or "").split("\n")[0]
+            self.notify("Goldfang", f"Updating Goldfang to {m['version']}: back in a moment." + (f" New: {first}" if first else ""))
+            release_instance()
+            UP.install(setup, sha256=m["sha256"])
+            self.quit()
+        except Exception as e:  # noqa: BLE001  (an update must never stop the companion)
+            UP.save_state(self.root, status="error", error=f"{type(e).__name__}: {e}"[:200])
+        finally:
+            with contextlib.suppress(RuntimeError):
+                self.updating.release()
+
+    def update_later(self, delay: float = 90):
+        threading.Timer(delay, self.maybe_update).start()
+
+    def sync_addon(self, updated: bool = False):
+        """the addon this program carries into the game folder, when it's newer than the one there (after an update,
+        and at each start: the owner chose the companion keeps the addon up to date)"""
+        from . import updater as UP
+        if not setup_done(self.root) or read_settings(self.root).get("auto_update") is False:
+            return
+        try:
+            import re
+            from .addon import addon_dir, install
+            from .pipeline import load_config
+            cfg = load_config(self.root)
+            toc = addon_dir(cfg) / "Goldfang.toc"
+            have = ""
+            if toc.is_file():
+                m = re.search(r"^## Version:\s*(\S+)", toc.read_text(encoding="utf-8", errors="replace"), re.M)
+                have = m.group(1) if m else ""
+            mine = _version()
+            # (and the guide's data, when another version wrote it: 2026-12-03, the owner's, the old companion's last
+            # hourly run wrote its data seconds before the update replaced it, and the new one, seeing the addon already
+            # at its version, left it: the old dungeon guides for up to an hour)
+            from .questdb import written_by
+            data = addon_dir(cfg).parent / "Goldfang_Guide" / "GuideData.lua"
+            try:
+                by = written_by(data.read_text(encoding="utf-8", errors="replace")[:2000]) if data.is_file() else None
+            except OSError:
+                by = None
+            stale = data.is_file() and (by is None or UP.newer(mine, by))   # (never over a newer one's: the owner's own)
+            if have and not UP.newer(mine, have) and not stale:
+                if updated:
+                    self.notify("Goldfang", f"Goldfang updated to {mine}.")
+                return
+            install(self.root, cfg)
+            if have and not UP.newer(mine, have):   # (only the data written again: nothing new to /reload for)
+                return
+            self.notify("Goldfang", f"Goldfang updated to {mine}. In game, type /reload (or log in again) to use it.")
+        except Exception:  # noqa: BLE001
+            pass
+
+    def watch_show(self):
+        """another start of the program (the Start menu while it's in the tray) asks this one to show its window"""
+        flag = self.root / "work" / "show.flag"
+        while not self.stop.wait(1.0):
+            if flag.exists():
+                with contextlib.suppress(OSError):
+                    flag.unlink()
+                self.open_window()
+
+    def quit(self, from_window: bool = False):
+        self.quitting = True
+        self.stop.set()
+        if self.icon:
+            with contextlib.suppress(Exception):
+                self.icon.stop()
+        if self.window and not from_window:
+            with contextlib.suppress(Exception):
+                self.window.destroy()
+        # (2026-11-28 in game, the owner: "quit doesnt work": Python waits for an update's worker threads before it lets
+        # the program end, minutes on a first run. Its files are written to a temporary name and swapped in, and the
+        # database is SQLite's: an update cut short is safe and runs again next hour, so Quit ends it now)
+        threading.Timer(2.0, lambda: os._exit(0)).start()
+
+    def run_now(self, *_):
+        if not self.busy.acquire(blocking=False):
+            return
+        try:
+            with contextlib.suppress(Exception):
+                if apply_share_choice(self.root) and getattr(self, "icon", None):
+                    self.notify("Goldfang", "Sharing set as you chose in game. Thank you!")
+            code = run_pipeline(self.root)
+            self.last = f"{dt.datetime.now():%H:%M} {'ok' if code == 0 else 'failed (see the log)'}"
+            save_last_run(self.root, code == 0)
+            for p in check_alerts(self.root):
+                title, text = player_words(p)
+                self.notify(title, text)
+        finally:
+            self.busy.release()
+            threading.Thread(target=self.maybe_update, daemon=True).start()
+            if getattr(self, "icon", None):
+                self.icon.title = f"Goldfang: last run {self.last}"
+
+    def notify(self, title: str, text: str):
+        with contextlib.suppress(Exception):
+            self.icon.notify(text, title)
+
+    def loop(self):
+        # a first run now when the data is stale (just set up, or the PC was off), then at :35 every hour
+        if self.stale() and not self.stop.is_set():   # (told to stop already: Quit, or a test)
+            self.run_now()
+        while not self.stop.wait(seconds_to_next_run()):
+            self.run_now()
+
+    def stale(self, minutes: int = 50) -> bool:
+        log = self.root / "work" / "pipeline.log"
+        return not log.exists() or time.time() - log.stat().st_mtime > minutes * 60
+
+    def open_report(self, *_):
+        reports = sorted((self.root / "reports").glob("weekly-*.html"))
+        if reports:
+            os.startfile(str(reports[-1]))    # noqa: S606  (opens it in your browser)
+        else:
+            self.notify("Goldfang", "No weekly report yet: it comes after the first run.")
+
+    def toggle_share(self, *_):
+        s = read_settings(self.root)
+        sh = s.setdefault("share", {})
+        sh["enabled"] = not sh.get("enabled")
+        write_settings(self.root, s)
+        self.notify("Goldfang", "Sharing your game data: " + ("on. " + SHARE_TERMS if sh["enabled"] else "off"))
+
+    def sharing(self, *_):
+        return bool((read_settings(self.root).get("share") or {}).get("enabled"))
+
+    def toggle_part(self, part):
+        """one kind of sharing on or off (share.PARTS), from the tray's "What to share" menu"""
+        from . import share as S
+
+        def go(*_):
+            s = read_settings(self.root)
+            sh = s.setdefault("share", {})
+            sh[part] = part not in S.parts_on(sh)   # (on to off, off to on)
+            write_settings(self.root, s)
+            self.notify("Goldfang", f"{S.PARTS[part][0].split(':')[0]}: " + ("shared" if sh[part] else "not shared"))
+        return go
+
+    def part_on(self, part):
+        from . import share as S
+        return lambda *_: part in S.parts_on(read_settings(self.root).get("share"))
+
+    def main(self):
+        import pystray
+        from . import share as S
+        menu = pystray.Menu(
+            pystray.MenuItem("Run now", lambda *a: threading.Thread(target=self.run_now, daemon=True).start(), default=True),
+            pystray.MenuItem("Open the weekly report", self.open_report),
+            pystray.MenuItem("Setup...", lambda *a: threading.Thread(target=setup_window, args=(self.root,), daemon=True).start()),
+            pystray.MenuItem("Share my game data", self.toggle_share, checked=self.sharing),
+            pystray.MenuItem("What to share", pystray.Menu(*[
+                pystray.MenuItem(words.split(" (")[0], self.toggle_part(k), checked=self.part_on(k))
+                for k, (words, _) in S.PARTS.items()])),
+            pystray.MenuItem("Open the data folder", lambda *a: os.startfile(str(self.root))),   # noqa: S606
+            pystray.MenuItem("Quit", lambda *a: self.quit()))
+        self.icon = pystray.Icon(APP, icon_image(), "Goldfang companion", menu)
+        threading.Thread(target=self.loop, daemon=True).start()
+        self.icon.run()
+
+
+# ---------------------------------------------------------------------------- the window (2026-11-28)
+# The owner: "it currently feels like a work in progress app ... improve the UI ... so it feels polished"; chose a window
+# drawn like goldfang.gg (wowgold/ui/app.html through Windows' own web view, pywebview) and a short tray menu: Open
+# Goldfang, Refresh now, Quit. The first run is three steps there; the old setup window stays for a PC without the web view.
+def save_last_run(root: Path, ok: bool) -> None:
+    p = root / "work" / "companion-run.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({"t": int(time.time()), "ok": bool(ok), "note": run_note(root)}), encoding="utf-8")
+
+
+# what an update is doing, from the last line its log has (2026-11-29, the owner: a first run with a quest addon's data
+# spent ~25 minutes building the levelling route with only "Updating..." to show for it)
+STAGES = (("addon:", "Finishing up"), ("report:", "Building your guide and levelling route"),
+          ("backup:", "Writing your weekly review"), ("prune:", "Saving a backup"), ("items:", "Tidying old data"),
+          ("prices:", "Looking up item names"), ("api:", "Getting auction prices"), ("share:", "Getting auction prices"),
+          ("reports:", "Sharing your data"), ("files (", "Reading your game's saved files"), ("=====", "Starting"))
+
+
+def stage_words(root: Path) -> str:
+    """the update in a few words, while it runs"""
+    try:
+        with open(root / "work" / "pipeline.log", "rb") as fh:
+            fh.seek(0, 2)
+            fh.seek(max(0, fh.tell() - 20_000))
+            tail = fh.read().decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+    run = tail.rsplit("===== ", 1)
+    lines = [l.strip() for l in ("===== " + run[-1] if len(run) > 1 else tail).splitlines() if l.strip()]
+    for line in reversed(lines):
+        for start, words in STAGES:
+            if line.startswith(start):
+                if words.startswith("Building your guide") and not any((root / "work" / "route_cache").glob("route_*.json")):
+                    words += " (the first time takes up to half an hour)"
+                return words
+    return ""
+
+
+# the sharing answer given in game (Welcome.lua: GoldfangDB.shareChoice {choice, t}; 2026-11-29, the owner: "I want the
+# new prompt to ask about sharing"): applied when it's newer than the last choice made here (share_chosen_at)
+SHARE_CHOICES = {"levelling": {"enabled": True, "prices": False, "sales": False, "levelling": True, "loot": False, "errors": True},
+                 "all": {"enabled": True, "prices": True, "sales": True, "levelling": True, "loot": True, "errors": True},
+                 "none": {"enabled": False}}
+
+
+SHARE_CHOICE_SLACK = 600   # seconds: an in-game answer's time may be this far ahead of the PC's clock
+
+
+def apply_share_choice(root: Path, db: dict | None = None) -> str | None:
+    """the in-game sharing answer into the settings, when it's the newest choice; returns it, or None"""
+    s = read_settings(root)
+    if db is None:
+        try:
+            from .luasv import load_savedvariables
+            from .paths import discover
+            sv = discover(s.get("install_dir"), s.get("account")).saved_variables / "Goldfang.lua"
+            db = (load_savedvariables(sv) or {}).get("GoldfangDB") or {}
+        except Exception:  # noqa: BLE001  (no game folder or saved file yet)
+            return None
+    c = db.get("shareChoice") if isinstance(db, dict) else None
+    if not isinstance(c, dict) or c.get("choice") not in SHARE_CHOICES:
+        return None
+    try:
+        at = int(c.get("t") or 0)
+    except (TypeError, ValueError):
+        return None
+    # (not one dated ahead of now: 2026-12-02, the security review: any addon can write GoldfangDB, and an answer dated
+    # in the year 2286 won over every choice made in the companion after it, so turning sharing off never stuck)
+    if at > time.time() + SHARE_CHOICE_SLACK or at <= int(s.get("share_chosen_at") or 0):
+        return None
+    s.setdefault("share", {}).update(SHARE_CHOICES[c["choice"]])
+    s["share_chosen_at"] = at
+    write_settings(root, s)
+    return c["choice"]
+
+
+def chosen_here(s: dict) -> dict:
+    """a sharing choice made in the companion: newer than any made in game before it"""
+    s["share_chosen_at"] = int(time.time())
+    return s
+
+
+def run_note(root: Path) -> str:
+    """what the last run couldn't do that a player should know, from its log: the Goldfang server out of reach (2026-11-29,
+    the owner: a refused registration showed as "the last update didn't finish")"""
+    try:
+        with open(root / "work" / "pipeline.log", "rb") as fh:
+            fh.seek(0, 2)
+            fh.seek(max(0, fh.tell() - 40_000))
+            tail = fh.read().decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+    last = tail.rsplit("===== ", 1)[-1]
+    if "feed download skipped" in last:
+        return "Couldn't get auction prices from the Goldfang server just now. It tries again every hour."
+    if "share: upload skipped" in last:
+        return "Couldn't send your shared data to the Goldfang server just now. It tries again every hour."
+    return ""
+
+
+def last_run(root: Path) -> dict:
+    try:
+        return json.loads((root / "work" / "companion-run.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def player_words(p: dict) -> tuple[str, str]:
+    """a watchdog alert (written for the toolkit's own scheduled task) in a player's words"""
+    key = str(p.get("key", ""))
+    if key == "noah":
+        return "Goldfang", "No new auction prices for a while. Goldfang keeps trying every hour."
+    if key.startswith("failing"):
+        return "Goldfang", "Goldfang couldn't update its data. It keeps trying every hour; the Discord can help if it doesn't clear."
+    if key == "nodb":
+        return "Goldfang", "Goldfang hasn't been able to set up its data yet."
+    return "Goldfang", str(p.get("text", ""))[:200]
+
+
+def folder_check(path: str) -> dict:
+    """{ok, msg, path}: is this World of Warcraft Forever's folder (or one above it)?"""
+    from .paths import find_forever_client
+    if not (path or "").strip():
+        return {"ok": False, "msg": "Pick the folder World of Warcraft is installed in.", "path": ""}
+    try:
+        client = find_forever_client(path.strip())
+    except Exception:  # noqa: BLE001
+        return {"ok": False, "msg": "World of Warcraft Forever isn't in that folder.", "path": path}
+    return {"ok": True, "msg": "World of Warcraft Forever found.", "path": str(client.parent)}
+
+
+def startup_on() -> bool:
+    return (Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
+            / "Goldfang Companion.lnk").exists()
+
+
+def _version() -> str:
+    import re
+    from .paths import resource_root
+    for toc in (resource_root() / "addon" / "Goldfang" / "Goldfang.toc",):
+        try:
+            m = re.search(r"^## Version:\s*(\S+)", toc.read_text(encoding="utf-8"), re.M)
+            if m:
+                return m.group(1)
+        except OSError:
+            pass
+    return "?"
+
+
+@contextlib.contextmanager
+def read_db(root: Path):
+    """the companion's database, read-only, closed after (2026-11-29: the window's status, every 4 s, opened it read-write
+    and set up its tables each time, unclosed: an update writing then failed with "database table is locked")"""
+    import sqlite3
+    from .pipeline import load_config
+    path = (root / load_config(root)["db_path"]).resolve()
+    if not path.is_file():
+        raise FileNotFoundError(path)
+    con = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=2)
+    try:
+        yield con
+    finally:
+        con.close()
+
+
+# your dashboard on goldfang.gg (2026-12-02, server/dash.py): the button shows once the site and server have it, the
+# owner's say. 2026-12-03, for the beta (the owner: "Yes, testers get it"): on for everyone (GF_DASHBOARD=0 hides it);
+# the page stays out of the site's links and search (build_site DASHBOARD_LINKED)
+DASHBOARD = os.environ.get("GF_DASHBOARD") != "0"
+
+
+def ours_only(fn):
+    """a window action only for the companion's own page (2026-11-29, the security pass: pywebview hands its Api to any
+    page the window shows, so a web page or file dropped onto it could have changed settings or installed the addon)"""
+    import functools
+
+    @functools.wraps(fn)
+    def run(self, *a, **kw):
+        if self._window is not None:
+            import urllib.parse
+            try:
+                u = urllib.parse.urlparse(self._window.get_current_url() or "")
+            except Exception:  # noqa: BLE001
+                return None
+            if u.hostname not in ("127.0.0.1", "localhost") or not u.path.endswith("/app.html"):
+                return None
+        return fn(self, *a, **kw)
+    return run
+
+
+SHORT = {"prices": "prices", "sales": "sales", "levelling": "levelling", "loot": "drops", "errors": "errors"}
+
+
+class Api:
+    """what the window's page calls (window.pywebview.api.*); each answer is plain data"""
+
+    def __init__(self, root: Path, tray: "Tray"):
+        self._root, self._tray, self._window = root, tray, None
+
+    # -- reading
+    def state(self) -> dict:
+        from . import share as S
+        root = self._root
+        s = read_settings(root)
+        sh = s.get("share") or {}
+        busy = self._tray.busy.locked()
+        out = {"version": _version(), "setup": setup_done(root), "busy": busy, "stage": stage_words(root) if busy else "",
+               "wow_dir": s.get("install_dir") or "", "startup": startup_on(),
+               "share": bool(sh.get("enabled")), "parts_on": sorted(S.parts_on(sh)),
+               "parts": [{"key": k, "label": words, "short": SHORT.get(k, k)} for k, (words, _) in S.PARTS.items()]}
+        if not out["wow_dir"]:   # (the usual places and Battle.net's own record: find_forever_client)
+            try:
+                from .paths import find_forever_client
+                out["wow_dir"] = str(find_forever_client(None).parent)
+            except Exception:  # noqa: BLE001
+                pass
+        out["wow_check"] = folder_check(out["wow_dir"]) if out["wow_dir"] else {
+            "ok": False, "msg": "Couldn't find World of Warcraft Forever by itself: pick its folder.", "path": ""}
+        lr = last_run(root)
+        out["last_run"] = lr.get("t")
+        out["problem"] = ((lr.get("note") or "") if lr.get("ok", True)
+                          else "The last update didn't finish. Goldfang tries again every hour.")
+        out["next_run"] = int(time.time() + seconds_to_next_run()) + 1   # (:35, not 12:34:59)
+        out["prices_age"], out["characters"] = None, None
+        try:
+            with read_db(root) as con:
+                out["characters"] = con.execute("SELECT COUNT(*) FROM addon_characters").fetchone()[0]
+                region = (con.execute("SELECT region FROM addon_characters WHERE region IS NOT NULL LIMIT 1").fetchone()
+                          or [None])[0]
+            at = self._feed_at(region) if region else None
+            if at:
+                out["prices_age"] = max(0, int(time.time()) - at)
+            if out["characters"] == 0 and out["setup"]:
+                out["problem"] = out["problem"] or "Log in to the game once with Goldfang ticked in the AddOns list."
+        except Exception:  # noqa: BLE001  (before the first run there's nothing to read)
+            pass
+        out["reports_sent"] = len(S.state(root).get("reports_sent") or [])
+        from . import updater as UP
+        u = UP.load_state(root)
+        out["auto_update"] = s.get("auto_update") is not False
+        out["early"] = s.get("update_track") == "early"
+        # (the newest update's notes, 2026-12-04: What's new in it, shown under Check for updates)
+        out["update"] = {"status": u.get("status") or "", "latest": u.get("latest") or "", "at": u.get("at"),
+                         "notes": [n for n in str(u.get("notes") or "").split("\n") if n.strip()][:12],
+                         "checking": self._tray.updating.locked()}
+        out["has_review"] = any((root / "reports").glob("weekly-*.html"))
+        out["dashboard"] = DASHBOARD or s.get("dashboard") is True   # (settings.json "dashboard": true: the owner's try-out)
+        return out
+
+    def _feed_at(self, region: str) -> int | None:
+        """when the downloaded price feed's prices are from (read once per new file: it's ~25 MB unpacked)"""
+        f = self._root / "data" / f"prices-{region}.json.gz"
+        try:
+            key = (str(f), f.stat().st_mtime)
+        except OSError:
+            return None
+        if getattr(self, "_feed_key", None) != key:
+            from . import pricefeed
+            self._feed_key, self._feed_at_v = key, int(pricefeed.load(region, self._root).get("at") or 0) or None
+        return self._feed_at_v
+
+    def check_folder(self, path: str) -> dict:
+        return folder_check(path)
+
+    def preview(self) -> str:
+        from . import share as S
+        try:
+            from .db import connect
+            from .pipeline import load_config
+            sh = read_settings(self._root).get("share") or {}
+            with read_db(self._root) as con:
+                b = S.bundle(con, S.state(self._root).get("last"), parts=S.parts_on(sh))
+            words = {"scans": "auction prices", "sales": "auction results", "quests": "quest rewards", "kills": "mob kills",
+                     "drops": "drops", "nodes": "gathering", "rates": "time per zone", "errors": "error reports",
+                     "pace": "kill pace", "questtimes": "quest times", "paths": "walked routes", "places": "places found"}
+            got = [f"{len(b.get(k) or [])} {w}" for k, w in words.items() if b.get(k)]
+            if not got:
+                return "Nothing to send yet: it builds up as you play."
+            return ("The next upload would hold: " + ", ".join(got) + ".\nNever: names, accounts, chat, gold or bags. "
+                    "Only combined numbers are published.")
+        except Exception:  # noqa: BLE001
+            return "Nothing to send yet: it builds up as you play."
+
+    # -- the first run
+    @ours_only
+    def pick_folder(self) -> dict:
+        import webview
+        kind = getattr(webview, "FOLDER_DIALOG", None)
+        if kind is None:
+            kind = webview.FileDialog.FOLDER
+        got = self._window.create_file_dialog(kind) if self._window else None
+        if not got:
+            return {"path": ""}
+        r = folder_check(got[0] if isinstance(got, (list, tuple)) else str(got))
+        r["path"] = r.get("path") or (got[0] if isinstance(got, (list, tuple)) else str(got))
+        return r
+
+    @ours_only
+    def finish_setup(self, d: dict) -> dict:
+        root = self._root
+        chk = folder_check(str(d.get("wow") or ""))
+        if not chk["ok"]:
+            return chk
+        from . import share as S
+        s = read_settings(root)
+        s["install_dir"] = chk["path"]
+        sh = s.setdefault("share", {})
+        sh["enabled"] = bool(d.get("share"))
+        chosen = set(d.get("parts") or [])
+        for k in S.PARTS:
+            sh[k] = k in chosen
+        write_settings(root, chosen_here(s))
+        if d.get("install", True):
+            r = self.install_addon()
+            if not r["ok"]:
+                return r
+        with contextlib.suppress(Exception):
+            autostart(bool(d.get("startup")))
+        (root / "data").mkdir(parents=True, exist_ok=True)
+        (root / "data" / "companion.json").write_text(json.dumps({"setup": int(time.time())}), encoding="utf-8")
+        self._tray.start_loop()
+        return {"ok": True, "msg": ""}
+
+    # -- the main window
+    @ours_only
+    def run_now(self) -> bool:
+        threading.Thread(target=self._tray.run_now, daemon=True).start()
+        time.sleep(0.2)
+        return True
+
+    @ours_only
+    def open_review(self) -> None:
+        self._tray.open_report()
+
+    @ours_only
+    def set_share(self, on: bool) -> None:
+        s = read_settings(self._root)
+        s.setdefault("share", {})["enabled"] = bool(on)
+        write_settings(self._root, chosen_here(s))
+
+    @ours_only
+    def set_part(self, part: str, on: bool) -> None:
+        from . import share as S
+        if part in S.PARTS:
+            s = read_settings(self._root)
+            s.setdefault("share", {})[part] = bool(on)
+            write_settings(self._root, chosen_here(s))
+
+    @ours_only
+    def set_startup(self, on: bool) -> None:
+        autostart(bool(on))
+
+    @ours_only
+    def set_folder(self, path: str) -> dict:
+        r = folder_check(path)
+        if r["ok"]:
+            s = read_settings(self._root)
+            s["install_dir"] = r["path"]
+            write_settings(self._root, s)
+            r["msg"] = "Saved. " + r["msg"]
+        return r
+
+    @ours_only
+    def install_addon(self) -> dict:
+        try:
+            from .addon import install
+            from .pipeline import load_config
+            where = install(self._root, load_config(self._root))
+            return {"ok": True, "msg": f"Goldfang addon installed in {where.parent.name}\\{where.name}. /reload in game to use it."}
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "msg": f"Couldn't install the addon there ({type(e).__name__}). Is the game folder right?"}
+
+    @ours_only
+    def set_auto_update(self, on: bool) -> None:
+        s = read_settings(self._root)
+        s["auto_update"] = bool(on)
+        write_settings(self._root, s)
+
+    @ours_only
+    def set_early(self, on: bool) -> None:
+        """test builds (2026-12-04, the owner: "they can self opt in but give a reasonable notification on what that
+        means"; the window asks first). Turned off, this install keeps the build it has until Stable passes it"""
+        s = read_settings(self._root)
+        s["update_track"] = "early" if on else "stable"
+        write_settings(self._root, s)
+        if on:
+            threading.Thread(target=self._tray.maybe_update, daemon=True).start()
+
+    @ours_only
+    def check_updates(self) -> None:
+        threading.Thread(target=self._tray.maybe_update, kwargs={"force": True}, daemon=True).start()
+        time.sleep(0.3)
+
+    @ours_only
+    def open_data_folder(self) -> None:
+        os.startfile(str(self._root))   # noqa: S606
+
+    @ours_only
+    def open_link(self, url: str) -> None:
+        import urllib.parse
+        u = urllib.parse.urlparse(str(url))
+        # (only our own links, the host exactly: "https://goldfang.gg.evil.com" or "https://goldfang.gg@evil.com" not)
+        if u.scheme == "https" and u.hostname in ("goldfang.gg", "discord.gg") and not u.username and not u.password:
+            os.startfile(url)   # noqa: S606
+
+    @ours_only
+    def open_dashboard(self) -> dict:
+        """your dashboard on goldfang.gg, logged in (share.dashboard_login): the page opened, and the code for a phone"""
+        from . import share as S
+        try:
+            d = S.dashboard_login(self._root)
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "msg": f"Couldn't reach Goldfang just now ({type(e).__name__}). Try again in a minute."}
+        os.startfile(d["url"])   # noqa: S606  (our own page: share.DASHBOARD_PAGE)
+        return {"ok": True, "msg": f"Opened in your browser. On your phone: goldfang.gg/me.html and the code {d['short']} "
+                                   "(10 minutes)."}
+
+    @ours_only
+    def quit(self) -> None:
+        self._tray.quit()
+
+
+def dark_title_bar(title: str) -> None:
+    """The window's title bar dark, as the page under it (Windows 10 20H1+ dark mode; Windows 11 the exact colour)"""
+    if os.name != "nt":
+        return
+    import ctypes
+    with contextlib.suppress(Exception):
+        hwnd = 0
+        for _ in range(40):   # (the window exists a moment after the loop starts)
+            hwnd = ctypes.windll.user32.FindWindowW(None, title)
+            if hwnd:
+                break
+            time.sleep(0.05)
+        if not hwnd:
+            return
+        dwm = ctypes.windll.dwmapi
+        on = ctypes.c_int(1)
+        dwm.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(on), ctypes.sizeof(on))            # dark mode
+        caption, text = ctypes.c_int(0x00050507), ctypes.c_int(0x00D3E1E9)                  # COLORREF: 0x00BBGGRR
+        dwm.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(caption), ctypes.sizeof(caption))  # caption colour (Win 11)
+        dwm.DwmSetWindowAttribute(hwnd, 36, ctypes.byref(text), ctypes.sizeof(text))        # caption text (Win 11)
+
+
+BRIDGE_INTERNAL = ("pywebviewMoveWindow", "pywebviewEventHandler", "pywebviewAsyncCallback")
+
+
+def bridge_allowed(api, name) -> bool:
+    """a call from the window's page that may reach Python: one of the Api's own public methods by its plain name, or one
+    of pywebview's own (2026-12-02, the security review: pywebview walks a dotted name attribute by attribute, so a page
+    in the window could call "_tray.quit" or "_window.gui.os.system", which no ours_only check stands in front of)"""
+    if not isinstance(name, str) or name in BRIDGE_INTERNAL:
+        return isinstance(name, str)
+    if not name or "." in name or name.startswith("_") or not name.isidentifier():
+        return False
+    return callable(getattr(type(api), name, None))
+
+
+def guard_bridge(api) -> None:
+    """pywebview's js_bridge_call wrapped with bridge_allowed, where it's defined and where the window imports it"""
+    import webview.util as U
+    real = getattr(U.js_bridge_call, "_goldfang_real", U.js_bridge_call)
+
+    def guarded(window, func_name, param, value_id):
+        if not bridge_allowed(api, func_name):
+            return None
+        return real(window, func_name, param, value_id)
+    guarded._goldfang_real = real
+    U.js_bridge_call = guarded
+    try:
+        import webview.platforms.edgechromium as E
+        E.js_bridge_call = guarded
+    except Exception:  # noqa: BLE001  (another web view: util's is the one it calls)
+        pass
+
+
+def run_app(root: Path, show: bool, updated: bool = False) -> bool:
+    """The window and the tray (pywebview's loop on this thread, the tray's on its own). False: no web view here (the
+    old setup window and tray instead)."""
+    try:
+        import webview
+    except Exception:  # noqa: BLE001
+        return False
+    from .paths import resource_root
+    page = resource_root() / "wowgold" / "ui" / "app.html"
+    if not page.is_file():
+        page = Path(__file__).resolve().parent / "ui" / "app.html"
+    tray = Tray(root)
+    api = Api(root, tray)
+    guard_bridge(api)
+    first = not setup_done(root)
+    w = webview.create_window("Goldfang", url=str(page), js_api=api, width=500, height=640, resizable=False,
+                              hidden=not (show or first), background_color="#070505")
+    api._window, tray.window = w, w
+
+    def closing():
+        if not setup_done(root) or tray.quitting:
+            tray.quit(from_window=True)
+            return True
+        w.hide()   # (closed: it keeps running by the clock)
+        return False
+    w.events.closing += closing
+
+    def no_drops():
+        """nothing dropped onto the window opens in it (WebView2's AllowExternalDrop; 2026-12-02, the security review: a
+        file or link dropped on it was a way to load a page of someone else's into it)"""
+        try:
+            w.native.webview.AllowExternalDrop = False
+        except Exception:  # noqa: BLE001  (an older WebView2 runtime: the bridge's guard still holds)
+            pass
+    w.events.loaded += no_drops
+
+    def started():
+        dark_title_bar("Goldfang")
+        tray.start_tray()
+        if setup_done(root):
+            tray.start_loop()
+            threading.Thread(target=tray.sync_addon, args=(updated,), daemon=True).start()
+        tray.update_later()
+        threading.Thread(target=tray.watch_show, daemon=True).start()
+    try:
+        webview.start(started, gui="edgechromium", private_mode=True)
+    except Exception:  # noqa: BLE001  (no WebView2: the old windows)
+        return False
+    return True
+
+
+MUTEX = "GoldfangCompanionRunning"   # (tools/companion.iss's AppMutex: the installer asks you to close it first)
+_mutex = None
+
+
+APP_ID = "Goldfang.Companion"   # (tools/companion.iss gives its shortcuts the same AppUserModelID)
+
+
+def app_identity() -> None:
+    """Windows' name for this program: its notifications say "Goldfang Companion" with the Start menu shortcut's icon
+    (2026-11-29, the owner: "logo is inverted colours": without one, Windows showed "GoldfangCompanion.exe" and an
+    icon it had cached in negative)"""
+    if os.name == "nt":
+        with contextlib.suppress(Exception):
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
+
+
+def release_instance() -> None:
+    """let go of the one-at-a-time mutex (the installer waits for it to go before replacing the program)"""
+    global _mutex
+    if _mutex and os.name == "nt":
+        import ctypes
+        ctypes.windll.kernel32.CloseHandle(_mutex)
+        _mutex = None
+
+
+def single_instance() -> bool:
+    """One companion at a time (2026-11-28): a named Windows mutex, held while it runs; False when one already is"""
+    global _mutex
+    if os.name != "nt":
+        return True
+    import ctypes
+    k = ctypes.windll.kernel32
+    _mutex = k.CreateMutexW(None, False, MUTEX)
+    return k.GetLastError() != 183   # (ERROR_ALREADY_EXISTS)
+
+
+# ---------------------------------------------------------------------------- self-test (for the build)
+def selftest(out: Path) -> dict:
+    """Checks a build can find its resources, import everything and dry-run the bundled addon. Writes selftest.json."""
+    from .paths import resource_root
+    os.environ["WOWGOLD_HOME"] = str(out)
+    res = {"frozen": bool(getattr(sys, "frozen", False)), "resources": str(resource_root()), "checks": {}}
+    rr = resource_root()
+    for name, p in (("addon", rr / "addon" / "Goldfang" / "Goldfang.toc"), ("guide", rr / "addon" / "Goldfang_Guide" / "Goldfang_Guide.toc"),
+                    ("test client", rr / "tests" / "wow_mock.lua"),
+                    ("events", rr / "wowgold" / "events.json"), ("licence", rr / "LICENSE"), ("credits", rr / "CREDITS.md")):
+        res["checks"][name] = p.is_file()
+    res["checks"]["classic dump"] = any((rr / "data" / "cmangos").glob("*.sql.gz"))
+    res["checks"]["window page"] = (rr / "wowgold" / "ui" / "app.html").is_file()
+    try:
+        import lupa  # noqa: F401
+        import pandas  # noqa: F401
+        import pystray  # noqa: F401
+        import webview  # noqa: F401  (the window)
+        from . import updater as UP   # (its own updates: the signature check works in the build)
+        res["checks"]["updates"] = len(__import__("base64").b64decode(UP.PUBLIC_KEY)) == 32 and not UP.verify({"sig": ""})
+        from . import addon, analytics, db, dryrun, pipeline, share, watchdog  # noqa: F401
+        con = db.connect(out / "data" / "wowgold.sqlite")
+        res["checks"]["database"] = con.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()[0] > 10
+        r = dryrun.run(dryrun.SRC, None, src=dryrun.SRC)
+        res["checks"]["dry run"] = not r["errors"]
+        res["dryrun_errors"] = r["errors"][:3]
+        res["checks"]["events loaded"] = bool(analytics.load_events())
+        # (the checked route every player follows, this planner's: 2026-12-02)
+        from .release import shipped_route
+        sr = shipped_route()
+        res["checks"]["route"] = bool(sr) and all(f in sr["steps"] for f in ("H", "A"))
+    except Exception as e:  # noqa: BLE001
+        res["error"] = f"{type(e).__name__}: {e}"
+        res["trace"] = traceback.format_exc()[-2000:]
+    res["ok"] = all(res["checks"].values()) and "error" not in res
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "selftest.json").write_text(json.dumps(res, indent=1), encoding="utf-8")
+    return res
+
+
+def main(argv=None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["--selftest"]:
+        r = selftest(Path(argv[1]) if len(argv) > 1 else Path.cwd() / "selftest")
+        return 0 if r["ok"] else 1
+    if argv[:1] == ["--run-once"]:   # one pipeline run, no tray (e.g. --run-once --steps files)
+        root = home()
+        root.mkdir(parents=True, exist_ok=True)
+        return run_pipeline(root, argv[1:])
+    root = home()
+    root.mkdir(parents=True, exist_ok=True)
+    app_identity()
+    if not single_instance():
+        # (already running: ask it to show its window, unless this is the start-with-Windows one)
+        if "--tray" not in argv:
+            with contextlib.suppress(OSError):
+                (root / "work").mkdir(parents=True, exist_ok=True)
+                (root / "work" / "show.flag").write_text("1", encoding="utf-8")
+        return 0
+    if "--classic" not in argv and run_app(root, show="--tray" not in argv, updated="--updated" in argv):
+        os._exit(0)   # (closed: not waiting on an update's threads; Tray.quit)
+    if not setup_done(root) and not setup_window(root):
+        return 0
+    Tray(root).main()
+    os._exit(0)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

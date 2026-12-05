@@ -1,0 +1,27 @@
+# The price feed's producer (wowgold.pricefeed): every Forever auction house of the US and the EU pulled from Blizzard's API,
+# worked out, and sent to the share server (2026-11-26, the owner: "do it on the vps").
+#   /opt/goldfang-prices        the wowgold package and its Python 3.13 (venv)
+#   /var/lib/goldfang-prices    its databases (one a region, 8 days kept) and the feeds it writes
+#   /etc/goldfang/blizzard.env  BLIZZARD_CLIENT_ID, BLIZZARD_CLIENT_SECRET (root, 600)
+#   /etc/goldfang/admin.env     GOLDFANG_ADMIN_KEY (root, 600): the server takes the feed with it
+[Unit]
+Description=Goldfang price feed producer
+After=network-online.target goldfang-share.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=goldfang
+Group=goldfang
+WorkingDirectory=/opt/goldfang-prices
+EnvironmentFile=/etc/goldfang/admin.env
+EnvironmentFile=/etc/goldfang/blizzard.env
+Environment=WOWGOLD_HOME=/var/lib/goldfang-prices
+ExecStart=/opt/goldfang-prices/venv/bin/python -m wowgold.pricefeed produce --region us,eu --upload
+TimeoutStartSec=50min
+Nice=10
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/goldfang-prices
+ProtectHome=true
+PrivateTmp=true

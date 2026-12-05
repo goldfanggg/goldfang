@@ -1,0 +1,321 @@
+-- Goldfang live price check.
+-- When an AH addon's post scan (or you) searches the AH for an item, the game fires a search-results event. We read
+-- those results to note the cheapest listing from another seller and warn if it's under the item's floor
+-- (the "post at least" price from the pipeline). We only listen: no searches, no posting, no clicks.
+-- Field names match what the AH addons read on Forever.
+local _, ns = ...
+
+local RED, GREY, GREEN = "|cffe06060", "|cff9d9d9d", "|cff40c040"
+local WARN_EVERY = 600   -- seconds between repeat warnings for the same item
+local FRESH = 2 * 3600   -- live prices older than this aren't shown
+local warned = {}
+
+local function secret(v) return issecretvalue and issecretvalue(v) end
+
+local function mine(owners)
+	for _, o in ipairs(owners or {}) do
+		if o == "player" then return true end
+	end
+	return false
+end
+
+local function lowestCommodity(itemID)
+	local AH, low = C_AuctionHouse, nil
+	for i = 1, math.min(AH.GetNumCommoditySearchResults(itemID) or 0, 20) do
+		local info = AH.GetCommoditySearchResultInfo(itemID, i)
+		local price = info and info.unitPrice
+		if price and not secret(price) and (info.quantity or 0) > (info.numOwnerItems or 0) then
+			low = math.min(low or price, price)
+		end
+	end
+	return low
+end
+
+local function lowestItem(itemKey)
+	local AH, low = C_AuctionHouse, nil
+	for i = 1, math.min(AH.GetNumItemSearchResults(itemKey) or 0, 50) do
+		local info = AH.GetItemSearchResultInfo(itemKey, i)
+		local price = info and info.buyoutAmount
+		-- single items only: whether a stack's buyout is per unit isn't something we can verify here
+		if price and not secret(price) and (info.quantity or 1) <= 1 and not info.containsOwnerItem and not mine(info.owners) then
+			low = math.min(low or price, price)
+		end
+	end
+	return low
+end
+
+-- cheapest listing by someone else in the current search results (the AH panel uses these too)
+ns.LowestCommodity, ns.LowestItem = lowestCommodity, lowestItem
+
+-- Cheapest listing by someone else, if we've seen one in the last FRESH seconds: price, age in seconds.
+function ns.LivePrice(itemID)
+	local price, at = ns.Live(itemID)
+	if not price then return nil end
+	local age = time() - (at or 0)
+	if age > FRESH then return nil end
+	return price, age
+end
+
+-- Lowest price worth posting at: the pipeline's floor, and never under what you paid for it on the AH or at a vendor
+-- in the last BOUGHT_DAYS (grossed up for the cut and deposit), so a flip can't be sold at a loss.
+local BOUGHT_DAYS = 14
+-- The min from what you paid (a recent AH or vendor buy): (unit + deposit) / 0.95, or nil.
+function ns.CostFloor(itemID)
+	local it = ns.data and ns.data.items and ns.data.items[itemID]
+	local b = ns.db and ns.db.bought and ns.db.bought[itemID]
+	if b and b.unit and time() - (b.t or 0) < BOUGHT_DAYS * 86400 and not ns.Underwater(itemID) then
+		return math.ceil((b.unit + ((it and it.dp) or 0)) / 0.95)
+	end
+end
+
+-- Your posting rule for an item (Prices.lua's ns.postRules, evaluated by the pipeline from your AH addon's groups and
+-- operations; 2026-11-15): {mn = min, nm = normal, mx = max, uc = undercut, g = group, op = operation}, or nil.
+function ns.PostRule(itemID)
+	local r = ns.postRules and ns.postRules[itemID]
+	if type(r) ~= "string" then return nil end
+	local f, i = {}, 0
+	for v in (r .. "\t"):gmatch("([^\t]*)\t") do i = i + 1; f[i] = v end
+	return { mn = tonumber(f[1]), nm = tonumber(f[2]), mx = tonumber(f[3]), uc = tonumber(f[4]), g = f[5], op = f[6] }
+end
+
+function ns.Floor(itemID)
+	local it = ns.data and ns.data.items and ns.data.items[itemID]
+	local fl = it and it.fl
+	-- your rule's min raises the floor (not when you bought it above what it now sells for: see ns.Underwater)
+	local rule = ns.PostRule(itemID)
+	if rule and rule.mn and not ns.Underwater(itemID) then fl = math.max(fl or 0, rule.mn) end
+	local b = ns.db and ns.db.bought and ns.db.bought[itemID]
+	if b and b.unit and time() - (b.t or 0) < BOUGHT_DAYS * 86400 and not ns.Underwater(itemID) then
+		fl = math.max(fl or 0, math.ceil((b.unit + ((it and it.dp) or 0)) / 0.95))
+	end
+	return fl
+end
+
+-- Bought for more than it sells for (over UNDERWATER x the price, which never exceeds 1.5x the region sale price). A
+-- real deal is bought at most ~83% of the sale price ((x 0.95) / 1.15), so this only catches a buy Goldfang
+-- misjudged (a market reset; the old listing-average prices, e.g. Small Radiant Shards at 1g that sell for ~85s) or
+-- one whose market has since fallen 25%+. Holding out for what you paid would wait for a price that isn't coming,
+-- so the cost floor is dropped and it posts at what the AH pays.
+local UNDERWATER = 1.1
+function ns.Underwater(itemID)
+	local it = ns.data and ns.data.items and ns.data.items[itemID]
+	local b = ns.db and ns.db.bought and ns.db.bought[itemID]
+	return (b and b.unit and it and it.p and b.unit > UNDERWATER * it.p) and true or false
+end
+
+-- Remember what you paid per unit (the AH panel's buys, vendor flips) for ns.Floor.
+-- source: plan | flip | snipe | reset | vendor. Every purchase is also logged (db.purchases) so the pipeline can tell
+-- whether flips and snipes paid (opportunities.flip_results).
+-- bought to sell again (Goldfang's flips, hold flips, snipes, resets and vendor flips); "plan" (crafting mats), "ah"
+-- (another AH window) and "merchant" (the default merchant window) are not (2026-11-15 review)
+local RESALE = { flip = true, hold = true, snipe = true, reset = true, vendor = true }
+function ns.IsResaleBuy(source) return RESALE[source] == true end
+
+function ns.RecordBought(itemID, unit, qty, source, expect)
+	if not (ns.db and itemID and unit) then return end
+	if qty and qty > 0 then
+		ns.db.purchases = ns.db.purchases or {}
+		table.insert(ns.db.purchases, { t = time(), c = ns.CharKey(), i = itemID, q = qty, u = math.floor(unit + 0.5), s = source or "plan",
+			e = type(expect) == "number" and math.floor(expect + 0.5) or nil })
+	end
+	ns.db.bought = ns.db.bought or {}
+	local old = ns.db.bought[itemID]
+	-- keep the higher cost while both are recent: a cheaper second buy doesn't make the first one cheaper
+	if old and time() - (old.t or 0) < BOUGHT_DAYS * 86400 and old.unit > unit then unit = old.unit end
+	ns.db.bought[itemID] = { unit = unit, t = time() }
+end
+
+-- ---------------------------------------------------------------- does it sell?
+
+local MIN_TRIES = 3      -- your own auctions before your sell rate replaces the region's
+
+-- What a vendor pays for one, in copper (the game's own number, else the pipeline's), or nil.
+function ns.VendorPrice(itemID)
+	local get = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+	if get then
+		local v = select(11, get(itemID))
+		if type(v) == "number" and not secret(v) and v > 0 then return v end
+	end
+	local it = ns.data and ns.data.items and ns.data.items[itemID]
+	return it and it.v
+end
+
+-- How your auctions of an item ended: tries, sold, expired. The pipeline's counts plus anything Goldfang saw
+-- in your mailbox since it ran (Outcomes.lua). Counts auctions, not units.
+function ns.SellStats(itemID)
+	local it = ns.data and ns.data.items and ns.data.items[itemID]
+	local tries, sold, expired = (it and it.tr) or 0, (it and it.ok) or 0, (it and it.ex) or 0
+	local since = (ns.data and ns.data.generated) or 0
+	for _, o in ipairs(ns.db and ns.db.outcomes or {}) do
+		if o.i == itemID and (o.t or 0) > since then
+			tries = tries + 1
+			if o.r == "sold" then sold = sold + 1 elseif o.r == "expired" then expired = expired + 1 end
+		end
+	end
+	return tries, sold, expired
+end
+
+-- Share of auctions that sell: yours once you've had MIN_TRIES, else the region's (the companion's price data), else nil. Second value
+-- says which ("yours" / "region").
+function ns.SellRate(itemID)
+	local tries, sold = ns.SellStats(itemID)
+	if tries >= MIN_TRIES then return sold / tries, "yours" end
+	local it = ns.data and ns.data.items and ns.data.items[itemID]
+	if it and it.sr then return it.sr, "region" end
+	return nil
+end
+
+-- What posting one at `price` nets you on average: the price after the 5% cut, minus the deposits you expect to
+-- lose to expiries before it sells (each try sells with the sell rate; at most 10 tries).
+function ns.AHNet(itemID, price, rate)
+	if not price then return nil end
+	rate = rate or ns.SellRate(itemID)
+	local it = ns.data and ns.data.items and ns.data.items[itemID]
+	local dep = (it and it.dp) or 0
+	local lost = rate and dep * math.min(10, (1 - math.min(rate, 1)) / math.max(rate, 0.1)) or 0
+	return price * 0.95 - lost
+end
+
+-- "vendor": your own auctions of it mostly come back and a vendor pays more than the AH nets you on average.
+-- "slow": under half of your auctions of it sell. nil: fine, or not enough of your own auctions to tell.
+-- Also returns your sell rate, the AH net per unit and the vendor price.
+function ns.PostVerdict(itemID)
+	local tries, sold = ns.SellStats(itemID)
+	if tries < MIN_TRIES then return nil end
+	local rate = sold / tries
+	local it = ns.data and ns.data.items and ns.data.items[itemID]
+	local vendor = ns.VendorPrice(itemID) or 0
+	local net = it and it.p and ns.AHNet(itemID, it.p, rate)
+	if vendor > 0 and (not net or vendor >= net) then return "vendor", rate, net, vendor end
+	if rate < 0.5 then return "slow", rate, net, vendor end
+	return nil, rate, net, vendor
+end
+
+-- "post / hold" for an item: true if fine to post, false if the AH is under the floor, nil if unknown.
+function ns.PostOK(itemID)
+	local floor, live = ns.Floor(itemID), ns.LivePrice(itemID)
+	if not floor or not live then return nil end
+	return live >= floor
+end
+
+-- Which of your posting rules prices this item, as a note for the AH panel: "group (rule): min · normal · max".
+function ns.PostRuleNote(itemID)
+	local r = ns.PostRule and ns.PostRule(itemID)
+	if not r then return nil end
+	local m = function(v) return v and ns.Money(v) or "-" end
+	return string.format("|cff9d9d9d%s (%s): min %s · normal %s · max %s|r", r.g or "?", r.op or "?", m(r.mn), m(r.nm), m(r.mx))
+end
+
+function ns.RecordLive(itemID, price)
+	if not itemID or not price or not ns.db then return end
+	ns.SetLive(itemID, price, time())
+	local floor = ns.Floor(itemID)
+	-- (not while Snipe auto-scan or the price scan pages the AH: a scan isn't you about to post)
+	local scanning = (ns.SnipeAutoOn and ns.SnipeAutoOn()) or (ns.ScanRunning and ns.ScanRunning())
+	if floor and price < floor and not scanning and (C_Item.GetItemCount(itemID, false, false, false, false) or 0) > 0
+		and (warned[itemID] or 0) + WARN_EVERY <= time() then
+		warned[itemID] = time()
+		local name = ns.ItemName(itemID)
+		ns.Print(string.format("%sHold %s:|r cheapest on the AH is %s, under your %s floor. Keep it for now "
+			.. "(the Goldfang AH panel holds it).", RED, name, ns.Money(price), ns.Money(floor)))
+	end
+	if ns.OnBagsChangedUI then ns.OnBagsChangedUI() end
+end
+
+-- Short tag for the plan window: "min 1s 90c" plus what the AH showed, if we've seen it.
+-- "down 18% in 2 days" when the AH price has moved 5%+ over the pipeline's window (hourly snapshots); nil otherwise.
+function ns.TrendText(itemID)
+	local it = ns.data and ns.data.items and ns.data.items[itemID]
+	if not (it and it.td) then return nil end
+	local span = (it.tdh or 0) >= 36 and string.format("%d days", math.floor((it.tdh + 12) / 24)) or string.format("%d h", it.tdh or 0)
+	return string.format("%s %d%% in %s", it.td < 0 and "down" or "up", math.floor(math.abs(it.td) * 100 + 0.5), span)
+end
+
+-- down 10%+ in the last 2 days (Data.lua dip, opportunities.dips; dp is the deposit). Since 2026-11-15 (the advice scorecard) that reads as
+-- a dip that tends to bounce: after such a drop the next day's price was up a median 3.7% (49% rose 5%+, vs 31%).
+function ns.Falling(itemID)
+	local it = ns.data and ns.data.items and ns.data.items[itemID]
+	return (it and it.dip and it.dip <= -0.10) and true or false
+end
+ns.Dipped = ns.Falling
+
+-- up 10%+ in the last 2 days (Data.lua rise, opportunities.rises). Rises have mostly fallen back (2026-11-15, the
+-- advice scorecard: +20%+ moves were down a median 30% the next day), so: post now, don't buy or hold.
+function ns.Risen(itemID)
+	local it = ns.data and ns.data.items and ns.data.items[itemID]
+	return (it and it.rise and it.rise >= 0.10) and true or false
+end
+
+-- hold a dipped item off the AH for a day, for the bounce; after DIP_HOLD it posts anyway (a real slide doesn't wait forever)
+local DIP_HOLD = 24 * 3600
+function ns.DipHold(itemID)
+	if not ns.db then return false end
+	ns.db.dips = ns.db.dips or {}
+	if not ns.Falling(itemID) then
+		ns.db.dips[itemID] = nil
+		return false
+	end
+	local first = ns.db.dips[itemID]
+	if not first then
+		first = time()
+		ns.db.dips[itemID] = first
+	end
+	return time() - first < DIP_HOLD
+end
+
+function ns.FloorTag(itemID)
+	local floor = ns.Floor(itemID)
+	if not floor then return "" end
+	local live = ns.LivePrice(itemID)
+	if not live then return GREY .. "min " .. ns.Money(floor) .. "|r" end
+	if live >= floor then
+		return GREY .. "min " .. ns.Money(floor) .. ", AH " .. ns.Money(live) .. "|r " .. GREEN .. "ok|r"
+	end
+	return RED .. "HOLD|r " .. GREY .. "(AH " .. ns.Money(live) .. " < min " .. ns.Money(floor) .. ")|r"
+end
+
+-- Deposit for posting qty of an item, in copper, and whether it came from the game.
+-- At the auctioneer we ask the game for commodities (C_AuctionHouse.CalculateCommodityDeposit, which
+-- works on Forever) using your posting rules' duration; otherwise, or for non-commodities, the pipeline's estimate.
+local ahOpen = false
+function ns.Deposit(itemID, qty)
+	if qty <= 0 then return 0, false end
+	local AH = C_AuctionHouse
+	if ahOpen and AH and AH.CalculateCommodityDeposit then
+		local dep = ns.data and ns.data.plan and ns.data.plan.deposit
+		local ok, v = pcall(AH.CalculateCommodityDeposit, itemID, (dep and dep.duration) or 2, qty)
+		if ok and type(v) == "number" and not secret(v) then return v, true end
+	end
+	-- not at the AH: the pipeline's estimate per unit, and the minimum deposit per auction it measured from your posts
+	local it = ns.data and ns.data.items and ns.data.items[itemID]
+	local dep = ns.data and ns.data.plan and ns.data.plan.deposit
+	local est = math.ceil(qty * ((it and it.dp) or 0))
+	if est > 0 and dep and dep.min then est = math.max(est, dep.min) end
+	return est, false
+end
+
+local f = CreateFrame("Frame")
+if C_AuctionHouse and C_AuctionHouse.GetCommoditySearchResultInfo then
+	pcall(f.RegisterEvent, f, "COMMODITY_SEARCH_RESULTS_UPDATED")
+	pcall(f.RegisterEvent, f, "ITEM_SEARCH_RESULTS_UPDATED")
+end
+pcall(f.RegisterEvent, f, "PLAYER_INTERACTION_MANAGER_FRAME_SHOW")
+pcall(f.RegisterEvent, f, "PLAYER_INTERACTION_MANAGER_FRAME_HIDE")
+pcall(f.RegisterEvent, f, "PLAYER_MONEY")   -- deposits and sales change what you can post next
+f:SetScript("OnEvent", function(_, event, arg)
+	if event == "PLAYER_MONEY" then
+		if ns.OnBagsChangedUI then ns.OnBagsChangedUI() end
+		return
+	end
+	if arg == nil or secret(arg) then return end
+	if event == "PLAYER_INTERACTION_MANAGER_FRAME_SHOW" or event == "PLAYER_INTERACTION_MANAGER_FRAME_HIDE" then
+		if Enum and Enum.PlayerInteractionType and arg == Enum.PlayerInteractionType.Auctioneer then
+			ahOpen = (event == "PLAYER_INTERACTION_MANAGER_FRAME_SHOW")
+			if ns.OnBagsChangedUI then ns.OnBagsChangedUI() end
+		end
+	elseif event == "COMMODITY_SEARCH_RESULTS_UPDATED" then
+		ns.RecordLive(arg, lowestCommodity(arg))
+	elseif type(arg) == "table" and arg.itemID then
+		ns.RecordLive(arg.itemID, lowestItem(arg))
+	end
+end)

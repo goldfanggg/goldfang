@@ -1,0 +1,698 @@
+-- Paths (2026-11-22, the owner: "i guess thats why other addons draw the path to the next location not just dot and
+-- arrow ... do all three? but also maybe we can learn from player data? I would like to use GF to gather data to make
+-- itself better"). The game gives addons no way to work out a walking route (no terrain), so Goldfang learns them:
+--   walking  as you move, the ~25-yard squares you walk between, per map (an undirected edge each, counted); never on a
+--            flight, a boat, a zeppelin or a lift (you aren't moving yourself but your position is), a fall, or a jump
+--            across the map (a hearth, a portal)
+--   exits    where you walk out of a cave or building (the game's IsIndoors turning off after 1.5 seconds on): the way
+--            out of that place
+-- and uses them:
+--   the arrow, while you're indoors and the step is outside: to the exit you've used near you on the way to it
+--   the arrow, while you're outside and the step is indoors (an NPC or object you found indoors, Learn.lua): to the
+--            exit you've used near the step on your side of it, the way in (2026-11-22, the owner: quest givers inside buildings, the
+--            arrow should go to the door first); in the same building as it, straight at it
+--   the arrow and the map's line: along a route you've walked, when one reaches the step without a big detour
+--   spawn groups: a kill or collect step points at where its mobs (or things) mostly are, not one stray spawn point
+-- Stored in GoldfangDB.paths (your PC only; the companion's sharing can include it once you turn sharing on).
+-- Setting: Settings > Learn from your play (on; Learn.lua).
+-- In a group with Party sync on, your party's Goldfang sends its own (PathSync.lua): kept apart (.pe, .pd), used with yours.
+local _, ns = ...
+
+local GRID = 200          -- squares per map side (0.5% each: ~25 yards on a zone map)
+local MAX_JUMP = 4        -- squares: a bigger step between samples is a hearth, a portal or a loading screen
+local SAMPLE = 0.5        -- seconds between samples
+local MAX_EDGES = 60000   -- across all maps: past it, the once-walked edges go first
+local DOOR_NEAR = 6       -- map percent: an exit this close to you is the way out of where you are
+local DETOUR = 1.6        -- a walked route is used when it's at most this many times the straight line
+local MIN_ROUTE = 4       -- squares: under this the straight line will do
+local MAX_EXPAND = 6000   -- route search: squares looked at, at most
+local MAX_INDOOR = 3000   -- squares walked indoors kept per map
+local BESIDE_YD = 15      -- yards: an NPC's spot counts the squares beside it as "walked indoors" only when they're this small
+-- water (2026-11-23, the owner on the guide's order round Sen'jin: "yes do all of it", including that the islands are a
+-- swim): the bigger squares you've swum in, per map, and what a stretch through them costs. Your PC only, not shared
+local WATER_GRID = 50     -- squares per map side (2% each: ~100 yards), so a crossing swum once covers the strait
+local SWIM_COST = 1.5     -- swimming is about two-thirds of running speed
+
+local function on() return ns.db and ns.db.settings.learn ~= false end
+
+local function store()
+	ns.db.paths = ns.db.paths or { v = 1, maps = {} }
+	return ns.db.paths
+end
+local function mapStore(map)
+	local s = store()
+	local m = s.maps[map]
+	if not m then m = { e = {}, d = {} }; s.maps[map] = m end
+	return m
+end
+
+local function cellOf(x, y)   -- x, y in 0-1
+	local cx, cy = math.floor(x * GRID), math.floor(y * GRID)
+	if cx < 0 or cy < 0 or cx >= GRID or cy >= GRID then return nil end
+	return cx * GRID + cy
+end
+local function cellXY(c) return math.floor(c / GRID), c % GRID end
+local function cellPct(c)   -- its centre, map percent
+	local cx, cy = cellXY(c)
+	return (cx + 0.5) * 100 / GRID, (cy + 0.5) * 100 / GRID
+end
+local function edgeKey(a, b)
+	if a > b then a, b = b, a end
+	return a * GRID * GRID + b
+end
+local function edgeEnds(k)
+	local n = GRID * GRID
+	return math.floor(k / n), k % n
+end
+-- the keys of a, then those of b not in a: your own and what your party sent (.pe, .pd: PathSync.lua)
+local function both(a, b)
+	local t, k = a, nil
+	return function()
+		while true do
+			k = next(t, k)
+			if k == nil then
+				if t ~= a or not b then return nil end
+				t = b
+			elseif t == a or a[k] == nil then
+				return k
+			end
+		end
+	end
+end
+
+-- ---------------------------------------------------------------- recording
+
+local last   -- { map, cell, inside }
+local edgeCount
+local cache  -- PathVia's last answer (dropped when an exit is learned)
+-- each map's walked graph has a version, moved only when a stretch is added or dropped (yours or your party's), so the
+-- graph is built again only when it changed (2026-11-22, reviewing the learning: it was built again every minute
+-- whether or not anything had, and its route searches dropped with it). Not exits: the graph hasn't got them (PathDoor
+-- reads them as it goes), nor a stretch walked again: the graph has no counts. In memory only, as the graphs are.
+local ver = {}
+local function bump(map) ver[map] = (ver[map] or 0) + 1 end
+
+local function countEdges()
+	local n = 0
+	for _, m in pairs(store().maps) do for _ in pairs(m.e) do n = n + 1 end end
+	return n
+end
+
+-- past MAX_EDGES: the edges walked once go first, down to 90% of it. When that isn't enough, every count halves and
+-- the pass runs again (2026-11-22, measuring the learned data's cost: with every edge walked twice or more, a pass
+-- freed nothing, so each new square you walked was dropped again at once, after a 3 ms scan of all 60000).
+-- Only your own: what your party sent isn't counted in MAX_EDGES and PathSync.lua keeps it to its own cap (2026-11-22,
+-- reviewing the learning: this used to drop all of it first, which freed nothing toward the cap and lost every route
+-- your party had sent).
+local function prune()
+	edgeCount = edgeCount or countEdges()
+	if edgeCount <= MAX_EDGES then return end
+	edgeCount = countEdges()   -- (counted afresh: a count that's off could never reach the goal)
+	local goal = MAX_EDGES * 0.9
+	while edgeCount > 0 do
+		for id, m in pairs(store().maps) do
+			for k, n in pairs(m.e) do
+				if n <= 1 then m.e[k] = nil; edgeCount = edgeCount - 1; bump(id) end
+				if edgeCount <= goal then return end
+			end
+		end
+		for _, m in pairs(store().maps) do
+			for k, n in pairs(m.e) do m.e[k] = math.floor(n / 2) end
+		end
+	end
+end
+
+function ns.PathSample(map, x, y, inside, swim)
+	if not (on() and map and x and y) then last = nil; return end
+	local c = cellOf(x, y)
+	if not c then last = nil; return end
+	if last and last.map == map then
+		if last.cell ~= c then
+			local ax, ay = cellXY(last.cell)
+			local bx, by = cellXY(c)
+			if math.max(math.abs(ax - bx), math.abs(ay - by)) <= MAX_JUMP then
+				local m = mapStore(map)
+				local k = edgeKey(last.cell, c)
+				if not m.e[k] then edgeCount = (edgeCount or countEdges()) + 1; bump(map) end
+				m.e[k] = (m.e[k] or 0) + 1
+				if edgeCount and edgeCount > MAX_EDGES then prune() end
+			end
+		end
+		-- walked out of a cave or a building: the square you're in now is its way out
+		local ax, ay = cellXY(last.cell)
+		local bx, by = cellXY(c)
+		if last.inside and not inside and math.max(math.abs(ax - bx), math.abs(ay - by)) <= MAX_JUMP then
+			local m = mapStore(map)
+			m.d[c] = (m.d[c] or 0) + 1
+			cache = nil
+		end
+	end
+	-- a square you've walked indoors (2026-11-23 in game: inside the Den, the arrow said "the way out" for Nartok, who
+	-- stands in it: nothing said so until you'd talked to Nartok). Kept per map, at most MAX_INDOOR squares.
+	if inside then
+		local m = mapStore(map)
+		m.i = m.i or {}
+		if not m.i[c] then
+			m.ni = (m.ni or 0) + 1
+			if m.ni <= MAX_INDOOR then m.i[c] = true; cache = nil end
+		end
+	end
+	if swim then
+		local m = mapStore(map)
+		m.w = m.w or {}
+		m.w[math.floor(x * WATER_GRID) * WATER_GRID + math.floor(y * WATER_GRID)] = true
+	end
+	last = { map = map, cell = c, inside = inside }
+end
+
+-- the walk from a to b (map percent), as a distance: the straight line, the part of it over water you've swum in at
+-- SWIM_COST (the guide's re-plan, Guide.lua)
+function ns.PathWalkCost(map, ax, ay, bx, by)
+	local d = math.sqrt((ax - bx) ^ 2 + (ay - by) ^ 2)
+	local m = map and ns.db and ns.db.paths and ns.db.paths.maps and ns.db.paths.maps[map]
+	if not (m and m.w) or d == 0 then return d end
+	local n = math.max(1, math.floor(d / (50 / WATER_GRID)))   -- a look every half square
+	local wet = 0
+	for i = 0, n - 1 do
+		local t = (i + 0.5) / n
+		local x, y = (ax + (bx - ax) * t) / 100, (ay + (by - ay) * t) / 100
+		if m.w[math.floor(x * WATER_GRID) * WATER_GRID + math.floor(y * WATER_GRID)] then wet = wet + 1 end
+	end
+	return d + d * (wet / n) * (SWIM_COST - 1)
+end
+
+-- have you walked indoors at (or right beside: an NPC stands where you may not have) this spot? x, y in map percent
+function ns.PathIndoorAt(map, x, y)
+	local m = map and store().maps[map]
+	if not (m and m.i and x and y) then return false end
+	local c = cellOf(x / 100, y / 100)
+	if not c then return false end
+	local cx, cy = cellXY(c)
+	-- (the squares beside it only where a square is small: in the Barrens one is ~50 yards, and the inn beside Gazrog
+	-- counted as where he stands, 2026-11-25; BESIDE_YD)
+	local size = ns.MapYards and ns.MapYards(map)   -- (Pins.lua: { w, h } yards)
+	local r = (size and size.w and size.w / GRID > BESIDE_YD) and 0 or 1
+	for dx = -r, r do
+		for dy = -r, r do
+			local nx, ny = cx + dx, cy + dy
+			if nx >= 0 and ny >= 0 and nx < GRID and ny < GRID and m.i[nx * GRID + ny] then return true end
+		end
+	end
+	return false
+end
+
+-- indoors, steadied (2026-11-22, reviewing the learning): tunnels, gates and overhangs turn the game's IsIndoors on for
+-- a moment, and walking on out of one taught a "way out" in the open. You count as indoors after INDOOR_STEADY indoor
+-- samples in a row (1.5 seconds), for learning exits and for the arrow (PathVia), and as outdoors at once.
+local INDOOR_STEADY = 3
+local indoorRun, steadyIn, sampledAt = 0, false, nil
+local prev   -- the last sample's { map, x, y, still }: to tell a boat from walking
+
+-- you aren't moving yourself (GetUnitSpeed is 0); nil when the game can't say
+local function still()
+	if not GetUnitSpeed then return nil end
+	local ok, s = pcall(GetUnitSpeed, "player")
+	-- (2026-11-24 in game: Forever gives a secret number here at times, and comparing one is an error: can't tell)
+	if not ok or type(s) ~= "number" or (issecretvalue and issecretvalue(s)) then return nil end
+	return s == 0
+end
+
+local function sampleNow()
+	if not on() then return end
+	if (UnitOnTaxi and UnitOnTaxi("player")) or (UnitIsDeadOrGhost and UnitIsDeadOrGhost("player") and not UnitIsGhost("player")) then
+		last, prev = nil, nil
+		return
+	end
+	local map = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
+	local pos = map and C_Map.GetPlayerMapPosition and C_Map.GetPlayerMapPosition(map, "player")
+	if not pos then last, prev = nil, nil; return end
+	local x, y = pos:GetXY()
+	if not (x and y) or (x == 0 and y == 0) then last, prev = nil, nil; return end   -- no position here (as Pins.lua)
+	indoorRun = (IsIndoors and IsIndoors()) and indoorRun + 1 or 0
+	steadyIn = indoorRun >= INDOOR_STEADY
+	sampledAt = GetTime and GetTime() or 0
+	-- (2026-11-22, reviewing the learning) a jump down a cliff isn't a way back up it (the stretches have no direction):
+	-- nothing is learned while you're falling, and where you land doesn't join where you jumped from. And on a boat, a
+	-- zeppelin or a lift you aren't moving yourself but your position is: not walking either. Both start afresh.
+	local falling = IsFalling and IsFalling("player")
+	local st = still()
+	local moved = prev and prev.map == map and math.max(math.abs(x - prev.x), math.abs(y - prev.y)) or 0
+	local carried = st and (moved >= 1 / GRID or (prev and prev.still and moved >= 0.1 / GRID))
+	prev = { map = map, x = x, y = y, still = st }
+	if falling or carried then last = nil; return end
+	ns.PathSample(map, x, y, steadyIn, IsSwimming and IsSwimming() or nil)
+end
+
+-- the sampler and the arrow run several times a second: an error is reported once (your error list, the error window),
+-- not every tick (2026-11-22, reviewing the learning)
+local failed = {}
+function ns.PathReportOnce(where, err)
+	if failed[where] then return end
+	failed[where] = true
+	local h = geterrorhandler and geterrorhandler()
+	if h then pcall(h, "Goldfang: " .. where .. " failed: " .. tostring(err)) end
+end
+
+local sampler = CreateFrame("Frame")
+local acc = 0
+sampler:SetScript("OnUpdate", function(_, dt)
+	acc = acc + (dt or 0)
+	if acc < SAMPLE then return end
+	acc = 0
+	local ok, err = pcall(sampleNow)
+	if not ok then last = nil; ns.PathReportOnce("learning where you walk (Paths.lua)", err) end
+end)
+ns.PathSampler = sampler   -- (tests)
+
+-- indoors for the arrow: the sampler's steadied answer while it's running, else the game's own
+local function indoors()
+	local now = GetTime and GetTime() or 0
+	if sampledAt and now - sampledAt <= 2 * SAMPLE + 0.5 then return steadyIn end
+	return (IsIndoors and IsIndoors()) and true or false
+end
+
+-- ---------------------------------------------------------------- using them
+
+-- the exit you've used near a point on this map (within DOOR_NEAR): { map, x, y } or nil. The nearest; or, given where
+-- you're going (tx, ty), the one on the way: the least of to it and on from it (2026-11-22, reviewing the learning: a
+-- building with a front and a back door sent you out of the nearer one, whichever side the step was on)
+function ns.PathDoor(map, px, py, tx, ty)
+	local m = map and store().maps[map]
+	if not m then return nil end
+	local best, bd
+	for c in both(m.d, m.pd) do
+		local x, y = cellPct(c)
+		local d = math.sqrt((x - px) ^ 2 + (y - py) ^ 2)
+		if d <= DOOR_NEAR then
+			local score = (tx and ty) and d + math.sqrt((x - tx) ^ 2 + (y - ty) ^ 2) or d
+			if not bd or score < bd then best, bd = { map = map, x = x, y = y }, score end
+		end
+	end
+	return best
+end
+
+-- neighbours of a square in the walked graph: built once per map, again when it has changed (its version moved): a
+-- minute after the last build for your own walking (what you just walked can wait), or once your party's messages
+-- have stopped coming for PARTY_QUIET seconds (theirs come one every 2 seconds: a burst is one build, not one each)
+local graphs, graphOrder, GRAPHS_KEPT = {}, {}, 2
+local routes = {}   -- map -> { g, n, r = { "s:t" -> out | false } }: route searches kept as long as their map's graph
+local REBUILD, PARTY_QUIET = 60, 3
+local partyAt = {}  -- map -> when your party's routes there last changed
+local builds = 0    -- (tests)
+local function graph(map)
+	local m = store().maps[map]
+	if not m then return nil end
+	local g = graphs[map]
+	local now = GetTime and GetTime() or 0
+	local v = ver[map] or 0
+	if g and g.ver == v then return g end
+	local pa = partyAt[map]
+	if g and now - g.at < REBUILD and not (pa and pa >= g.at and now - pa >= PARTY_QUIET) then return g end
+	builds = builds + 1
+	g = { at = now, ver = v, adj = {} }
+	for k in both(m.e, m.pe) do
+		local a, b = edgeEnds(k)
+		g.adj[a] = g.adj[a] or {}; g.adj[a][#g.adj[a] + 1] = b
+		g.adj[b] = g.adj[b] or {}; g.adj[b][#g.adj[b] + 1] = a
+	end
+	graphs[map] = g
+	-- kept for the two maps used last (where you are, and the one open on the world map): ~355 KB each on a busy map
+	-- (2026-11-22, measuring the learned data's cost: all 20 maps of a long session held 7 MB)
+	if graphOrder[#graphOrder] ~= map then
+		for i = #graphOrder, 1, -1 do if graphOrder[i] == map then table.remove(graphOrder, i) end end
+		graphOrder[#graphOrder + 1] = map
+		while #graphOrder > GRAPHS_KEPT do
+			local old = table.remove(graphOrder, 1)
+			graphs[old], routes[old] = nil, nil
+		end
+	end
+	return g
+end
+
+local function dist(a, b)
+	local ax, ay = cellXY(a)
+	local bx, by = cellXY(b)
+	return math.sqrt((ax - bx) ^ 2 + (ay - by) ^ 2)
+end
+
+-- the walked square nearest a point, within r squares
+local function snap(g, c, r)
+	if g.adj[c] then return c end
+	local cx, cy = cellXY(c)
+	local best, bd
+	for dx = -r, r do
+		for dy = -r, r do
+			-- (on the map, all four sides: 2026-11-22, reviewing the learning: past the bottom edge it wrapped to the top
+			-- of the next column)
+			local nx, ny = cx + dx, cy + dy
+			local n = nx * GRID + ny
+			if nx >= 0 and ny >= 0 and nx < GRID and ny < GRID and g.adj[n] then
+				local d = dx * dx + dy * dy
+				if not bd or d < bd then best, bd = n, d end
+			end
+		end
+	end
+	return best
+end
+
+-- the open list: a binary heap of { f, cell } (the map asks for up to 8 legs at once)
+local function push(h, f, c)
+	local i = #h + 1
+	h[i] = { f, c }
+	while i > 1 do
+		local p = math.floor(i / 2)
+		if h[p][1] <= h[i][1] then break end
+		h[p], h[i] = h[i], h[p]
+		i = p
+	end
+end
+local function pop(h)
+	local top, n = h[1], #h
+	if not top then return nil end
+	-- (not h[1], h[n] = h[n], nil: Lua sets those right to left, so the last one was put back and never left the
+	-- list; a search that ran out of squares, a step you've walked near but never reached, looped for ever and froze
+	-- the game. Found 2026-11-22, reviewing the learning.)
+	local tail = h[n]
+	h[n] = nil
+	n = n - 1
+	if n == 0 then return top[2], top[1] end
+	h[1] = tail
+	local i = 1
+	while true do
+		local l, r, m = i * 2, i * 2 + 1, i
+		if l <= n and h[l][1] < h[m][1] then m = l end
+		if r <= n and h[r][1] < h[m][1] then m = r end
+		if m == i then break end
+		h[m], h[i] = h[i], h[m]
+		i = m
+	end
+	return top[2], top[1]
+end
+
+local ROUTE_KEEP = 200
+local ROUTE_REACH = 50   -- yards: a walked route's point this close to you is reached (the arrow aims past it)
+
+-- for PathSync.lua: the grid, the store, and "this map's routes changed" (built again when next asked for)
+ns.PathKit = { grid = GRID, jump = MAX_JUMP, map = mapStore, key = edgeKey, ends = edgeEnds }
+-- what's been learned, for /gf learned (Learn.lua): squares walked between and ways out, yours and your party's, all
+-- maps and this one
+function ns.PathStats(map)
+	local s = ns.db and ns.db.paths
+	local out = { maps = 0, edges = 0, exits = 0, partyEdges = 0, partyExits = 0, here = 0, hereExits = 0, cap = MAX_EDGES }
+	for id, m in pairs(s and s.maps or {}) do
+		local e, d = 0, 0
+		for _ in pairs(m.e or {}) do e = e + 1 end
+		for _ in pairs(m.d or {}) do d = d + 1 end
+		if e > 0 or d > 0 then out.maps = out.maps + 1 end
+		out.edges, out.exits = out.edges + e, out.exits + d
+		for _ in pairs(m.pe or {}) do out.partyEdges = out.partyEdges + 1 end
+		for _ in pairs(m.pd or {}) do out.partyExits = out.partyExits + 1 end
+		if id == map then out.here, out.hereExits = e, d end
+	end
+	return out
+end
+
+function ns.PathGraphsKept() return graphOrder end   -- (tests)
+function ns.PathGraphBuilds() return builds end      -- (tests)
+local expanded = 0
+function ns.PathLastSearch() return expanded end     -- (tests: squares the last route search looked at)
+-- your party's routes on a map changed (PathSync.lua; kind "d": only its ways out, which the graph hasn't got). The
+-- graph is built again when next used, once their messages have stopped for a moment.
+function ns.PathChanged(map, kind)
+	if kind == "d" then cache = nil; return end
+	bump(map)
+	partyAt[map] = GetTime and GetTime() or 0
+end
+
+-- a route along squares you've walked, from a point to a point on one map (percent): { {x, y}, ... } or nil
+function ns.PathRoute(map, fx, fy, tx, ty)
+	local g = map and graph(map)
+	if not g then return nil end
+	local s = cellOf(fx / 100, fy / 100)
+	local t = cellOf(tx / 100, ty / 100)
+	if not (s and t) then return nil end
+	local straight = dist(s, t)
+	if straight < MIN_ROUTE then return nil end
+	s, t = snap(g, s, 2), snap(g, t, 3)
+	if not (s and t) or s == t then return nil end
+	local rc = routes[map]
+	if not rc or rc.g ~= g then rc = { g = g, n = 0, r = {} }; routes[map] = rc end
+	local key = s .. ":" .. t
+	local hit = rc.r[key]
+	if hit ~= nil then return hit or nil end
+	local n = 0
+	local function keep(out)
+		expanded = n
+		if rc.n < ROUTE_KEEP then rc.n = rc.n + 1; rc.r[key] = out or false end
+		return out
+	end
+	-- A* (MAX_EXPAND squares at most). It takes squares in order of f, the way so far plus the straight line on (never
+	-- more than the walk), so once f passes the longest route that would be used, any route still to be found is
+	-- longer: it stops there (2026-11-22, reviewing the learning: a step you've walked nowhere near looked at all
+	-- MAX_EXPAND squares, 14 ms on a busy map, every couple of seconds for the arrow and every second for the map line)
+	local limit = straight * DETOUR + 2
+	local gs, from, open, closed = { [s] = 0 }, {}, {}, {}
+	push(open, dist(s, t), s)
+	while true do
+		local cur, f = pop(open)
+		if not cur or f > limit then return keep(nil) end
+		if cur == t then break end
+		if not closed[cur] then
+			closed[cur] = true
+			n = n + 1
+			if n > MAX_EXPAND then return keep(nil) end
+			for _, nb in ipairs(g.adj[cur] or {}) do
+				if not closed[nb] then
+					local ng = gs[cur] + dist(cur, nb)
+					if not gs[nb] or ng < gs[nb] then
+						gs[nb], from[nb] = ng, cur
+						push(open, ng + dist(nb, t), nb)
+					end
+				end
+			end
+		end
+	end
+	if gs[t] > limit then return keep(nil) end   -- a long way round: maybe not the only way, so not this
+	local cells = { t }
+	while from[cells[1]] do table.insert(cells, 1, from[cells[1]]) end
+	local out = {}
+	for _, c in ipairs(cells) do local x, y = cellPct(c); out[#out + 1] = { x = x, y = y } end
+	return keep(out)
+end
+
+-- how far a point is off the line a-b (map percent)
+local function off(ax, ay, bx, by, cx, cy)
+	local len = math.sqrt((bx - ax) ^ 2 + (by - ay) ^ 2)
+	if len == 0 then return math.sqrt((cx - ax) ^ 2 + (cy - ay) ^ 2) end
+	return math.abs((bx - ax) * (ay - cy) - (ax - cx) * (by - ay)) / len
+end
+
+-- the fewest points that keep a walked line within half a square (Douglas-Peucker)
+local function simplify(pts, i, j, out)
+	local worst, wd = nil, 100 / GRID / 2
+	for k = i + 1, j - 1 do
+		local d = off(pts[i].x, pts[i].y, pts[j].x, pts[j].y, pts[k].x, pts[k].y)
+		if d > wd then worst, wd = k, d end
+	end
+	if worst then
+		simplify(pts, i, worst, out)
+		simplify(pts, worst, j, out)
+	else
+		out[#out + 1] = pts[j]
+	end
+end
+
+-- the map's line for one leg (2026-11-22, the owner: "yes draw the learned path on the map too"): the points from a
+-- point to a point on one map (percent), along the route you've walked where there is one, the ends included:
+-- { {x, y}, ... } (2 points: straight), and whether it follows a walked route
+function ns.PathLine(map, fx, fy, tx, ty)
+	local r = on() and ns.PathRoute(map, fx, fy, tx, ty)
+	if not r or #r < 3 then return { { x = fx, y = fy }, { x = tx, y = ty } }, false end
+	local pts = { { x = fx, y = fy } }
+	for i = 1, #r do pts[#pts + 1] = r[i] end
+	pts[#pts + 1] = { x = tx, y = ty }
+	local out = { pts[1] }
+	simplify(pts, 1, #pts, out)
+	return out, true
+end
+
+-- two points (map percent) in the same building or cave, when both are indoors: this close
+local function sameInside(ax, ay, bx, by) return math.sqrt((ax - bx) ^ 2 + (ay - by) ^ 2) <= DOOR_NEAR end
+
+-- the map's line for one leg, by the ways out and in (2026-11-22, the owner: quest givers inside buildings, the arrow
+-- should go to the door first): out of where a is by its learned way out (ain: a is indoors), along the walked route,
+-- then in by the way in nearest b (bin: b is indoors); straight between two points in the same building.
+-- { {x, y}, ... }, the ends included
+function ns.PathLeg(map, ax, ay, ain, bx, by, bin)
+	if ain and bin and sameInside(ax, ay, bx, by) then return { { x = ax, y = ay }, { x = bx, y = by } } end
+	local out = ain and ns.PathDoor(map, ax, ay, bx, by) or nil
+	local into = bin and ns.PathDoor(map, bx, by, ax, ay) or nil
+	local pts = { { x = ax, y = ay } }
+	if out then pts[2] = out end
+	local from = out or pts[1]
+	local to = into or { x = bx, y = by }
+	if not (from.x == to.x and from.y == to.y) then
+		local line = ns.PathLine(map, from.x, from.y, to.x, to.y)
+		for i = 2, #line do pts[#pts + 1] = line[i] end
+	end
+	if into then pts[#pts + 1] = { x = bx, y = by } end
+	return pts
+end
+
+-- where the arrow should point on the way to a target ({area|map, x, y, inside}): the way out of where you are, the way
+-- into where it is (inside: it stands indoors), or the next bend of a walked route; nil to point straight at it.
+-- { map, x, y, kind = "door" | "route", into = true (the way in) }
+function ns.PathVia(t)
+	if not t then return nil end
+	local learning = on()   -- (off: no ways in or out, no walked routes; camps are still gone round, Danger.lua)
+	local now = GetTime and GetTime() or 0
+	local map = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
+	local youIn = indoors()
+	-- the same answer for 2 seconds, while you're on the same map and still in (or out) (2026-11-22, reviewing the
+	-- learning: it said "the way out" for up to 2 seconds after you'd stepped outside)
+	if cache and cache.t == t and now - cache.at < 2 and cache.map == map and cache.inside == youIn then return cache.via end
+	local via
+	local pos = map and C_Map.GetPlayerMapPosition and C_Map.GetPlayerMapPosition(map, "player")
+	local tmap = t.map or (ns.qdb and ns.qdb.maps and ns.qdb.maps[t.area])
+	if pos and tmap == map then
+		local px, py = pos:GetXY()
+		px, py = px * 100, py * 100
+		-- (an NPC or object you found indoors: Learn.lua, via the guide's step; or an NPC where you've walked indoors:
+		-- a trainer in the Den before you'd talked to them. Not a mob's spawn: one on the rock above a cave isn't in it)
+		-- (not one you found outdoors there: t.outside, Guide.lua)
+		local tin = learning and not t.outside and (t.inside or (t.npc and ns.PathIndoorAt(map, t.x, t.y))) or false
+		if youIn and tin and sameInside(px, py, t.x, t.y) then   -- in the same building: straight at it
+			cache = { t = t, at = now, map = map, inside = youIn }
+			return nil
+		end
+		if youIn and learning then
+			local d = ns.PathDoor(map, px, py, t.x, t.y)
+			-- (only a way out nearer you than what you're after: one farther off means it's most likely in here with you,
+			-- somewhere you haven't walked yet. 2026-11-27 in game, the owner: "arrow saying hes outside but hes inside",
+			-- Jorin Croge 26 yd off in Bandarion Keep, "42 yd the way out")
+			if d and (d.x - px) ^ 2 + (d.y - py) ^ 2 >= (t.x - px) ^ 2 + (t.y - py) ^ 2 then d = nil end
+			if d then via = { map = map, x = d.x, y = d.y, kind = "door" } end
+		elseif tin then
+			local d = ns.PathDoor(map, t.x, t.y, px, py)
+			if d then via = { map = map, x = d.x, y = d.y, kind = "door", into = true } end
+		end
+		if not via and learning then
+			local r = ns.PathRoute(map, px, py, t.x, t.y)
+			if r and #r >= 3 then
+				-- the route's points you've reached are behind you: the one nearest you and those before it, and any
+				-- within ROUTE_REACH of you (2026-12-02 in game, the owner: "the arrow doesn't swap soon enough ... I'm
+				-- close to it and kinda past it, I think the radius for me getting there needs to be bigger": by the
+				-- road to the zeppelin it held "42 yd along your route" on the square where the walked route was joined,
+				-- off to your side, though straight on was the way)
+				local size = ns.MapYards and ns.MapYards(map)
+				local sx = size and size.w > 0 and size.w / 100 or 50   -- (yards a map percent across and down)
+				local sy = size and size.h > 0 and size.h / 100 or 50
+				local function yd(p) return math.sqrt(((p.x - px) * sx) ^ 2 + ((p.y - py) * sy) ^ 2) end
+				local first, near = 1, nil
+				for i = 1, #r do
+					local d = yd(r[i])
+					if not near or d < near then first, near = i, d end
+				end
+				while first < #r and yd(r[first]) <= ROUTE_REACH do first = first + 1 end
+				-- the farthest point the walked route reaches in a near-straight line from you (string-pulling), off
+				-- the line by no more than half a square plus how far you are from the route: beside it, walking on
+				-- beside it is as good as walking on it; it's a bend that's followed
+				local slack = 100 / GRID + (near or 0) / ((sx + sy) / 2)
+				local pick = r[first]
+				for i = first + 1, #r do
+					local ok = true
+					local ax, ay, bx, by = px, py, r[i].x, r[i].y
+					local len = math.sqrt((bx - ax) ^ 2 + (by - ay) ^ 2)
+					for j = first, i - 1 do
+						local cx, cy = r[j].x, r[j].y
+						local off = len > 0 and math.abs((bx - ax) * (ay - cy) - (ax - cx) * (by - ay)) / len or 0
+						if off > slack then ok = false; break end
+					end
+					if not ok then break end
+					pick = r[i]
+				end
+				local last = r[#r]
+				if not (pick.x == last.x and pick.y == last.y) then via = { map = map, x = pick.x, y = pick.y, kind = "route" } end
+			end
+		end
+		-- outdoors, round a camp of mobs well over you on the way to the next point (Danger.lua; 2026-11-25, the owner:
+		-- "shouldn't the pathing just avoid those areas rather than have me walk through them?")
+		if not youIn and ns.DangerVia then
+			local hx, hy = via and via.x or t.x, via and via.y or t.y
+			local d = ns.DangerVia(map, px, py, hx, hy)
+			if d then via = { map = map, x = d.x, y = d.y, kind = "danger", camp = d.camp } end
+		end
+	end
+	cache = { t = t, at = now, via = via, map = map, inside = youIn }
+	return via
+end
+
+-- ---------------------------------------------------------------- spawn groups
+
+local GROUP_R, GROUP_MIN = 4, 3   -- map percent, spawns: a group is this many within this of each other
+local GROUP_D = 3                 -- map percent: a group this far off counts half as much as one where you stand
+local ASIDE_QUIET, ASIDE_FOR = 60, 300   -- seconds: at a group with nothing to kill this long, it's set aside this long
+local ASIDE_R = 2.5               -- map percent: groups centred this close to one set aside are set aside with it
+
+-- groups set aside, worked out until their mobs respawn: { {area, x, y, until}, ... } (2026-11-23, the owner: "I'm
+-- waiting on respawns as there arent many mobs"; "1 minute and 5 minutes is fine")
+local aside = {}
+local function isAside(area, x, y, now)
+	for i = #aside, 1, -1 do
+		local a = aside[i]
+		if now >= a[4] then table.remove(aside, i)
+		elseif a[1] == area and (a[2] - x) ^ 2 + (a[3] - y) ^ 2 <= ASIDE_R ^ 2 then return true end
+	end
+	return false
+end
+function ns.SpawnAside(area, x, y, secs)
+	local now = GetTime and GetTime() or 0
+	aside[#aside + 1] = { area, x, y, now + (secs or ASIDE_FOR) }
+end
+function ns.SpawnAsideClear() aside = {} end   -- (tests)
+
+-- the group of spawn points on your map (x, y in percent) worth going to: the most spawns for the walk (n / (1 + d /
+-- GROUP_D); 2026-11-23 in game: the arrow went to 3 Scorpid Worker spawns by the Den while the valley had 7),
+-- passing over groups set aside (area: your map's) unless every one is; nil if no group (the nearest point instead).
+-- For the objectives of a kill or collect step (2026-11-22 in game: Sting of the Scorpid pointed at one Scorpid Worker
+-- spawn on the rock above the Den, 29 yards through the cave roof; the quest log's own hint was out in the valley)
+function ns.SpawnGroup(pts, px, py, area)
+	if not pts or #pts < 2 then return nil end
+	local now = GetTime and GetTime() or 0
+	local best, bs, any, as
+	for i = 1, #pts - 1, 2 do
+		local x, y = pts[i], pts[i + 1]
+		local sx, sy, n = 0, 0, 0
+		for j = 1, #pts - 1, 2 do
+			if (pts[j] - x) ^ 2 + (pts[j + 1] - y) ^ 2 <= GROUP_R ^ 2 then sx, sy, n = sx + pts[j], sy + pts[j + 1], n + 1 end
+		end
+		if n >= GROUP_MIN then
+			local cx, cy = sx / n, sy / n
+			local d = px and math.sqrt((cx - px) ^ 2 + (cy - py) ^ 2) or 0
+			local score = n / (1 + d / GROUP_D)
+			local g = { x = cx, y = cy, n = n }
+			if not as or score > as then any, as = g, score end
+			if not (area and isAside(area, cx, cy, now)) and (not bs or score > bs) then best, bs = g, score end
+		end
+	end
+	return best or any
+end
+
+-- the watch (Guide.lua's tick, every few seconds): at the step's group (where.group) with none of its mobs (ids) to
+-- kill in view for ASIDE_QUIET seconds, it's set aside; true when it was (the guide then looks again). Not in combat,
+-- and only with enemy nameplates on (else nothing would ever be "in view")
+local quiet
+function ns.SpawnWatch(where, ids, px, py, now)
+	now = now or (GetTime and GetTime() or 0)
+	if not (where and where.group and ids and px) then quiet = nil; return false end
+	local key = where.area .. ":" .. where.x .. "," .. where.y
+	local here = (where.x - px) ^ 2 + (where.y - py) ^ 2 <= GROUP_R ^ 2
+	local plates = not GetCVar or GetCVar("nameplateShowEnemies") ~= "0"
+	local busy = (UnitAffectingCombat and UnitAffectingCombat("player")) or (ns.WantedInView and ns.WantedInView(ids) > 0)
+	if not here or not plates or busy then quiet = nil; return false end
+	if not quiet or quiet.key ~= key then quiet = { key = key, since = now }; return false end
+	if now - quiet.since < ASIDE_QUIET then return false end
+	quiet = nil
+	ns.SpawnAside(where.area, where.x, where.y)
+	return true
+end

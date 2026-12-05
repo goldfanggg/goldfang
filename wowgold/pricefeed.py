@@ -1,0 +1,490 @@
+"""The price feed (2026-11-25, the owner: "cant they pull the ah data from a resource I host after I pull it?"; players
+won't make Battle.net API keys). The author's own API pull works out each auction house's prices, and the share server
+sends them to Goldfang installs, so a companion without keys has prices from the first run.
+
+Blizzard's Developer API Terms of Use (checked 2026-11-25, last updated 2019-10-01) allow distributing the data "to end
+users for their personal use via Your Application", not to anyone else (2.5, 2.9), free (2.2), credited to Blizzard
+(2.13) and nothing older than 30 days (2.18). So:
+  - the feed is the figures Goldfang works out (market, cheapest, listed, sold a day, sale price, sale rate) from the
+    last OWN_DAYS of snapshots, never the raw listings, and the server sends it only to registered installs;
+  - the producer's own snapshots are kept OWN_DAYS + 1 (8), the file is refused past PRICES_MAX_AGE (29 days)
+    by the server and here;
+  - SOURCE goes with it, and the companion shows it.
+
+    python -m wowgold.pricefeed produce [--region us,eu] [--houses 114,115] [--upload]   # the author's side
+    python -m wowgold.pricefeed fetch                                     # a player's side: download the feed
+
+The producer keeps its own database per region (data/pricefeed.sqlite for the US, data/pricefeed-<region>.sqlite for
+another), apart from your own pipeline's.
+"""
+from __future__ import annotations
+
+import argparse
+import gzip
+import json
+import os
+import time
+import urllib.request
+from pathlib import Path
+
+from . import net
+
+SOURCE = "Auction house data from Blizzard Entertainment's World of Warcraft API, worked out by Goldfang"
+MAX_AGE = 29 * 86400        # Blizzard's API terms: nothing older than 30 days
+FIELDS = ("market", "min", "listed", "auctions", "spd", "sale", "rate")
+
+
+# ------------------------------------------------------------------------------------------------ the author's side
+def house_rows(con, house: int) -> dict:
+    """{item: [market, min, listed, auctions, sold a day, sale price, sale rate]} for one house from con's snapshots"""
+    from . import analytics as A
+    old = A.HOUSE_ID
+    A.HOUSE_ID = house
+    try:
+        latest = A._df(con, """
+            SELECT s.item_id, s.market_unit, s.min_unit, s.quantity, s.n_auctions, sn.last_modified
+            FROM ah_item_stats s JOIN ah_snapshots sn USING(snapshot_id)
+            WHERE sn.snapshot_id IN (SELECT MAX(snapshot_id) FROM ah_snapshots WHERE house_id=? GROUP BY kind)""", (house,))
+        own = A.own_market(con)
+    finally:
+        A.HOUSE_ID = old
+    if latest.empty:
+        return {}
+    latest = latest.sort_values("last_modified").drop_duplicates("item_id", keep="last")
+    own = {int(r.item_id): r for r in own.itertuples()} if not own.empty else {}
+
+    def num(v, nd=0):
+        try:
+            f = float(v)
+        except (TypeError, ValueError):
+            return None
+        if f != f:
+            return None
+        return int(round(f)) if nd == 0 else round(f, nd)
+    out = {}
+    for r in latest.itertuples():
+        o = own.get(int(r.item_id))
+        out[int(r.item_id)] = [num(r.market_unit), num(r.min_unit), num(r.quantity), num(r.n_auctions),
+                               num(o.own_spd, 2) if o is not None else None, num(o.own_sale) if o is not None else None,
+                               num(o.own_rate, 3) if o is not None else None]
+    return out
+
+
+# ---- each house's price history (2026-11-28, the owner: "Sure", to raid prep's "should the server send each house's
+# price history"): a house priced from the feed alone (another ruleset's, or any player without API keys) had no
+# snapshots of its own, so no trends, no dips or rises, no low and high, and no pre-raid price for the raid-week watch
+# ("noHistory": every raid verdict "watch"). The producer has the hourly snapshots, so it works those out as the
+# companion does from its own (opportunities.price_trends, raidprep._history and baseline) and sends them per house:
+#   chg7, hrs7   the change over the last TREND_DAYS (7) and the hours it spans: the trend, and a slide
+#   chg2, hrs2   over DIP_DAYS (2): dips and rises
+#   chg3, hrs3   over SLIDE_RECENT_DAYS (3): a slide still falling
+#   lo7, hi7     the lowest and highest market price over the 7 days
+#   base         the median market price over the BASELINE_DAYS (7) before raids open, before then the last 7 days:
+#                from feed_daily, the producer's daily medians kept DAILY_DAYS (the snapshots are kept 8 days; the
+#                pre-raid week is needed to Dec 23, the last selling day)
+HIST_FIELDS = ("chg7", "hrs7", "chg2", "hrs2", "chg3", "hrs3", "lo7", "hi7", "base")
+DAILY_DAYS = 29   # (Blizzard's API terms: nothing older than 30 days)
+
+
+def _ensure_daily(con) -> None:
+    con.execute("CREATE TABLE IF NOT EXISTS feed_daily (house_id INTEGER, item_id INTEGER, day TEXT, med INTEGER, "
+                "PRIMARY KEY (house_id, item_id, day))")
+
+
+def record_daily(con, house: int, now: int | None = None) -> int:
+    """feed_daily's rows for the house's last two days (today's so far, and yesterday's whole): the median market price
+    of each day's snapshots (UTC days). Older days stay as they were; past DAILY_DAYS they go. Rows written"""
+    import pandas as pd
+    _ensure_daily(con)
+    now = int(now or time.time())
+    since = (now // 86400 - 1) * 86400
+    df = pd.read_sql_query("SELECT s.item_id, sn.last_modified AS t, s.market_unit FROM ah_item_stats s JOIN ah_snapshots "
+                           "sn ON sn.snapshot_id = s.snapshot_id WHERE sn.house_id=? AND s.market_unit > 0 AND "
+                           "sn.last_modified >= ?", con, params=(house, since))
+    n = 0
+    if not df.empty:
+        df["day"] = pd.to_datetime(df["t"], unit="s", utc=True).dt.strftime("%Y-%m-%d")
+        med = df.groupby(["item_id", "day"])["market_unit"].median().round().astype(int)
+        rows = [(house, int(i), d, int(v)) for (i, d), v in med.items()]
+        con.executemany("INSERT OR REPLACE INTO feed_daily VALUES (?,?,?,?)", rows)
+        n = len(rows)
+    cut = time.strftime("%Y-%m-%d", time.gmtime(now - DAILY_DAYS * 86400))
+    con.execute("DELETE FROM feed_daily WHERE house_id=? AND day < ?", (house, cut))
+    return n
+
+
+def trends(rows, days: int) -> dict:
+    """{item: (change, hours)} as opportunities.price_trends works them out, over rows (item_id, t, market_unit) of one
+    house, all at once (that one goes item by item: ~7,000 items x 24 houses an hour)"""
+    from . import opportunities as O
+    if rows.empty:
+        return {}
+    g = rows[rows["t"] >= rows["t"].max() - days * 86400]
+    by = g.groupby("item_id")["t"]
+    t0, t1, n = by.transform("min"), by.transform("max"), by.transform("size")
+    edge = O.TREND_EDGE_HOURS * 3600
+    first = g[g["t"] <= t0 + edge].groupby("item_id")["market_unit"].median()
+    last = g[g["t"] >= t1 - edge].groupby("item_id")["market_unit"].median()
+    span = ((by.max() - by.min()) / 3600)
+    count = by.size()
+    out = {}
+    for iid, f in first.items():
+        h = float(span[iid])
+        if h < O.TREND_MIN_HOURS or count[iid] < 6 or not f or f <= 0:
+            continue
+        out[int(iid)] = (float(last[iid] / f - 1), h)
+    return out
+
+
+def house_hist(con, house: int, now: int | None = None) -> dict:
+    """{item: [..HIST_FIELDS]} for one house, from con's snapshots and feed_daily"""
+    import datetime as dt
+    import pandas as pd
+    from . import analytics as A, opportunities as O, raidprep as RP
+    _ensure_daily(con)
+    rows = pd.read_sql_query("SELECT s.item_id, sn.last_modified AS t, s.market_unit FROM ah_item_stats s JOIN "
+                             "ah_snapshots sn ON sn.snapshot_id = s.snapshot_id WHERE sn.house_id=? AND s.market_unit > 0 "
+                             "AND sn.last_modified >= (SELECT MAX(last_modified) FROM ah_snapshots WHERE house_id=?) - ?",
+                             con, params=(house, house, O.TREND_DAYS * 86400))
+    t7, t2, t3 = (trends(rows, d) for d in (O.TREND_DAYS, O.DIP_DAYS, RP.SLIDE_RECENT_DAYS))
+    lohi = rows.groupby("item_id")["market_unit"].agg(["min", "max"]) if not rows.empty else None
+    # the pre-raid price: the days before raids open, or before then the last BASELINE_DAYS up to today
+    today = dt.datetime.fromtimestamp(int(now or time.time()), dt.timezone.utc).date()
+    end = min(today + dt.timedelta(days=1), A.RAID_UNLOCK)
+    lo_day = (end - dt.timedelta(days=RP.BASELINE_DAYS)).isoformat()
+    daily = pd.read_sql_query("SELECT item_id, med FROM feed_daily WHERE house_id=? AND day >= ? AND day < ?", con,
+                              params=(house, lo_day, end.isoformat()))
+    base = daily.groupby("item_id")["med"].median().round().astype(int).to_dict() if not daily.empty else {}
+    out = {}
+    for iid in sorted(set(t7) | set(t2) | set(t3) | set(base) | (set(lohi.index) if lohi is not None else set())):
+        v = []
+        for t in (t7, t2, t3):
+            c = t.get(iid)
+            v += [round(c[0], 3), int(round(c[1]))] if c else [None, None]
+        if lohi is not None and iid in lohi.index:
+            v += [int(lohi.at[iid, "min"]), int(lohi.at[iid, "max"])]
+        else:
+            v += [None, None]
+        v.append(int(base[iid]) if iid in base else None)
+        out[int(iid)] = v
+    return out
+
+
+def build(con, houses: list[dict], region: str, now: int | None = None) -> dict:
+    """the feed: {v, at, region, source, fields, histFields, houses: {house: {name, at, items, hist}}}"""
+    now = int(now or time.time())
+    out = {"v": 1, "at": now, "region": region, "source": SOURCE, "fields": list(FIELDS),
+           "histFields": list(HIST_FIELDS), "houses": {}}
+    for h in houses:
+        rows = house_rows(con, int(h["id"]))
+        if not rows:
+            continue
+        at = con.execute("SELECT MAX(last_modified) FROM ah_snapshots WHERE house_id=?", (int(h["id"]),)).fetchone()[0]
+        hist = house_hist(con, int(h["id"]), now)
+        out["houses"][str(h["id"])] = {"name": h.get("name") or "", "at": int(at or now),
+                                       "items": {str(i): v for i, v in sorted(rows.items())},
+                                       "hist": {str(i): v for i, v in hist.items() if i in rows}}
+        try:   # (when it sells most, by UTC hour: the Post tab's "most sales between", 2026-11-29)
+            from . import analytics as A
+            hrs = A.sales_hours(con, int(h["id"]))
+        except Exception:  # noqa: BLE001  (only adds)
+            hrs = None
+        if hrs:
+            out["houses"][str(h["id"])]["hours"] = [int(round(x * 1000)) for x in hrs]
+    # (its time is its newest house's, not now: a run whose pulls all failed sends what it had with its old time, and
+    # the server's health page shows it going stale; 2026-11-26 review)
+    if out["houses"]:
+        out["at"] = min(now, max(h["at"] for h in out["houses"].values()))
+    return out
+
+
+REGIONS = ("us", "eu", "kr", "tw")   # (the share server's)
+
+
+def store_paths(root: Path, region: str) -> tuple[Path, Path]:
+    """the producer's snapshot database and raw-listings folder for a region. Each region has its own: Forever's houses
+    have the same ids in the US and the EU (110-125, checked 2026-11-28) and the tables are keyed by house. The US keeps
+    the names it had before there were two (the VPS's database carries on)"""
+    if region == "us":
+        return root / "data" / "pricefeed.sqlite", root / "data" / "pricefeed_raw"
+    return root / "data" / f"pricefeed-{region}.sqlite", root / "data" / f"pricefeed_raw-{region}"
+
+
+def namespace_for(api: dict, region: str) -> str:
+    """the dynamic namespace for a region: wowgold.toml's api.namespace, its "-us" swapped for the region's"""
+    ns = api.get("namespace") or "dynamic-forever-us"
+    return ns[:-3] + "-" + region if ns.endswith("-us") and region != "us" else ns
+
+
+def regions_of(cfg: dict, given: str = "") -> list[str]:
+    """the regions to produce: --region (comma list), else wowgold.toml's prices.regions, else api.region (auto: us)"""
+    rs = ([r.strip().lower() for r in given.split(",") if r.strip()] if given
+          else [str(r).lower() for r in (cfg.get("prices") or {}).get("regions") or []])
+    if not rs:
+        r = (cfg.get("api") or {}).get("region") or "us"
+        rs = [r if r != "auto" else "us"]
+    bad = [r for r in rs if r not in REGIONS]
+    if bad:
+        raise ValueError(f"unknown region {', '.join(bad)} (one of {', '.join(REGIONS)})")
+    return list(dict.fromkeys(rs))
+
+
+def produce(root: Path, cfg: dict, only: list[int] | None = None, upload: bool = False, log=print,
+            region: str | None = None) -> Path:
+    """pull every house of the region (or only these), work out the feed, write data/prices-<region>.json.gz; send it
+    to the share server with upload (GOLDFANG_ADMIN_KEY). region: wowgold.toml's api.region (auto: us) if not given"""
+    from . import bnet
+    from .db import connect
+    if region is None:
+        region = (cfg.get("api") or {}).get("region") or "us"
+        region = region if region != "auto" else "us"
+    api = cfg.get("api") or {}
+    ruleset, ns = api.get("ruleset", 2), namespace_for(api, region)
+    tag = "pricefeed:" if region == "us" else f"pricefeed {region}:"
+    client = bnet.Client.from_env(region)
+    db, raw = store_paths(root, region)
+    con = connect(db)
+    try:
+        hs = bnet.houses(client, ruleset, ns)
+        if not hs and not only:   # (the API's list failed: nothing to work out, and an empty feed mustn't go out)
+            raise RuntimeError(f"no {region} auction houses from the API (an outage or a refused call): nothing sent")
+        if only:
+            hs = [h for h in hs if h["id"] in only] or [{"id": h, "name": ""} for h in only]
+        run = int(time.time())
+        for h in hs:
+            try:
+                r = bnet.snapshot_house(con, client, run, raw, h["id"], ruleset, ns)
+                log(f"{tag} house {h['id']} {h.get('name') or ''}: {r}")
+            except Exception as e:  # noqa: BLE001  (one house failing doesn't stop the rest)
+                log(f"{tag} house {h['id']} FAILED ({type(e).__name__}: {e})")
+            con.commit()
+        for h in hs:   # (each house's daily medians, for its pre-raid price once the snapshots are gone)
+            try:
+                record_daily(con, int(h["id"]))
+            except Exception as e:  # noqa: BLE001
+                log(f"{tag} house {h['id']} daily prices FAILED ({type(e).__name__}: {e})")
+        con.commit()
+        # (the feed looks at the last OWN_DAYS: a day more kept, not bnet's 23. Well inside the 30-day rule either way)
+        from .analytics import OWN_DAYS
+        bnet.prune_api_data(con, ttl_days=OWN_DAYS + 1)
+        bnet.prune_raw(raw, 1)            # (the raw listings aren't needed once worked out)
+        con.commit()
+        feed = build(con, hs, region)
+    finally:
+        con.close()
+    out = root / "data" / f"prices-{region}.json.gz"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    body = gzip.compress(json.dumps(feed, separators=(",", ":")).encode())
+    out.write_bytes(body)
+    log(f"{tag} {len(feed['houses'])} houses, {sum(len(h['items']) for h in feed['houses'].values())} item rows, "
+        f"{len(body) // 1024} KB, {getattr(client, 'calls', '?')} API calls -> {out}")
+    if upload and not feed["houses"]:
+        log(f"{tag} not sent (no house had prices)")
+    elif upload:
+        from .share import DEFAULT_SERVER, _safe_server
+        # (https only, as every other request with a key: 2026-11-30, the second security pass)
+        server = _safe_server((cfg.get("share") or {}).get("server", DEFAULT_SERVER))
+        key = os.environ.get("GOLDFANG_ADMIN_KEY")
+        if not key:
+            log(f"{tag} not sent (GOLDFANG_ADMIN_KEY isn't set)")
+        else:
+            req = urllib.request.Request(f"{server}/v1/prices/{region}", data=body, method="POST",
+                                         headers={"X-Admin": key, "Content-Type": "application/gzip"})
+            with net.urlopen(req, timeout=120) as r:
+                log(f"{tag} sent ({r.read().decode()[:200]})")
+    return out
+
+
+def produce_regions(root: Path, cfg: dict, regions: list[str], only: list[int] | None = None, upload: bool = False,
+                    log=print) -> dict:
+    """produce for each region in turn (2026-11-28, the owner: "I think we should be grabbing the other region data
+    too"): each its own database, file and upload; one region failing doesn't stop the next. {region: path or None}.
+    The API's limit (36,000 calls an hour) is per client, across regions: a run is ~31 calls a region"""
+    out = {}
+    for region in regions:
+        try:
+            out[region] = produce(root, cfg, only, upload, log, region=region)
+        except Exception as e:  # noqa: BLE001
+            log(f"pricefeed {region}: FAILED ({type(e).__name__}: {e})")
+            out[region] = None
+    return out
+
+
+# ------------------------------------------------------------------------------------------------ a player's side
+def fetch(region: str, server: str, root: Path) -> Path:
+    """download the feed (registering this install for a token first if it has none): data/prices-<region>.json.gz"""
+    from . import share
+    import urllib.error
+    for attempt in range(2):
+        install, token = share.credentials(root, server)
+        req = urllib.request.Request(f"{share._safe_server(server)}/v1/prices/{region}.json.gz",
+                                     headers={"X-Install": install, "X-Token": token})
+        try:
+            with net.urlopen(req, timeout=120) as r:
+                body = net.read(r)
+            break
+        except urllib.error.HTTPError as e:
+            # (403: the server doesn't know our token, its database reset: register again, once; 2026-11-26 review)
+            if e.code == 403 and attempt == 0:
+                share.forget_token(root)
+                continue
+            raise
+    out = root / "data" / f"prices-{region}.json.gz"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_suffix(".tmp")
+    tmp.write_bytes(body)
+    tmp.replace(out)
+    return out
+
+
+def load(region: str, root: Path, now: float | None = None) -> dict:
+    """the downloaded feed, or {} (none, unreadable, or past MAX_AGE: deleted, the 30-day rule)"""
+    p = root / "data" / f"prices-{region}.json.gz"
+    if not p.is_file():
+        return {}
+    try:
+        feed = json.loads(net.gunzip(p.read_bytes()))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(feed, dict) or feed.get("v") != 1 or int(feed.get("at") or 0) < (now or time.time()) - MAX_AGE:
+        p.unlink(missing_ok=True)
+        return {}
+    return feed
+
+
+DETECT_MIN, DETECT_LEAD = 5, 1.5   # as bnet.detect_house
+
+
+def detect(con, feed: dict, recent_days: int = 3, ruleset: str = "Normal", faction: str | None = None,
+           taken: set | None = None) -> dict:
+    """which house in the feed is yours: the one whose cheapest prices match what your game saw at the AH (within 3%)
+    in the last few days, as bnet.detect_house. {house, score, scores, reason}; house None if unclear.
+    For one ruleset (2026-11-27, each has its own auction houses): what you saw on that ruleset's characters, among the
+    houses of your faction ("H" | "A", and the neutral ones) not taken by another ruleset."""
+    since = int(time.time()) - recent_days * 86400
+    live = dict(con.execute("SELECT item_id, price FROM addon_live WHERE t >= ? AND ruleset = ? GROUP BY item_id "
+                            "HAVING t = MAX(t)", (since, ruleset)))
+    if not live:
+        return {"house": None, "scores": {}, "reason": "no AH visits recorded yet: open the auction house in game, then run again"}
+    word = {"H": "Horde", "A": "Alliance"}.get(faction or "")
+    scores = {}
+    for hid, h in (feed.get("houses") or {}).items():
+        if int(hid) in (taken or set()):
+            continue
+        if word and word not in (h.get("name") or "") and NEUTRAL not in (h.get("name") or ""):
+            continue
+        items = h.get("items") or {}
+        scores[int(hid)] = sum(1 for i, p in live.items()
+                               if (items.get(str(i)) or [None, None])[1] and abs(items[str(i)][1] - p) <= 0.03 * p)
+    ranked = sorted(scores.items(), key=lambda kv: -kv[1])
+    if not ranked or ranked[0][1] < DETECT_MIN or (len(ranked) > 1 and ranked[0][1] < DETECT_LEAD * max(ranked[1][1], 1)):
+        return {"house": None, "scores": scores, "reason": "no clear match yet: visit the AH again so Goldfang sees more prices"}
+    return {"house": ranked[0][0], "score": ranked[0][1], "scores": scores, "reason": "matched your AH visits"}
+
+
+REGION_FIELDS = ("spd", "sale", "rate")
+# set so the medians match the region figures players already use (2026-11-26, the feed 11 h old, busy items): sold a
+# day, the faction houses' mean read 0.72 of theirs (all houses' 0.50: the neutral houses sell next to nothing), so x
+# 1.40; the sale price, the houses' median read 1.22 of their sale average (the quiet houses list higher), weighted by
+# what each sells 1.05; the sale rate, weighted by sales, 1.02 (1.15 with slow sellers: left). Your own house alone read 1.02 of their sale
+# average. Measure again when the feed has a few days (tools/region_check.py, on the author's PC)
+# Rechecked 2026-11-28 with the feed ~45 h old: at 1.40 sold a day read 1.21 of the region figures (middle half
+# 0.89-1.70), the sale price 1.03 (68% within 25%) and the rate 1.03, so 1.16 (median 1.00, 0.74-1.41 as on 11-26).
+# The 11 h window of 11-26 ran mostly overnight: house 114's own sales over whole days read 1.40-1.60 of the region
+# figures (1.57 over 7 days, 1.59 over 2), not the 1.1-1.2 that window gave.
+REGION_SCALE = 1.16
+# another region's own scale, once it can be measured (2026-11-28: the EU feed added; its sold a day can't be checked
+# against TSM's EU region figures on the author's PC, a US account, so the EU goes by the US value until it is)
+REGION_SCALES: dict = {}
+RATE_SCALE = 1.0
+NEUTRAL = "Blackwater"   # the neutral auction houses' name: not in the region's figures
+
+
+def region_rows(feed: dict) -> dict:
+    """{item: [sold a day, sale price, sale rate]} over the faction houses in the feed (2026-11-26, the owner:
+    region-wide figures from the all-house pull, "Sure build that too"): sold a day the houses' mean (a house with none
+    of it counts 0) x REGION_SCALE, as a region figure is a realm's average; the sale price the houses' median,
+    weighted by what each sells; the sale rate the houses', weighted the same, x RATE_SCALE. Worked out here, from the
+    houses the feed already has. The scale is the feed's region's (REGION_SCALES), else REGION_SCALE (the US's)."""
+    ix = {f: k for k, f in enumerate(FIELDS)}
+    scale = REGION_SCALES.get(feed.get("region"), REGION_SCALE)
+    live = [h for h in (feed.get("houses") or {}).values() if h.get("items") and NEUTRAL not in (h.get("name") or "")]
+    per: dict = {}
+    for h in live:
+        for i, v in h["items"].items():
+            per.setdefault(int(i), []).append(list(v) + [None] * (len(FIELDS) - len(v)))
+    out = {}
+    for i, vs in per.items():
+        spds = [v[ix["spd"]] for v in vs if v[ix["spd"]] is not None]
+        sales = sorted((v[ix["sale"]], v[ix["spd"]] or 0) for v in vs if v[ix["sale"]])
+        rates = [(v[ix["rate"]], v[ix["spd"]] or 0) for v in vs if v[ix["rate"]] is not None]
+        spd = round(sum(spds) / len(live) * scale, 2) if spds else None
+        sale = None
+        w = sum(s for _, s in sales)
+        if sales and w > 0:   # (the price half the sales were at or under)
+            acc = 0.0
+            for p, s in sales:
+                acc += s
+                if acc >= w / 2:
+                    sale = p
+                    break
+        elif sales:           # (nothing sold anywhere: the houses' plain median)
+            m = len(sales) // 2
+            sale = sales[m][0] if len(sales) % 2 else int(round((sales[m - 1][0] + sales[m][0]) / 2))
+        rate = None
+        if rates:
+            w = sum(s for _, s in rates)
+            rate = round((sum(r * s for r, s in rates) / w if w > 0 else sum(r for r, _ in rates) / len(rates))
+                         * RATE_SCALE, 3)
+        out[i] = [spd, sale, rate]
+    return out
+
+
+def rows_for(feed: dict, house: int | None) -> dict:
+    """{item: [..FIELDS]} of a house in the feed, or {}"""
+    h = (feed.get("houses") or {}).get(str(house)) if house else None
+    return {int(i): v for i, v in (h or {}).get("items", {}).items()}
+
+
+def hours_for(feed: dict, house: int | None) -> list | None:
+    """a house's sales by UTC hour from the feed (24 shares), or None (none: an older feed, or too little data)"""
+    h = (feed.get("houses") or {}).get(str(house)) if house else None
+    v = (h or {}).get("hours")
+    if not (isinstance(v, list) and len(v) == 24 and all(isinstance(x, (int, float)) and 0 <= x <= 1000 for x in v)):
+        return None
+    return [x / 1000 for x in v]
+
+
+def hist_for(feed: dict, house: int | None) -> dict:
+    """{item: {HIST_FIELDS name: value}} of a house in the feed (its price history), or {} (none: an older feed).
+    By the feed's own histFields, so a field added later or moved doesn't misread"""
+    h = (feed.get("houses") or {}).get(str(house)) if house else None
+    names = feed.get("histFields") or []
+    return {int(i): {n: x for n, x in zip(names, v) if x is not None} for i, v in (h or {}).get("hist", {}).items()}
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("what", choices=("produce", "fetch"))
+    ap.add_argument("--houses", default="", help="produce: only these house ids (comma list)")
+    ap.add_argument("--upload", action="store_true", help="produce: send it to the share server (GOLDFANG_ADMIN_KEY)")
+    ap.add_argument("--region", default="", help="produce: these regions (comma list, e.g. us,eu); default "
+                    "wowgold.toml's prices.regions, else api.region")
+    a = ap.parse_args(argv)
+    from .paths import project_root
+    from .pipeline import load_config
+    root = project_root()
+    cfg = load_config(root)
+    if a.what == "produce":
+        got = produce_regions(root, cfg, regions_of(cfg, a.region),
+                              [int(x) for x in a.houses.split(",") if x.strip()] or None, a.upload)
+        return 0 if all(got.values()) else 1   # (a region that failed shows in systemd as a failed run)
+    else:
+        from .share import DEFAULT_SERVER
+        region = regions_of({"api": cfg.get("api") or {}}, a.region)[0]
+        print(fetch(region, (cfg.get("share") or {}).get("server", DEFAULT_SERVER), root))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

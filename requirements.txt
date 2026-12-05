@@ -1,0 +1,15 @@
+# Goldfang companion (wowgold), Python 3.13
+pandas==2.3.3
+numpy==2.3.4
+lupa==2.4             # reads the game's saved files (Lua)
+pystray==0.19.5       # the tray icon
+pillow==12.0.0        # its image
+# building the Windows companion (tools/build_companion.py)
+pyinstaller==6.22.3
+pywebview==5.4         # the companion's window (Windows' own web view)
+pythonnet==3.2.1
+cryptography==50.0.2   # the updates' signatures
+# tests
+pytest==9.2.0
+# the optional local dashboard (dashboard/app.py)
+streamlit==1.51.0

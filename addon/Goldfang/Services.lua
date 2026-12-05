@@ -1,0 +1,438 @@
+-- Services (release plan 8c, 2026-11-17): the nearest NPC that does something for you (repair, an inn, a flight master,
+-- your class trainer, a mailbox...) from Quests.lua's ns.qdb.svc, and two times the arrow points somewhere other than
+-- the guide's step: /gf near <what>, and the death helper (a ghost is pointed at its corpse, or at the spirit healer when
+-- the corpse can't be reached from here). Read-only: it reads where you and they are, nothing else.
+local _, ns = ...
+
+-- what /gf near takes, and how it reads
+local KINDS = {
+	repair = { "repair", "somewhere to repair" }, inn = { "inn", "an innkeeper" }, innkeeper = { "inn", "an innkeeper" },
+	flight = { "flight", "a flight master" }, fly = { "flight", "a flight master" }, bank = { "bank", "a banker" },
+	ah = { "ah", "an auctioneer" }, auction = { "ah", "an auctioneer" }, stable = { "stable", "a stable master" },
+	mail = { "mail", "a mailbox" }, mailbox = { "mail", "a mailbox" }, food = { "food", "food and drink" },
+	drink = { "food", "food and drink" }, ammo = { "ammo", "arrows or bullets" }, reagent = { "reagent", "reagents" },
+	reagents = { "reagent", "reagents" }, poison = { "poison", "poisons" }, general = { "general", "general goods" },
+	vendor = { "general", "general goods" }, spirit = { "spirit", "the spirit healer" },
+}
+local PROFESSIONS = { "Alchemy", "Blacksmithing", "Enchanting", "Engineering", "Herbalism", "Leatherworking", "Mining",
+	"Skinning", "Tailoring", "Cooking", "First Aid", "Fishing" }
+
+local cache = {}
+-- the NPCs (objects for mail) of a kind: { {id, f, name, spawns = {area = {x, y, ...}}}, ... } (Quests.lua keeps each
+-- kind as one string, "id@friendly to@name@area:x,y,x,y|area:x,y#...", decoded the first time it's asked for). Your
+-- side's and both sides' only, but for class trainers (2026-12-03 memory pass: the other side's were ~45% of the
+-- ~330 KB decoded at login, and every use but the trainer check passed them over)
+function ns.ServiceList(kind)
+	if cache[kind] then return cache[kind] end
+	local out = {}
+	local fac = UnitFactionGroup and UnitFactionGroup("player")
+	local side = (fac == "Alliance" and "A") or (fac == "Horde" and "H") or nil
+	if type(kind) == "string" and kind:find("^Class") then side = nil end
+	for entry in ((ns.qdb and ns.qdb.svc and ns.qdb.svc[kind]) or ""):gmatch("[^#]+") do
+		local id, f, name, raw = entry:match("^(%d+)@([^@]*)@([^@]*)@(.*)$")
+		if id and side and f ~= "" and not f:find(side, 1, true) then id = nil end
+		if id then
+			local spawns = {}
+			for zone, pts in raw:gmatch("(%d+):([^|]+)") do
+				local t = {}
+				for v in pts:gmatch("[^,]+") do t[#t + 1] = tonumber(v) end
+				spawns[tonumber(zone)] = t
+			end
+			out[#out + 1] = { id = tonumber(id), f = f ~= "" and f or nil, name = name, spawns = spawns }
+		end
+	end
+	cache[kind] = out
+	return out
+end
+
+local function mine()
+	local f = UnitFactionGroup and UnitFactionGroup("player")
+	return f == "Alliance" and "A" or "H"
+end
+
+-- the nearest of a kind you can use: { area, x, y, who }, yards (same continent only: the arrow's reach), or nil
+-- the nearest on foot (2026-12-01 in game, the owner, at the Barrens' edge, sent to Frang in the Valley of Trials, 848
+-- yards in a straight line over the mountains, 2,825 round them, Razor Hill's trainer 1,944: "this is dumb"): the
+-- WALK_FEW nearest in a straight line on your continent, walked to at once (Walk.lua); one there's no way to on foot
+-- counts as UNWALKED times its straight line; without a walking map, the straight line as before
+local WALK_FEW, UNWALKED = 8, 2
+local WALK_AGAIN, WALK_FOR = 100, 30   -- yards moved, seconds: worked out again (2026-12-02: 25 and 10, the stutter)
+local walkCache = {}   -- kind -> { at, cx, cy, best, by }
+-- each kind's spawns you can use on your continent, where they are in the world, worked out once ({ north, west, area,
+-- x, y, thing } in turn; again on another continent, or if the game's map call isn't the one they came from: the tests
+-- swap it). (Every continent's and both sides' were 424 KB after login: 2026-12-04, the owner: "trim and optimize")
+local PLACE = 6
+local placed = {}
+local function placesOf(kind, cont, side)
+	local fn = C_Map and C_Map.GetWorldPosFromMapPos
+	local p = placed[kind]
+	if p and p.fn == fn and p.cont == cont and p.side == side then return p end
+	p = { fn = fn, cont = cont, side = side }
+	for _, thing in ipairs(ns.ServiceList(kind)) do
+		if not thing.f or thing.f:find(side, 1, true) then
+			for area, pts in pairs(thing.spawns) do
+				for i = 1, #pts - 1, 2 do
+					local c, n, w = ns.WorldPos({ area = area, x = pts[i], y = pts[i + 1] })
+					if c == cont then
+						local k = #p
+						p[k + 1], p[k + 2], p[k + 3], p[k + 4], p[k + 5], p[k + 6] = n, w, area, pts[i], pts[i + 1], thing
+					end
+				end
+			end
+		end
+	end
+	placed[kind] = p
+	return p
+end
+function ns.ServicePlacesReset() placed = {}; walkCache = {} end
+function ns.NearestService(kind)
+	local side = mine()
+	local cands = {}
+	-- (2026-12-04, the owner's profiler: every spawn of a kind was placed with two map calls and sorted, each look,
+	-- for each of the merchants, the repairer, the mailbox, ammo and food. Now: where you are once, the spawns' places
+	-- kept (placesOf), and only the WALK_FEW nearest kept in order)
+	local mc, mn, mw
+	if ns.PlayerWorld then mc, mn, mw = ns.PlayerWorld() end
+	if mc then
+		local p = placesOf(kind, mc, side)
+		for k = 1, #p, PLACE do
+			local yards = math.sqrt((p[k] - mn) ^ 2 + (p[k + 1] - mw) ^ 2)
+			local n = #cands
+			if n < WALK_FEW or yards < cands[n].yards then
+				local at = n < WALK_FEW and n + 1 or n
+				while at > 1 and cands[at - 1].yards > yards do cands[at] = cands[at - 1]; at = at - 1 end
+				cands[at] = { yards = yards, k = k }
+			end
+		end
+		for _, cand in ipairs(cands) do
+			local k, thing = cand.k, p[cand.k + 5]
+			cand.t = { area = p[k + 2], x = p[k + 3], y = p[k + 4], who = thing.name, npc = kind ~= "mail" or nil,
+				whoId = kind ~= "mail" and thing.id or nil }   -- (2026-11-22: mailboxes aren't NPCs: no target button)
+		end
+	else
+		for _, thing in ipairs(ns.ServiceList(kind)) do
+			if not thing.f or thing.f:find(side, 1, true) then
+				for area, pts in pairs(thing.spawns) do
+					for i = 1, #pts - 1, 2 do
+						local t = { area = area, x = pts[i], y = pts[i + 1] }
+						local yards = ns.ArrowBearing and ns.ArrowBearing(t)
+						if yards then
+							t.who, t.npc, t.whoId = thing.name, kind ~= "mail" or nil, kind ~= "mail" and thing.id or nil
+							cands[#cands + 1] = { t = t, yards = yards }
+						end
+					end
+				end
+			end
+		end
+		table.sort(cands, function(a, b) return a.yards < b.yards end)
+	end
+	if #cands == 0 then return nil end
+	local pc, px, py
+	if ns.PlayerWorld then pc, px, py = ns.PlayerWorld() end
+	if not (pc and ns.WalkFrom and #cands > 1) then return cands[1].t, cands[1].yards end
+	-- (the same answer while you're within WALK_AGAIN yards of where it was worked out and for WALK_FOR seconds: the
+	-- guide asks often, and a walk to a town far off hardly changes in a few yards; 25 yards and 10 seconds before,
+	-- 2026-12-02: a search each time, the stutter)
+	local now = GetTime and GetTime() or 0
+	local cx, cy = math.floor(px / WALK_AGAIN), math.floor(py / WALK_AGAIN)
+	local c = walkCache[kind]
+	if c and c.cx == cx and c.cy == cy and now - c.at < WALK_FOR then return c.best, c.by end
+	local few, targets = {}, {}
+	for k = 1, math.min(WALK_FEW, #cands) do
+		local tc, tx, ty = ns.WorldPos(cands[k].t)
+		if tc == pc then
+			few[#few + 1] = cands[k]
+			targets[#targets + 1] = { tx, ty }
+		end
+	end
+	local function settle(walked)
+		local best, by = cands[1].t, cands[1].yards
+		if walked then
+			best, by = nil, nil
+			for k, cand in ipairs(few) do
+				local y = walked[k] or cand.yards * UNWALKED
+				if not by or y < by then best, by = cand.t, y end
+			end
+			best, by = best or cands[1].t, by or cands[1].yards
+		end
+		walkCache[kind] = { at = now, cx = cx, cy = cy, best = best, by = by }
+		return best, by
+	end
+	if #targets == 0 then return settle(nil) end
+	local limit = math.min(8000, math.max(3000, cands[1].yards * 4))
+	if not ns.WalkLater then return settle(ns.WalkFrom(pc, px, py, targets, limit)) end
+	-- (a frame at a time, Walk.lua: the last answer meanwhile, or the nearest in a straight line)
+	ns.WalkLater("svc:" .. kind, function() return ns.WalkFrom(pc, px, py, targets, limit) end, function(walked)
+		settle(walked)   -- (the guide's next look has it: not worked out again for it, that's the dear part)
+	end)
+	if c then return c.best, c.by end
+	return cands[1].t, cands[1].yards
+end
+
+-- the arrow pointing somewhere other than the guide: { t, title, why, clear = "arrive" }; nil gives it back to the guide
+function ns.ArrowOverride(t, title, why, clear)
+	ns.arrowOverride = t and { t = t, title = title, why = why, clear = clear } or nil
+	if ns.GuideChanged then ns.GuideChanged() end
+end
+
+local function className()
+	local file = UnitClass and select(2, UnitClass("player"))
+	return file and (file:sub(1, 1) .. file:sub(2):lower()) or nil
+end
+
+-- /gf near <what>: the arrow to the nearest one; /gf near on its own lists what it knows, or stops pointing
+function ns.Near(what)
+	what = (what or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+	if what == "" then
+		if ns.arrowOverride then
+			ns.ArrowOverride(nil)
+			if ns.Print then ns.Print("Arrow: back to the guide.") end
+			return
+		end
+		if ns.Print then
+			ns.Print("/gf near repair, inn, flight, bank, ah, mail, stable, food, ammo, reagent, poison, general, trainer, " ..
+				"or a profession (e.g. /gf near mining). /gf near again stops.")
+		end
+		return
+	end
+	local kind, label = nil, nil
+	if KINDS[what] then
+		kind, label = KINDS[what][1], KINDS[what][2]
+	elseif what == "trainer" then
+		local c = className()
+		kind, label = c and ("Class" .. c), "your class trainer"
+	elseif what == "pet trainer" or what == "pets" then
+		kind, label = "ClassHunter pets", "a pet trainer"
+	else
+		for _, p in ipairs(PROFESSIONS) do
+			if p:lower() == what or p:lower():sub(1, #what) == what then kind, label = p, "a " .. p:lower() .. " trainer" end
+		end
+	end
+	if not kind then
+		if ns.Print then ns.Print("Goldfang doesn't know \"" .. what .. "\": /gf near lists what it does.") end
+		return
+	end
+	local t, yards = ns.NearestService(kind)
+	if not t then
+		if ns.Print then ns.Print("No " .. label .. " on this continent that Goldfang knows of.") end
+		return
+	end
+	ns.ArrowOverride(t, (t.who or label), "the nearest " .. label, "arrive")
+	if ns.Print then
+		ns.Print(string.format("Nearest %s: %s, %s %.0f, %.0f (%s).", label, t.who or "?", ns.ZoneName(t.area) or "",
+			t.x, t.y, ns.YardsText(yards)))
+	end
+end
+
+-- restock (release plan 8c): low on ammo (a hunter) or food and drink with a vendor for it close by: a line in the Next
+-- box, not a trip (the guide doesn't send you shopping)
+local RESTOCK_NEAR = 200   -- yards
+local function foodCount()
+	if not (C_Container and C_Container.GetContainerNumSlots and GetItemInfo) then return nil end
+	local n = 0
+	for bag = 0, 4 do
+		for slot = 1, C_Container.GetContainerNumSlots(bag) or 0 do
+			local info = C_Container.GetContainerItemInfo and C_Container.GetContainerItemInfo(bag, slot)
+			if info and info.itemID then
+				local _, _, _, _, _, _, _, _, _, _, _, classID, subID = GetItemInfo(info.itemID)
+				if classID == 0 and subID == 5 then n = n + (info.stackCount or 1) end   -- consumable: food & drink
+			end
+		end
+	end
+	return n
+end
+
+-- before you head out (2026-11-25 in game, the owner: "We should really be collecting what we can / what we intend to
+-- do in each area before we head out. Maybe suggest selling Greys / managing bag space and repairs too? Can also suggest
+-- mailing anything for the ah to the bank alt?"): with the vendor or mailbox close by, what's worth doing there. Only
+-- suggestions, a line in the Next box: the selling is the merchant panel's (Vendor.lua), the mailing the mailbox
+-- panel's (Mail.lua), one click each
+local REPAIR_AT = 0.5      -- your most worn item under this: repair, when a repairer is close
+local GREYS_MIN = 3        -- grey stacks: sell them, when a vendor is close (or bags getting full: BAGS_LOW)
+local BAGS_LOW, BAGS_FULL = 4, 2   -- free bag slots: worth emptying at a vendor or mailbox; nearly full, anywhere
+local BANK_MIN = 3         -- stacks for the AH: mail them to your bank character, when a mailbox is close
+local MERCHANTS = { "repair", "general", "food", "reagent", "ammo", "poison" }
+
+-- your most worn item: its durability as a share (1 when nothing wears)
+function ns.WornShare()
+	local worst = 1
+	if not GetInventoryItemDurability then return worst end
+	for slot = 1, 18 do
+		local cur, max = GetInventoryItemDurability(slot)   -- (not "a and f()": that keeps only f's first value)
+		if type(cur) == "number" and type(max) == "number" and max > 0 and cur / max < worst then worst = cur / max end
+	end
+	return worst
+end
+
+-- free bag slots, and your grey stacks with what a vendor pays for them
+function ns.BagState()
+	local free, greys, value = 0, 0, 0
+	if not (C_Container and C_Container.GetContainerNumSlots and C_Container.GetContainerNumFreeSlots) then return nil end
+	for bag = 0, NUM_BAG_SLOTS or 4 do
+		free = free + (C_Container.GetContainerNumFreeSlots(bag) or 0)
+		for slot = 1, C_Container.GetContainerNumSlots(bag) or 0 do
+			local info = C_Container.GetContainerItemInfo and C_Container.GetContainerItemInfo(bag, slot)
+			if info and info.quality == 0 and not info.hasNoValue and info.itemID then
+				greys = greys + 1
+				value = value + (ns.VendorPrice and ns.VendorPrice(info.itemID) or 0) * (info.stackCount or 1)
+			end
+		end
+	end
+	return free, greys, value
+end
+
+-- your bank character (/gf bank): the one to mail AH items to, nil if you are it or have none. Only one on your
+-- ruleset (2026-11-27 on the owner's PvP-ruleset priest: "Mail 6 AH items to Bank Ember", a Normal character: the game
+-- refuses mail between rulesets, ns.Ruleset)
+function ns.BankCharacter()
+	local me = ns.PlayerName and ns.PlayerName()
+	for name, role in pairs(ns.db and ns.db.roles or {}) do
+		if role == "bank" and name ~= me and ns.SameRuleset(name) then return name end
+	end
+end
+
+local function nearestMerchant()
+	local best, by
+	for _, kind in ipairs(MERCHANTS) do
+		local t, y = ns.NearestService(kind)
+		if t and (not by or y < by) then best, by = t, y end
+	end
+	return best, by
+end
+
+local function townLine()
+	local free, greys, value = ns.BagState()
+	local worn = ns.WornShare()
+	local m, my = nearestMerchant()
+	local r, ry = ns.NearestService("repair")
+	local sell = free and m and my <= RESTOCK_NEAR and greys > 0 and (greys >= GREYS_MIN or free <= BAGS_LOW)
+	local fix = worn < REPAIR_AT and r and ry <= RESTOCK_NEAR
+	if fix and (sell or (greys > 0 and free and free <= BAGS_LOW)) then   -- (a repairer buys greys too)
+		return string.format("Repair (gear at %d%%) and sell %d grey%s (%s) at %s, %d yd", math.floor(worn * 100), greys,
+			greys == 1 and "" or "s", ns.UI.Plain(ns.Money(value)), r.who or "?", math.floor(ry + 0.5)), r
+	end
+	if fix then
+		return string.format("Repair (gear at %d%%) at %s, %d yd", math.floor(worn * 100), r.who or "?", math.floor(ry + 0.5)), r
+	end
+	if sell then
+		return string.format("Sell %d grey%s (%s) at %s, %d yd%s", greys, greys == 1 and "" or "s", ns.UI.Plain(ns.Money(value)),
+			m.who or "?", math.floor(my + 0.5), free <= BAGS_LOW and string.format(": %d bag slot%s free", free, free == 1 and "" or "s") or ""), m
+	end
+	local bank = ns.BankCharacter()
+	if bank and ns.ForTheAH then
+		local stacks, net = ns.ForTheAH()
+		local mb, mby = ns.NearestService("mail")
+		if #stacks > 0 and (#stacks >= BANK_MIN or (free and free <= BAGS_LOW)) and mb and mby <= RESTOCK_NEAR then
+			return string.format("Mail %d AH item%s to %s (~%s) at the mailbox, %d yd", #stacks, #stacks == 1 and "" or "s", bank,
+				ns.UI.Plain(ns.Money(net)), math.floor(mby + 0.5)), mb
+		end
+	end
+	if free and free <= BAGS_FULL then
+		return string.format("Bags: %d slot%s free%s", free, free == 1 and "" or "s",
+			greys > 0 and string.format(": sell %d grey%s at the next vendor", greys, greys == 1 and "" or "s") or ""), nil
+	end
+end
+
+-- (kept RESTOCK_FOR seconds while you're within RESTOCK_MOVE yards, your bags and money as they were: it looks for the
+-- nearest merchant, repairer, mailbox, ammo and food among every spawn, and the Next box asked twice a redraw; 2026-12-04,
+-- the owner's profiler, Goldfang spikes to 77 ms)
+local RESTOCK_FOR, RESTOCK_MOVE = 2, 30
+local restockKey, restockAt, restockA, restockB
+local realRestock
+function ns.RestockLine()
+	if not ns.db or ns.db.settings.restock == false then return nil end
+	local pc, px, py
+	if ns.PlayerWorld then pc, px, py = ns.PlayerWorld() end
+	-- (what it says can change with: where you are, your free slots, greys and their worth, your gear's wear, ammo and
+	-- food; all cheap to read, the searches for the nearest of each kind the dear part)
+	local free, greys, value = ns.BagState()
+	local file = UnitClass and select(2, UnitClass("player"))
+	local k = table.concat({ tostring(pc), px and math.floor(px / RESTOCK_MOVE) or "-", py and math.floor(py / RESTOCK_MOVE) or "-",
+		tostring(free), tostring(greys), tostring(value), string.format("%.2f", ns.WornShare() or 1),
+		file == "HUNTER" and GetInventoryItemCount and tostring(GetInventoryItemCount("player", 0) or 0) or "-",
+		tostring(foodCount and foodCount() or "-"), tostring(ns.BankCharacter and ns.BankCharacter() or "-") }, "|")
+	local now = GetTime and GetTime() or 0
+	if k == restockKey and restockAt and now - restockAt < RESTOCK_FOR then
+		if restockA == nil then return nil end
+		return restockA, restockB
+	end
+	restockKey, restockAt = k, now
+	restockA, restockB = realRestock()
+	if restockA == nil then return nil end
+	return restockA, restockB
+end
+realRestock = function()
+	local tl, tt = townLine()
+	if tl then return tl, tt end
+	local file = UnitClass and select(2, UnitClass("player"))
+	if file == "HUNTER" and GetInventoryItemCount then
+		local ammo = GetInventoryItemCount("player", 0) or 0
+		if ammo < 200 then
+			local t, yards = ns.NearestService("ammo")
+			if t and yards <= RESTOCK_NEAR then
+				return string.format("Restock: ammo (%d left) at %s, %d yd", ammo, t.who or "?", math.floor(yards + 0.5)), t
+			end
+		end
+	end
+	local food = (UnitLevel and UnitLevel("player") or 1) >= 6 and foodCount()
+	if food and food < 5 then
+		local t, yards = ns.NearestService("food")
+		if t and yards <= RESTOCK_NEAR then
+			return string.format("Restock: food and drink (%d left) at %s, %d yd", food, t.who or "?", math.floor(yards + 0.5)), t
+		end
+	end
+end
+
+-- the death helper: as a ghost, the arrow points at your corpse (the game knows where it is); if it isn't on this
+-- continent, at the nearest spirit healer
+local function corpse()
+	if not (C_DeathInfo and C_DeathInfo.GetCorpseMapPosition and C_Map and C_Map.GetBestMapForUnit) then return nil end
+	local map = C_Map.GetBestMapForUnit("player")
+	while map do   -- your map, then the ones it sits in (the corpse can be in the next zone)
+		local pos = C_DeathInfo.GetCorpseMapPosition(map)
+		if pos then
+			local x, y = pos:GetXY()
+			if x and y and (x > 0 or y > 0) then return { map = map, x = x * 100, y = y * 100 } end
+		end
+		local info = C_Map.GetMapInfo and C_Map.GetMapInfo(map)
+		map = info and info.parentMapID ~= 0 and info.parentMapID or nil
+	end
+end
+
+function ns.DeathCheck()
+	local ghost = UnitIsGhost and UnitIsGhost("player")
+	if not ghost then
+		if ns.arrowOverride and ns.arrowOverride.clear == "alive" then ns.ArrowOverride(nil) end
+		return
+	end
+	local c = corpse()
+	if c then
+		ns.ArrowOverride(c, "Your corpse", "run back to it: no resurrection sickness", "alive")
+	else
+		local t = ns.NearestService("spirit")
+		if t then
+			ns.ArrowOverride(t, "Spirit Healer", "your corpse is out of reach from here: the spirit healer brings you back " ..
+				"(with resurrection sickness)", "alive")
+		end
+	end
+end
+
+local f = CreateFrame("Frame")
+for _, e in ipairs({ "PLAYER_ALIVE", "PLAYER_UNGHOST", "PLAYER_DEAD", "PLAYER_ENTERING_WORLD" }) do pcall(f.RegisterEvent, f, e) end
+f:SetScript("OnEvent", function()
+	if ns.db then ns.DeathCheck() end
+end)
+-- (2026-11-24 in game, the owner: "my corpse is not out of reach": just after you release, the game doesn't know where
+-- your corpse is yet, and the spirit healer stayed the answer. A ghost without the corpse is looked at again every
+-- DEATH_RECHECK seconds until it's found)
+local DEATH_RECHECK = 2
+local since = 0
+f:SetScript("OnUpdate", function(_, dt)
+	since = since + (dt or 0)
+	if since < DEATH_RECHECK then return end
+	since = 0
+	if ns.db and ns.arrowOverride and ns.arrowOverride.title == "Spirit Healer" and UnitIsGhost and UnitIsGhost("player") then
+		ns.DeathCheck()
+	end
+end)
+ns.DeathFrame = f   -- (tests)

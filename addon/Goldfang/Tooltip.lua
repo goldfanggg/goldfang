@@ -1,0 +1,382 @@
+-- Goldfang tooltip lines: your own stats for the item, from the pipeline's data file.
+-- Uses the official TooltipDataProcessor post-call (supported on Forever); touches nothing else.
+local _, ns = ...
+
+local GOLD, GREY, GREEN, RED = "|cffd4af37", "|cff9d9d9d", "|cff40c040", "|cffe06060"
+
+local function pct(x)
+	return string.format("%d%%", math.floor(x * 100 + 0.5))
+end
+
+-- Every priced item (Prices.lua, 2026-11-15): Goldfang's own copy of your realm's AH and the realm and region
+-- numbers, written by the pipeline, so prices work for any item without another addon loaded.
+-- each item is one string "price,realm,sale,sold/day,listed,cheapest,trend,expires,low,high" (memory), split here when
+-- asked; expires = 1: it sells region-wide but mostly runs out unsold on your realm (the companion's hourly snapshots).
+-- low, high (2026-11-30, the owner: price history on item tooltips, "so a player can tell whether today's price is a
+-- good one before buying or posting"): the lowest and highest AH market price over the last 7 days, as whole percents
+-- of the price (smaller than copper), only where the companion has 3+ days of history; read here as copper (pi.low,
+-- pi.high). An older Prices.lua has no such fields: nil.
+local FIELDS = { "price", "realm", "sale", "spd", "listed", "min", "trend", "xp", "lop", "hip" }
+function ns.PriceInfo(itemID)
+	local p = ns.prices and ns.prices[itemID]
+	if type(p) ~= "string" then return nil end
+	local out, i = {}, 0
+	for v in (p .. ","):gmatch("([^,]*),") do
+		i = i + 1
+		if FIELDS[i] and v ~= "" then out[FIELDS[i]] = tonumber(v) end
+	end
+	if out.price and out.lop and out.hip then
+		out.low, out.high = math.floor(out.price * out.lop / 100 + 0.5), math.floor(out.price * out.hip / 100 + 0.5)
+	end
+	return out
+end
+
+-- money to the nearest useful coin, for "about" figures: "1g 20s", "22s", "4s 50c", "75c" (the 7-day low and high are
+-- whole percents of the price, and the craft check's figures are estimates: copper would read as false precision)
+local function approx(c)
+	c = math.floor((c or 0) + 0.5)
+	local sign = c < 0 and "-" or ""
+	c = math.abs(c)
+	if c >= 1000000 then return sign .. math.floor(c / 10000 + 0.5) .. "g" end
+	if c >= 10000 then
+		local s = math.floor(c / 100 + 0.5)
+		local g = math.floor(s / 100)
+		return sign .. g .. "g" .. (s % 100 > 0 and (" " .. (s % 100) .. "s") or "")
+	end
+	if c >= 1000 then return sign .. math.floor(c / 100 + 0.5) .. "s" end
+	if c >= 100 then return sign .. math.floor(c / 100) .. "s" .. (c % 100 > 0 and (" " .. (c % 100) .. "c") or "") end
+	return sign .. c .. "c"
+end
+ns.MoneyApprox = approx
+
+-- the 7-day low, high and which way it's going: "rising" / "falling" from Prices.lua's 7-day trend (written from 5% up
+-- or down), else "steady". nil without 3+ days of history.
+local STEADY = 0.05
+function ns.PriceHistory(itemID)
+	local pi = ns.PriceInfo(itemID)
+	if not (pi and pi.low and pi.high) then return nil end
+	local t = pi.trend or 0
+	return pi.low, pi.high, (t >= STEADY and "rising") or (t <= -STEADY and "falling") or "steady", pi.trend
+end
+-- the tooltip's line: "7 days", "low 22s · high 31s · rising +12%"
+function ns.HistoryLine(itemID)
+	local lo, hi, dir, t = ns.PriceHistory(itemID)
+	if not lo then return nil end
+	local col = (dir == "rising" and GREEN) or (dir == "falling" and RED) or GREY
+	return { "7 days", "low " .. approx(lo) .. " · high " .. approx(hi) .. " · " .. col .. dir ..
+		((dir ~= "steady" and t) and string.format(" %+d%%", math.floor(t * 100 + 0.5)) or "") .. "|r" }
+end
+
+-- the price Goldfang values an item at: the plan's (capped for resets, realm-checked) where it has one, else Prices.lua
+function ns.Price(itemID)
+	local it = ns.data and ns.data.items and ns.data.items[itemID]
+	if it and it.p then return it.p end
+	local p = ns.prices and ns.prices[itemID]
+	return type(p) == "string" and tonumber(p:match("^([^,]*)")) or nil
+end
+
+-- sells region-wide, but on your realm most of it runs out unsold (the plan's items: xp; any item: Prices.lua)
+local EXPIRES = "Mostly expires unsold on your realm"
+
+local function perDay(s)
+	return s >= 10 and string.format("%d", s) or string.format("%.1f", s)
+end
+
+-- where the sale numbers come from (Prices.lua): the region data (an auction addon's, or "region": the price feed's over every
+-- auction house, 2026-11-26), or Goldfang's own estimates from your auction house's snapshots (release plan section 5)
+local function own() return ns.pricesSource == "goldfang" end
+function ns.SaleWhere() return own() and "here, est." or "region" end
+
+-- the lines for an item only Prices.lua knows (not in the plan's data)
+local function priceOnlyLines(pi, itemID)
+	local lines = {}
+	if pi.price then
+		table.insert(lines, { "Market", ns.Money(pi.price) .. (pi.spd and (GREY .. "  (" .. perDay(pi.spd) .. "/day " .. ns.SaleWhere() .. ")|r") or "") })
+	end
+	if pi.sale and pi.sale ~= pi.price then
+		table.insert(lines, { "Sells for", ns.Money(pi.sale) .. GREY .. (own() and "  (your AH, 7-day median)|r" or "  (region avg)|r") })
+	end
+	if pi.min or pi.listed then
+		table.insert(lines, { "Your AH", (pi.min and ("from " .. ns.Money(pi.min)) or "") .. (pi.listed and (GREY .. "  " .. pi.listed .. " listed|r") or "") })
+	end
+	local hist = pi.low and ns.HistoryLine(itemID)   -- (it says the week's trend too)
+	if hist then
+		table.insert(lines, hist)
+	elseif pi.trend then
+		table.insert(lines, { "AH price", (pi.trend < 0 and RED or GREEN) .. string.format("%+d%% this week", math.floor(pi.trend * 100 + 0.5)) .. "|r" })
+	end
+	if pi.xp == 1 then
+		table.insert(lines, { EXPIRES, "" })
+	end
+	return lines
+end
+
+-- Who drops it (Quests.lua: the public Forever quest data, with your own rate once you've looted enough of that mob, else
+-- Classic's; 2026-11-15): up to 3 lines "Galak Scout (25-26, Thousand Needles)" "12%".
+local DROP_LINES = 3
+function ns.DropLines(itemID)
+	local dr = ns.QDrops and ns.QDrops(itemID)
+	if not dr then return nil end
+	local lines = {}
+	for k = 1, #dr, 3 do
+		if #lines >= DROP_LINES then break end
+		local n = ns.QNpc and ns.QNpc(dr[k])
+		if n then
+			local rate, src = dr[k + 1], dr[k + 2]
+			local r = rate < 0 and (GREY .. "?|r") or rate >= 1 and string.format("%.1f a kill", rate) or pct(rate)
+			if src == 1 then r = GREEN .. r .. "|r" .. GREY .. " yours|r" end
+			local lv = n.min and ((n.max and n.max ~= n.min) and (n.min .. "-" .. n.max) or tostring(n.min)) or "?"
+			local zone = ns.QWhere and select(2, ns.QWhere(n)) or n.zone
+			lines[#lines + 1] = { (#lines == 0 and "Drops from " or "  ") .. n.name .. GREY .. " (" .. lv .. ((zone and ns.ZoneName(zone)) and (", " .. ns.ZoneName(zone)) or "") .. ")|r", r }
+		end
+	end
+	return #lines > 0 and lines or nil
+end
+
+local function withDrops(lines, itemID)
+	local dl = ns.DropLines(itemID)
+	if not dl then return lines end
+	lines = lines or {}
+	for _, l in ipairs(dl) do lines[#lines + 1] = l end
+	return lines
+end
+
+-- Pure function so it can be tested: returns a list of {left, right} lines for an item id.
+function ns.TooltipLines(itemID)
+	local d = ns.data
+	local it = d and d.items and d.items[itemID]
+	if not it then
+		local pi = ns.PriceInfo(itemID)
+		if not pi then   -- Goldfang on its own (no Prices.lua from the companion): your own AH scans (Scan.lua)
+			local price, at, q = ns.Live(itemID)
+			if price then
+				local ago = time() - (at or 0)
+				local when = ago < 3600 and "just now" or ago < 86400 and string.format("%dh ago", math.floor(ago / 3600))
+					or string.format("%dd ago", math.floor(ago / 86400))
+				return withDrops({ { "Your AH", "from " .. ns.Money(price) .. GREY .. "  (" .. (q and (q .. " listed, ") or "") ..
+					"your scan " .. when .. ")|r" } }, itemID)
+			end
+		end
+		return withDrops(pi and priceOnlyLines(pi, itemID) or nil, itemID)
+	end
+	local lines = {}
+	if it.p then
+		local right = ns.Money(it.p)
+		if it.s then right = right .. GREY .. string.format("  (%s/day %s)", perDay(it.s), ns.SaleWhere()) .. "|r" end
+		table.insert(lines, { "Market", right })
+	end
+	if it.fl then
+		local right = ns.Money(it.fl)
+		local live = ns.LivePrice and ns.LivePrice(itemID)
+		if live then
+			right = right .. GREY .. "  (AH " .. ns.Money(live) .. ")|r " .. (live >= it.fl and (GREEN .. "ok") or (RED .. "hold")) .. "|r"
+		end
+		table.insert(lines, { "Post at least", right })
+	end
+	if it.n and it.n > 0 then
+		local right = string.format("%d sold", it.n)
+		if it.st then right = right .. ", " .. pct(it.st) .. " sell-through" end
+		table.insert(lines, { "You", right })
+		if it.a then
+			local avg = "avg " .. ns.Money(it.a)
+			if it.m then avg = avg .. ", margin " .. ((it.m >= 0) and GREEN or RED) .. pct(it.m) .. "|r" end
+			table.insert(lines, { " ", avg })
+		end
+	end
+	-- how your own auctions of it ended (mailbox log / your AH addon's accounting), and what that means for posting it
+	local tries, sold, expired = 0, 0, 0
+	if ns.SellStats then tries, sold, expired = ns.SellStats(itemID) end
+	if tries > 0 then
+		local right = string.format("%d of %d sold", sold, tries) .. (expired > 0 and string.format(", %d expired", expired) or "")
+		local verdict = ns.PostVerdict and ns.PostVerdict(itemID)
+		if verdict == "vendor" then
+			right = right .. " " .. RED .. "vendor it|r"
+		elseif verdict == "slow" then
+			right = right .. " " .. GREY .. "(slow)|r"
+		end
+		table.insert(lines, { "Your auctions", right })
+	end
+	local hist = ns.HistoryLine(itemID)   -- the 7-day low and high (Prices.lua), above the plan's trend and its advice
+	if hist then table.insert(lines, hist) end
+	local trend = ns.TrendText and ns.TrendText(itemID)
+	if trend then
+		table.insert(lines, { "AH price", ((it.td or 0) < 0 and RED or GREEN) .. trend .. "|r" ..
+			(ns.Falling(itemID) and (GREY .. ": dipped, tends to bounce: hold a day|r") or "") ..
+			(ns.Risen and ns.Risen(itemID) and (GREY .. ": up 10%+ in 2 days, rises fall back: sell now|r") or "") })
+	elseif ns.Risen and ns.Risen(itemID) then
+		table.insert(lines, { "AH price", GREEN .. string.format("up %d%% in 2 days", math.floor((it.rise or 0) * 100 + 0.5)) .. "|r" ..
+			GREY .. ": rises fall back, sell now|r" })
+	end
+	if it.cp then
+		local col = it.cp >= 0 and GREEN or RED
+		table.insert(lines, { "Craft", col .. (it.cp >= 0 and "+" or "") .. ns.Money(it.cp) .. "|r each" .. (it.cb and (GREY .. " (" .. it.cb .. ")|r") or "") })
+	end
+	if it.f then
+		table.insert(lines, { it.f, "" })
+	end
+	if it.xp == 1 then
+		table.insert(lines, { EXPIRES, "" })
+	end
+	return withDrops(lines, itemID)
+end
+
+local function OnTooltipSetItem(tooltip, data)
+	if not (ns.db and ns.db.settings.tooltip) or not data then return end
+	local id = data.id
+	if id == nil or (issecretvalue and issecretvalue(id)) then return end
+	local lines = ns.TooltipLines(id)
+	if not lines or #lines == 0 then return end
+	tooltip:AddLine(GOLD .. "Goldfang|r")
+	for _, l in ipairs(lines) do
+		if l[2] ~= "" then
+			tooltip:AddDoubleLine("  " .. l[1], l[2], 0.8, 0.8, 0.8, 1, 1, 1)
+		else
+			tooltip:AddLine("  " .. l[1], 1, 0.82, 0)
+		end
+	end
+	-- (the price feed, wowgold.pricefeed: Blizzard credited as the source of the data, as their API terms ask, 2.13;
+	-- with an auction addon's data on too, 2026-11-26 review)
+	if ns.pricesFeed then tooltip:AddLine("  AH data: Blizzard Entertainment", 0.55, 0.55, 0.52) end
+end
+
+if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and Enum.TooltipDataType then
+	TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, OnTooltipSetItem)
+end
+
+-- ---------------------------------------------------------------- craft check
+-- On a recipe's tooltip in your profession window (2026-11-30, the owner: a crafting check on recipe tooltips): what its
+-- mats cost at their price, what the result sells for (the AH's price after its 5% cut, or a vendor's if more) and the
+-- difference, "Mats ~1g 20s · sells ~1g 85s · +65s each"; and "Sell the mats instead" when they'd sell for more than
+-- the result. The reagents and counts are the game's (the trade skill and craft windows' own calls), read when the
+-- tooltip shows; nothing when a price or a reagent can't be read. Tooltip lines only: it changes nothing.
+local function secret(v) return issecretvalue and issecretvalue(v) end
+local AH_KEEP = 0.95   -- what the AH leaves you of a sale (its 5% cut)
+
+-- what one of an item fetches when you sell it: the AH's price after the cut, or a vendor's if that's more
+local function sellsFor(id)
+	local p = ns.Price(id)
+	local ah = (p and p > 0) and p * AH_KEEP or nil
+	local v = ns.VendorPrice and ns.VendorPrice(id)
+	if v and v > 0 and (not ah or v > ah) then return v end
+	return ah
+end
+
+-- the lines for a recipe: result (an item id, or nil for one that makes no item, an enchant), made (how many a craft
+-- makes, on average), mats ({ { id = , n = }, ... }). nil when a mat's price, or the result's, isn't known
+function ns.CraftWords(result, made, mats)
+	if type(mats) ~= "table" or #mats == 0 then return nil end
+	local cost, matsSell = 0, 0
+	for _, m in ipairs(mats) do
+		local p = m.id and ns.Price(m.id)
+		if not (p and p > 0 and m.n and m.n > 0) then return nil end
+		cost = cost + p * m.n
+		matsSell = matsSell + (sellsFor(m.id) or 0) * m.n
+	end
+	if not result then return { "Mats ~" .. approx(cost) .. GREY .. " (nothing to sell: it makes no item)|r" } end
+	local unit = sellsFor(result)
+	if not unit then return nil end
+	made = (made and made > 0) and made or 1
+	local value = unit * made
+	local profit = value - cost
+	local lines = { string.format("Mats ~%s · %s ~%s · %s%s%s|r %s", approx(cost),
+		made == 1 and "sells" or string.format("%g sell for", made), approx(value), profit >= 0 and GREEN or RED,
+		profit >= 0 and "+" or "-", approx(math.abs(profit)), made == 1 and "each" or "a craft") }
+	if value < matsSell then
+		lines[#lines + 1] = RED .. "Sell the mats instead: they're worth more than the result|r"
+	end
+	return lines
+end
+
+local function itemOf(link)
+	if type(link) ~= "string" or secret(link) then return nil end
+	return tonumber(link:match("item:(%d+)"))
+end
+local function call(name, ...)   -- (a call the client may not have, or may refuse: nothing)
+	local f = _G[name]
+	if type(f) ~= "function" then return nil end
+	local ok, a, b, c, d = pcall(f, ...)
+	if ok then return a, b, c, d end
+end
+local CALLS = {   -- the trade skill window's calls, and the craft window's (Enchanting)
+	trade = { link = "GetTradeSkillItemLink", made = "GetTradeSkillNumMade", n = "GetTradeSkillNumReagents",
+		info = "GetTradeSkillReagentInfo", rlink = "GetTradeSkillReagentItemLink" },
+	craft = { link = "GetCraftItemLink", made = "GetCraftNumMade", n = "GetCraftNumReagents",
+		info = "GetCraftReagentInfo", rlink = "GetCraftReagentItemLink" },
+}
+
+-- the lines for recipe `index` of the trade skill ("trade") or craft ("craft") window, read from the game
+function ns.CraftCheck(kind, index)
+	local c = CALLS[kind]
+	if not c or type(index) ~= "number" or secret(index) then return nil end
+	local n = call(c.n, index)
+	if type(n) ~= "number" or secret(n) or n < 1 then return nil end
+	local mats = {}
+	for r = 1, n do
+		local _, _, count = call(c.info, index, r)
+		local id = itemOf((call(c.rlink, index, r)))
+		if type(count) ~= "number" or secret(count) or not id then return nil end
+		mats[#mats + 1] = { id = id, n = count }
+	end
+	local link = call(c.link, index)
+	if type(link) ~= "string" or secret(link) then return nil end
+	local result = itemOf(link)
+	if not result and not link:find("enchant:") then return nil end   -- (neither an item nor an enchant: can't tell)
+	local lo, hi = call(c.made, index)
+	local made = 1
+	if type(lo) == "number" and not secret(lo) and lo > 0 then
+		made = (type(hi) == "number" and not secret(hi) and hi >= lo) and (lo + hi) / 2 or lo
+	end
+	return ns.CraftWords(result, made, mats)
+end
+
+-- the newer profession window (2026-11-30: Goldfang reads recipes through C_TradeSkillUI, so Forever may have it): a
+-- recipe's tooltip goes through GameTooltip:SetRecipeResultItem(recipeID, ...), and its mats come from the recipe's
+-- schematic. Nothing when the client hasn't these calls, or a reagent slot can be filled by several items (a choice)
+function ns.CraftCheckRecipe(recipeID)
+	local T = C_TradeSkillUI
+	if type(recipeID) ~= "number" or secret(recipeID) or not (T and T.GetRecipeSchematic) then return nil end
+	local ok, s = pcall(T.GetRecipeSchematic, recipeID, false)
+	if not (ok and type(s) == "table") then return nil end
+	local mats = {}
+	for _, slot in ipairs(s.reagentSlotSchematics or {}) do
+		local r = slot.reagents
+		local required = slot.required ~= false and (slot.reagentType == nil or slot.reagentType == 1
+			or (Enum and Enum.CraftingReagentType and slot.reagentType == Enum.CraftingReagentType.Basic))
+		if required then
+			if type(r) ~= "table" or #r ~= 1 or type(r[1].itemID) ~= "number" then return nil end
+			local n = slot.quantityRequired
+			if type(n) ~= "number" or secret(n) or n < 1 then return nil end
+			mats[#mats + 1] = { id = r[1].itemID, n = n }
+		end
+	end
+	if #mats == 0 then return nil end
+	local result = type(s.outputItemID) == "number" and s.outputItemID or nil
+	local lo, hi = s.quantityMin, s.quantityMax
+	local made = (type(lo) == "number" and lo > 0) and ((type(hi) == "number" and hi >= lo) and (lo + hi) / 2 or lo) or 1
+	local enchant = s.isEnchantingRecipe or (Enum and Enum.TradeskillRecipeType and s.recipeType == Enum.TradeskillRecipeType.Enchant)
+	if not result and not enchant then return nil end
+	return ns.CraftWords(result, made, mats)
+end
+
+-- (which hooks went on and which have fired: /gf check says, so a play test shows which window Forever has; 2026-11-30)
+ns.craftHooks = { on = {}, fired = {} }
+local function addCraftLines(tt, kind, index, reagent)
+	ns.craftHooks.fired[kind] = true
+	if reagent ~= nil and kind ~= "recipe" then return end   -- (a reagent's own tooltip; the newer call's 2nd is its reagents)
+	if not (ns.db and ns.db.settings and ns.db.settings.tooltip ~= false) then return end
+	local ok, lines
+	if kind == "recipe" then ok, lines = pcall(ns.CraftCheckRecipe, index) else ok, lines = pcall(ns.CraftCheck, kind, index) end
+	if not (ok and lines and tt and tt.AddLine) then return end
+	for i, l in ipairs(lines) do tt:AddLine((i == 1 and (GOLD .. "Goldfang:|r ") or "  ") .. l, 0.8, 0.8, 0.8) end
+	if tt.Show then tt:Show() end
+end
+ns.CraftTooltip = addCraftLines   -- (tests)
+if hooksecurefunc and GameTooltip then
+	for _, h in ipairs({ { "SetTradeSkillItem", "trade" }, { "SetCraftItem", "craft" }, { "SetCraftSpell", "craft" },
+		{ "SetRecipeResultItem", "recipe" } }) do
+		-- (a client without the method: hooksecurefunc errors, and the pcall leaves it out)
+		if pcall(hooksecurefunc, GameTooltip, h[1], function(tt, index, reagent) addCraftLines(tt, h[2], index, reagent) end) then
+			ns.craftHooks.on[h[1]] = true
+		end
+	end
+end

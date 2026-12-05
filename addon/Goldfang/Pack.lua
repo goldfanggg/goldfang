@@ -1,0 +1,203 @@
+-- Packed tables (2026-11-21 memory pass, the owner: "reduce memory so there's more headroom"). The big generated
+-- tables (quests, NPCs, objects, items, drops, prices, posting rules: ~31,000 rows) each cost a table slot and a string
+-- header per row, about as much again as the rows themselves. Packed, the rows sit ~24 to a string, bucketed by id
+-- ("\n<id>=<row>\n<id>=<row>\n"), and a lookup finds its row in its bucket: half the memory (~1.8 MB less), ~1 us a
+-- lookup. Loaded first (the generated files use it). Plain tables (older files, tests) work as before everywhere.
+local _, ns = ...
+
+local NL = "\n"
+local find, sub, type, tonumber = string.find, string.sub, type, tonumber
+
+-- Rulesets (2026-11-27, the owner on a new PvP-ruleset priest: Goldfang said "Mail 6 AH items to Bank Ember", a Normal
+-- character, and pooled the Normal characters' gold toward the mount): on Forever one realm holds several rulesets
+-- (Normal, PvP, RP, RP-PvP, Hardcore), each its own world: the game refuses mail between them ("You can't send mail to
+-- that ruleset.") and each has its own auction houses. So only the characters on the ruleset you're on are listed or
+-- used anywhere: Characters, mail, gold toward the goal, the bank character. GetRealmName() is "" there now, so the
+-- ruleset comes from the game's rules (C_GameRules). "Normal" | "PvP" | "RP" | "RPPvP" | "Hardcore", nil without them.
+function ns.Ruleset()
+	local gr, rules = C_GameRules, Enum and Enum.GameRule
+	if not (gr and type(gr.IsGameRuleActive) == "function" and rules) then return nil end
+	local function on(key)
+		if rules[key] == nil then return nil end
+		local ok, v = pcall(gr.IsGameRuleActive, rules[key])
+		if not ok or (issecretvalue and issecretvalue(v)) then return nil end
+		return v and true or false
+	end
+	local pvp, rp, hc = on("PvPRuleset"), on("RPRuleset"), on("HardcoreRuleset")
+	if hc == nil and type(gr.IsHardcoreActive) == "function" then
+		local ok, v = pcall(gr.IsHardcoreActive)
+		if ok and not (issecretvalue and issecretvalue(v)) then hc = v and true or false end
+	end
+	if pvp == nil and rp == nil and hc == nil then return nil end
+	if hc then return "Hardcore" end
+	if pvp and rp then return "RPPvP" end
+	return pvp and "PvP" or rp and "RP" or "Normal"
+end
+
+-- Each ruleset's own prices and plan (2026-11-27, the owner: "now do the PvP auction house prices"): each ruleset has
+-- its own auction houses, so the companion writes Data.lua and Prices.lua once per ruleset you have characters on, each
+-- a function, and only the one for the ruleset you're on is built (the others are dropped unread: no memory). When the
+-- game hasn't said the ruleset yet as the files load, Normal's goes in, the others are kept, and PLAYER_LOGIN picks
+-- again (ns.PickRulesetSets, Core.lua). A ruleset with none of its own (a character the companion hasn't seen yet) has
+-- no plan or prices until the companion's next run: another ruleset's would be another auction house's.
+local pending, chosen = nil, {}
+local function apply(kind, rs, build)
+	local v = build and build() or nil
+	chosen[kind] = rs
+	if kind == "data" then
+		ns.data = v
+	else
+		v = v or {}
+		ns.prices, ns.pricesAt, ns.pricesSource, ns.pricesFeed = v.prices or {}, v.at, v.source, v.feed
+		ns.pricesHouse = v.house
+	end
+	ns.dataRuleset = rs
+end
+-- kind: "data" (Data.lua's ns.data) | "prices" (Prices.lua's ns.prices, pricesAt, pricesSource, pricesFeed, pricesHouse)
+-- whose totals these are: "all characters" with one ruleset, else "your PvP characters" (2026-11-27: the companion
+-- counts each ruleset's characters only: its goal gold, Stats and the week's review)
+function ns.CharactersLabel()
+	local rs = ns.Ruleset() or ns.dataRuleset or "Normal"
+	local plan = ns.data and ns.data.plan
+	local others = plan and plan.rulesets and next(plan.rulesets) ~= nil
+	if rs == "Normal" and not others then return "all characters" end
+	return "your " .. rs .. " characters"
+end
+
+function ns.RulesetSet(kind, rs, build)
+	local now = ns.Ruleset()
+	if now then
+		if rs == now then apply(kind, rs, build) end
+		return
+	end
+	pending = pending or {}
+	pending[kind] = pending[kind] or {}
+	pending[kind][rs] = build
+	if rs == "Normal" then apply(kind, rs, build) end
+end
+function ns.PickRulesetSets()
+	local p = pending
+	pending = nil
+	if not p then return end
+	local now = ns.Ruleset() or "Normal"
+	for kind, sets in pairs(p) do
+		if chosen[kind] ~= now then apply(kind, now, sets[now]) end
+	end
+end
+
+-- t[id] works as on a plain table (reads only); ns.Rows(t) goes through every row
+function ns.Packed(buckets)
+	local nb = #buckets
+	if nb == 0 then return {} end
+	return setmetatable({}, {
+		packed = buckets,
+		__index = function(_, id)
+			if type(id) ~= "number" then return nil end
+			local b = buckets[id % nb + 1]
+			local key = NL .. id .. "="
+			local s = find(b, key, 1, true)
+			if not s then return nil end
+			s = s + #key
+			return sub(b, s, find(b, NL, s, true) - 1)
+		end,
+		__newindex = function() error("Goldfang: a packed table is read-only") end,
+	})
+end
+
+-- Packed records (Data.lua's items, Snipe rows and mob values): each row its fields TAB-joined in the order of `fields`, and t[id] gives back the
+-- record as a table ({ p = 6, cb = "...", ns = true }), decoded when first read and kept while anything holds it (a
+-- weak cache: the same table on every read, and they don't pile up). Read-only like ns.Packed.
+function ns.PackedRecords(fields, buckets)
+	local raw = ns.Packed(buckets)
+	local rmt = getmetatable(raw)
+	if not rmt then return {} end
+	local cache = setmetatable({}, { __mode = "v" })
+	local function decode(row)
+		local r, i = {}, 0
+		for v in (row .. "\t"):gmatch("([^\t]*)\t") do
+			i = i + 1
+			local f = fields[i]
+			if f and v ~= "" then r[f] = (v == "true") or tonumber(v) or v end
+		end
+		return r
+	end
+	return setmetatable({}, {
+		packed = rmt.packed,
+		record = true,
+		__index = function(_, id)
+			local r = cache[id]
+			if r then return r end
+			local row = raw[id]
+			if not row then return nil end
+			r = decode(row)
+			cache[id] = r
+			return r
+		end,
+		__newindex = rmt.__newindex,
+	})
+end
+
+-- Lazy tables (2026-11-21, the owner: "do the rest of Data.lua too"): some values kept as Lua source until something
+-- first reads them, then built once and kept (later reads are plain). Data.lua's per-character sections (only the
+-- character you're on is read at login), the trainers by profession and the Stats tab's data. `plain` holds the rest;
+-- `name` (plan.profPlans) says which section in an error.
+-- A section that won't build is reported once (the error handler: your error list, the error window) and reads as
+-- missing; the same source would fail the same way, so it isn't tried again (2026-11-22: it used to be silent).
+local loadstring, tostring = loadstring, tostring
+function ns.Lazy(plain, srcs, name)
+	local keys = {}
+	for k in pairs(srcs) do keys[#keys + 1] = k end
+	return setmetatable(plain, {
+		lazy = keys,
+		__index = function(t, k)
+			local s = srcs[k]
+			if not s then return nil end
+			srcs[k] = nil
+			local where = (name or "data") .. "." .. tostring(k)
+			local f, e = loadstring(s, "=Goldfang " .. where)
+			local ok, v = false, nil
+			if f then ok, v = pcall(f, ns) else v = e end
+			if not ok then
+				local msg = "Goldfang: Data.lua's " .. where .. " wouldn't build: " .. tostring(v)
+				local h = geterrorhandler and geterrorhandler()
+				if h then pcall(h, msg) end
+				return nil
+			end
+			rawset(t, k, v)
+			return v
+		end,
+	})
+end
+
+-- for id, row in ns.Rows(t): every row of a table, packed, lazy or plain (pairs() sees nothing in a packed one, and
+-- only what's been read of a lazy one); a packed record's row is its table
+function ns.Rows(t)
+	local mt = type(t) == "table" and getmetatable(t)
+	if mt and mt.lazy then
+		for _, k in ipairs(mt.lazy) do local _ = t[k] end
+		return pairs(t)
+	end
+	local b = mt and mt.packed
+	if not b then return pairs(t or {}) end
+	local i, it = 0, nil
+	return function()
+		while true do
+			if it then
+				local id, row = it()
+				if id then
+					id = tonumber(id)
+					return id, (mt.record and t[id] or row)
+				end
+			end
+			i = i + 1
+			if not b[i] then return nil end
+			it = b[i]:gmatch("\n(%-?%d+)=([^\n]*)")
+		end
+	end
+end
+
+-- has it any rows (next() sees none in a packed table)
+function ns.HasRows(t)
+	local f, s, c = ns.Rows(t)
+	return f(s, c) ~= nil
+end

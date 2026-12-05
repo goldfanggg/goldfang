@@ -1,0 +1,287 @@
+<!doctype html>
+<!-- The Goldfang companion's window (2026-11-28, the owner: "it currently feels like a work in progress app ... improve
+     the UI ... so it feels polished"; chose: drawn like goldfang.gg, a short tray menu). Shown by pywebview through
+     Windows' own web view; wowgold/companion.py's Api answers window.pywebview.api.*. Nothing is fetched from the web. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Goldfang</title>
+<style>
+:root { --bg: #070505; --panel: rgba(255, 244, 225, 0.035); --line: rgba(236, 228, 212, 0.13); --line-hi: rgba(232, 184, 74, 0.5);
+  --gold: #d9aa45; --gold-hi: #f2c766; --bone: #e9e1d3; --muted: #948a7a; --ember: #c4471b; --ok: #7cba6a; --bad: #e0765a;
+  --caps: "Segoe UI", Arial, sans-serif; --sans: "Segoe UI", Arial, sans-serif; }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--bone); font: 14px/1.55 var(--sans); user-select: none;
+  -webkit-user-select: none; cursor: default; overflow: hidden; }
+body { display: flex; flex-direction: column; }
+.caps { font-family: var(--caps); text-transform: uppercase; letter-spacing: 0.24em; font-weight: 600; font-size: 11px; }
+header { display: flex; align-items: center; gap: 12px; height: 92px; padding: 0 22px; border-bottom: 1px solid var(--line); flex: none; }
+header img { height: 58px; }
+header .ver { margin-left: auto; color: var(--muted); }
+main { flex: 1; overflow-y: auto; padding: 18px 22px; }
+footer { height: 48px; padding: 0 22px; border-top: 1px solid var(--line); display: flex; gap: 18px; align-items: center; color: var(--muted); font-size: 12px; line-height: 1; flex: none; }
+footer a { color: var(--muted); cursor: pointer; } footer a:hover { color: var(--gold-hi); }
+footer .sp { margin-left: auto; }
+h1 { font: 600 17px var(--sans); margin: 0 0 6px; color: var(--bone); }
+p { margin: 0 0 12px; } .muted { color: var(--muted); }
+a { color: var(--gold); text-decoration: none; cursor: pointer; } a:hover { color: var(--gold-hi); }
+.btn { font: 600 11px var(--caps); letter-spacing: 0.2em; text-transform: uppercase; padding: 10px 16px; background: transparent;
+  color: var(--bone); border: 1px solid var(--line); cursor: pointer; transition: border-color .15s, color .15s, background .15s; }
+.btn:hover { border-color: var(--line-hi); color: var(--gold-hi); }
+.btn.gold { background: var(--gold); color: #1a1206; border-color: var(--gold); }
+.btn.gold:hover { background: var(--gold-hi); border-color: var(--gold-hi); color: #1a1206; }
+.btn[disabled] { opacity: .5; cursor: default; }
+.row { display: flex; gap: 10px; flex-wrap: wrap; }
+.status { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border: 1px solid var(--line); background: var(--panel); margin-bottom: 14px; }
+.dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); flex: none; }
+.dot.ok { background: var(--ok); } .dot.busy { background: var(--gold); animation: pulse 1.2s infinite; } .dot.bad { background: var(--bad); }
+@keyframes pulse { 50% { opacity: .35; } }
+.tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
+.tile { border: 1px solid var(--line); padding: 10px 12px; background: var(--panel); }
+.tile .k { color: var(--muted); font-size: 10.5px; } .tile .v { font-size: 17px; margin-top: 2px; }
+.line { color: var(--muted); font-size: 13px; margin-bottom: 16px; }
+.line b { color: var(--bone); font-weight: 500; }
+.field { margin-bottom: 16px; } .field .k { color: var(--gold); margin-bottom: 6px; }
+.path { display: flex; gap: 8px; align-items: center; }
+.path input { flex: 1; background: rgba(255,255,255,.03); border: 1px solid var(--line); color: var(--bone); font: 13px var(--sans); padding: 8px 10px; }
+.path input:focus { outline: none; border-color: var(--line-hi); }
+.note { font-size: 12.5px; margin-top: 6px; } .note.ok { color: var(--ok); } .note.bad { color: var(--bad); }
+label.chk { display: flex; gap: 10px; align-items: flex-start; padding: 6px 0; cursor: pointer; }
+label.chk input { margin-top: 3px; accent-color: var(--gold); width: 15px; height: 15px; flex: none; }
+label.chk.sub { padding-left: 24px; font-size: 13px; color: var(--muted); }
+.steps { display: flex; gap: 6px; margin-bottom: 16px; } .steps i { flex: 1; height: 3px; background: var(--line); } .steps i.on { background: var(--gold); }
+.nav { display: flex; justify-content: space-between; margin-top: 18px; }
+.back { color: var(--muted); font-size: 12.5px; margin-bottom: 12px; display: inline-block; }
+.tell { border: 1px solid var(--line-hi); padding: 10px 12px; background: var(--panel); font-size: 12.5px; margin-top: 8px; }
+.tell p, .tell ul { margin: 6px 0; } .tell ul { padding-left: 18px; } .tell li { margin: 3px 0; }
+.box { border: 1px solid var(--line); padding: 10px 12px; background: var(--panel); font-size: 12.5px; color: var(--muted); white-space: pre-wrap; }
+.hide { display: none !important; }
+hr { border: 0; border-top: 1px solid var(--line); margin: 18px 0; }
+::-webkit-scrollbar { width: 8px; } ::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: rgba(236, 228, 212, 0.16); } ::-webkit-scrollbar-thumb:hover { background: rgba(232, 184, 74, 0.45); }
+label.chk.sub input:disabled + span { opacity: .45; }
+</style>
+</head>
+<body>
+<header><img src="logo-mark.webp" alt="Goldfang"><span class="caps ver" id="ver"></span></header>
+<main>
+
+<!-- first run: three steps -->
+<section id="setup1" class="hide">
+  <div class="steps"><i class="on"></i><i></i><i></i></div>
+  <div class="caps muted">Step 1 of 3</div>
+  <h1>Your World of Warcraft folder</h1>
+  <p class="muted">Goldfang reads the game's saved files from here and keeps its addon up to date.</p>
+  <div class="field"><div class="path"><input id="wow" spellcheck="false"><button class="btn" id="browse">Browse</button></div>
+    <div class="note" id="wownote"></div></div>
+  <label class="chk"><input type="checkbox" id="install" checked><span>Install the Goldfang addon there (or update it)</span></label>
+  <div class="nav"><span></span><button class="btn gold" id="next1">Next</button></div>
+</section>
+
+<section id="setup2" class="hide">
+  <div class="steps"><i class="on"></i><i class="on"></i><i></i></div>
+  <div class="caps muted">Step 2 of 3</div>
+  <h1>Help make Goldfang better?</h1>
+  <p class="muted">What you share is combined with other players' before anything is published, and never with your name.
+    It's how the route gets faster and the prices stay fresh for everyone. <a id="privacy1">What's sent, exactly</a></p>
+  <label class="chk"><input type="checkbox" id="share"><span>Share my game data</span></label>
+  <div id="parts1"></div>
+  <div class="nav"><button class="btn" id="back2">Back</button><button class="btn gold" id="next2">Next</button></div>
+</section>
+
+<section id="setup3" class="hide">
+  <div class="steps"><i class="on"></i><i class="on"></i><i class="on"></i></div>
+  <div class="caps muted">Step 3 of 3</div>
+  <h1>Ready</h1>
+  <p class="muted">Goldfang updates every hour from the tray by the clock. Closing this window keeps it running there.</p>
+  <label class="chk"><input type="checkbox" id="startup" checked><span>Start with Windows (recommended: it keeps your data fresh)</span></label>
+  <p class="muted" style="margin-top:12px">One thing to do: log in to the game once with Goldfang ticked in the AddOns list.</p>
+  <div class="note bad" id="finishnote"></div>
+  <div class="nav"><button class="btn" id="back3">Back</button><button class="btn gold" id="finish">Finish</button></div>
+</section>
+
+<!-- the main window -->
+<section id="home" class="hide">
+  <div class="status"><span class="dot" id="dot"></span><span id="statustext"></span></div>
+  <div class="tiles">
+    <div class="tile"><div class="k caps">Last refresh</div><div class="v" id="last"></div></div>
+    <div class="tile"><div class="k caps">Next refresh</div><div class="v" id="next"></div></div>
+    <div class="tile"><div class="k caps">Auction prices</div><div class="v" id="prices"></div></div>
+    <div class="tile"><div class="k caps">Characters</div><div class="v" id="chars"></div></div>
+  </div>
+  <div class="line" id="shareline"></div>
+  <div class="row"><button class="btn gold" id="runnow" title="New auction prices, your plans and route, and sharing, now instead of on the hour">Refresh now</button><button class="btn" id="review">Weekly review</button>
+    <button class="btn hide" id="dashboard">My dashboard</button>
+    <button class="btn" id="opensettings">Settings</button></div>
+  <div class="line hide" id="dashline"></div>
+</section>
+
+<section id="settings" class="hide">
+  <a class="back" id="closesettings">&larr; Back</a>
+  <div class="field"><div class="k caps">World of Warcraft folder</div>
+    <div class="path"><input id="wow2" spellcheck="false"><button class="btn" id="browse2">Change</button></div>
+    <div class="note" id="wownote2"></div>
+    <div class="row" style="margin-top:10px"><button class="btn" id="reinstall">Reinstall the addon</button></div>
+    <div class="note">Puts this version's addon back in the folder above, if it's missing or broken. New versions come
+      by themselves (Check for updates, below).</div></div>
+  <hr>
+  <div class="field"><div class="k caps">Sharing</div>
+    <label class="chk"><input type="checkbox" id="share2"><span>Share my game data</span></label>
+    <div id="parts2"></div>
+    <div class="row" style="margin-top:8px"><button class="btn" id="preview">See what would be sent</button><a id="privacy2" style="align-self:center">Privacy</a></div>
+    <div class="box hide" id="previewbox" style="margin-top:10px"></div></div>
+  <hr>
+  <label class="chk"><input type="checkbox" id="startup2"><span>Start with Windows</span></label>
+  <label class="chk"><input type="checkbox" id="autoupdate"><span>Keep Goldfang up to date by itself (the companion and the addon)</span></label>
+  <div class="row" style="margin-top:6px;align-items:center"><button class="btn" id="checkupd">Check for updates</button><span class="muted" id="updline" style="font-size:12.5px"></span></div>
+  <div id="updnotes" class="muted hide" style="font-size:12.5px;margin-top:6px"></div>
+  <label class="chk" style="margin-top:10px"><input type="checkbox" id="early"><span>Get test builds early</span></label>
+  <div class="tell hide" id="earlybox">
+    <b>Test builds</b>
+    <p>You get each new version of Goldfang as soon as it's made, usually a few days before everyone else.</p>
+    <ul>
+      <li>They've had less testing, so you may hit bugs, odd routes or stutter. Fixes usually follow within a day or two.</li>
+      <li>Tell us on Discord when something goes wrong. Your reports decide when a build goes to everyone.</li>
+      <li>You can turn this off at any time. You keep the build you have until the normal version catches up.</li>
+    </ul>
+    <div class="row"><button class="btn gold" id="earlyyes">Get test builds</button><button class="btn" id="earlyno">Not now</button></div>
+  </div>
+  <div class="note" id="earlynote"></div>
+  <hr>
+  <div class="row"><button class="btn" id="datafolder">Open the data folder</button><button class="btn" id="quit">Quit Goldfang</button></div>
+</section>
+
+</main>
+<footer><a id="site">goldfang.gg</a><a id="discord">Discord</a><span class="sp" id="foot"></span></footer>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const api = () => window.pywebview.api;
+let S = null, view = null, draft = {};
+
+function show(v) {
+  for (const id of ["setup1", "setup2", "setup3", "home", "settings"]) $(id).classList.toggle("hide", id !== v);
+  view = v;
+}
+function parts(box, chosen, master, onToggle) {
+  box.innerHTML = "";
+  for (const p of S.parts) {
+    const l = document.createElement("label"); l.className = "chk sub";
+    const c = document.createElement("input"); c.type = "checkbox"; c.checked = chosen.includes(p.key); c.disabled = !master;
+    c.onchange = () => onToggle(p.key, c.checked);
+    const t = document.createElement("span"); t.textContent = p.label;
+    l.append(c, t); box.append(l);
+  }
+}
+function when(t) { return t ? new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "not yet"; }
+function age(s) {
+  if (s == null) return "none yet";
+  const m = Math.round(s / 60);
+  return m < 60 ? `${m} min old` : `${Math.round(m / 60)} h old`;
+}
+function folderNote(el, r) { el.textContent = r.msg || ""; el.className = "note " + (r.ok ? "ok" : "bad"); }
+
+async function refresh() {
+  S = await api().state();
+  $("ver").textContent = "Companion " + S.version;
+  $("foot").textContent = S.busy ? "Updating…" : "";
+  if (!S.setup) { if (!view || !view.startsWith("setup")) startSetup(); return; }
+  if (!view || view.startsWith("setup")) show("home");
+  const dot = $("dot");
+  dot.className = "dot " + (S.busy ? "busy" : S.problem ? "bad" : "ok");
+  $("statustext").textContent = S.busy ? (S.stage ? S.stage + "…" : "Updating Goldfang's data…") : (S.problem || "Prices and plans up to date");
+  $("last").textContent = when(S.last_run); $("next").textContent = when(S.next_run);
+  $("prices").textContent = age(S.prices_age); $("chars").textContent = S.characters == null ? "–" : S.characters;
+  $("shareline").innerHTML = S.share
+    ? `Sharing <b>on</b>: ${S.parts.filter(p => S.parts_on.includes(p.key)).map(p => p.short).join(", ") || "nothing ticked"}` +
+      (S.reports_sent ? ` · ${S.reports_sent} report${S.reports_sent > 1 ? "s" : ""} sent` : "")
+    : "Sharing <b>off</b>" + (S.reports_sent ? ` · ${S.reports_sent} report${S.reports_sent > 1 ? "s" : ""} sent` : "");
+  $("runnow").disabled = S.busy;
+  $("review").disabled = !S.has_review;
+  $("dashboard").classList.toggle("hide", !S.dashboard);
+  if (view === "settings") fillSettings(false);
+}
+
+function startSetup() {
+  draft = { wow: S.wow_dir || "", install: true, share: false, parts: S.parts.map(p => p.key), startup: true };
+  $("wow").value = draft.wow; folderNote($("wownote"), S.wow_check);
+  show("setup1");
+}
+$("browse").onclick = async () => { const r = await api().pick_folder(); if (r.path) { $("wow").value = r.path; folderNote($("wownote"), r); } };
+$("wow").onchange = async () => folderNote($("wownote"), await api().check_folder($("wow").value));
+$("next1").onclick = async () => {
+  const r = await api().check_folder($("wow").value); folderNote($("wownote"), r);
+  if (!r.ok) return;
+  draft.wow = $("wow").value; draft.install = $("install").checked;
+  $("share").checked = draft.share;
+  const redraw = () => parts($("parts1"), draft.parts, draft.share, (k, on) => {
+    draft.parts = on ? [...new Set([...draft.parts, k])] : draft.parts.filter(x => x !== k); });
+  $("share").onchange = () => { draft.share = $("share").checked; redraw(); };
+  redraw(); show("setup2");
+};
+$("back2").onclick = () => show("setup1");
+$("next2").onclick = () => { $("startup").checked = draft.startup; show("setup3"); };
+$("back3").onclick = () => show("setup2");
+$("finish").onclick = async () => {
+  draft.startup = $("startup").checked;
+  $("finish").disabled = true; $("finishnote").textContent = "";
+  const r = await api().finish_setup(draft);
+  $("finish").disabled = false;
+  if (!r.ok) { $("finishnote").textContent = r.msg; return; }
+  view = null; await refresh();
+};
+
+$("runnow").onclick = async () => { await api().run_now(); refresh(); };
+$("review").onclick = () => api().open_review();
+$("dashboard").onclick = async () => {
+  $("dashboard").disabled = true;
+  const r = await api().open_dashboard();
+  $("dashboard").disabled = false;
+  const line = $("dashline"); line.textContent = r.msg; line.classList.remove("hide");
+};
+$("opensettings").onclick = () => { fillSettings(true); show("settings"); };
+$("closesettings").onclick = () => { show("home"); refresh(); };
+function fillSettings(first) {
+  if (first) { $("wow2").value = S.wow_dir || ""; $("wownote2").textContent = ""; $("previewbox").classList.add("hide"); }
+  $("share2").checked = S.share; $("startup2").checked = S.startup; $("autoupdate").checked = S.auto_update;
+  $("early").checked = !!S.early;
+  $("earlynote").textContent = S.early ? "On: new versions reach you first. Something wrong? Tell us on Discord." : "";
+  const u = S.update || {};
+  $("updline").textContent = u.checking ? "Checking…" : u.status === "current" ? `Up to date (${S.version})`
+    : u.status === "downloading" ? `Downloading ${u.latest}…` : u.status === "installing" ? `Installing ${u.latest}…`
+    : u.status === "downloaded" ? `${u.latest} downloaded` : u.status === "error" ? "Couldn't check just now: it tries again within the hour" : "";
+  const un = $("updnotes"); un.textContent = "";
+  if ((u.notes || []).length && u.latest) {
+    const h = document.createElement("div"); h.textContent = `What's new in ${u.latest}:`; un.appendChild(h);
+    const ul = document.createElement("ul"); ul.style.margin = "4px 0 0 18px"; ul.style.padding = "0";
+    for (const n of u.notes) { const li = document.createElement("li"); li.textContent = n; ul.appendChild(li); }
+    un.appendChild(ul);
+  }
+  un.classList.toggle("hide", !un.firstChild);
+  parts($("parts2"), S.parts_on, S.share, async (k, on) => { await api().set_part(k, on); refresh(); });
+}
+$("browse2").onclick = async () => { const r = await api().pick_folder(); if (r.path) { $("wow2").value = r.path; folderNote($("wownote2"), await api().set_folder(r.path)); } };
+$("wow2").onchange = async () => folderNote($("wownote2"), await api().set_folder($("wow2").value));
+$("reinstall").onclick = async () => folderNote($("wownote2"), await api().install_addon());
+$("share2").onchange = async () => { await api().set_share($("share2").checked); refresh(); };
+$("startup2").onchange = async () => { await api().set_startup($("startup2").checked); refresh(); };
+$("preview").onclick = async () => { const b = $("previewbox"); b.textContent = await api().preview(); b.classList.remove("hide"); };
+$("datafolder").onclick = () => api().open_data_folder();
+$("autoupdate").onchange = async () => { await api().set_auto_update($("autoupdate").checked); refresh(); };
+$("checkupd").onclick = async () => { await api().check_updates(); refresh(); };
+// test builds: what it means first, then on (2026-12-04, the owner: "self opt in but give a reasonable notification")
+$("early").onchange = async () => {
+  if ($("early").checked) { $("early").checked = false; $("earlybox").classList.remove("hide"); return; }
+  await api().set_early(false); refresh();
+};
+$("earlyyes").onclick = async () => { $("earlybox").classList.add("hide"); await api().set_early(true); refresh(); };
+$("earlyno").onclick = () => $("earlybox").classList.add("hide");
+$("quit").onclick = () => api().quit();
+for (const [id, url] of [["site", "https://goldfang.gg"], ["discord", "https://discord.gg/FWYU4E5hZf"],
+                         ["privacy1", "https://goldfang.gg/privacy.html"], ["privacy2", "https://goldfang.gg/privacy.html"]])
+  $(id).onclick = () => api().open_link(url);
+
+window.addEventListener("pywebviewready", () => { refresh(); setInterval(() => { if (!document.hidden) refresh(); }, 4000); });
+</script>
+</body>
+</html>

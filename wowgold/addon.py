@@ -1,0 +1,1442 @@
+"""Goldfang addon (Ledgerwright until 2026-11-15): install it and write its data file.
+
+    python -m wowgold.addon install   # copy addon/Goldfang into <_forever_>/Interface/AddOns/Goldfang, then export
+    python -m wowgold.addon export    # (re)write AddOns/Goldfang/Data.lua; the game reads it on /reload
+
+The only files this writes outside the project are inside our own AddOns/Goldfang folder.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import math
+import os
+import shutil
+import sqlite3
+import time
+from pathlib import Path
+
+import pandas as pd
+
+from . import analytics as A
+from . import groups as G
+from . import skillup
+from .luapack import packed, packed_records
+from .paths import discover, project_root
+
+ADDON = "Goldfang"
+GUIDE_ADDON = "Goldfang_Guide"   # the levelling guide, its own addon (2026-11-29, the owner: "go with the two part split")
+GUIDE_GENERATED = ("GuideData.lua",)   # its part of the quest database, written by the pipeline as Quests.lua is
+OLD_ADDON = "Ledgerwright"   # the addon's name until 2026-11-15; its save file is carried over once (Migrate.lua)
+GENERATED = ("Data.lua", "Prices.lua", "Quests.lua", "Status.lua", "Migrate.lua")   # written by the pipeline: install never overwrites them
+PLAN_CRAFTS = 10       # candidate crafts per character
+MAX_SUGGEST = 10
+MIN_PROFIT = 10        # copper per craft; smaller gains just clutter the plan
+# profession tools (Mining Pick, Blacksmith Hammer, Skinning Knife, Arclight Spanner, enchanting rods): never "spare stock"
+TOOLS = {2901, 5956, 7005, 6219, 6218, 6339, 11130, 11145, 16207, 4471}   # + Flint and Tinder
+FLOOR_SHARE = 0.8      # post if the AH price is at least this share of the market price; deeper undercuts usually recover
+# A slide no longer lowers the floor (2026-11-15, the advice scorecard): after a 10%+ two-day drop the next day's price
+# was up a median 3.7% (49% rose 5%+, vs 31% of all items), so dumping into a dip sells for less, not more.
+
+
+POST_DEPOSIT_RATE = 0.20   # deposit per post as a share of vendor sell, for 24 h posts (until yours are measured)
+                           # Replaced by your logged deposits once >= 3 match.
+
+
+# Forever's Nov 17 2026 maintenance (US, Tuesday morning Pacific) is reported to cut AH deposits; posts before it
+# measure the old rules. 2026-11-17 18:00 UTC.
+AH_RULES_CHANGED = int((A.event("ah_rules") or {}).get("ts") or 1794938400)   # wowgold/events.json
+
+
+def deposit_model(con: sqlite3.Connection, addons: str) -> tuple[float, int, str]:
+    """(rate, minimum, source): an auction's deposit = rate x vendor price x quantity, at least `minimum` copper.
+
+    Measured from your posts (analytics.deposit_calibration). The minimum is the smallest deposit seen when several
+    posts paid exactly it; the rate is the median over posts that paid more than the minimum. (On 2026-11-13: 20%,
+    1s minimum, from 14 posts; the old single-ratio median said 33% because the 1s minimum inflated cheap stacks.)"""
+    try:
+        c = A.deposit_calibration(con, addons)
+        c = c.dropna(subset=["rate"]) if not c.empty else c
+        # the AH rules change with patches (2026-11-17: Forever's maintenance is reported to cut deposits): once there
+        # are enough posts since the latest change, only those count
+        note = ""
+        if not c.empty and "time" in c.columns:
+            since = c[c["time"] >= AH_RULES_CHANGED]
+            if len(since) >= 3:
+                c, note = since, " since the Nov 17 AH change"
+            elif int(time.time()) >= AH_RULES_CHANGED:
+                # too few under the new rules to measure them: the old ones on their own (not a mix of both), flagged
+                c = c[c["time"] < AH_RULES_CHANGED]
+                note = " before the Nov 17 AH change: post a few things to re-measure"
+        if len(c) >= 3:
+            low = int(c["deposit"].min())
+            minimum = low if int((c["deposit"] == low).sum()) >= 2 else 0
+            above = c[c["deposit"] > minimum] if minimum else c
+            if len(above) >= 2:
+                return (float(above["rate"].median()), minimum,
+                        f"measured from {len(c)} of your posts" + (f" (at least {A.money(minimum)} per auction)" if minimum else "")
+                        + note)
+    except Exception:  # noqa: BLE001  (calibration is optional)
+        pass
+    return POST_DEPOSIT_RATE, 0, "estimate (20% of vendor price a post)"
+
+
+def deposit_rate(con: sqlite3.Connection, addons: str) -> tuple[float, str]:
+    rate, _, source = deposit_model(con, addons)
+    return rate, source
+
+
+def tsm_post_duration(con: sqlite3.Connection) -> int:
+    """Most common Auctioning duration (1, 2 or 3) in your current TSM profile; 2 if it can't be read."""
+    try:
+        from collections import Counter
+        db = _tsm_db(con)
+        prof = _tsm_main_profile(db)
+        ops = db[f"p@{prof}@userData@operations"]["Auctioning"]
+        durations = Counter(int(o["duration"]) for o in ops.values() if isinstance(o, dict) and o.get("duration") in (1, 2, 3))
+        return durations.most_common(1)[0][0]
+    except Exception:  # noqa: BLE001
+        return 2
+
+
+def _tsm_db(con: sqlite3.Connection):
+    """The copied TradeSkillMaster.lua, or None."""
+    try:
+        from . import luasv
+        from .pipeline import latest_copy
+        return luasv.load_savedvariables(latest_copy(con, "TradeSkillMaster.lua"))["TradeSkillMasterDB"]
+    except Exception:  # noqa: BLE001  (TSM is optional)
+        return None
+
+
+def _tsm_main_profile(db: dict) -> str | None:
+    """The profile with the most groups among those your characters use (Default only if nothing else is)."""
+    used = set((db.get("_currentProfile") or {}).values())
+    return max(used, key=lambda p: (len(db.get(f"p@{p}@userData@groups") or {}), p != "Default"), default=None)
+
+
+def _trainers(con, addons: str, chars: dict | None = None) -> dict:
+    """Trainer locations for both factions, each with the side it serves ("H", "A", "AH"), from Questie's NPC data
+    (wowgold.gamedata): {"Skinning": [{"map", "x", "y", "side"}...], "ClassWarrior": [...]}. Both always (2026-11-22,
+    the owner: "it should ship with this info"): a new character of the other faction had none; the game picks its own
+    side's (Today.lua's TrainerWhere)."""
+    from . import gamedata as G
+    return {k: [{"map": r["map"], "x": round(r["x"], 1), "y": round(r["y"], 1), "side": r.get("side")} for r in v]
+            for k, v in G.trainers(addons, "B").items()}
+
+
+def alt_gold(con: sqlite3.Connection) -> dict:
+    """Latest known gold per character (alts' gold only changes when you play them, so old readings are fine)."""
+    gh = A.gold_history(con)
+    if gh.empty:
+        return {}
+    last = gh.sort_values("ts").groupby("character").tail(1)
+    return {r.character: int(r.copper) for r in last.itertuples() if r.copper and r.copper > 0}
+
+
+def post_floor(price, vendor_sell=None, craft_profit=None, falling: bool = False) -> int | None:
+    """Lowest unit price worth posting at. Below it, keep the item and check again on your next AH visit.
+
+    - FLOOR_SHARE of the robust market price: a deeper undercut is usually one seller dumping, and it recovers; a
+      slide (`falling`) is treated the same since 2026-11-15: dips have bounced more often than not;
+    - never under what a vendor pays (grossed up for the 5% AH cut);
+    - for things you craft, never under break-even: the mats cost, grossed up for the cut."""
+    if price is None or price != price or price <= 0:
+        return None
+    floor = FLOOR_SHARE * price
+    if vendor_sell:
+        floor = max(floor, vendor_sell / (1 - A.AH_CUT))
+    if craft_profit is not None and craft_profit == craft_profit:
+        # craft_profit = price * 0.95 - unit cost, so break-even = unit cost / 0.95
+        floor = max(floor, price - craft_profit / (1 - A.AH_CUT))
+    return int(math.ceil(floor))
+
+
+# ----------------------------------------------------------------------------- Lua serialisation
+
+
+class LuaRaw(str):
+    """Lua source to_lua writes as it is (a packed table: luapack.packed)."""
+
+
+LUA_KEYWORDS = {"and", "break", "do", "else", "elseif", "end", "false", "for", "function", "if", "in", "local", "nil", "not",
+                "or", "repeat", "return", "then", "true", "until", "while"}
+
+
+def lua_name(k) -> bool:
+    """a key Lua takes bare (name = ...): ASCII letters, digits and _, not starting with a digit, not a keyword
+    (2026-11-29, the security pass: Python's isidentifier() also takes "Zoë" and "end", and either one broke the whole file)"""
+    import re
+    return isinstance(k, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", k) is not None and k not in LUA_KEYWORDS
+
+
+def to_lua(v, indent=0) -> str:
+    pad = "\t" * indent
+    if isinstance(v, LuaRaw):
+        return str(v)
+    if v is None or (isinstance(v, float) and math.isnan(v)):
+        return "nil"
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, int):
+        return str(v)
+    if isinstance(v, float):
+        if math.isinf(v):
+            return "nil"   # Lua text "inf" loads as nil and "-inf" fails the whole file (2026-11-15 review)
+        if v.is_integer():
+            return str(int(v))
+        return f"{v:.4f}".rstrip("0").rstrip(".") if abs(v) >= 1 else f"{v:.4g}"   # 123456.5 copper stays exact
+    if isinstance(v, str):
+        return '"' + v.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "") + '"'
+    if isinstance(v, (list, tuple)):
+        if not v:
+            return "{}"
+        return "{ " + ", ".join(to_lua(x, indent + 1) for x in v) + " }"
+    if isinstance(v, dict):
+        if not v:
+            return "{}"
+        parts = []
+        for k, x in v.items():
+            s = to_lua(x, indent + 1)
+            if s == "nil":
+                continue
+            key = f"[{k}]" if isinstance(k, int) else (k if lua_name(k) else f"[{to_lua(str(k))}]")
+            parts.append(f"{pad}\t{key} = {s},")
+        return "{\n" + "\n".join(parts) + f"\n{pad}}}"
+    raise TypeError(type(v))
+
+
+# ----------------------------------------------------------------------------- data model
+
+
+def _num(x, nd=None):
+    if x is None or (isinstance(x, float) and math.isnan(x)) or pd.isna(x):
+        return None
+    return round(float(x), nd) if nd is not None else int(round(float(x)))
+
+
+def character_classes(con) -> dict:
+    try:
+        from .pipeline import latest_copy
+        from .gamedata import datastore_classes
+        return datastore_classes(latest_copy(con, "DataStore.lua"), latest_copy(con, "DataStore_Characters.lua"))
+    except Exception:  # noqa: BLE001  (classes only add detail)
+        return {}
+
+
+def class_training_by_level(con, addons: str) -> dict:
+    """Per character: class and required/optional spell cost for each level above the current one (wowgold.gamedata:
+    cmangos trainer data, with a local guide reader's optional marks where there is one)."""
+    from . import gamedata as G
+    levels = {c: lv for c, lv in con.execute(
+        "SELECT character, level FROM character_played p WHERE observed_at=(SELECT MAX(observed_at) FROM character_played q WHERE q.character=p.character)")}
+    out = {}
+    for char, cls in character_classes(con).items():
+        per = {}
+        for lvl, row in G.class_training(con, addons).get(cls, {}).items():
+            if lvl > (levels.get(char) or 0) and lvl <= 60:
+                per[lvl] = {"req": sum(c for _, c, o in row if not o), "opt": sum(c for _, c, o in row if o)}
+        if per:
+            out[char] = {"cls": cls, "levels": per}
+    return out
+
+
+def _route_out(plan: dict | None):
+    rt = (plan or {}).get("route")
+    if not rt:
+        return None
+    return {"hours": _num(rt["hours"], 1),
+            "segments": [{"mode": s["mode"], "label": s["label"], "hours": _num(s["hours"], 1), "gold": _num(s["gold"]),
+                          "xp": _num(s["xp"]), "source": s["source"], "unlock": s.get("unlock"), "zone": s.get("zone"),
+                          "level": s.get("level"), "skill": s.get("skill")} for s in rt["segments"]]}
+
+
+def _post_hours(con):
+    try:
+        return A.post_window(A.sales_hours(con) or A.FEED_HOURS)
+    except Exception:  # noqa: BLE001  (only adds)
+        return None
+
+
+def _compare(con, keep=None) -> dict:
+    """plan.compare: {character: {gph, earned, hours, band, pct, players}} from your week (share.week_stats) and the
+    published spread (share.CURRENT's compare); {} without either"""
+    try:
+        from . import share as S
+        pub = S.CURRENT.get("compare")
+        if not pub:
+            return {}
+        stats = {c: v for c, v in S.week_stats(con).items() if keep is None or keep(c)}
+        return S.compare_plan(stats, pub)
+    except Exception:  # noqa: BLE001  (only adds)
+        return {}
+
+
+def _rates_out(plan: dict | None):
+    r = (plan or {}).get("rates") or {}
+    order = ["questing", "dungeon", "grinding", "fishing", "gathering", "gathering+", "gathering++"]
+    out = []
+    for k in sorted(r, key=lambda k: order.index(k) if k in order else 9):
+        row = {"mode": k, "label": r[k]["label"], "gph": _num(r[k].get("gph")), "xph": _num(r[k].get("xph")),
+               "source": r[k]["source"]}
+        if r[k].get("instances"):   # dungeons: your runs per instance
+            row["instances"] = [{"zone": i["zone"], "hours": _num(i["hours"], 1), "runs": i["runs"], "gph": _num(i["gph"]),
+                                 "xph": _num(i["xph"])} for i in r[k]["instances"]]
+        out.append(row)
+    return out
+
+
+GATHERING_PROFS = ("Mining", "Skinning", "Herbalism", "Fishing")
+SECONDARY_PROFS = ("Cooking", "First Aid")   # plans are for the main crafting professions
+
+
+def profession_plans(con, addons: str, chars: dict) -> dict:
+    """{char: {prof: profplan.plan(...)}} for every crafting profession: the cost to level it realistically and what
+    it earns once there. The character's level gates the trainer ranks."""
+    from . import profplan
+    out = {}
+    for char, per in chars.items():
+        for prof in per:
+            if prof in GATHERING_PROFS or prof in SECONDARY_PROFS:
+                continue
+            try:
+                row = con.execute("SELECT level FROM character_xp WHERE character=? ORDER BY observed_at DESC LIMIT 1",
+                                  (char,)).fetchone()
+                level = row[0] if row else None
+                pl = profplan.plan(con, addons, chars, char, prof, level=level)
+            except Exception:  # noqa: BLE001  (a plan only adds detail)
+                pl = None
+            if pl and (pl["to"] > pl["from"] or pl["earn"]):
+                out.setdefault(char, {})[prof] = pl
+    return out
+
+
+def build_advice(con, addons: str, chars: dict, goal: dict | None, goals: dict | None = None, keep=None) -> dict:
+    """Per character: goal progress and ranked ways to make gold (wowgold.advisor). goals: {ruleset: goal}, each
+    character planned for its own ruleset's (2026-11-27, the owner: "yes, separate goal per ruleset"); a ruleset not in
+    it has `goal`."""
+    from . import advisor as V
+    from . import rulesets as RS
+    goal = goal or V.GOAL_DEFAULT
+    known = RS.by_character(con)
+    classes = character_classes(con)
+    out = {}
+    base_goal = goal
+    for (char,) in con.execute("SELECT DISTINCT character FROM character_xp"):
+        if keep is not None and not keep(char):   # (another ruleset's character: its own plan has it)
+            continue
+        goal = (goals or {}).get(RS.of(con, char, known)) or base_goal
+        try:
+            a = V.advise(con, addons, chars, char, goal, classes=classes)
+        except Exception as e:  # advice must never break the data file
+            out[char] = {"error": f"{type(e).__name__}: {e}"}
+            continue
+        g = a["goal"]
+        out[char] = {
+            "goal": {"name": g["name"], "owner": g.get("owner"), "target": _num(g.get("target_total", g["target"])),
+                     "mount": _num(g["target"]), "training": _num(g.get("training")), "trainingOptional": _num(g.get("training_optional")),
+                     "cls": g.get("cls"), "total": _num(g["total"]), "gold": _num(g["gold"]),
+                     "rate": _num(g.get("rate")), "rateHours": _num(g.get("rate_hours"), 1), "projected": _num(g.get("projected")),
+                     "short": _num(g.get("short")), "topupHours": _num(g.get("topup_hours"), 1), "farmGph": _num(g.get("farm_gph")),
+                     "route": _route_out(g.get("plan")), "rates": _rates_out(g.get("plan")),
+                     "routeError": (g.get("plan") or {}).get("error"),
+                     "liquid": _num(g["liquid_goods"]), "pct": _num(g["pct"], 3), "level": g.get("level"),
+                     "goalLevel": goal["level"], "hours": _num(g.get("hours_to_level"), 1),
+                     "xph": _num(g.get("xp_per_hour")), "xpSource": g.get("xp_source"), "needGph": _num(g.get("need_gph"))},
+            "options": [{"key": o["key"], "title": o["title"], "gold": _num(o["gold"]), "hours": _num(o["hours"], 2),
+                         "gph": _num(o["gph"]), "capital": _num(o["capital"]), "confidence": o["confidence"],
+                         "verdict": o["verdict"], "why": o["why"], "steps": o["steps"]} for o in a["options"]],
+        }
+    return out
+
+
+NEWLY_MIN_MARGIN = 0.05     # a "newly profitable" flag needs at least 5% over its cost today
+NEWLY_MIN_PROFIT = 10       # and 10c a craft
+
+
+def newly_profitable_flags(cm, newly: set) -> list[str]:
+    """Crafts you (or an alt) can make that turned profitable. `newly` is from the daily history; the profit shown is
+    today's: both must agree, and a few copper isn't news (2026-11-15 dry run: "+-2s 24c each", "+0c each")."""
+    ok = (cm["profit"].fillna(0) >= NEWLY_MIN_PROFIT) & (cm["margin"].fillna(0) >= NEWLY_MIN_MARGIN)
+    rows = cm[cm["spell"].isin(newly) & ok & (cm["mine"] | (cm["learnable_by"] != ""))]
+    return [f"|cff40c040Newly profitable:|r {r.name} (+{A.money(r.profit)} each)" for r in rows.itertuples()]
+
+
+def build_data(con: sqlite3.Connection, addons: str, chars: dict, share: float = 0.05, goal: dict | None = None,
+               goals: dict | None = None, ruleset: str | None = None) -> dict:
+    """goal: the Normal ruleset's (and any ruleset's without its own); goals: {ruleset: goal} (current_goals).
+    ruleset: build it for that ruleset's characters only (export builds one per ruleset; 2026-11-27, the owner on the
+    PvP priest saw the Normal characters as "Other characters" with crafts to make, in what they hold, who can make a
+    craft and the Stats totals). None: every character, as before."""
+    from . import rulesets as RS
+    known_rulesets = RS.by_character(con)
+    keep = RS.keeper(con, ruleset, known_rulesets) if ruleset else None
+    if keep is not None:
+        chars = {c: v for c, v in chars.items() if keep(c)}
+    T, recipes = A._skillup(addons)
+    prices = A.current_prices(con).set_index("item_id")
+    names = prices["name"].dropna().to_dict()
+    cm = A.crafting_margins(con, addons, chars)
+    tr = A.trends(con)
+    inv = A.inventory_value(con)
+    if keep is not None and not inv.empty:
+        inv = inv[inv["character"].map(keep)]
+    held = set(inv.loc[inv["location"] != "auction sold", "item_id"]) if not inv.empty else set()
+    hist = A.crafting_margin_history(con, addons)
+    newly = A.newly_profitable(hist)
+
+    my_profs = {p for per in chars.values() for p in per}
+    gathered = sorted(int(k) for k, v in (T.get("GatheredBy") or {}).items() if G.GATHERING.get(v) in my_profs)
+    gathered_items_by_prof = {}
+    for k, v in (T.get("GatheredBy") or {}).items():
+        if G.GATHERING.get(v):
+            gathered_items_by_prof.setdefault(G.GATHERING[v], []).append(int(k))
+
+    # ---- plan: crafts worth making now
+    # The addon budgets these in game against the logged-in character's gold and bags, so here we only
+    # supply candidates (top PLAN_CRAFTS per character), reagent prices and what alts hold.
+    crafts, mats = [], {}
+    if not cm.empty:
+        oversupplied = prices["oversupplied"].to_dict()
+        ok = cm[cm["mine"] & (cm["profit"] >= MIN_PROFIT) & ~cm["thin_market"]
+                & ~cm["item_id"].map(lambda i: bool(oversupplied.get(i, False)))].copy()
+        ok["score"] = ok["profit"] * ok["region_sold_per_day"].fillna(0).clip(upper=50)
+        vbuy, _ = A.vendor_prices(addons)
+        price = prices["price"]
+        ok = ok.sort_values("score", ascending=False)
+        chosen = set()
+        for char in sorted({c.strip() for who in ok["learned_by"] for c in who.split(",") if c.strip()}):
+            chosen |= set(ok[ok["learned_by"].str.contains(char, regex=False)].head(PLAN_CRAFTS)["spell"])
+        # where else a reagent can come from: one of your gathering professions, or a recipe you know
+        gathered_by = {int(k): G.GATHERING.get(v) for k, v in (T.get("GatheredBy") or {}).items()}
+        prof_chars = {}
+        for char, per in chars.items():
+            for prof in per:
+                prof_chars.setdefault(prof, []).append(char)
+        made_by = {}
+        for spell_id, rr in recipes.items():
+            if rr["output"]:
+                for char, per in chars.items():
+                    info = per.get(rr["profession"] or "")
+                    if info and spell_id in info["spells"]:
+                        made_by.setdefault(rr["output"][0], f"{char} ({rr['profession']})")
+        for r in ok[ok["spell"].isin(chosen)].itertuples():
+            suggest = int(min(MAX_SUGGEST, max(1, round((r.region_sold_per_day or 0) * share))))
+            reag = []
+            for i, q in recipes[r.spell]["reagents"]:
+                p = vbuy.get(i) if i in vbuy else price.get(i)
+                entry = {"item": i, "qty": q, "vendor": i in vbuy, "price": _num(p)}
+                prof = gathered_by.get(i)
+                if prof and prof in prof_chars:
+                    entry["gather"] = f"{prof} ({', '.join(sorted(prof_chars[prof]))})"
+                    if prof == "Mining":
+                        from .gathering_ref import MINING_NODES
+                        from .gathering_ref import node_skills
+                        need = node_skills(T)
+                        nodes = [(n, (need.get(n) or (None, None))[1]) for n, ids in MINING_NODES.items() if i in ids]
+                        nodes = [x for x in nodes if x[1] is not None]
+                        if nodes:
+                            n, sk = min(nodes, key=lambda x: x[1])
+                            entry["node"], entry["nodeSkill"] = n, sk
+                if i in made_by:
+                    entry["make"] = made_by[i]
+                reag.append(entry)
+                mats[i] = True
+            crafts.append({"spell": int(r.spell), "item": int(r.item_id), "name": r.name or f"item {r.item_id}",
+                           "profit": _num(r.profit), "suggest": suggest, "who": r.learned_by, "reagents": reag,
+                           "cost": _num(r.cost)})
+    # what each character holds of those reagents (from Syndicator; the addon ignores the logged-in character's
+    # row and counts its own bags live)
+    alts = {}
+    inv_all = inv[inv["location"].isin(["bags", "bank", "mail"])] if not inv.empty else None   # what can be mailed over
+    if inv_all is not None:
+        for (char, iid), q in inv_all[inv_all["item_id"].isin(list(mats))].groupby(["character", "item_id"])["quantity"].sum().items():
+            alts.setdefault(int(iid), {})[char] = int(q)
+
+    # ---- gathering: best use of time per character (see gathering_ref for what is Forever vs Classic data)
+    from .gathering_ref import MINING_NODES, MINING_ZONES, herb_skills, node_skills
+    node_skill = {k: v[1] for k, v in node_skills(T).items()}
+    herb_skill = herb_skills(T)
+    spd = prices["DBRegionSoldPerDay"]
+    yours = {}
+    try:
+        for iid, zone, q in con.execute("SELECT item_id, zone, SUM(quantity) FROM addon_gathered WHERE zone IS NOT NULL "
+                                        "GROUP BY item_id, zone ORDER BY 3 DESC"):
+            yours.setdefault(iid, [])
+            if len(yours[iid]) < 3:
+                yours[iid].append(zone)
+    except sqlite3.OperationalError:
+        pass
+
+    item_level = {int(r[0]): r[1] for r in con.execute("SELECT item_id, level FROM items WHERE status=200 AND level IS NOT NULL")}
+    # a skinned item's level is the lowest level of the mobs it comes from where Classic's data has it: the item data has
+    # level 1 for some (2026-11-23: Brilliant Chromatic Scale and Perfect Deviate Scale suggested to skinning 27)
+    skinned = set()   # what Classic's skinning table has: the skill-up data also lists Wool Cloth under skinning (2026-11-23)
+    try:
+        for iid, lv in con.execute("SELECT item, level FROM classic_skin"):
+            skinned.add(int(iid))
+            if (item_level.get(int(iid)) or 0) <= 1 or lv > item_level[int(iid)]:
+                item_level[int(iid)] = lv
+    except sqlite3.OperationalError:
+        pass
+
+    def gather_reach(prof, rank):
+        """Highest item level you can gather at this skill. Classic rule for skinning: mob level ~ skill/5 up to
+        skill 100, then skill/10 + 10; gathered items have about the mob's level. Fishing: a loose zone proxy. (Never
+        herbs or ore: those have nodes, and a node's skill is gathering_ref.node_skills')"""
+        if prof == "Skinning":
+            return rank / 5 if rank <= 100 else rank / 10 + 10
+        return rank / 5 + 5
+
+    def skill_for(prof, level):
+        if prof == "Skinning":
+            return int(level * 5 if level <= 20 else (level - 10) * 10)
+        return int(max(1, (level - 5) * 5))
+
+    def item_row(i):
+        return {"item": i, "price": _num(prices["price"].get(i)), "spd": _num(spd.get(i), 0)}
+
+    gathering = {}
+    for char, per in chars.items():
+        g = {}
+        if "Mining" in per and per["Mining"].get("rank") is not None:
+            rank = per["Mining"]["rank"]
+            nodes = []
+            for node, ids in MINING_NODES.items():
+                skill = node_skill.get(node)
+                if skill is None or skill > rank + 60:
+                    continue
+                rows = [item_row(i) for i in ids if prices["price"].get(i) == prices["price"].get(i)]
+                mine_zones = sorted({z for i in ids for z in yours.get(i, [])})
+                nodes.append({"name": node, "skill": skill, "can": skill <= rank, "items": rows,
+                              "zones": MINING_ZONES.get(node, []), "yours": mine_zones})
+            nodes.sort(key=lambda n: n["skill"])
+            g["Mining"] = {"rank": rank, "max": per["Mining"].get("max"), "nodes": nodes}
+        for prof in ("Skinning", "Fishing", "Herbalism"):
+            if prof in per and per[prof].get("rank") is not None:
+                rank = per[prof]["rank"]
+                ids = [i for i in gathered_items_by_prof.get(prof, []) if prices["price"].get(i) == prices["price"].get(i)
+                       and item_level.get(i) is not None and (prof != "Skinning" or not skinned or i in skinned)]
+                if prof == "Herbalism":
+                    # (a herb's skill is its node's, from node_skills like every other place: 2026-12-01, the
+                    # item-level guess listed Briarthorn, 70, at Herbalism 61)
+                    need = {i: herb_skill[i] for i in ids if i in herb_skill}
+                    ids = list(need)
+                    now = [i for i in ids if need[i] <= rank]
+                    nxt = sorted((i for i in ids if rank < need[i] <= rank + 50), key=lambda i: need[i])
+                else:
+                    reach = gather_reach(prof, rank)
+                    need = {i: skill_for(prof, item_level[i]) for i in ids}
+                    now = [i for i in ids if item_level[i] <= reach]
+                    nxt = sorted((i for i in ids if reach < item_level[i] <= reach + 10), key=lambda i: item_level[i])
+                score = lambda i: -(prices["price"].get(i) or 0) * min(spd.get(i) or 0, 200)
+                rows = [dict(item_row(i), yours=yours.get(i, []), can=True) for i in sorted(now, key=score)[:5]]
+                rows += [dict(item_row(i), yours=[], can=False, atSkill=need[i]) for i in sorted(nxt, key=score)[:2]]
+                g[prof] = {"rank": rank, "max": per[prof].get("max"), "items": rows}
+        if g:
+            gathering[char] = g
+
+    # ---- flags
+    flags = []
+    if not cm.empty:
+        flags += newly_profitable_flags(cm, newly)
+        smelt = cm[cm["mine"] & (cm["profession"] == "Mining") & (cm["profit"] < 0) & cm["name"].fillna("").str.endswith(" Bar")]
+        for r in smelt.itertuples():
+            ore = recipes[r.spell]["reagents"][0][0] if recipes[r.spell]["reagents"] else None
+            flags.append(f"|cffe06060Don't smelt:|r {names.get(ore, 'the ore')} sells for more than {r.name} "
+                         f"({A.money(r.profit)} per bar). Sell it raw.")
+        # training: you're at (or near) your rank cap and qualify for the next rank (Forever TrainerRanks)
+        line_of = {v: k for k, v in skillup.SKILL_LINES.items()}
+        levels = {c: lv for c, lv in con.execute(
+            "SELECT character, level FROM character_played p WHERE observed_at=(SELECT MAX(observed_at) FROM character_played q WHERE q.character=p.character)")}
+        rank_names = {150: "Journeyman", 225: "Expert", 300: "Artisan"}
+        for char, per in chars.items():
+            for prof, info in per.items():
+                cur, cap = info.get("rank"), info.get("max")
+                line = line_of.get(prof)
+                if cur is None or cap is None or line is None:
+                    continue
+                for new_cap, fee, req_skill, req_level in (T.get("TrainerRanks") or {}).get(line, []):
+                    if new_cap <= cap:
+                        continue
+                    lvl = levels.get(char)
+                    if cur >= req_skill and (lvl is None or lvl >= req_level):
+                        flags.insert(0, f"|cff40c040Train now:|r {char}: {rank_names.get(new_cap, '')} {prof} (cap {cap} -> {new_cap}, "
+                                        f"{A.money(fee)}){' - you are capped' if cur >= cap else ''}")
+                    elif cur >= cap - 15 or cur >= req_skill - 10:
+                        need = []
+                        if cur < req_skill:
+                            need.append(f"skill {req_skill}")
+                        if lvl is not None and lvl < req_level:
+                            need.append(f"level {req_level}")
+                        flags.append(f"Train soon: {char}: {rank_names.get(new_cap, '')} {prof} at {' and '.join(need)} (you: {cur}/{cap})")
+                    break
+        learn = cm[(cm["learnable_by"] != "") & (cm["profit"] > 0) & ~cm["thin_market"]].sort_values("profit", ascending=False).head(3)
+        for r in learn.itertuples():
+            extra = f", recipe ~{A.money(r.recipe_item_price)}" if pd.notna(r.recipe_item_price) else ""
+            flags.append(f"Worth learning: {r.name} (+{A.money(r.profit)} each, {r.learnable_by}{extra})")
+    item_flag = {}
+    if not tr.empty:
+        # flipped 2026-11-15 (advice scorecard): a 10%+ drop has tended to bounce within a day, so hold, don't dump.
+        # Only drops that size over 2 days (opportunities.dips, what was backtested): a slow decline wasn't, so it
+        # gets no advice either way (it used to say "sell soon").
+        from . import opportunities as _opp
+        slides = set(_opp.dips(con))
+        for r in tr[tr["decaying"] & tr["item_id"].isin(held) & tr["item_id"].isin(slides)].itertuples():
+            item_flag[int(r.item_id)] = "Dipped 10%+: tends to bounce, hold a day before selling"
+            flags.append(f"|cffd4af37Dipped:|r {r.name} {r.daily_trend:+.0%}/day (you hold some): hold a day, dips have bounced more often than not")
+        # and rises (flipped 2026-11-15): up 10%+ in 2 days on something you hold, sell into it
+        up = _opp.rises(con)
+        for iid in sorted((i for i in up if i in held), key=lambda i: -up[i])[:10]:
+            item_flag[int(iid)] = f"Up {up[iid]:.0%} in 2 days: post now, rises like this have mostly fallen back"
+            flags.append(f"|cff40c040Risen:|r {names.get(iid, 'item ' + str(iid))} {up[iid]:+.0%} in 2 days "
+                         "(you hold some): post now, rises like this have mostly fallen back")
+        relevant = held | set(gathered) | {c["item"] for c in crafts}
+        for r in tr[tr["demand_spike"] & tr["item_id"].isin(relevant)].itertuples():
+            item_flag[int(r.item_id)] = f"Demand spike {r.demand_ratio:.1f}x today"
+            flags.append(f"|cffd4af37Demand spike:|r {r.name} {r.demand_ratio:.1f}x usual")
+
+    # ---- per-item tooltip stats
+    st = A.sell_through(con)
+    pr = A.realized_profit(con, addons, set(cm.loc[cm["mine"], "item_id"]) if not cm.empty else set())
+    tsm_st = st[st["source"] == "TSM"].set_index("item_id") if not st.empty else pd.DataFrame()
+    atr_st = st[st["source"] != "TSM"].dropna(subset=["item_id"]) if not st.empty else pd.DataFrame()
+    if not atr_st.empty:
+        atr_st = atr_st.assign(item_id=atr_st["item_id"].astype(int)).set_index("item_id")
+    by_item = pr.groupby("item_id").agg(rev=("revenue_net", "sum"), cost=("cost", "sum"), q=("quantity", "sum"),
+                                        unknown=("unknown_cost_qty", "sum")) if not pr.empty else pd.DataFrame()
+    craft_best = {}
+    if not cm.empty:
+        for r in cm[cm["mine"] & cm["profit"].notna()].itertuples():
+            per = r.profit / (r.output_qty or 1)
+            if r.item_id not in craft_best or per > craft_best[r.item_id][0]:
+                craft_best[int(r.item_id)] = (per, r.learned_by)
+    ids = set(held) | set(gathered) | set(craft_best) | set(item_flag)
+    if not tsm_st.empty:
+        ids |= {int(i) for i in tsm_st.index if pd.notna(i)}
+    if not atr_st.empty:
+        ids |= set(atr_st.index)
+    item_class = {int(r[0]): r[1] for r in con.execute("SELECT item_id, item_class FROM items WHERE status=200")}
+    fishing_poles = {int(r[0]) for r in con.execute("SELECT item_id FROM items WHERE status=200 AND item_subclass='Fishing Pole'")}
+    vbuy_all, vsell = A.vendor_prices(addons)
+    api_sell = {int(r[0]): r[1] for r in con.execute("SELECT item_id, sell_price FROM items WHERE status=200 AND sell_price IS NOT NULL")}
+    dep_rate, dep_min, dep_source = deposit_model(con, addons)
+    # ---- opportunities (wowgold.opportunities): your own sell rates, AH flips, vendor flips, best gathering zones
+    from . import opportunities as O
+    outc = O.outcomes(con).set_index("item_id")
+    ids |= set(outc.index)
+    flips = O.flips(con, addons, dep_rate, prices.reset_index(), dep_min=dep_min)
+    trends = O.price_trends(con)
+    dip, rise = O.dips(con), O.rises(con)
+    results = O.flip_results(con, addons, dep_rate, dep_min)
+    prof_plans = profession_plans(con, addons, chars)
+    for per in prof_plans.values():   # the Crafting tab names every craft and mat in its next steps
+        for pl in per.values():
+            for m in pl.get("milestones") or []:
+                for st in m.get("steps") or []:
+                    ids |= {st["item"]} | {r["item"] for r in st["reagents"]}
+                for x in m.get("mats") or []:
+                    mk = x.get("make") or {}
+                    ids |= {x["item"]} | {f["item"] for f in mk.get("buy", []) + mk.get("crafts", [])}
+    ids |= {i["item"] for i in results.get("items", [])}
+    from . import gamedata as _G
+    vflips = O.vendor_flips(con, addons, dep_rate, faction=_G.account_faction(con, chars), prices=prices.reset_index(),
+                            dep_min=dep_min)
+    # never sell what you flip under what it cost (gross of the cut and deposit)
+    cost_floor = {f["item"]: f["max"] for f in flips["list"] + flips.get("hold", [])}
+    for v in vflips:
+        cost_floor[v["item"]] = max(cost_floor.get(v["item"], 0), v["buy"])
+    ids |= set(cost_floor)
+    # the Snipe scan's prices: not things a vendor sells (a vendor caps what anyone pays for them). Names come from
+    # the game when one turns up, so they aren't exported for all of them.
+    snipe = {k: v for k, v in O.snipe_prices(con, addons, dep_rate, prices.reset_index(), dep_min=dep_min).items() if k not in vbuy_all}
+    advice = build_advice(con, addons, chars, goal, goals, keep)
+    owner = next((a["goal"].get("owner") for a in advice.values() if a.get("goal") and a["goal"].get("owner")), None)
+    # each ruleset's goal character (2026-11-27, wowgold.rulesets: the alt plans mail gold to it, never across rulesets)
+    owners = {}
+    for c, a in advice.items():
+        if a.get("goal") and a["goal"].get("owner"):
+            owners.setdefault(RS.of(con, c, known_rulesets), a["goal"]["owner"])
+    owner = owners.get(RS.NORMAL) or owner
+    from . import alts as AL, raidprep as RP, review as RV
+    gold_by_char = {c: g for c, g in alt_gold(con).items() if keep is None or keep(c)}
+    try:
+        alt_plans = AL.plans(con, addons, chars, inv, prof_plans, crafts, prices, gold_by_char, owners, known_rulesets)
+    except Exception as e:  # noqa: BLE001  (alt plans only add detail)
+        alt_plans = {"error": f"{type(e).__name__}: {e}"}
+    if keep is not None and "error" not in alt_plans:
+        alt_plans = {c: v for c, v in alt_plans.items() if keep(c)}
+    held_all = (inv[inv["location"].isin(["bags", "bank", "mail", "auctions"])].groupby("item_id")["quantity"].sum().to_dict()
+                if not inv.empty else {})
+    try:
+        raid = RP.watch(con, addons, chars, dep_rate, {int(k): int(v) for k, v in held_all.items()}, prices.reset_index())
+    except Exception as e:  # noqa: BLE001
+        raid = {"error": f"{type(e).__name__}: {e}"}
+    try:   # what you gather or make that raid prep touches (Dec 9 supply watch)
+        if "error" not in raid:
+            raid["supply"] = RP.supply(con, {int(k): int(v) for k, v in held_all.items()}, prices.reset_index(), chars,
+                                       skip={x["item"] for x in raid.get("list", [])})
+            raid["notes"] = RP.SUPPLY_NOTES
+    except Exception as e:  # noqa: BLE001
+        raid["supplyError"] = f"{type(e).__name__}: {e}"
+    try:   # the raid-week watch: pre-raid baseline, moves, hold / sell timing (2026-11-15)
+        if "error" not in raid:
+            RP.annotate(raid, con)
+    except Exception as e:  # noqa: BLE001
+        raid["watchError"] = f"{type(e).__name__}: {e}"
+    try:   # what happened after Goldfang's calls (2026-11-15)
+        from . import scorecard as SC
+        scorecard = SC.build(con, addons, dep_rate, dep_min)
+    except Exception as e:  # noqa: BLE001
+        scorecard = {"error": f"{type(e).__name__}: {e}"}
+    try:
+        review = RV.week(con, addons, chars, dep_rate, dep_min, keep=keep)
+    except Exception as e:  # noqa: BLE001
+        review = {"error": f"{type(e).__name__}: {e}"}
+    ids |= {x["item"] for x in raid.get("list", []) + raid.get("supply", [])}
+    # mob farms (wowgold.mobfarm): your own kills, and mobs near each character's level worth trying (Questie, Forever)
+    mob_farms, quest_route = {}, {}
+    from . import mobfarm as MF
+    for char, level in con.execute("""SELECT character, level FROM character_xp c WHERE observed_at =
+                                      (SELECT MAX(observed_at) FROM character_xp d WHERE d.character = c.character)"""):
+        if keep is not None and not keep(char):
+            continue
+        try:
+            mf = MF.farms(con, addons, char, level)
+        except Exception as e:  # noqa: BLE001  (farms only add detail)
+            mf = {"error": f"{type(e).__name__}: {e}"}
+        mob_farms[char] = mf
+        for x in mf.get("measured", []) + mf.get("try", []):
+            ids |= {d["item"] for d in x.get("drops", [])}
+        # questing by gold (wowgold.questroute): guide sections around this level, by gold per level
+        try:
+            from . import activity as ACT
+            from . import questroute as QR
+            xph = (ACT.measured(con, char, addons).get("questing") or {}).get("xph")
+            quest_route[char] = QR.for_char(con, addons, char, level, xph)
+        except Exception as e:  # noqa: BLE001
+            quest_route[char] = {"error": f"{type(e).__name__}: {e}"}
+    zones = {}
+    for (char,) in con.execute("SELECT DISTINCT character FROM addon_loot"):
+        if keep is not None and not keep(char):
+            continue
+        try:
+            z = O.gather_zones(con, char, addons)
+        except Exception:  # noqa: BLE001  (zones only add detail)
+            z = {}
+        if z:
+            zones[char] = z
+    # each ruleset's goal (2026-11-27, the owner: "yes, separate goal per ruleset"): its own, else `goal`; the game shows
+    # its own ruleset's (Settings.lua's ns.GoalInUse, ns.GoalIdeas)
+    rulesets_here = sorted(({RS.NORMAL} | set(owners) | set(goals or {})) if ruleset is None else {RS.NORMAL, ruleset})
+    goal_of = {rs: (goals or {}).get(rs) or goal for rs in rulesets_here}
+    goal_sets, goal_ideas_sets = {}, {}
+    for rs in rulesets_here:
+        g = goal_of[rs] or {}
+        ow = (g.get("character") if g.get("character") and RS.of(con, g.get("character"), known_rulesets) == rs else None) \
+            or owners.get(rs)
+        # the goal this data was built for, so the Settings tab can tell "in use" from "waiting for a run"
+        goal_sets[rs] = {"name": g.get("name"), "character": ow, "gold": g.get("target"),
+                         "level": None if g.get("noLevel") else g.get("level"), "at": g.get("at", 0),
+                         "source": g.get("source", "config")}
+        # what to aim for next once this goal is reached (wowgold.nextgoals)
+        try:
+            from . import nextgoals as NG
+            row = con.execute("SELECT level FROM character_xp WHERE character=? ORDER BY observed_at DESC LIMIT 1", (ow,)).fetchone()
+            goal_ideas_sets[rs] = NG.ideas(dict(g, character=ow), class_training_by_level(con, addons), prof_plans,
+                                           raid if isinstance(raid, dict) else {}, int(row[0]) if row and row[0] else None)
+        except Exception as e:  # noqa: BLE001
+            goal_ideas_sets[rs] = {"error": f"{type(e).__name__}: {e}"}
+    goal_ideas = goal_ideas_sets[RS.NORMAL]
+    # the Stats tab (wowgold.stats): the web dashboard's tables and charts, precomputed small
+    from . import stats as ST
+    try:
+        stats = ST.build(con, addons, chars, prices.reset_index(), keep)
+        ids |= ST.item_ids(stats)
+    except Exception as e:  # noqa: BLE001
+        stats = {"error": f"{type(e).__name__}: {e}"}
+    items = {}
+    for iid in sorted(i for i in ids if i is not None and not pd.isna(i)):
+        iid = int(iid)
+        row = {"p": _num(prices["price"].get(iid)), "s": _num(prices["DBRegionSoldPerDay"].get(iid), 1)}
+        vs = vsell.get(iid) or api_sell.get(iid)
+        tr = trends.get(iid)
+        if tr and abs(tr[0]) >= 0.05:
+            row["td"], row["tdh"] = round(tr[0], 2), int(tr[1])   # AH price trend: change and the hours it spans
+        if iid in dip:
+            row["dip"] = round(dip[iid], 2)   # down 10%+ in 2 days: a dip (hold a day, it tends to bounce)
+        if iid in rise:
+            row["rise"] = round(rise[iid], 2)  # up 10%+ in 2 days: sell into it, rises have mostly fallen back
+        row["fl"] = post_floor(prices["price"].get(iid), vs, craft_best.get(iid, (None,))[0],
+                               falling=bool(tr and tr[0] <= O.FALLING))
+        if iid in cost_floor and row["fl"] is not None:
+            row["fl"] = max(row["fl"], int(math.ceil((cost_floor[iid] + (vs or 0) * dep_rate) / (1 - A.AH_CUT))))
+        if vs:
+            row["dp"] = round(vs * dep_rate, 2)   # estimated deposit per unit; the addon asks the game when at the AH
+            row["v"] = int(vs)                    # what a vendor pays
+        sr = prices["DBRegionSaleRate"].get(iid)
+        if sr == sr and sr is not None:
+            row["sr"] = round(float(sr), 3)       # region-wide share of auctions that sell (TSM)
+        if _mostly_expires(prices, iid):
+            row["xp"] = 1                         # sells region-wide, but mostly runs out unsold on your realm
+        src = tsm_st if (not tsm_st.empty and iid in tsm_st.index) else (atr_st if (not atr_st.empty and iid in atr_st.index) else None)
+        if src is not None:
+            s = src.loc[iid]
+            s = s.iloc[0] if isinstance(s, pd.DataFrame) else s
+            row["n"] = _num(s.get("sold"))
+            row["st"] = _num(s.get("sell_through"), 2)
+            if row["n"]:
+                row["a"] = _num((s.get("revenue_net") or 0) / row["n"])
+        if not by_item.empty and iid in by_item.index:
+            b = by_item.loc[iid]
+            if b["rev"] > 0 and b["unknown"] == 0 and b["cost"] > 0:
+                row["m"] = _num((b["rev"] - b["cost"]) / b["rev"], 2)
+        if iid in outc.index:
+            o = outc.loc[iid]
+            # how YOUR auctions of it ended (auctions, not units); replaces the unit-based sell-through above
+            row["tr"], row["ok"], row["ex"] = int(o["tries"]), int(o["sold"]), int(o["expired"])
+            row["st"] = round(float(o["st"]), 2)
+        if iid in craft_best:
+            row["cp"], row["cb"] = _num(craft_best[iid][0]), craft_best[iid][1]
+        if iid in item_flag:
+            row["f"] = item_flag[iid]
+        if iid in cost_floor:
+            pass   # a flip or vendor flip: it passed a region sales check, so it does sell on the AH
+        elif item_class.get(iid) in ("Consumable", "Projectile") or iid in TOOLS or iid in fishing_poles or iid in vbuy_all:
+            # things you use yourself (food, potions, ammo, profession tools) and anything a vendor sells: a buyer
+            # can get those from the vendor, so an AH listing above the vendor price rarely sells
+            row["ns"] = True
+        items[iid] = {k: v for k, v in row.items() if v is not None}
+
+    used = set(items) | {c["item"] for c in crafts} | set(mats)
+    for pl in (alt_plans.values() if isinstance(alt_plans, dict) else []):
+        if isinstance(pl, dict):
+            used |= {t["item"] for t in pl.get("todo", []) if t.get("item")}
+    for g in gathering.values():
+        for prof in g.values():
+            for n in prof.get("nodes", []):
+                used |= {x["item"] for x in n["items"]}
+            used |= {x["item"] for x in prof.get("items", [])}
+    return {"generated": int(time.time()), "version": 1,
+            "plan": {"raidDays": (A.RAID_UNLOCK - dt.date.today()).days, "crafts": crafts, "flags": flags, "alts": alts,
+                     "gathering": gathering, "advice": advice, "altPlans": alt_plans, "raid": raid, "review": review, "scorecard": scorecard,
+                     "deposit": {"rate": round(dep_rate, 3), "min": dep_min, "source": dep_source, "duration": tsm_post_duration(con)},
+                     "gold": gold_by_char,
+                     "classTraining": {c: v for c, v in class_training_by_level(con, addons).items() if keep is None or keep(c)},
+                     "flips": flips, "vendorFlips": vflips, "snipe": snipe, "zones": zones,
+                     "flipResults": results, "profPlans": prof_plans, "mobFarms": mob_farms, "questRoute": quest_route, "stats": stats,
+                     "goalIdeas": goal_ideas,
+                     # when your auction house sells most, in your time (analytics.sales_hours: your snapshots, else the
+                     # price feed's): the Post tab's "most sales between" (2026-11-29)
+                     "postHours": _post_hours(con),
+                     # How you compare (2026-11-30): your week's gold an hour out in the world against everyone's in
+                     # your level band (the shared data's compare); only characters with an hour+ this week
+                     "compare": _compare(con, keep),
+                     # each character's ruleset (wowgold.rulesets; one not listed is Normal): the addon lists and uses
+                     # only the ruleset you're on (ns.SameRuleset), its own login records first
+                     "rulesets": {c: r for c, r in sorted(known_rulesets.items()) if r != RS.NORMAL},
+                     # the goal this data was built for, per ruleset (goalSet: Normal's, as data before the split had)
+                     "goalSet": goal_sets[RS.NORMAL], "goalSets": goal_sets, "goalIdeasSets": goal_ideas_sets},
+            "trainers": _trainers(con, addons, chars),
+            "gathered": gathered, "items": items,
+            "names": {int(i): names[i] for i in sorted(used) if i in names}}
+
+
+def to_lua_compact(v) -> str:
+    """to_lua without the indentation (a lazy section's source is kept in memory until it's read)."""
+    if isinstance(v, (list, tuple)):
+        return "{" + ",".join(to_lua_compact(x) for x in v) + "}" if v else "{}"
+    if isinstance(v, dict):
+        parts = []
+        for k, x in v.items():
+            s = to_lua_compact(x)
+            if s == "nil":
+                continue
+            key = f"[{k}]" if isinstance(k, int) else (k if lua_name(k) else f"[{to_lua(str(k))}]")
+            parts.append(f"{key}={s}")
+        return "{" + ",".join(parts) + "}" if parts else "{}"
+    return to_lua(v)
+
+
+def _long_string(s: str) -> str:
+    # (level 1 at least: Lua 5.1 refuses "[[" inside a level-0 long string, so one name with "[[" in it stopped the whole
+    # Data.lua loading; 2026-12-02, the security review)
+    n = 1
+    while f"]{'=' * n}]" in s:
+        n += 1
+    return f"[{'=' * n}[{s}]{'=' * n}]"
+
+
+def lazy(plain: dict, later: dict, name: str = "data") -> LuaRaw:
+    """ns.Lazy(plain, {key = source}, name): the `later` values built in game only when first read (Pack.lua); name
+    (plan.profPlans) is what an error in game calls the section."""
+    entries = []
+    for k, v in later.items():
+        key = f"[{k}]" if isinstance(k, int) else f"[{to_lua(str(k))}]"
+        entries.append(f"{key} = " + _long_string("local ns = ...; return " + to_lua_compact(v)))
+    return LuaRaw("ns.Lazy(" + to_lua(plain) + ", {\n" + ",\n".join(entries) + "\n}, " + to_lua(name) + ")")
+
+
+# per-character sections of the plan: only the character you're on is read at login (2026-11-21 probe of the dry run)
+LAZY_BY_CHARACTER = ("profPlans", "questRoute", "mobFarms", "gathering", "classTraining", "zones")
+LAZY_WHOLE = ("stats", "review", "scorecard")   # only their Details views read them
+
+
+def _packed_plan(data: dict) -> dict:
+    """Data.lua's biggest tables packed (2026-11-21 memory pass, the owner: "do Data.lua snipe and mob farms too", then
+    "do the item prices too": items, ~370 rows, decoded back to a table when read):
+    plan.snipe ({item: {s, d, c, g}}, ~1,700 rows, was ~450 KB) and each character's mobFarms ev ({npc: {k, n}},
+    ~850 rows each, was ~150 KB), packed records like the items (2026-11-22: one format, Pack.lua decodes them all).
+    The game reads them by id (AH.lua's Snipe, Activity.lua's SessionGrind). A copy: the data itself stays as it is
+    for Python."""
+    if isinstance((data or {}).get("items"), dict):   # the item prices, ~600 bytes a row as tables (Pack.lua)
+        data = {**data, "items": LuaRaw(packed_records(data["items"]))}
+    plan = (data or {}).get("plan")
+    if not isinstance(plan, dict):
+        return data
+    plan = dict(plan)
+    if isinstance(plan.get("snipe"), dict):
+        plan["snipe"] = LuaRaw(packed_records({int(i): {"s": int(r["s"]), "d": int(r["d"]), "c": int(r["c"]),
+                                                        "g": 1 if r.get("g") else None}
+                                               for i, r in plan["snipe"].items()}))
+    if isinstance(plan.get("mobFarms"), dict):
+        mf = {}
+        for char, f in plan["mobFarms"].items():
+            if isinstance(f, dict) and isinstance(f.get("ev"), dict):
+                f = dict(f)
+                f["ev"] = LuaRaw(packed_records({int(n): {"k": int(e["k"]), "n": e.get("n") or None}
+                                                 for n, e in f["ev"].items()}))
+            mf[char] = f
+        plan["mobFarms"] = mf
+    # the rest (the owner: "do the rest of Data.lua too"): built in game when first read
+    for k in LAZY_BY_CHARACTER:
+        if isinstance(plan.get(k), dict) and plan[k]:
+            plan[k] = lazy({}, plan[k], "plan." + k)
+    later = {k: plan.pop(k) for k in LAZY_WHOLE if isinstance(plan.get(k), (dict, list)) and plan.get(k)}
+    out = {**data}
+    out["plan"] = lazy(plan, later, "plan") if later else plan
+    if isinstance(out.get("trainers"), dict) and out["trainers"]:
+        out["trainers"] = lazy({}, out["trainers"], "trainers")
+    if isinstance(out.get("names"), dict) and out["names"]:
+        out["names"] = LuaRaw(packed({int(i): str(n) for i, n in out["names"].items()}, strict=True))
+    return out
+
+
+def render_data_lua(data: dict) -> str:
+    return ("-- Generated by WoWGold (python -m wowgold.addon export). Do not edit; it is overwritten.\n"
+            f"-- {dt.datetime.fromtimestamp(data['generated']):%Y-%m-%d %H:%M}\n"
+            "local _, ns = ...\nns.data = " + to_lua(_packed_plan(data)) + "\n")
+
+
+def render_data_sets_lua(sets: dict) -> str:
+    """Data.lua with each ruleset's plan ({ruleset: build_data's}, 2026-11-27: each priced at its own ruleset's auction
+    house); the game builds only its own ruleset's (Pack.lua's ns.RulesetSet). Only Normal's: the plain file, as before."""
+    if list(sets) == ["Normal"]:
+        return render_data_lua(sets["Normal"])
+    first = next(iter(sets.values()))
+    return ("-- Generated by WoWGold (python -m wowgold.addon export). Do not edit; it is overwritten.\n"
+            f"-- {dt.datetime.fromtimestamp(first['generated']):%Y-%m-%d %H:%M}; one plan per ruleset: only the one you're "
+            "on is built (Pack.lua's ns.RulesetSet)\n"
+            "local _, ns = ...\nns.data = nil\n" +
+            "".join(f"ns.RulesetSet(\"data\", {to_lua(rs)}, function() return " + to_lua(_packed_plan(d)) + " end)\n"
+                    for rs, d in sets.items()))
+
+
+def goal_from_config(cfg: dict) -> dict:
+    """[goal] in wowgold.toml: name = "Mount at 40", gold = "100g", level = 40, character = "Tarn Ember"
+    (character defaults to your highest-level character)"""
+    from .advisor import GOAL_DEFAULT
+    g = dict(GOAL_DEFAULT)
+    c = cfg.get("goal") or {}
+    if "name" in c:
+        g["name"] = str(c["name"])
+    if "level" in c:
+        g["level"] = int(c["level"])
+    if c.get("character"):
+        g["character"] = str(c["character"])
+    if "gold" in c:
+        v = str(c["gold"]).lower().replace(" ", "")
+        import re
+        m = re.fullmatch(r"(?:(\d+)g)?(?:(\d+)s)?(?:(\d+)c)?", v)
+        g["target"] = (int(v) * 10000) if v.isdigit() else (int(m.group(1) or 0) * 10000 + int(m.group(2) or 0) * 100 + int(m.group(3) or 0))
+    return g
+
+
+def _game_goal(g) -> dict | None:
+    """One goal as Settings saves it ({name, character, gold, level, at, reset}) made the companion's."""
+    if not isinstance(g, dict):
+        return None
+    if not g.get("gold"):   # "back to the default": keep the config's goal, but say which setting this is
+        return {"at": int(g.get("at") or 0)} if g.get("at") else None
+    out = {"target": int(g["gold"]), "at": int(g.get("at") or 0), "source": "game"}
+    if g.get("name"):
+        out["name"] = str(g["name"])
+    if g.get("character"):
+        out["character"] = str(g["character"])
+    out["level"] = int(g["level"]) if g.get("level") else None
+    return out
+
+
+def goals_from_game(sv: Path | None) -> dict:
+    """Each ruleset's goal set in Goldfang's Settings (GoldfangDB.settings.goals[ruleset] in the copied save file,
+    2026-11-27, the owner: "yes, separate goal per ruleset"): {ruleset: {name, character, gold (copper), level (or none:
+    no levelling), at}}. A save file from before has the one settings.goal: the Normal ruleset's (the owner set it on
+    the Normal characters)."""
+    if not sv:
+        return {}
+    try:
+        from .luasv import load_savedvariables
+        sv_ = load_savedvariables(sv)
+        settings = (sv_.get("GoldfangDB") or sv_.get("LedgerwrightDB") or {}).get("settings") or {}
+    except Exception:  # noqa: BLE001  (a save file mid-write: keep the config's goal)
+        return {}
+    out = {}
+    goals = settings.get("goals")
+    for rs, g in (goals.items() if isinstance(goals, dict) else []):
+        x = _game_goal(g)
+        if x:
+            out[str(rs)] = x
+    old = _game_goal(settings.get("goal"))
+    if old and ("Normal" not in out or (old.get("at") or 0) > (out["Normal"].get("at") or 0)):
+        out["Normal"] = old
+    return out
+
+
+def goal_from_game(sv: Path | None, ruleset: str = "Normal") -> dict | None:
+    """The goal set in Goldfang's Settings for one ruleset (goals_from_game). It wins over wowgold.toml: the game is
+    where you set it (2026-11-14: "the target being Tarn's mount ... needs to be settable")."""
+    return goals_from_game(sv).get(ruleset)
+
+
+def resolve_goal(con, goal: dict, ruleset: str | None = None) -> dict:
+    """A goal without a level (gold only) is at the character's level now (its ruleset's goal character, given one):
+    nothing to level for."""
+    if goal.get("level"):
+        return goal
+    from .advisor import goal_character
+    who = goal_character(con, goal, ruleset)
+    row = con.execute("SELECT level FROM character_xp WHERE character=? ORDER BY observed_at DESC LIMIT 1", (who,)).fetchone()
+    return dict(goal, level=int(row[0]) if row and row[0] else 1, noLevel=True)
+
+
+def _save_file(con):
+    from .pipeline import latest_copy
+    return latest_copy(con, f"{ADDON}.lua") or latest_copy(con, f"{OLD_ADDON}.lua")
+
+
+def current_goal(con, cfg: dict, ruleset: str = "Normal") -> dict:
+    """The goal everything on a ruleset plans for: Goldfang's Settings if set there for it, else wowgold.toml's [goal],
+    else the default."""
+    goal = goal_from_config(cfg)
+    goal.update(goal_from_game(_save_file(con), ruleset) or {})
+    return resolve_goal(con, goal, ruleset)
+
+
+def current_goals(con, cfg: dict) -> dict:
+    """{ruleset: goal} for each ruleset with characters or a goal set (2026-11-27: each plans for its own); one with
+    none set has the config's or the default, as before."""
+    from . import rulesets as RS
+    game = goals_from_game(_save_file(con))
+    out = {}
+    for rs in sorted({RS.NORMAL} | set(RS.by_character(con).values()) | set(game)):
+        goal = goal_from_config(cfg)
+        goal.update(game.get(rs) or {})
+        out[rs] = resolve_goal(con, goal, rs)
+    return out
+
+
+# ----------------------------------------------------------------------------- install / export
+
+
+def addon_dir(cfg) -> Path:
+    return discover(cfg["install_dir"], cfg["account"]).addons / ADDON
+
+
+def toc_files(folder: Path, toc: str) -> set:
+    """the files an addon's .toc loads, and the .toc: what a copy of the addon is (top-level names)"""
+    names = {toc}
+    for line in (folder / toc).read_text(encoding="utf-8", errors="replace").splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            names.add(line.replace("\\", "/").split("/")[0])
+    return names
+
+
+def install(root: Path, cfg: dict) -> Path:
+    from .paths import resource_root
+    src = root / "addon" / ADDON if (root / "addon" / ADDON).is_dir() else resource_root() / "addon" / ADDON   # packaged
+    dst = addon_dir(cfg)
+    dst.mkdir(parents=True, exist_ok=True)
+    # (only what the .toc lists, and the toc itself: 2026-12-01, the play session. The companion's own folder kept files
+    # from an older version, which this copied into the game as if they were still Goldfang's: the guide's old
+    # Bindings.xml in Goldfang's folder set its key bindings twice)
+    ours = toc_files(src, "Goldfang.toc")
+    for f in src.iterdir():
+        if f.is_dir():   # Assets/ (the logo and icon)
+            shutil.copytree(f, dst / f.name, dirs_exist_ok=True)
+            continue
+        if f.name not in ours or (f.name in GENERATED and (dst / f.name).exists()):
+            continue  # keep the generated data, the last run's status and the carried-over save data
+        shutil.copy2(f, dst / f.name)
+    # a Lua file an older Goldfang had and this one doesn't (TSM.lua went in 0.22.0): out, so the folder matches the
+    # version (only .lua files in Goldfang's own folder, never the generated ones)
+    shipped_names = ours | set(GENERATED)
+    for old in [*dst.glob("*.lua"), *dst.glob("*.xml")]:   # (.xml: Bindings.xml went to the guide's folder in 0.27.0)
+        if old.name not in shipped_names:
+            old.unlink()
+    # the levelling guide, its own folder beside Goldfang's (Goldfang_Guide; the game lists it under Goldfang, ticked)
+    gsrc = src.parent / GUIDE_ADDON
+    if gsrc.is_dir():
+        gdst = dst.parent / GUIDE_ADDON
+        gdst.mkdir(parents=True, exist_ok=True)
+        keep = toc_files(gsrc, GUIDE_ADDON + ".toc") | {"Bindings.xml"} | set(GUIDE_GENERATED)
+        for f in gsrc.iterdir():
+            if f.is_file() and f.name in keep and not (f.name in GUIDE_GENERATED and (gdst / f.name).exists()):
+                shutil.copy2(f, gdst / f.name)
+        for old in [*gdst.glob("*.lua"), *gdst.glob("*.xml")]:
+            if old.name not in keep:
+                old.unlink()
+    # the release's full quest database and route (packaged with the companion), each time this version goes in (setup,
+    # and sync_addon after an update): it went in only when there was none (2026-12-02), so a player without QuestieDB kept
+    # their first version's quests and route for good. With QuestieDB the next run writes them again, on the same route
+    shipped = resource_root() / "release" / "Quests.lua"
+    if shipped.is_file():
+        shutil.copy2(shipped, dst / "Quests.lua")
+    gshipped, gq = resource_root() / "release" / "GuideData.lua", dst.parent / GUIDE_ADDON / "GuideData.lua"
+    if gshipped.is_file() and gq.parent.is_dir():
+        shutil.copy2(gshipped, gq)
+    return dst
+
+
+def render_status_lua(problems: list, at: int | None = None) -> str:
+    at = int(at or time.time())
+    body = ", ".join(json.dumps(p[:300], ensure_ascii=False) for p in problems)
+    return ("-- Written by the WoWGold pipeline after each run. Do not edit; it is overwritten.\n"
+            f"local _, ns = ...\nns.status = {{ at = {at}, problems = {{ {body} }} }}\n")
+
+
+def write_status(cfg: dict, problems: list) -> Path | None:
+    """Status.lua: when the pipeline last ran and what failed, so the game can say so instead of showing old data
+    as if it were current (the export failed for a day on 2026-11-13 and nothing in game said why)."""
+    dst = addon_dir(cfg)
+    if not dst.is_dir():
+        return None
+    tmp = dst / "Status.lua.tmp"
+    tmp.write_text(render_status_lua(problems), encoding="utf-8")
+    os.replace(tmp, dst / "Status.lua")
+    return dst / "Status.lua"
+
+
+MIGRATE_STUB = "-- Written by the WoWGold pipeline: Ledgerwright's save data, carried over once. Nothing left to carry.\n"
+
+
+def render_migrate_lua(old_sv: Path | None, new_sv: Path | None) -> str:
+    """Migrate.lua: the old addon's save file (the pipeline's copy of WTF/.../Ledgerwright.lua) as ns.migrate, which
+    Goldfang imports once on first load (the game only loads a save file under its own addon's name, and WTF is never
+    written). The text is copied as it is, so nothing is lost in a round trip. Once Goldfang's own save file says it
+    imported it, a stub."""
+    from .luasv import load_savedvariables
+    if new_sv:
+        try:
+            if (load_savedvariables(new_sv).get("GoldfangDB") or {}).get("migratedFrom"):
+                return MIGRATE_STUB
+        except Exception:  # noqa: BLE001  (a save file mid-write: carry the data again; the addon imports only once)
+            pass
+    if not old_sv:
+        return MIGRATE_STUB
+    # (read as data and written out again, never its text pasted in as code: 2026-12-02, the security review)
+    try:
+        db = load_savedvariables(old_sv).get("LedgerwrightDB")
+    except Exception:  # noqa: BLE001  (not a save file the game wrote)
+        return MIGRATE_STUB
+    if not isinstance(db, (dict, list)):
+        return MIGRATE_STUB
+    return ("-- Written by the WoWGold pipeline: Ledgerwright's save data, carried over once into GoldfangDB.\n"
+            f"local _, ns = ...\nns.migrateAt = {int(old_sv.stat().st_mtime)}\nns.migrate = " + to_lua(db) + "\n")
+
+
+PRICE_FIELDS = ("price", "DBMarket", "DBRegionSaleAvg", "DBRegionSoldPerDay", "listed_qty", "api_min")
+
+
+def _mostly_expires(prices: pd.DataFrame, iid: int) -> bool:
+    """analytics.with_realm_sales' mostly_expires for one item (prices indexed by item_id; False without the column)."""
+    if "mostly_expires" not in prices.columns or iid not in prices.index:
+        return False
+    v = prices.at[iid, "mostly_expires"]
+    return bool(v) if v == v and v is not None else False
+
+
+def render_rules_lua(rules: dict) -> str:
+    """ns.postRules[id] = {min, normal, max, undercut, group, operation}: your TSM Auctioning rules (wowgold.postrules)."""
+    if not rules:
+        return "ns.postRules = {}\n"
+    q = lambda v: "" if v is None else str(int(v))
+    s = lambda v: str(v).replace("\\", "/").replace('"', "'").replace("\t", " ").replace("\n", " ")
+    rows = {int(iid): "\t".join((q(r.get('mn')), q(r.get('nm')), q(r.get('mx')), q(r.get('uc')), s(r.get('g', '')), s(r.get('op', ''))))
+            for iid, r in rules.items()}
+    return ("-- TSM Auctioning rules per item: \"min<TAB>normal<TAB>max<TAB>undercut<TAB>group<TAB>operation\" (packed: Pack.lua)\n"
+            "ns.postRules = " + packed(rows) + "\n")
+
+
+def render_prices_lua(prices: pd.DataFrame, trends: dict, at: int | None = None, as_set: bool = False,
+                      lohi: dict | None = None) -> str:
+    """Prices.lua: every item with a price, so Goldfang's tooltips and maths work for anything without TSM loaded
+    (2026-11-15). The numbers are the pipeline's:
+    your realm's AH (Battle.net snapshot) and TSM's realm and region values (the TSM desktop app's AppData.lua).
+    ns.prices[id] = { price (robust: median of AH now, realm min buyout, region sale avg), realm market, region sale avg,
+    region sold/day, listed on your AH, cheapest on your AH, 7-day AH trend (share), 1 if it mostly runs out unsold on
+    your realm (analytics.with_realm_sales), the 7-day low and high on your AH as % of the price (lohi:
+    opportunities.price_lohi, only with 3+ days of history; 2026-11-30, the owner: price history on tooltips) }."""
+    rows = {}
+    for r in prices.itertuples(index=False):
+        d = r._asdict()
+        if d.get("price") is None or d["price"] != d["price"]:
+            continue
+        iid = int(d["item_id"])
+        vals = []
+        for f in PRICE_FIELDS:
+            v = d.get(f)
+            vals.append("nil" if v is None or v != v else (f"{float(v):.1f}".rstrip("0").rstrip(".") if f == "DBRegionSoldPerDay" else str(int(round(float(v))))))
+        tr = trends.get(iid)
+        vals.append(f"{tr[0]:.2f}" if tr and abs(tr[0]) >= 0.05 else "nil")
+        xp = d.get("mostly_expires")
+        vals.append("1" if xp is True or xp == 1 else "nil")      # mostly runs out unsold on your realm
+        # the 7-day low and high as whole percents of the price (85 and 130 for 22s and 33s at 26s: on house 114, 7,235
+        # items, 66 KB against 88 KB as copper, 2026-11-30)
+        lh, price = (lohi or {}).get(iid), round(float(d["price"]))
+        vals += ([str(round(lh[0] / price * 100)), str(round(lh[1] / price * 100))] if lh and price > 0
+                 else ["nil", "nil"])
+        while vals and vals[-1] == "nil":
+            vals.pop()
+        rows[iid] = ",".join("" if v == "nil" else v for v in vals)
+    at = int(at or time.time())
+    src = to_lua('tsm' if A.USE_TSM else ('region' if A.FEED_REGION else 'goldfang'))
+    feed = 'true' if A.FEED_USED else 'false'
+    if as_set:   # (one ruleset's, for render_prices_sets_lua)
+        house = str(int(A.HOUSE_ID)) if A.HOUSE_ID else "nil"
+        return f"{{at = {at}, source = {src}, feed = {feed}, house = {house}, prices = " + packed(rows) + "}"
+    return (PRICES_HEADER +
+            f"local _, ns = ...\nns.pricesAt = {at}\nns.pricesSource = {src}\nns.pricesFeed = {feed}\n"
+            "ns.prices = " + packed(rows) + "\n")
+
+
+PRICES_HEADER = ("-- Generated by WoWGold (python -m wowgold.addon export). Do not edit; it is overwritten.\n"
+                 "-- Every priced item: \"price,realm market,region sale avg,region sold/day,listed here,cheapest here,7-day trend,\n"
+                 "-- mostly runs out unsold here (1),7-day low here,7-day high here (both % of the price)\"\n"
+                 "-- (one string each, packed ~24 to a string by Pack.lua's ns.Packed: read on demand; empty = unknown)\n")
+
+
+def render_prices_sets_lua(sets: dict) -> str:
+    """Prices.lua with each ruleset's prices ({ruleset: render_prices_lua(..., as_set=True)}, 2026-11-27: each ruleset
+    has its own auction houses); the game builds only its own ruleset's (Pack.lua's ns.RulesetSet). (With only
+    Normal's, write_prices writes the plain file, as before.)"""
+    return (PRICES_HEADER + "-- (one set per ruleset: only the one you're on is built, Pack.lua's ns.RulesetSet)\n"
+            "local _, ns = ...\nns.prices = {}\n" +
+            "".join(f"ns.RulesetSet(\"prices\", {to_lua(rs)}, function() return {body} end)\n" for rs, body in sets.items()))
+
+
+def prices_body(con, as_set: bool = False) -> str:
+    """Prices.lua's prices for the auction house analytics is set to (render_prices_lua)"""
+    from . import opportunities as O
+    p = A.current_prices(con)
+    try:
+        trends = O.price_trends(con)
+    except Exception:  # noqa: BLE001  (trends only add a column)
+        trends = {}
+    try:
+        lohi = O.price_lohi(con)
+    except Exception:  # noqa: BLE001  (the low and high only add two columns)
+        lohi = {}
+    return render_prices_lua(p, trends, as_set=as_set, lohi=lohi)
+
+
+def write_prices(con, dst: Path, sets: dict | None = None) -> Path:
+    """Prices.lua: the prices (sets: {ruleset: prices_body(as_set=True)} when there's more than one ruleset, else
+    the one analytics is set to) and your posting rules"""
+    try:
+        from .postrules import rules
+        post_rules = rules(con, str(dst.parent))
+    except Exception:  # noqa: BLE001  (no TSM profile copy: the panel keeps its own min)
+        post_rules = {}
+    if sets and len(sets) > 1:
+        body = render_prices_sets_lua(sets)
+    else:
+        body = next(iter(sets.values())) if sets else prices_body(con)
+    tmp = dst / "Prices.lua.tmp"
+    tmp.write_text(body + render_rules_lua(post_rules), encoding="utf-8")
+    os.replace(tmp, dst / "Prices.lua")
+    return dst / "Prices.lua"
+
+
+def write_quests(con, dst: Path, gather=None) -> Path | None:
+    """Quests.lua: Goldfang's own quest database (wowgold.questdb). gather: the goal character's gathering professions
+    (the gold paths count them)."""
+    from . import questdb as QD
+    try:
+        priced = {int(i) for i in A.current_prices(con)["item_id"].dropna()}
+        value_quest = value_steady = None
+        try:   # what each quest pays all in, as the quest route values it (wowgold.questroute)
+            from . import mobfarm as MF, questroute as QR
+            values, _ = MF._values(con, str(dst.parent))
+            v = QR.valuer(con, str(dst.parent), MF.estimate_values(values, str(dst.parent)))
+            value_quest = v.quest
+            # (and without the auction house, as the release build has it: the levelling route's, so it doesn't move
+            # with the prices every run; 2026-11-26)
+            value_steady = QR.valuer(con, str(dst.parent), {}).quest
+        except Exception:  # noqa: BLE001
+            pass
+        # both factions always (2026-11-22, the owner: "it should ship with this info"): it was your characters'
+        # factions only, so a new character of the other one had no quests or guide until the next run. ~465 KB more
+        # after login (5.86 -> 6.32 MB in the dry run)
+        from .paths import project_root
+        # the route: the release's checked one (2026-12-02, the owner: "why would they rebuild the route, what's the
+        # benefit?"): planned here every hour without the play-through to check it, it came out 5 to 9 h slower to 60.
+        # Planned here only where the route guard can judge it (the owner's PC) or no route came with the companion
+        from . import routeguard as RG
+        from .release import shipped_route
+        given = None if RG.available() else shipped_route()
+        db = QD.build(con, str(dst.parent), priced, value_quest, factions=("H", "A"),
+                      route_cache=None if given else project_root() / "work" / "route_cache",   # (built again only on a change)
+                      gather=gather, value_steady=value_steady,
+                      route_steps=given["steps"] if given else None, not_in_game=given.get("notreal") if given else None)
+    except Exception:  # noqa: BLE001  (without it the quest features just say there's no data)
+        db = {}
+    if not db:
+        return None
+    # (the levelling guide's part in its own folder, when it's installed: GuideData.lua, 2026-11-29)
+    core, guide_part = QD.render_parts(db, int(time.time()))
+    gdir = dst.parent / GUIDE_ADDON
+    if gdir.is_dir():
+        gtmp = gdir / "GuideData.lua.tmp"
+        gtmp.write_text(guide_part, encoding="utf-8")
+        os.replace(gtmp, gdir / "GuideData.lua")
+    tmp = dst / "Quests.lua.tmp"
+    tmp.write_text(core, encoding="utf-8")
+    os.replace(tmp, dst / "Quests.lua")
+    if db.get("_route_pending"):   # (the route of before went in: the new one judged in the background, wowgold.routeguard)
+        try:
+            from . import routeguard
+            routeguard.start(db)
+        except Exception as e:  # noqa: BLE001  (the kept route stays; the next export tries again)
+            try:
+                with open(Path(db["_route_pending"]["folder"]) / "guard.log", "a", encoding="utf-8") as f:
+                    f.write(time.strftime("%Y-%m-%d %H:%M") + f" not started: {type(e).__name__}: {e}\n")
+            except OSError:
+                pass
+    return dst / "Quests.lua"
+
+
+def write_migrate(con, dst: Path) -> Path:
+    from .pipeline import latest_copy
+    tmp = dst / "Migrate.lua.tmp"
+    tmp.write_text(render_migrate_lua(latest_copy(con, f"{OLD_ADDON}.lua"), latest_copy(con, f"{ADDON}.lua")),
+                   encoding="utf-8")
+    os.replace(tmp, dst / "Migrate.lua")
+    return dst / "Migrate.lua"
+
+
+def _feed_for_export(con, cfg: dict, root: Path) -> dict:
+    """the price feed downloaded last (pricefeed.fetch, the pipeline's), for the other rulesets' auction houses; {} if
+    none"""
+    try:
+        from . import pricefeed as PF
+        from .pipeline import resolve_region
+        return PF.load(resolve_region(cfg, con), root)
+    except Exception:  # noqa: BLE001  (without it those rulesets get your own AH scans' prices, if any)
+        return {}
+
+
+class priced_for:
+    """analytics priced for one ruleset's auction house while in it (2026-11-27: each ruleset has its own auction
+    houses). Normal's: as it was set (the pipeline's: your house's Battle.net snapshots, TSM, the feed). Another's: its
+    house (data/house.json's rulesets, found by pipeline.resolve_ruleset_houses) from the price feed, without TSM (its
+    realm figures are your Normal realm's); with no house found yet, your AH scans on that ruleset and the feed's
+    region-wide figures."""
+
+    KEEP = ("RULESET", "HOUSE_ID", "FEED", "FEED_AT", "FEED_REGION", "FEED_HIST", "FEED_HOURS", "USE_TSM", "FEED_USED")
+
+    def __init__(self, ruleset: str, feed: dict | None):
+        self.ruleset, self.feed = ruleset, feed or {}
+
+    def __enter__(self):
+        self.kept = {k: getattr(A, k) for k in self.KEEP}
+        if self.ruleset == "Normal":
+            return self
+        from . import pricefeed as PF
+        house = A.load_house(self.ruleset)
+        h = (self.feed.get("houses") or {}).get(str(house)) or {} if house else {}
+        A.RULESET, A.HOUSE_ID, A.USE_TSM = self.ruleset, house, False
+        A.FEED = PF.rows_for(self.feed, house) if house else {}
+        A.FEED_HIST = PF.hist_for(self.feed, house) if house else {}
+        A.FEED_HOURS = PF.hours_for(self.feed, house) if house else None
+        A.FEED_AT = int(h.get("at") or self.feed.get("at") or 0)
+        A.FEED_REGION = PF.region_rows(self.feed) if self.feed else {}
+        return self
+
+    def __exit__(self, *exc):
+        for k, v in self.kept.items():
+            setattr(A, k, v)
+        return False
+
+
+def export(root: Path, cfg: dict) -> Path | None:
+    dst = addon_dir(cfg)
+    if not dst.is_dir():
+        return None
+    from .db import connect
+    con = connect(root / cfg["db_path"])   # with the schema migrations, as the pipeline opens it
+    from .pipeline import latest_copy
+    chars = G.characters(con)   # newest DataStore copy, with missing profession ranks from earlier ones
+    goals = current_goals(con, cfg)   # (2026-11-27: one per ruleset; Normal's is also every ruleset's fallback)
+    # each ruleset's plan and prices from its own auction house (2026-11-27, the owner: "now do the PvP auction house
+    # prices"); Normal's as the pipeline set them up, the others' from the price feed (priced_for)
+    from . import rulesets as RS
+    rulesets = [RS.NORMAL] + sorted(set(RS.by_character(con).values()) - {RS.NORMAL})
+    feed = _feed_for_export(con, cfg, root) if len(rulesets) > 1 else {}
+    sets, price_sets = {}, {}
+    for rs in rulesets:
+        with priced_for(rs, feed):
+            # (only that ruleset's characters when there's more than one: wowgold.rulesets.keeper)
+            sets[rs] = build_data(con, str(dst.parent), chars, float(cfg.get("plan_market_share", 0.05)), goals["Normal"], goals,
+                                  ruleset=rs if len(rulesets) > 1 else None)
+            price_sets[rs] = prices_body(con, as_set=len(rulesets) > 1)
+    tmp = dst / "Data.lua.tmp"
+    tmp.write_text(render_data_sets_lua(sets), encoding="utf-8")
+    os.replace(tmp, dst / "Data.lua")
+    write_migrate(con, dst)
+    write_prices(con, dst, price_sets)
+    write_quests(con, dst, goal_gathering(con, chars, current_goal(con, cfg)))
+    return dst / "Data.lua"
+
+
+GATHERING = ("Mining", "Herbalism", "Skinning")
+
+
+def goal_gathering(con, chars: dict, goal: dict) -> list:
+    """The gathering professions of the character the goal is for (the mount money): the gold paths' routes count them
+    (2026-11-24, the owner: "yes do both": the companion counting your gathering in the gold route)"""
+    from .advisor import goal_character
+    try:
+        who = goal_character(con, goal)
+    except Exception:  # noqa: BLE001
+        return []
+    return sorted(p for p in (chars.get(who) or {}) if p in GATHERING)
+
+
+def main(argv=None) -> int:
+    from .pipeline import load_config
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("command", choices=["install", "export"])
+    a = ap.parse_args(argv)
+    root = project_root()
+    cfg = load_config(root)
+    if a.command == "install":
+        print("installed to", install(root, cfg))
+    out = export(root, cfg)
+    print("data written to", out if out else "(addon not installed; run `python -m wowgold.addon install`)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

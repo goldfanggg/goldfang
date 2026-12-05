@@ -1,0 +1,240 @@
+"""Goldfang's own AH panel (post, cancel undercut, buy mats: one click = one AH call) and the optional
+read-only TSM checks, run in Lua 5.1 against a mocked C_AuctionHouse / TSM_API."""
+import re
+
+from tests.test_addon_lua import load_addon
+
+DATA = """
+local _, ns = ...
+ns.data = { generated = os.time(),
+  names = { [2771] = "Tin Ore", [2836] = "Coarse Stone", [10] = "Bar", [20] = "Bracers" },
+  items = { [2771] = { p = 250, fl = 200, dp = 5 }, [2836] = { p = 100, fl = 80, dp = 2 }, [20] = { p = 2000, fl = 1500, dp = 50 } },
+  plan = { flags = {}, alts = {}, deposit = { rate = 0.2, source = "estimate", duration = 2 },
+    crafts = { { name = "Bracers", item = 20, profit = 340, suggest = 2, who = "Tarn Ember",
+                 reagents = { { item = 10, qty = 2, price = 300 } } } } } }
+"""
+
+AH = """
+MOCK.ah, MOCK.owned, MOCK.calls = {}, {}, {}
+local function log(...) table.insert(MOCK.calls, table.concat({ ... }, " ")) end
+ItemLocation = { CreateEmpty = function()
+  local l = {}
+  function l:SetBagAndSlot(b, s) self.bag, self.slot = b, s end
+  return l
+end }
+Enum.ItemCommodityStatus = { Unknown = 0, Item = 1, Commodity = 2 }
+Enum.AuctionStatus = { Active = 0, Sold = 1 }
+C_AuctionHouse = {
+  MakeItemKey = function(id) return { itemID = id } end,
+  SendSearchQuery = function(key) log("search", key.itemID) end,
+  GetNumCommoditySearchResults = function(id) return #(MOCK.ah[id] or {}) end,
+  GetCommoditySearchResultInfo = function(id, i) return MOCK.ah[id][i] end,
+  GetNumItemSearchResults = function() return 0 end,
+  GetItemCommodityStatus = function() return 2 end,
+  CalculateCommodityDeposit = function(id, d, q) return q * 5 end,
+  PostCommodity = function(loc, d, q, price) log("post", loc.bag, loc.slot, d, q, price) end,
+  PostItem = function(loc, d, q, bid, buyout) log("postitem", q, buyout) end,
+  QueryOwnedAuctions = function() log("owned") end,
+  GetNumOwnedAuctions = function() return #MOCK.owned end,
+  GetOwnedAuctionInfo = function(i) return MOCK.owned[i] end,
+  GetCancelCost = function() return 10 end,
+  CancelAuction = function(id) log("cancel", id) end,
+  StartCommoditiesPurchase = function(id, q) log("quote", id, q) end,
+  ConfirmCommoditiesPurchase = function(id, q) log("buy", id, q) end,
+  CancelCommoditiesPurchase = function() log("cancelquote") end,
+}
+"""
+
+TSM = """
+TSM_API = {
+  GetGroupPathByItem = function(s)
+    if s == "i:2771" then return "Mats`Ore" end
+    if s == "i:20" then error("TSM not ready") end
+  end,
+  GetCustomPriceValue = function(src, s) if src == "auctioningopmin" and s == "i:2771" then return 150 end end,
+  CraftingQueueIterator = function()
+    local t = { "r:1", "i:20", 3 }
+    return function(tbl, i) i = i + 3; if i > #tbl then return end; return i, tbl[i - 2], tbl[i - 1], tbl[i] end, t, 0
+  end,
+}
+"""
+
+
+def strip(s):
+    return re.sub(r"\|c[0-9a-f]{8}|\|r", "", s or "")
+
+
+def open_ah(setup=AH, money=100000, counts="MOCK.counts[2771] = 29; MOCK.counts[2836] = 10"):
+    L, ns = load_addon(DATA, setup=setup)
+    L.execute(f"MOCK.money = {money}; {counts}; MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')")
+    L.execute("MOCK.fire('PLAYER_INTERACTION_MANAGER_FRAME_SHOW', 21)")
+    label = lambda: L.execute("return GoldfangAHFrame.actionText")
+    calls = lambda: list(L.globals().MOCK.calls.values())
+    return L, ns, label, calls
+
+
+def test_post_takes_one_click_per_step_and_holds_under_the_floor():
+    L, ns, label, calls = open_ah()
+    assert L.execute("return GoldfangAHFrame:IsShown()") is True
+    assert label() == "Check the AH price for Tin Ore x29"
+    ns.AHClick()
+    assert calls() == ["search 2771"]
+    ns.AHClick()                                   # waiting for the AH: a second click does nothing
+    assert calls() == ["search 2771"]
+    L.execute("""MOCK.ah[2771] = { { unitPrice = 290, quantity = 5, numOwnerItems = 5 },     -- ours: ignored
+                                   { unitPrice = 300, quantity = 20, numOwnerItems = 0 } }
+                 MOCK.fire('COMMODITY_SEARCH_RESULTS_UPDATED', 2771)""")
+    assert label() == "Post Tin Ore x29 at 2s 99c each"     # 1c under the cheapest other seller
+    ns.AHClick()
+    assert calls()[-1] == "post 0 1 2 29 299"               # bag 0 slot 1 (sorted ids), 24h, all 29, unit price
+    L.execute("MOCK.counts[2771] = 0; MOCK.fire('AUCTION_HOUSE_AUCTION_CREATED', 9001)")
+    # next item: the AH is under its floor (80c), so it's held, never posted
+    assert label() == "Check the AH price for Coarse Stone x10"
+    ns.AHClick()
+    L.execute("MOCK.ah[2836] = { { unitPrice = 70, quantity = 50, numOwnerItems = 0 } }; MOCK.fire('COMMODITY_SEARCH_RESULTS_UPDATED', 2836)")
+    assert label() == "Nothing left to do here"
+    assert sum(c.startswith("post") for c in calls()) == 1
+    lst = strip(L.execute("return GoldfangAHFrame.list:GetText()"))
+    assert "Tin Ore x29  posted" in lst and "Coarse Stone x10  hold" in lst and "under your min 80c" in lst
+
+
+def test_post_price_rules():
+    L, ns, *_ = open_ah()
+    assert ns.AHPostPrice(2771, 201) == 200            # 1c under, exactly the floor: ok
+    assert ns.AHPostPrice(2771, 200) is None           # would be under the floor: hold
+    assert ns.AHPostPrice(2771, None) == 250           # nobody else selling: the market price
+    L.execute("ns_items = nil")
+    assert ns.AHPostPrice(9999, None) is None          # no price known: nothing to post at
+
+
+def test_cancel_only_undercut_auctions_that_can_be_reposted():
+    L, ns, label, calls = open_ah()
+    L.execute("""MOCK.owned = { { auctionID = 55, itemKey = { itemID = 2771 }, quantity = 20, status = 0, buyoutAmount = 300 },
+                                { auctionID = 56, itemKey = { itemID = 2771 }, quantity = 5, status = 0, buyoutAmount = 240 },
+                                { auctionID = 57, itemKey = { itemID = 2836 }, quantity = 9, status = 1, buyoutAmount = 99 } }""")
+    ns.AHTab("cancel")
+    assert label() == "Load my auctions"
+    ns.AHClick()
+    assert calls()[-1] == "owned"
+    L.execute("MOCK.fire('OWNED_AUCTIONS_UPDATED')")
+    assert label() == "Check Tin Ore (2 listed)"        # the sold Coarse Stone auction isn't listed
+    ns.AHClick()
+    L.execute("MOCK.ah[2771] = { { unitPrice = 250, quantity = 5, numOwnerItems = 0 } }; MOCK.fire('COMMODITY_SEARCH_RESULTS_UPDATED', 2771)")
+    # 300 is undercut and 249 is still above the 2s floor; the 240 one is already cheapest
+    assert label() == "Cancel Tin Ore x20 at 3s 00c (cheapest other: 2s 50c)"
+    ns.AHClick()
+    assert calls()[-1] == "cancel 55"
+    L.execute("MOCK.fire('AUCTION_CANCELED', 55); MOCK.fire('OWNED_AUCTIONS_UPDATED')")   # the game's own refresh keeps our place
+    assert label() == "Nothing left to do here"
+    assert sum(c.startswith("cancel") for c in calls()) == 1
+
+
+def test_undercut_below_the_floor_is_left_alone():
+    L, ns, label, calls = open_ah()
+    L.execute("MOCK.owned = { { auctionID = 55, itemKey = { itemID = 2771 }, quantity = 20, status = 0, buyoutAmount = 300 } }")
+    ns.AHTab("cancel")
+    L.execute("MOCK.fire('OWNED_AUCTIONS_UPDATED')")   # TSM or the default UI asked: we use it
+    ns.AHClick()
+    L.execute("MOCK.ah[2771] = { { unitPrice = 190, quantity = 5, numOwnerItems = 0 } }; MOCK.fire('COMMODITY_SEARCH_RESULTS_UPDATED', 2771)")
+    assert label() == "Nothing left to do here" and not any(c.startswith("cancel") for c in calls())
+    assert "leave it" in strip(L.execute("return GoldfangAHFrame.list:GetText()"))
+
+
+def test_buy_gets_a_price_then_buys_on_the_second_click():
+    L, ns, label, calls = open_ah()
+    ns.AHTab("buy")
+    assert label() == "Get a price for Bar x4 (max 3s 60c each)"   # plan price 3s, max 120%
+    ns.AHClick()
+    assert calls()[-1] == "quote 10 4"
+    L.execute("MOCK.fire('COMMODITY_PRICE_UPDATED', 320, 1280)")
+    assert label() == "Buy Bar x4 for 12s 80c (3s 20c each)"
+    ns.AHClick()
+    assert calls()[-1] == "buy 10 4"
+    L.execute("MOCK.fire('COMMODITY_PURCHASE_SUCCEEDED')")
+    assert label() == "Nothing left to do here"
+
+
+def test_buy_skips_a_price_over_the_max():
+    L, ns, label, calls = open_ah()
+    ns.AHTab("buy")
+    ns.AHClick()
+    L.execute("MOCK.fire('COMMODITY_PRICE_UPDATED', 400, 1600)")
+    assert calls()[-1] == "cancelquote" and label() == "Nothing left to do here"
+    assert not any(c.startswith("buy") for c in calls())
+
+
+def test_panel_can_be_turned_off():
+    L, ns, label, calls = open_ah()
+    L.execute("MOCK.fire('PLAYER_INTERACTION_MANAGER_FRAME_HIDE', 21)")
+    assert L.execute("return GoldfangAHFrame:IsShown()") is False
+    L.execute("SlashCmdList.GOLDFANG('ah'); MOCK.fire('PLAYER_INTERACTION_MANAGER_FRAME_SHOW', 21)")
+    assert L.execute("return GoldfangAHFrame:IsShown()") is False
+
+
+def test_nothing_in_game_names_tsm_even_with_tsm_loaded():
+    L, ns, *_ = open_ah(setup=AH + TSM)
+    t = strip(ns.SummaryText("Tarn Ember", 100000))
+    assert "TSM" not in t and "Post on the AH" in t
+    assert ns.TSMPostNote is None and ns.TSMQueued is None
+
+
+CRAFT = """
+ns.data.plan.profPlans = { ["Tarn Ember"] = { Blacksmithing = { from = 112, capNow = 150, to = 150,
+  milestones = { { skill = 125, capital = 3000, net = -500, crafts = {},
+    steps = { { item = 31, n = 10, from = 112, to = 118, ah = 10, sale = 900, vendor = 100, made = 1, learn = 0, reagents = { { item = 2841, qty = 2 } } },
+              { item = 32, n = 40, from = 118, to = 125, ah = 40, sale = 400, vendor = 50, made = 1, learn = 0, reagents = { { item = 2771, qty = 1 } } } },
+    mats = { { item = 2841, qty = 20, price = 167, make = { prof = "Mining", cost = 132, crafts = { { item = 2840 }, { item = 3576 }, { item = 2841 } },
+        recipes = { { item = 2840, out = 1, inputs = { { item = 2770, qty = 1 } } }, { item = 3576, out = 1, inputs = { { item = 2771, qty = 1 } } },
+                   { item = 2841, out = 2, inputs = { { item = 2840, qty = 1 }, { item = 3576, qty = 1 } } } },
+               buy = { { item = 2770, per = 0.5, price = 106 }, { item = 2771, per = 0.5, price = 159 } } } },
+             { item = 2771, qty = 40, price = 159 } } } } } } }
+ns.data.names[2770], ns.data.names[2841], ns.data.names[2840], ns.data.names[3576] = "Copper Ore", "Bronze Bar", "Copper Bar", "Tin Bar"
+"""
+
+
+def test_crafting_mats_go_on_the_buy_tab_when_you_add_them():
+    # 2026-11-14: "shouldn't it be on my shopping list? or have a way for me to add it to the list?"
+    L, ns = load_addon(DATA + CRAFT, setup=AH)
+    L.execute("MOCK.money = 100000; MOCK.counts[2771] = 29; MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')")
+    L.execute("MOCK.fire('PLAYER_INTERACTION_MANAGER_FRAME_SHOW', 21)")
+    text = lambda: strip(L.execute("return GoldfangAHFrame.list:GetText()") or "")
+    ns.AHTab("buy")
+    assert "Copper Ore" not in text()
+    # the Crafting tab: Bronze Bar the cheapest way (ore + smelting), Tin Ore for both crafts, minus the 29 you have
+    L.execute("SlashCmdList.GOLDFANG('crafting')")
+    rows = [dict(r) for r in L.execute("return GoldfangCurrentItems()").values()]
+    add = next(r for r in rows if r.get("title") == "1. Buy on the AH")
+    assert strip(add["sub"]) == "Copper Ore x10, Tin Ore x21" and add["pill"] == "add to Buy tab"
+    smelt = next(r for r in rows if r.get("title") == "2. Smelt")
+    assert strip(smelt["sub"]) == "Copper Bar x10, then Tin Bar x10, then Bronze Bar x20"
+    add["onClick"](add)
+    assert "Copper Ore x10" in text() and "Tin Ore x21" in text()
+    rows = [dict(r) for r in L.execute("return GoldfangCurrentItems()").values()]
+    on = next(r for r in rows if r.get("pill") == "on Buy tab")
+    on["onClick"](on)                                         # and off again
+    assert "Copper Ore" not in text()
+    # added, then the milestone is done (the game says 125): they come off by themselves
+    add["onClick"](add)
+    L.execute("GetProfessions = function() return 1, nil end; GetProfessionInfo = function() return 'Blacksmithing', 0, 125, 150 end")
+    assert len(list(ns.CraftBuys("Tarn Ember").values())) == 0
+
+
+def test_bars_already_smelted_and_ore_in_the_bank_are_counted_and_not_sold():
+    # 2026-11-14: bought 45 Copper + 31 Tin Ore (14 Tin in the bank), smelted 62 Bronze Bar and 14 Copper Bar; the list
+    # then asked for 14 more Copper Ore. Nothing was missing: 14 Tin Ore from the bank + the 14 Copper Bars make the rest.
+    L, ns = load_addon(DATA + CRAFT.replace("n = 10, from = 112", "n = 45, from = 112").replace("qty = 20, price = 167", "qty = 90, price = 167")
+                       .replace("n = 40, from = 118", "n = 0, from = 118"), setup=AH)
+    L.execute("""MOCK.money = 100000; MOCK.counts[2841] = 62; MOCK.counts[2840] = 14; MOCK.counts[2771] = 0; MOCK.bankcounts[2771] = 14
+      MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')""")
+    L.execute("SlashCmdList.GOLDFANG('crafting')")
+    rows = [dict(r) for r in L.execute("return GoldfangCurrentItems()").values()]
+    steps = [(strip(r["title"]), strip(r.get("sub") or "")) for r in rows if (r.get("title") or "")[:1].isdigit()]
+    # nothing to buy: the Tin Ore from the bank, smelted with the Copper Bars you have
+    assert steps[:2] == [("1. Take from the bank", "Tin Ore x14"), ("2. Smelt", "Tin Bar x14, then Bronze Bar x28")]
+    # added: the ore you hold for it isn't offered for sale
+    L.execute("MOCK.bankcounts[2771] = 0; MOCK.counts[2771] = 14")
+    L.execute("SlashCmdList.GOLDFANG('crafting')")
+    sell = lambda: [x["item"] for x in ns.SellFromBags(ns.BuildPlan(100000, "Tarn Ember", L.eval("function(i) return C_Item.GetItemCount(i, true) end"))).values()]
+    assert 2771 in sell()
+    ns.SetCraftBuy("Tarn Ember", "Blacksmithing", 125)
+    assert 2771 not in sell()

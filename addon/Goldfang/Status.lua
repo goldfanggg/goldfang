@@ -1,0 +1,3 @@
+-- Written by the WoWGold pipeline after each run. Do not edit; it is overwritten.
+local _, ns = ...
+ns.status = nil

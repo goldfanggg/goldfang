@@ -1,0 +1,796 @@
+"""The shared database, client side (release plan section 4, 2026-11-15): what your game recorded, uploaded (opt-in) to
+the Goldfang server, which combines everyone's and publishes data files back. Combined data is published under
+CC BY 4.0 (the owner's choice).
+
+    python -m wowgold.share preview     # what an upload would hold, without sending anything
+    python -m wowgold.share upload      # send it (only with share.enabled = true in wowgold.toml)
+    python -m wowgold.share download    # fetch the published file for your region
+
+What goes up (from Goldfang's own logs; no character names, no Battle.net API data, times coarsened):
+  scans   - your AH price scans: hour, item, cheapest unit price, quantity listed (with your house id)
+  sales   - how your auctions ended: day, item, unit price, sold / expired / cancelled
+  quests  - quest, money, XP, and the level you were (a 5-level band)
+  kills   - mobs you looted: npc, corpses, and the items and counts they dropped
+  nodes   - gathering: zone, item, count
+  rates   - time out in the world per zone, level band and kind (field / dungeon): hours, gold, XP
+  crowd   - per zone and hour of day: mobs seen, tagged by others, players near
+  learned - what Goldfang learned from your play (2026-11-22): the ~25-yard squares walked between per map (counts, no
+            times or order), the ways out of caves and buildings, where mobs were looted and NPCs and objects stood
+            (half a percent of the map), minutes per quest, skips and stalls
+  pace    - kill pace (2026-11-28): per class and 5-level band, how many kills and the mean and median seconds from one
+            corpse looted to the next (wowgold.killpace; no times, no names)
+  week    - "How you compare" (2026-11-30): per character with half an hour+ out in the world in the last 7 days, its
+            5-level band, the gold earned out in the world (week_stats) and the hours; the server publishes each band's
+            spread (compare) and Goldfang shows where you are in it
+Apart from sharing, the opt-in leaderboards (send_board, 2026-11-30): only the characters you turned on in game, each as
+an id made from the install id and the character (no name or realm), the display name you chose, level, the week's
+gold earned out in the world and hours, and the bounty streak. Its own consent: sent whether sharing is on or not.
+Each kind is under one of the settings in PARTS (2026-11-28, the owner: "a few sharing settings ... behind a share all
+toggle": a player may share levelling data but not how they make gold); each is on unless you turn it off, and none is
+sent with "Share my game data" off. A kind turned off isn't sent later when it's turned on: only what's new from then.
+Each install has a random id (data/share.json); that and your house id are the only identifiers.
+"""
+from __future__ import annotations
+
+import gzip
+import base64
+import json
+import os
+import re
+import secrets
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+from . import net
+from .paths import project_root
+
+VERSION = 1
+LEVEL_BAND = 5
+DEFAULT_SERVER = "https://share.goldfang.gg"   # the Goldfang server (server/deploy); a local test one is http://127.0.0.1:8787
+MAX_BUNDLE = 4_000_000                        # bytes, gzipped (the server's cap is 5 MB)
+
+# what you can share, each its own setting under "Share my game data" ([share] in wowgold.toml: prices = false ...):
+# the setting, its words, and the upload's kinds under it
+PARTS = {
+    "prices": ("Auction prices you scan", ("scans",)),
+    "sales": ("How your auctions sold (sold, expired, cancelled; prices to 3 figures)", ("sales",)),
+    "levelling": ("Levelling: quest rewards and times, time and XP per zone, kill pace, routes you walked",
+                  ("quests", "rates", "pace", "paths", "doors", "mobs", "places", "questtimes")),
+    "loot": ("Drops and gathering: what mobs dropped, what nodes gave, and what an hour out in the world earns",
+             ("kills", "drops", "nodes", "week")),
+    "errors": ("Goldfang's error reports (names and folders taken out)", ("errors",)),
+}
+
+
+def parts_on(sh: dict | None) -> set:
+    """the PARTS on in a [share] table: each on unless it says false"""
+    sh = sh or {}
+    return {k for k in PARTS if sh.get(k, True) is not False}
+
+
+def kinds_of(parts) -> set:
+    return {kind for k in parts for kind in PARTS[k][1]}
+
+
+def _state_path(root: Path) -> Path:
+    return root / "data" / "share.json"
+
+
+# the install's token, kept encrypted on Windows with DPAPI (for this Windows user only: a copy of share.json taken off the
+# PC, or read by another user, doesn't give it). 2026-12-02, the security review: the token is also the key to your
+# dashboard login now, and it was kept as plain text. Elsewhere (tests on another system), as it was
+def _dpapi(data: bytes, protect: bool) -> bytes | None:
+    if os.name != "nt":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    class BLOB(ctypes.Structure):
+        _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+    buf = ctypes.create_string_buffer(data, len(data))
+    src, out = BLOB(len(data), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char))), BLOB()
+    crypt = ctypes.windll.crypt32
+    fn = crypt.CryptProtectData if protect else crypt.CryptUnprotectData
+    ok = fn(ctypes.byref(src), None, None, None, None, 0x1, ctypes.byref(out))   # (CRYPTPROTECT_UI_FORBIDDEN)
+    if not ok:
+        return None
+    try:
+        return ctypes.string_at(out.pbData, out.cbData)
+    finally:
+        ctypes.windll.kernel32.LocalFree(out.pbData)
+
+
+def state(root: Path | None = None) -> dict:
+    """{install, token, last: {part: last time sent}}; a new random install id the first time."""
+    p = _state_path(root or project_root())
+    try:
+        s = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        s = {}
+    if not s.get("install"):
+        s = {"install": secrets.token_hex(12), "token": None, "last": {}}
+        save_state(s, root)
+    if s.get("token_dp"):   # (kept encrypted: opened for this run)
+        try:
+            plain = _dpapi(base64.b64decode(s["token_dp"]), protect=False)
+        except (ValueError, OSError):
+            plain = None
+        s["token"] = plain.decode() if plain else None   # (another user's or PC's: none, registered afresh)
+    elif s.get("token") and os.name == "nt":   # (a plain one from before: encrypted from now on)
+        save_state(s, root)
+    s.pop("token_dp", None)
+    return s
+
+
+def save_state(s: dict, root: Path | None = None) -> None:
+    p = _state_path(root or project_root())
+    p.parent.mkdir(parents=True, exist_ok=True)
+    out = {k: v for k, v in s.items() if k != "token_dp"}
+    token = out.get("token")
+    if token:
+        sealed = _dpapi(token.encode(), protect=True)
+        if sealed:
+            out.pop("token")
+            out["token_dp"] = base64.b64encode(sealed).decode()
+    p.write_text(json.dumps(out), encoding="utf-8")
+
+
+def _band(level) -> int | None:
+    return int(level) // LEVEL_BAND * LEVEL_BAND if level else None
+
+
+def _level_at(con):
+    """f(character, t) -> level then (character_xp observations)."""
+    obs = {}
+    for c, t, lv in con.execute("SELECT character, observed_at, level FROM character_xp WHERE level IS NOT NULL ORDER BY observed_at"):
+        obs.setdefault(c, []).append((t, lv))
+
+    def at(c, t):
+        best = None
+        for ot, lv in obs.get(c, []):
+            if ot <= t:
+                best = lv
+            else:
+                return best or lv
+        return best
+    return at
+
+
+LEARNED_KINDS = ("paths", "doors", "mobs", "places", "questtimes")
+
+
+def learned_hash(b: dict) -> str:
+    """the learned kinds' fingerprint: sent again only when it changes"""
+    import hashlib
+    return hashlib.sha1(json.dumps([b.get(k) or [] for k in LEARNED_KINDS], separators=(",", ":")).encode()).hexdigest()
+
+
+def bundle(con, last: dict | None = None, now: int | None = None, parts=None, sent_learned: str | None = None) -> dict:
+    """The upload: everything recorded since `last` (per part), coarsened and without names; only the kinds of `parts`
+    (PARTS' keys; all of them when None). What Goldfang learned is the whole set each time, and goes only when it has
+    changed since the one sent (sent_learned: its learned_hash; 2026-11-28, the owner: more than once a day, with the
+    whole set ~28 KB): then "learned" is 1 and the server replaces its copy."""
+    from . import analytics as A
+    from .gamedata import account_faction
+    from .groups import characters
+    last = last or {}
+    now = int(now or time.time())
+    level = _level_at(con)
+    since = lambda part: int(last.get(part, 0))
+    b = {"v": VERSION, "house": A.HOUSE_ID, "faction": account_faction(con, characters(con)), "to": now}
+    try:
+        b["region"] = (con.execute("SELECT region FROM addon_characters WHERE region IS NOT NULL LIMIT 1").fetchone() or [None])[0]
+    except Exception:  # noqa: BLE001
+        b["region"] = None
+    b["scans"] = [[t // 3600 * 3600, i, m, q] for t, i, m, q in con.execute(
+        "SELECT t, item_id, min, qty FROM addon_scans WHERE t > ? AND ruleset = ? ORDER BY t", (since("scans"), A.RULESET))]
+    # sale prices to 3 significant figures (2026-11-15 review: an exact price could be matched to your auction)
+    # (sales on this house's ruleset only: another ruleset's are another auction house's, 2026-11-27)
+    from . import rulesets as RS
+    known = RS.by_character(con)
+    b["sales"] = [[t // 86400 * 86400, i, _sig3(int(round((money or 0) / max(qty or 1, 1)))) if r == "sold" else None, (r or "?")[0]]
+                  for c, t, i, qty, r, money in con.execute(
+                      "SELECT character, t, item_id, qty, result, money FROM addon_outcomes WHERE t > ? AND item_id > 0", (since("sales"),))
+                  if known.get(c, RS.NORMAL) == A.RULESET]
+    b["quests"] = [[q, m, x, _band(level(c, t))] for c, t, q, x, m in con.execute(
+        "SELECT character, t, quest_id, xp, money FROM addon_quests WHERE t > ?", (since("quests"),))]
+    kills, drops = {}, {}
+    for npc, item, qty in con.execute("SELECT npc, item_id, SUM(qty) FROM addon_loot WHERE kind IN ('mob', 'skin') AND npc IS NOT NULL "
+                                      "AND t > ? GROUP BY npc, item_id", (since("kills"),)):
+        if item == -1:
+            kills[int(npc)] = int(qty)
+        elif item and item > 0:
+            drops[(int(npc), int(item))] = int(qty)
+    b["kills"] = [[n, c] for n, c in kills.items()]
+    b["drops"] = [[n, i, q] for (n, i), q in drops.items() if n in kills]
+    b["nodes"] = [[z, i, int(q)] for z, i, q in con.execute(
+        "SELECT zone, item_id, SUM(qty) FROM addon_loot WHERE kind='node' AND zone IS NOT NULL AND item_id > 0 AND t > ? "
+        "GROUP BY zone, item_id", (since("nodes"),))]
+    rates = {}
+    for c, t, secs, xp, money, zone, dungeon in con.execute(
+            "SELECT character, t, field_secs, xp, money, zone, dungeon FROM addon_minutes WHERE t > ? AND zone IS NOT NULL",
+            (since("rates"),)):
+        k = (zone, _band(level(c, t)), "dungeon" if dungeon else "field")
+        r = rates.setdefault(k, [0.0, 0, 0])
+        r[0] += (secs or 0) / 3600
+        r[1] += max(money or 0, 0)
+        r[2] += xp or 0
+    b["rates"] = [[z, lv, kind, round(h, 3), g, x] for (z, lv, kind), (h, g, x) in rates.items() if h > 0]
+    # (crowding isn't sent: the server didn't use it; 2026-11-15 review)
+    # Goldfang's own errors (release plan section 8: error reports), with your characters' names and any folder paths out
+    names = _names(con)
+    b["errors"] = [[clean_error(m, names), v, n] for m, v, n in con.execute(
+        "SELECT message, version, n FROM addon_errors WHERE t > ?", (since("errors"),))]
+    # what Goldfang learned from your play: the current state each time (the server keeps the latest per install)
+    try:
+        half = lambda v: round(v * 2) / 2
+        b["paths"] = [list(r) for r in con.execute("SELECT map, a, b, n FROM learn_paths")]
+        b["doors"] = [list(r) for r in con.execute("SELECT map, cell, n FROM learn_doors")]
+        b["mobs"] = [[n, a, half(x), half(y)] for n, a, x, y in con.execute("SELECT npc, area, x, y FROM learn_mobs")]
+        # (inside: 1 when it was found indoors, reached by its way in)
+        b["places"] = [[k, i, a, half(x), half(y), n] for k, i, a, x, y, n in con.execute(
+            "SELECT kind, id, area, x, y, inside FROM learn_places")]
+        b["questtimes"] = [list(r) for r in con.execute("SELECT quest, minutes, skips, stuck FROM learn_quests")]
+    except Exception:  # noqa: BLE001  (a database from before the learning tables)
+        pass
+    # kill pace: the current figures each time, as the learning (the server keeps the latest per install)
+    from . import killpace
+    b["pace"] = killpace.rows(con)
+    # the last 7 days out in the world, per character (the server keeps the latest per install): How you compare
+    try:
+        b["week"] = week_rows(week_stats(con, now))
+    except Exception:  # noqa: BLE001  (never costs the upload)
+        b["week"] = []
+    if parts is not None:   # (the settings: a kind not shared goes out empty)
+        keep = kinds_of(parts)
+        for kind in kinds_of(PARTS) - keep:
+            b[kind] = []
+    h = learned_hash(b)
+    if not any(b.get(k) for k in LEARNED_KINDS) or h == sent_learned:
+        for k in LEARNED_KINDS:   # (nothing learned, or the same as last time: not sent)
+            b[k] = []
+    else:
+        b["learned"], b["_learned_hash"] = 1, h
+    return b
+
+
+def _names(con) -> list:
+    """your characters' names, longest first (to take out of what's sent)"""
+    return sorted({c for (c,) in con.execute("SELECT DISTINCT character FROM addon_sessions")} |
+                  {c for (c,) in con.execute("SELECT character FROM addon_characters")}, key=len, reverse=True)
+
+
+def clean_error(message: str, names: list, limit: int = 500) -> str:
+    """An error message with nothing of yours: character names (full and first) and folder paths replaced."""
+    import re
+    m = re.sub(r"[A-Za-z]:[\\/][^:\n]*?[\\/]Interface[\\/]AddOns[\\/]", "", message)   # C:\...\Interface\AddOns\Goldfang\X.lua
+    m = re.sub(r"(Interface|WTF)[\\/]+Account[\\/]+[^\\/\s:]+([\\/]+[^\\/\s:]+){0,2}", r"\1/Account/<account>", m)
+    # any other path on your PC or a network share, whoever's folder it is: folders may have spaces in them ("Jane Doe"),
+    # the last part (the file) ends at a space or a colon (2026-11-29, the security pass: "C:\\Users\\Jane Doe\\..." kept "Doe")
+    seg, last = r"(?:[^\\/\n:\"'<>|]+[\\/])*", r"[^\\/\s:\"'<>|]*"
+    m = re.sub(r"[A-Za-z]:[\\/]" + seg + last, "<path>", m)
+    m = re.sub(r"\\\\[^\\/\s]+[\\/]" + seg + last, "<path>", m)
+    # your Windows user name wherever it is, a BattleTag (Name#1234), an email address
+    import os
+    user = os.environ.get("USERNAME") or os.environ.get("USER") or ""
+    if len(user) >= 3:
+        m = re.sub(re.escape(user), "<user>", m, flags=re.I)
+    m = re.sub(r"\b[^\s#@]{2,12}#\d{4,6}\b", "<battletag>", m)
+    m = re.sub(r"[\w.+-]+@[\w-]+(\.[\w-]+)+", "<email>", m)
+    for n in names:
+        for part in {n, n.split()[0]}:
+            if len(part) >= 3:
+                m = re.sub(r"\b" + re.escape(part) + r"\b", "<character>", m)
+    return m[:limit]
+
+
+def _sig3(v: int) -> int:
+    """A price to 3 significant figures (12345 -> 12300)."""
+    if v < 1000:
+        return v
+    k = 10 ** (len(str(v)) - 3)
+    return int(round(v / k)) * k
+
+
+REGIONS = ("us", "eu", "kr", "tw")
+LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+
+def _safe_server(server: str) -> str:
+    """https, unless it's this PC (the local test server): the install token mustn't travel in the clear."""
+    import urllib.parse
+    u = urllib.parse.urlparse(server)
+    if u.scheme != "https" and u.hostname not in LOCAL_HOSTS:
+        raise ValueError(f"the shared server must use https:// ({server})")
+    return server.rstrip("/")
+
+
+def summary(b: dict) -> str:
+    parts = ["scans", "sales", "quests", "kills", "drops", "nodes", "rates", "errors", "paths", "doors", "mobs", "places",
+             "questtimes", "pace", "week"]
+    return ", ".join(f"{len(b.get(p) or [])} {p}" for p in parts) + f" (house {b.get('house')}, region {b.get('region')})"
+
+
+def mark_sent(s: dict, b: dict) -> dict:
+    """every part marked to b's time, sent or turned off (one turned off isn't sent later, when it's turned on)"""
+    s.setdefault("last", {})
+    for part in ("scans", "sales", "quests", "kills", "nodes", "rates", "errors"):
+        s["last"][part] = b["to"]
+    return s
+
+
+def upload(con, server: str = DEFAULT_SERVER, root: Path | None = None, parts=None) -> dict:
+    """Send what's new since the last upload, of the kinds in parts (PARTS' keys; all when None). Returns the server's
+    answer; marks the parts sent on success. Nothing at all to share: nothing sent ({"ok": True, "skipped": ...})"""
+    server = _safe_server(server)
+    s = state(root)
+    if parts is not None and not parts:
+        return {"ok": True, "skipped": "every kind of sharing is turned off"}
+    b = bundle(con, s.get("last"), parts=parts, sent_learned=s.get("learned_hash"))
+    sent = dict(b, to=b["to"] // 3600 * 3600)      # the hour, not the exact second (b["to"] marks what was sent)
+    sent.pop("_learned_hash", None)
+    body = gzip.compress(json.dumps(sent, separators=(",", ":")).encode())
+    if len(body) > MAX_BUNDLE:
+        raise ValueError(f"upload too big ({len(body) // 1024} KB): send more often")
+    req = urllib.request.Request(server + "/v1/upload", data=body, method="POST",
+                                 headers={"Content-Type": "application/json", "Content-Encoding": "gzip",
+                                          "X-Install": s["install"], "X-Token": s.get("token") or ""})
+    with net.urlopen(req, timeout=60) as r:
+        ans = json.loads(net.read(r, 1_000_000))
+    if ans.get("token"):
+        s["token"] = ans["token"]
+    if b.get("_learned_hash"):
+        s["learned_hash"] = b["_learned_hash"]
+    save_state(mark_sent(s, b), root)
+    return ans
+
+
+REPORTS_A_RUN = 5   # (the server takes 10 an install a day)
+
+
+DASHBOARD_PAGE = "https://goldfang.gg/me.html"
+
+
+def dashboard_login(root: Path | None = None, server: str = DEFAULT_SERVER) -> dict:
+    """a one-time login to your dashboard on goldfang.gg (2026-12-02, server/dash.py): {url, short}: url opens the page
+    logged in (the code after "#", never sent to the site's own server); short is typed on a phone, 10 minutes"""
+    server = _safe_server(server)
+    install, token = credentials(root, server)
+    req = urllib.request.Request(server + "/v1/login/start", data=b"", method="POST",
+                                 headers={"X-Install": install, "X-Token": token})
+    with net.urlopen(req, timeout=30) as r:
+        ans = json.loads(net.read(r, 64_000))
+    # (only a code shaped as the server makes them goes into the address the browser is opened with: 2026-12-02, the
+    # security review, a server's answer pasted into a command line)
+    code, short = ans.get("code"), ans.get("short") or ""
+    if not (isinstance(code, str) and re.fullmatch(r"[A-Za-z0-9_-]{20,100}", code)):
+        raise RuntimeError("no login from the server")
+    if not (isinstance(short, str) and re.fullmatch(r"[A-Z0-9]{4}-[A-Z0-9]{4}", short)):
+        short = ""
+    return {"url": DASHBOARD_PAGE + "#c=" + code, "short": short}
+
+
+def send_reports(con, server: str = DEFAULT_SERVER, root: Path | None = None) -> dict:
+    """The reports you wrote in game and ticked "send this with the companion" (Report.lua, 2026-11-28, the owner: each
+    report asks, whatever the share settings), each sent once, your characters' names and folders taken out. Returns
+    {"sent": n, "left": n}; nothing to send, nothing contacted."""
+    s = state(root)
+    done = set(s.get("reports_sent") or [])
+    try:
+        rows = [r for r in con.execute("SELECT id, t, kind, version, what, expected, ctx FROM addon_reports WHERE send = 1 "
+                                       "ORDER BY t") if r[0] not in done]
+    except Exception:  # noqa: BLE001  (a database from before reports)
+        return {"sent": 0, "left": 0}
+    if not rows:
+        return {"sent": 0, "left": 0}
+    server = _safe_server(server)
+    install, token = credentials(root, server)
+    names = _names(con)
+    sent = 0
+    for rid, t, kind, version, what, expected, ctx in rows[:REPORTS_A_RUN]:
+        body = json.dumps({"id": rid, "t": int(t or 0) // 3600 * 3600, "kind": kind, "version": version,   # (the hour)
+                           "what": clean_error(what, names, 2000), "expected": clean_error(expected or "", names, 1000),
+                           "ctx": [clean_error(x, names, 300) for x in json.loads(ctx or "[]")]}).encode()
+        req = urllib.request.Request(server + "/v1/report", data=body, method="POST",
+                                     headers={"Content-Type": "application/json", "X-Install": install, "X-Token": token})
+        try:
+            with net.urlopen(req, timeout=60) as r:
+                json.loads(net.read(r, 64_000))
+        except urllib.error.HTTPError as e:
+            if e.code == 400:   # (one the server won't take: not again)
+                done.add(rid)
+                continue
+            break   # (too many today, or the server's down: the next run)
+        done.add(rid)
+        sent += 1
+    s = state(root)
+    s["reports_sent"] = sorted(done)[-200:]
+    save_state(s, root)
+    return {"sent": sent, "left": len(rows) - sent}
+
+
+def _not_a_test_copy(root: Path | None, server: str) -> None:
+    """a copy run from the temporary folder (a test of the installer, a simulator run) never registers with a server
+    that isn't on this PC (2026-12-01: seven test copies had registered with the live server, so it counted 8 installs
+    where there was one player). A real install never lives there"""
+    import tempfile
+    import urllib.parse
+    if urllib.parse.urlparse(server).hostname in LOCAL_HOSTS:
+        return
+    try:
+        Path(root or project_root()).resolve().relative_to(Path(tempfile.gettempdir()).resolve())
+    except ValueError:
+        return
+    raise RuntimeError("a test copy in the temporary folder doesn't register with the live server (use a local one)")
+
+
+def credentials(root: Path | None = None, server: str = DEFAULT_SERVER) -> tuple[str, str]:
+    """(install id, token): registered with the server for a token the first time (the price feed, wowgold.pricefeed,
+    is for Goldfang installs only, sharing on or off; 2026-11-25). Nothing of yours is sent: just the random install id."""
+    server = _safe_server(server)
+    s = state(root)
+    if not s.get("token"):
+        _not_a_test_copy(root, server)
+        for attempt in range(2):
+            req = urllib.request.Request(server + "/v1/register", data=b"", method="POST", headers={"X-Install": s["install"]})
+            try:
+                with net.urlopen(req, timeout=60) as r:
+                    ans = json.loads(net.read(r, 1_000_000))
+            except urllib.error.HTTPError as e:
+                # (the server knows this id but we never got its token: its answer was lost. A new id, once; 2026-11-26)
+                if e.code == 409 and attempt == 0:
+                    s["install"] = secrets.token_hex(12)
+                    continue
+                raise
+            break
+        if not ans.get("token"):
+            raise RuntimeError(f"no token from the server ({ans})")
+        s["token"] = ans["token"]
+        save_state(s, root)
+    return s["install"], s["token"]
+
+
+def forget_token(root: Path | None = None) -> None:
+    """the server doesn't know this install's token any more (its database was reset): a new id and token next time"""
+    s = state(root)
+    s["install"], s["token"] = secrets.token_hex(12), None
+    save_state(s, root)
+
+
+def download(region: str, server: str = DEFAULT_SERVER, root: Path | None = None) -> Path:
+    """The published file for your region, to data/shared/<region>.json.gz (what the pipeline reads)."""
+    root = root or project_root()
+    if region not in REGIONS:
+        raise ValueError(f"unknown region {region!r}")
+    with net.urlopen(_safe_server(server) + f"/v1/data/{region}.json.gz", timeout=60) as r:
+        body = net.read(r)
+    out = root / "data" / "shared" / f"{region}.json.gz"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(body)
+    return out
+
+
+CURRENT: dict = {}      # the published data in use this run (pipeline: load_current); {} without one
+
+
+def load_current(region: str | None, root: Path | None = None) -> dict:
+    CURRENT.clear()
+    CURRENT.update(published(region, root))
+    return CURRENT
+
+
+def published(region: str | None, root: Path | None = None) -> dict:
+    """The last downloaded published data ({} if none): drops, quests, rates, prices, sales."""
+    if not region:
+        return {}
+    p = (root or project_root()) / "data" / "shared" / f"{region}.json.gz"
+    try:
+        return json.loads(net.gunzip(p.read_bytes()))
+    except (OSError, ValueError):
+        return {}
+
+
+# ----------------------------------------------------------------------------- How you compare, and the leaderboards
+# (2026-11-30, the owner: "make sure we're not counting any gold that's earn't through trades or random mail"; "I want
+# to avoid goldbuyers leading the board"). Earned = gold earned out in the world only: the sessions' field money (the
+# addon counts money only with no mailbox, auction house, bank or trade window open, nor within 5 s of one closing)
+# plus what was looted at the auction house price after its cut. Never market money; a vendor sale counts only for
+# something looted that the auction house has no price for (grey loot): anything else sold to a vendor was either bought
+# or mailed (not earned), or is already counted at its auction house price when it was looted
+WEEK_SECS = 7 * 86400
+LOOT_KINDS = ("mob", "skin", "node", "fish")
+COMPARE_MIN_HOURS = 1.0        # a character's week counts toward How you compare with this many hours out in the world
+WEEK_MIN_HOURS = 0.5           # ...and is sent (the server's figure needs an hour; a little less is kept for when it does)
+COMPARE_BANDS = ("1-29", "30-49", "50-60")
+
+
+def _loot_prices(con) -> dict:
+    """{item: what one sells for on the auction house, after its cut}; {} without prices"""
+    from . import analytics as A
+    try:
+        price = A.current_prices(con).set_index("item_id")["price"].to_dict()
+    except Exception:  # noqa: BLE001  (no prices yet: loot counts nothing, the field money still does)
+        return {}
+    return {int(i): float(p) * (1 - A.AH_CUT) for i, p in price.items() if p == p and p and p > 0}
+
+
+def week_stats(con, now: int | None = None, price: dict | None = None) -> dict:
+    """{character: {"earned": copper, "hours": float, "level": int|None, "region": str|None}} for the characters out in
+    the world in the last 7 days (sessions starting in them): see the note above for what counts"""
+    now = int(now or time.time())
+    since = now - WEEK_SECS
+    price = _loot_prices(con) if price is None else price
+    out = {}
+    for c, secs, money in con.execute(
+            "SELECT character, SUM(field_seconds), SUM(COALESCE(field_money, 0)) FROM addon_sessions "
+            "WHERE start >= ? AND start <= ? AND field_seconds > 0 GROUP BY character", (since, now)):
+        out[c] = {"earned": float(money or 0), "hours": (secs or 0) / 3600, "level": None, "region": None}
+    if not out:
+        return {}
+    looted = {}
+    for c, item, qty in con.execute(
+            f"SELECT character, item_id, SUM(qty) FROM addon_loot WHERE t >= ? AND t <= ? AND item_id > 0 "
+            f"AND kind IN ({','.join('?' * len(LOOT_KINDS))}) GROUP BY character, item_id", (since, now, *LOOT_KINDS)):
+        if c in out:
+            looted.setdefault(c, set()).add(int(item))
+            out[c]["earned"] += (qty or 0) * price.get(int(item), 0.0)
+    try:
+        for c, item, money in con.execute("SELECT character, item_id, SUM(money) FROM addon_vendor_sales WHERE t >= ? AND t <= ? "
+                                          "GROUP BY character, item_id", (since, now)):
+            if c in out and not (int(item) in looted.get(c, ()) and int(item) not in price):
+                out[c]["earned"] -= money or 0
+    except Exception:  # noqa: BLE001  (a database from before vendor sales were logged)
+        pass
+    for c, level, region in con.execute("SELECT character, level, region FROM addon_characters"):
+        if c in out:
+            out[c]["level"], out[c]["region"] = level, region
+    for c, lv in con.execute("SELECT character, COALESCE(stop_level, level) FROM addon_sessions WHERE start >= ? "
+                             "ORDER BY start", (since,)):
+        if c in out and not out[c]["level"] and lv:
+            out[c]["level"] = lv
+    for v in out.values():
+        v["earned"] = max(int(round(v["earned"])), 0)
+    return out
+
+
+def week_rows(stats: dict) -> list:
+    """the upload's "week": [5-level band, earned, hours] per character with WEEK_MIN_HOURS+ (no names)"""
+    return [[_band(v["level"]), v["earned"], round(v["hours"], 2)] for _, v in sorted(stats.items())
+            if v["level"] and v["hours"] >= WEEK_MIN_HOURS]
+
+
+def compare_band(level) -> str:
+    lv = int(level or 0)
+    return "1-29" if lv < 30 else "30-49" if lv < 50 else "50-60"
+
+
+def compare_pct(gph: float, pcts) -> int:
+    """the share (1-99) of other players' gold an hour below gph, from the published [p10, p25, p50, p75, p90]:
+    straight lines between them, from nothing at 0 and up to 100 at p90 plus the p50-p90 gap"""
+    p10, p25, p50, p75, p90 = (float(x) for x in pcts[:5])
+    pts = [(0.0, 0.0), (p10, 10), (p25, 25), (p50, 50), (p75, 75), (p90, 90), (p90 + max(p90 - p50, 1.0), 100)]
+    pct = 100.0
+    for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+        if gph <= x1:
+            pct = y1 if x1 <= x0 else y0 + (y1 - y0) * (gph - x0) / (x1 - x0)
+            break
+    return int(min(max(round(pct), 1), 99))
+
+
+def compare_plan(stats: dict, published_compare: dict | None) -> dict:
+    """Data.lua's plan.compare: per character with COMPARE_MIN_HOURS+ this week and a published spread for its band,
+    {gph, earned, hours, band, pct, players}"""
+    out = {}
+    for c, v in sorted(stats.items()):
+        band = compare_band(v.get("level"))
+        pub = (published_compare or {}).get(band)
+        if v["hours"] < COMPARE_MIN_HOURS or not isinstance(pub, list) or len(pub) < 6:
+            continue
+        gph = v["earned"] / v["hours"]
+        out[c] = {"gph": int(gph), "earned": int(v["earned"]), "hours": round(v["hours"], 2), "band": band,
+                  "pct": compare_pct(gph, pub), "players": int(pub[5])}
+    return out
+
+
+# the leaderboard name rules, as the server's (server.app.name_problem; a test keeps the two agreeing): checked here
+# first so one bad name doesn't hold up the rest
+_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9 ]{2,15}$")
+_LINK_WORDS = ("www", "http", "discord", "twitch", "ttv", "youtube", "dotcom", "dotnet", "dotorg", "dotgg", "dotio")
+_TLD_WORDS = {"com", "net", "org", "gg", "io"}
+_GOLD_WORDS = ("gold", "g0ld", "gld")
+_SELL_WORDS = ("buy", "sell", "cheap", "shop", "store", "fast", "delivery", "boost")
+_SLURS = {"fuck", "fuk", "fck", "shit", "cunt", "nigger", "nigga", "niga", "faggot", "fagot", "retard", "whore", "slut",
+          "bitch", "nazi", "hitler", "porn", "penis", "vagina", "pussy", "asshole", "wanker", "twat", "tranny", "kike",
+          "dildo", "molest", "pedophile", "paedo"}
+_WORD_SLURS = {"fag", "rape", "rapist", "cum", "spic", "chink", "dick", "cock", "coon", "gook", "ass", "tits", "sex", "kkk",
+               "jizz", "pedo", "wank"}
+_LEET = str.maketrans("013457", "oieast")
+
+
+def board_name_problem(name) -> str:
+    """why a leaderboard name would be refused ("" when it's fine)"""
+    if not isinstance(name, str):
+        return "not text"
+    n = name.strip()
+    if "  " in n:
+        return "two spaces in a row"
+    if not _NAME_RE.match(n):
+        return "3 to 16 letters, digits or spaces, starting with a letter"
+    low = n.lower()
+    flat = re.sub(r"[^a-z0-9]", "", low)
+    words = low.split()
+    if any(w in flat for w in _LINK_WORDS) or (len(words) > 1 and words[-1] in _TLD_WORDS) or \
+            any(w in _TLD_WORDS for w in words[1:-1]):
+        return "looks like a link"
+    if re.search(r"\d{4,}", flat):
+        return "looks like an advert (4 or more digits)"
+    if any(g in flat for g in _GOLD_WORDS) and any(s in flat for s in _SELL_WORDS):
+        return "looks like an advert"
+    leet = flat.translate(_LEET)
+    if any(s in flat or s in leet for s in _SLURS) or any(w in _WORD_SLURS or w.translate(_LEET) in _WORD_SLURS for w in words):
+        return "not allowed"
+    return ""
+
+
+def board_cid(install: str, char: str, key: str = "") -> str:
+    """a character's leaderboard id: the install id and the character's name, keyed with a secret only this PC has
+    (key; 2026-11-30, the second security pass: a plain hash of install:name let whoever holds the server's database,
+    which has the install id, check a guessed character name). The server never sees a name or realm"""
+    import hashlib
+    import hmac
+    msg = f"{install}:{char}".encode()
+    if key:
+        return hmac.new(key.encode(), msg, hashlib.sha256).hexdigest()[:16]
+    return hashlib.sha256(msg).hexdigest()[:16]
+
+
+def _char_key(k, known) -> str:
+    """the companion's character key from the game's "Name Surname - Realm" (as wowgold.ingest's char())"""
+    name = str(k or "").rsplit(" - ", 1)[0]
+    if " " not in name:
+        full = [n for n in known if n.startswith(name + " ")]
+        if len(full) == 1:
+            return full[0]
+    return name
+
+
+def bounty_streak(entry, today=None) -> int:
+    """the daily bounty's streak (GoldfangDB.bounty[CharKey]): it counts only if its last day is today or yesterday"""
+    import datetime as dt
+    if not isinstance(entry, dict):
+        return 0
+    today = today or dt.date.today()
+    try:
+        last = dt.date.fromisoformat(str(entry.get("last") or ""))
+        n = int(entry.get("streak") or 0)
+    except (TypeError, ValueError):
+        return 0
+    return max(n, 0) if (today - last).days in (0, 1) else 0
+
+
+def board_payload(db: dict, con, install: str, prev_on=(), now: int | None = None, stats: dict | None = None,
+                  today=None, cid_key: str = "") -> tuple[dict, list, list]:
+    """(the POST /v1/board body, the cids now on, notes for the log) from GoldfangDB (its board and bounty) and your
+    week: a row per character turned on in game; "off" for one that was on last time (prev_on) and isn't now"""
+    board = (db or {}).get("board") if isinstance(db, dict) else None
+    bounty = (db or {}).get("bounty") if isinstance(db, dict) else None
+    board = board if isinstance(board, dict) else {}
+    bounty = bounty if isinstance(bounty, dict) else {}
+    stats = week_stats(con, now) if stats is None else stats
+    known = {r[0]: (r[1], r[2]) for r in con.execute("SELECT character, level, region FROM addon_characters")}
+    chars, on, notes = [], [], []
+    for key, v in sorted(board.items(), key=lambda kv: str(kv[0])):
+        if not isinstance(v, dict) or v.get("on") is not True:
+            continue
+        char = _char_key(key, known)
+        name = " ".join(str(v.get("name") or "").split())
+        why = board_name_problem(name)
+        if why:
+            notes.append(f"{char}: the name isn't allowed ({why})")
+            continue
+        st = stats.get(char) or {}
+        level, region = known.get(char, (None, None))
+        level = level or st.get("level")
+        region = region or st.get("region")
+        if not level or region not in REGIONS:
+            notes.append(f"{char}: no level or region yet (log in with it once)")
+            continue
+        cid = board_cid(install, char, cid_key)
+        if cid in on or len(chars) >= 20:
+            continue
+        on.append(cid)
+        chars.append([cid, name, region, int(min(max(int(level), 1), 60)), int(st.get("earned") or 0),
+                      round(float(st.get("hours") or 0), 2), bounty_streak(bounty.get(key), today)])
+    off = [c for c in prev_on if c not in on][:20]
+    return {"chars": chars, "off": off}, on, notes
+
+
+def read_goldfang_db(cfg: dict) -> dict:
+    """GoldfangDB from the game's saved file ({} without one), as the companion reads the sharing answer"""
+    from .luasv import load_savedvariables
+    from .paths import discover
+    sv = discover(cfg.get("install_dir"), cfg.get("account")).saved_variables / "Goldfang.lua"
+    if not sv.is_file():
+        return {}
+    return (load_savedvariables(sv) or {}).get("GoldfangDB") or {}
+
+
+def send_board(con, db: dict, server: str = DEFAULT_SERVER, root: Path | None = None, now: int | None = None) -> dict:
+    """The leaderboards: the characters turned on in game sent (sharing on or off: opting in is its own consent), and
+    "off" once for each turned off since. {"sent": n, "off": n, "notes": [...]}; none on and none to turn off: nothing
+    contacted. A name the server refuses: its reason in the notes, nothing kept as sent"""
+    s = state(root)
+    prev = list(s.get("board_on") or [])
+    # (the ids' key, made once and kept on this PC; ids from before it are in prev, so they go as "off" once)
+    if not s.get("board_key"):
+        s["board_key"] = secrets.token_hex(16)
+        save_state(s, root)
+    key = s["board_key"]
+    body, on, notes = board_payload(db, con, s["install"], prev, now, cid_key=key)
+    if not body["chars"] and not body["off"]:
+        return {"sent": 0, "off": 0, "notes": notes}
+    server = _safe_server(server)
+    install, token = credentials(root, server)
+    if install != s["install"]:   # (a new id from registering: the ids are made from it)
+        body, on, notes = board_payload(db, con, install, [], now, cid_key=key)
+    req = urllib.request.Request(server + "/v1/board", data=json.dumps(body, separators=(",", ":")).encode(), method="POST",
+                                 headers={"Content-Type": "application/json", "X-Install": install, "X-Token": token})
+    try:
+        with net.urlopen(req, timeout=60) as r:
+            ans = json.loads(net.read(r, 1_000_000))
+    except urllib.error.HTTPError as e:
+        try:
+            why = json.loads(e.read() or b"{}").get("error") or e.code
+        except (ValueError, AttributeError):
+            why = e.code
+        return {"sent": 0, "off": 0, "notes": notes + [f"the server said no ({why})"], "error": e.code}
+    s = state(root)
+    s["board_on"] = on
+    save_state(s, root)
+    for name, st in sorted((ans.get("names") or {}).items()):
+        if st == "pending":
+            notes.append(f"'{name}' is waiting to be reviewed (shown as \"A player\" until then)")
+        elif st == "rejected":
+            notes.append(f"'{name}' was turned down: it shows as \"A player\" (pick another in game)")
+        elif st == "taken":
+            notes.append(f"'{name}' is someone else's: it shows as \"A player\" (pick another in game)")
+        elif st != "ok":
+            notes.append(f"'{name}': {st}; it shows as \"A player\" for now")
+    return {"sent": len(body["chars"]), "off": len(body["off"]), "notes": notes}
+
+
+def main(argv) -> int:
+    from .db import connect
+    from .pipeline import load_config
+    root = project_root()
+    cfg = load_config(root)
+    con = connect(root / cfg["db_path"])
+    cmd = argv[0] if argv else "preview"
+    sh = cfg.get("share") or {}
+    if cmd == "preview":
+        st = state(root)
+        b = bundle(con, st.get("last"), parts=parts_on(sh), sent_learned=st.get("learned_hash"))
+        print("An upload now would hold:", summary(b))
+        off = [PARTS[k][0] for k in PARTS if k not in parts_on(sh)]
+        if off:
+            print("Not shared (turned off):", "; ".join(off))
+        print("Sharing is", "ON" if sh.get("enabled") else "off (share.enabled = true in wowgold.toml turns it on)")
+        return 0
+    if cmd == "upload":
+        if not sh.get("enabled"):
+            print("Sharing is off: set share.enabled = true in wowgold.toml first.")
+            return 1
+        print(upload(con, sh.get("server", DEFAULT_SERVER), root, parts=parts_on(sh)))
+        return 0
+    if cmd == "download":
+        print(download(sys.argv[2] if len(sys.argv) > 2 else "us", sh.get("server", DEFAULT_SERVER), root))
+        return 0
+    print(__doc__)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

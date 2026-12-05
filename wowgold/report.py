@@ -1,0 +1,263 @@
+"""Weekly summary as a self-contained static HTML file: reports/weekly-<ISO year>-W<week>.html.
+
+    python -m wowgold.report            # this week so far (also run by the pipeline's 'report' step)
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import html
+import sqlite3
+from pathlib import Path
+
+import pandas as pd
+
+from . import analytics as A
+from . import groups as G
+from .paths import discover, project_root
+
+CSS = """
+:root { color-scheme: light; --surface:#fcfcfb; --card:#ffffff; --border:#e4e3df; --text:#0b0b0b; --text2:#52514e;
+        --muted:#8a8985; --series:#2a78d6; --good:#0b7a3b; --bad:#c23b3a; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+        color-scheme: dark; --surface:#1a1a19; --card:#232322; --border:#3a3a38; --text:#f0efec; --text2:#c3c2b7;
+        --muted:#8f8e88; --series:#3987e5; --good:#4cc37e; --bad:#e66767; } }
+:root[data-theme="dark"] { color-scheme: dark; --surface:#1a1a19; --card:#232322; --border:#3a3a38; --text:#f0efec;
+        --text2:#c3c2b7; --muted:#8f8e88; --series:#3987e5; --good:#4cc37e; --bad:#e66767; }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--surface); color:var(--text); font:15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 1040px; margin: 0 auto; padding: 24px 16px 48px; }
+h1 { font-size: 26px; margin: 0 0 4px; } h2 { font-size: 18px; margin: 32px 0 8px; }
+.sub { color: var(--text2); margin: 0 0 20px; }
+.tiles { display:grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+.tile { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:12px 14px; }
+.tile .k { color:var(--text2); font-size:13px; } .tile .v { font-size:22px; font-weight:600; font-variant-numeric: tabular-nums; }
+.wrap { overflow-x:auto; } table { border-collapse:collapse; width:100%; font-variant-numeric: tabular-nums; }
+th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--border); white-space:nowrap; }
+th { color:var(--text2); font-weight:600; font-size:13px; } td.n { text-align:right; }
+.note { color:var(--muted); font-size:13px; } .pos { color:var(--good); } .neg { color:var(--bad); }
+svg text { fill: var(--text2); font-size: 11px; }
+"""
+
+
+def _table(df: pd.DataFrame, money_cols=(), pct_cols=(), limit=12) -> str:
+    if df is None or df.empty:
+        return '<p class="note">No data yet.</p>'
+    df = df.head(limit)
+    head = "".join(f"<th>{html.escape(str(c))}</th>" for c in df.columns)
+    rows = []
+    for _, r in df.iterrows():
+        cells = []
+        for c in df.columns:
+            v = r[c]
+            if c in money_cols:
+                cls = "n neg" if pd.notna(v) and v < 0 else "n"
+                cells.append(f'<td class="{cls}">{A.money(v)}</td>')
+            elif c in pct_cols:
+                cells.append(f'<td class="n">{"—" if pd.isna(v) else f"{v:+.0%}"}</td>')
+            elif isinstance(v, float):
+                cells.append(f'<td class="n">{"—" if pd.isna(v) else f"{v:,.1f}"}</td>')
+            else:
+                cells.append(f"<td>{html.escape('' if pd.isna(v) else str(v))}</td>")
+        rows.append("<tr>" + "".join(cells) + "</tr>")
+    return f'<div class="wrap"><table><thead><tr>{head}</tr></thead><tbody>{"".join(rows)}</tbody></table></div>'
+
+
+def _bars(days: pd.DataFrame, value_col: str, label: str) -> str:
+    """Single-series daily bar chart as inline SVG with native <title> tooltips."""
+    if days.empty:
+        return '<p class="note">No daily sales yet.</p>'
+    w, h, pad_l, pad_b = 640, 180, 56, 22
+    vmax = max(float(days[value_col].max()), 1.0)
+    n = len(days)
+    bw = max(4, (w - pad_l) / n - 2)
+    parts = [f'<svg viewBox="0 0 {w} {h}" width="100%" role="img" aria-label="{html.escape(label)}">',
+             f'<text x="0" y="12">{A.money(vmax)}</text><text x="0" y="{h - pad_b}">0</text>']
+    for i, r in enumerate(days.itertuples()):
+        v = float(getattr(r, value_col))
+        bh = (h - pad_b - 16) * v / vmax
+        x = pad_l + i * ((w - pad_l) / n)
+        y = h - pad_b - bh
+        parts.append(f'<rect x="{x:.1f}" y="{y:.1f}" width="{bw:.1f}" height="{max(bh, 0):.1f}" rx="2" fill="var(--series)">'
+                     f'<title>{r.day}: {A.money(v)}</title></rect>')
+        parts.append(f'<text x="{x + bw / 2:.1f}" y="{h - 6}" text-anchor="middle">{pd.Timestamp(r.day):%a %d}</text>')
+    parts.append("</svg>")
+    return "".join(parts)
+
+
+def build(con: sqlite3.Connection, addons: str, chars: dict, week_start: dt.date) -> str:
+    week_end = week_start + dt.timedelta(days=6)
+    t0 = int(dt.datetime.combine(week_start, dt.time()).timestamp())
+    t1 = int(dt.datetime.combine(week_end + dt.timedelta(days=1), dt.time()).timestamp())
+
+    gh = A.gold_history(con)
+    gold_now = gh.sort_values("ts").groupby("character").tail(1)["copper"].sum() if not gh.empty else 0
+    change = None
+    if not gh.empty:
+        last = gh.sort_values("ts").groupby("character").tail(1).set_index("character")["copper"]
+        prior = gh[gh["ts"] < t0].sort_values("ts").groupby("character").tail(1).set_index("character")["copper"]
+        if not prior.empty:   # only characters with a reading before the week started
+            change = int((last.reindex(prior.index) - prior).sum())
+    inv = A.inventory_value(con)
+    inv_val = inv["value"].sum() if not inv.empty else 0
+
+    pr = A.realized_profit(con, addons, set())
+    wk = pr[(pr["time"] >= t0) & (pr["time"] < t1)] if not pr.empty else pr
+    daily = pd.DataFrame()
+    if not wk.empty:
+        wk = wk.assign(day=A._local_day(wk["time"]))
+        daily = wk.groupby("day")["revenue_net"].sum().reset_index()
+    atr = pd.read_sql_query("SELECT day, net FROM auctionator_daily WHERE day BETWEEN ? AND ?", con,
+                            params=(week_start.isoformat(), week_end.isoformat()))
+    source_note = ("your auction addon's records and Goldfang's sales log" if A.USE_TSM
+                   else "Goldfang's sales log (your sold-auction mail)")
+    if daily.empty and not atr.empty:
+        daily = atr.rename(columns={"net": "revenue_net"})
+        source_note = "your auction addon's sales history (no other sales recorded this week yet)"
+
+    cm = A.crafting_margins(con, addons, chars)
+    hist = A.crafting_margin_history(con, addons)
+    newly = A.newly_profitable(hist)
+    tr = A.trends(con)
+    held = set(inv["item_id"]) if not inv.empty else set()
+    item_groups = A.tsm_item_groups(_latest(con, "TradeSkillMaster.lua"))
+    ga = A.group_audit(con, item_groups, depth=3)
+
+    tiles = [("Gold (all characters)", A.money(gold_now)),
+             ("Change this week*", A.money(change) if change is not None else "—"),
+             ("Tradable inventory", A.money(inv_val)), ("Net worth", A.money(gold_now + inv_val)),
+             ("Net sales this week", A.money(daily["revenue_net"].sum()) if not daily.empty else "—"),
+             ("Days to raid unlock", str((A.RAID_UNLOCK - dt.date.today()).days))]
+    s = []
+    s.append(f"<h1>Week of {week_start:%b %d}–{week_end:%b %d, %Y}</h1>")
+    s.append(f'<p class="sub">{html.escape(_place(con))} · prices from {html.escape(_price_source(con))} · generated {dt.datetime.now():%a %b %d %H:%M}</p>')
+    s.append('<div class="tiles">' + "".join(f'<div class="tile"><div class="k">{k}</div><div class="v">{v}</div></div>' for k, v in tiles) + "</div>")
+
+    s.append('<p class="note">*Change counts only characters with a gold reading from before this week.</p>')
+    s.append("<h2>Daily net sales</h2>" + _bars(daily, "revenue_net", "Daily net sales") + f'<p class="note">Source: {source_note}. Net of the 5% AH cut.</p>')
+    # the week in review (wowgold.review): where the gold came from, and whether resale pays yet
+    try:
+        from . import review as RV
+        from .addon import deposit_model
+        rate, dmin, _ = deposit_model(con, addons)
+        rv = RV.week(con, addons, chars, rate, dmin)
+        src = pd.DataFrame([{"source": x["label"] + (" (loot sold: counted when looted)" if x.get("loot") else ""),
+                             "gold": x["gold"], "hours": x.get("hours"), "per_hour": x.get("gph"),
+                             "sold": x.get("n")} for x in rv["sources"]])
+        s.append("<h2>Where the gold came from (last 7 days)</h2>" + _table(src, money_cols=("gold", "per_hour"))
+                 + "".join(f'<p class="note">{html.escape(str(n))}</p>' for n in rv["notes"]))
+    except Exception as e:  # noqa: BLE001  (the review only adds detail)
+        s.append(f'<h2>Where the gold came from</h2><p class="note">Unavailable: {type(e).__name__}: {html.escape(str(e))}</p>')
+    if not wk.empty:
+        by = wk.groupby("name", dropna=False).agg(units=("quantity", "sum"), revenue=("revenue_net", "sum"),
+                                                   profit=("profit", "sum")).reset_index().sort_values("profit", ascending=False)
+        s.append("<h2>Best sellers</h2>" + _table(by, money_cols=("revenue", "profit")))
+
+    mine = cm[cm["mine"] & ~cm["thin_market"]].sort_values("profit", ascending=False) if not cm.empty else cm
+    s.append("<h2>Your most profitable crafts right now</h2>" + _table(
+        mine[["profession", "name", "cost", "revenue_net", "profit", "region_sold_per_day", "learned_by"]] if not mine.empty else mine,
+        money_cols=("cost", "revenue_net", "profit")))
+    learn = cm[(cm["learnable_by"] != "") & (cm["profit"] > 0) & ~cm["thin_market"]].sort_values("profit", ascending=False) if not cm.empty else cm
+    s.append("<h2>Worth learning</h2>" + _table(
+        learn[["profession", "name", "profit", "region_sold_per_day", "required_skill", "learn_from", "recipe_item_price", "learnable_by"]] if not learn.empty else learn,
+        money_cols=("profit", "recipe_item_price"), limit=10))
+    if newly:
+        s.append("<h2>Newly profitable</h2>" + _table(cm[cm["spell"].isin(newly)][["profession", "name", "profit", "learned_by"]], money_cols=("profit",)))
+
+    if not tr.empty:
+        mv = tr[tr["item_id"].isin(held)].sort_values("daily_trend")
+        s.append("<h2>Price moves on items you hold</h2>" + _table(mv[["name", "price_now", "chg_1d", "chg_3d", "daily_trend"]],
+                                                                   money_cols=("price_now",), pct_cols=("chg_1d", "chg_3d", "daily_trend")))
+        sp = tr[tr["demand_spike"]].sort_values("demand_ratio", ascending=False)
+        s.append("<h2>Demand spikes</h2>" + _table(sp[["name", "item_subclass", "est_sold_today", "est_sold_baseline", "demand_ratio"]]))
+    else:
+        s.append('<h2>Price trends</h2><p class="note">Need at least 2 days of hourly AH snapshots.</p>')
+
+    if not ga.empty:
+        s.append("<h2>Groups: earning and opportunities</h2>" + _table(
+            ga[ga["verdict"].isin(["earning", "opportunity (big market, unused)"])][["group", "items", "verdict", "revenue_net", "region_market_per_day"]],
+            money_cols=("revenue_net", "region_market_per_day"), limit=15))
+    # what Goldfang learned from your play (2026-11-22): the guide's steps you skip or stall on, where the route needs work
+    try:
+        trouble = pd.read_sql_query(
+            "SELECT l.quest, COALESCE(q.title, '') AS name, COALESCE(l.skips, 0) AS skips, COALESCE(l.stuck, 0) AS typical_stall_min "
+            "FROM learn_quests l LEFT JOIN classic_quests q ON q.quest = l.quest WHERE COALESCE(l.skips, 0) >= 2 OR COALESCE(l.stuck, 0) >= 20 "
+            "ORDER BY COALESCE(l.skips, 0) * 10 + COALESCE(l.stuck, 0) DESC LIMIT 15", con)
+        if not trouble.empty:
+            s.append("<h2>Guide trouble spots</h2>" + _table(trouble)
+                     + '<p class="note">Steps you skipped twice or more, or that usually stay first in the guide 20+ minutes of play: '
+                       'where the route may need fixing.</p>')
+    except Exception:  # noqa: BLE001  (a database from before the learning tables)
+        pass
+    s.append('<p class="note">Estimates: lost deposits use an assumed rate; "est. sold" counts AH listings that vanished '
+             'before expiring and includes cancellations.</p>')
+    if _has_api(con):
+        s.append('<p class="note">Auction house data from the Blizzard Battle.net API. World of Warcraft is a trademark '
+                 'of Blizzard Entertainment, Inc.</p>')
+    return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
+            f"<title>Goldfang weekly</title><style>{CSS}</style></head><body><main>{''.join(s)}</main></body></html>")
+
+
+def _place(con) -> str:
+    """'WoW Forever · US · <realm> · Horde' from your characters (only what's known)."""
+    try:
+        rows = con.execute("SELECT region, realm, faction FROM addon_characters").fetchall()
+    except Exception:  # noqa: BLE001
+        rows = []
+    one = lambda i: {x[i] for x in rows if x[i]}
+    bits = ["WoW Forever"]
+    for i, fmt in ((0, str.upper), (1, str), (2, str)):
+        vals = one(i)
+        if len(vals) == 1:
+            bits.append(fmt(vals.pop()))
+        elif vals:
+            bits.append(" / ".join(sorted(map(fmt, vals))))
+    return " · ".join(bits)
+
+
+def _has_api(con) -> bool:
+    try:
+        return con.execute("SELECT 1 FROM ah_snapshots LIMIT 1").fetchone() is not None
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _price_source(con) -> str:
+    api = _has_api(con)
+    if A.FEED_USED:   # (the price feed: Blizzard's AH data, credited, 2026-11-26 review)
+        return ("your auction addon's market data and " if A.USE_TSM else "") + "Blizzard's auction house data (Goldfang's price feed)"
+    if A.USE_TSM:
+        return "your auction addon's market data and the Battle.net API" if api else "your auction addon's market data"
+    return "the Battle.net API" if api else "your own AH scans"
+
+
+def _latest(con, name):
+    r = con.execute("SELECT copy_path FROM source_files WHERE name=? ORDER BY run_id DESC LIMIT 1", (name,)).fetchone()
+    return Path(r[0]) if r and Path(r[0]).exists() else None
+
+
+def write_weekly(root: Path, cfg: dict, day: dt.date | None = None) -> Path:
+    day = day or dt.date.today()
+    week_start = day - dt.timedelta(days=day.weekday())
+    con = sqlite3.connect(root / cfg["db_path"])
+    addons = str(discover(cfg["install_dir"], cfg["account"]).addons)
+    chars = G.characters(con)
+    iso = week_start.isocalendar()
+    out = root / "reports" / f"weekly-{iso.year}-W{iso.week:02d}.html"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(build(con, addons, chars, week_start), encoding="utf-8")
+    return out
+
+
+def main(argv=None) -> int:
+    from .pipeline import load_config
+    ap = argparse.ArgumentParser(description="Write the weekly summary HTML")
+    ap.add_argument("--date", type=dt.date.fromisoformat, help="any day in the week (default: today)")
+    a = ap.parse_args(argv)
+    root = project_root()
+    print(write_weekly(root, load_config(root), a.date))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

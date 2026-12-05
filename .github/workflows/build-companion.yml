@@ -1,0 +1,60 @@
+# The Goldfang companion's Windows installer, built from this repository alone (2026-12-04): free code signing for
+# open-source projects signs only what a build server made from the source. The release's quest data is in release/
+# (committed with each version); the Classic database dump is fetched from CMaNGOS and checked against the copy the
+# releases use. Run by hand (Actions > Build the companion > Run workflow) or by pushing a tag v<version>.
+name: Build the companion
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Packages
+        run: python -m pip install -r requirements.txt
+
+      - name: The Classic database (CMaNGOS classic-db, GPLv3), checked against the releases' copy
+        shell: pwsh
+        run: |
+          $base = "https://raw.githubusercontent.com/cmangos/classic-db/master"
+          New-Item -ItemType Directory -Force data/cmangos | Out-Null
+          $files = @{
+            "Full_DB/ClassicDB_1_12_1_z2815.sql.gz" = "4f92db520868ab4e566726f68b5b2e380ae781209beaf22237b4f7f04600d0c0"
+            "LICENSE.md"   = "8b1ba204bb69a0ade2bfcf65ef294a920f6bb361b317dba43c7ef29d96332b9b"
+            "COPYRIGHT.md" = "82d2406c330adb4e4b96795821f79e7c171332008f5827d9ddc6433045477385"
+          }
+          foreach ($f in $files.Keys) {
+            $out = Join-Path data/cmangos (Split-Path $f -Leaf)
+            Invoke-WebRequest -Uri "$base/$f" -OutFile $out
+            $h = (Get-FileHash $out -Algorithm SHA256).Hash.ToLower()
+            if ($h -ne $files[$f]) { throw "$f isn't the copy the releases use ($h)" }
+          }
+
+      - name: Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+
+      - name: Build, then its self-test
+        run: python tools/build_companion.py --ci
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: goldfang-companion
+          path: |
+            dist/GoldfangCompanionSetup-*.exe
+            dist/GoldfangCompanion-*.zip
+          if-no-files-found: error

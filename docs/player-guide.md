@@ -1,0 +1,306 @@
+# Goldfang
+
+Goldfang is a gold planner for World of Warcraft Forever. It shows you the best way to make gold with the time you
+have, puts your next steps on screen, and keeps track of what paid. It comes with a levelling guide, a quest tracker
+and panels for the auction house, the mailbox and vendors. GPLv3.
+
+> **New here?** Install it, answer the welcome window's few questions, then open the auction house once and click
+> **Scan prices**. Your next steps are always in the Next box.
+
+## Install
+
+1. Unzip `Goldfang-<version>.zip` into `World of Warcraft\_forever_\Interface\AddOns\`. You get two folders,
+   `Goldfang` and `Goldfang_Guide`.
+2. Start the game, tick **Goldfang** in the AddOns list and log in.
+3. Open **Details > Settings > Help > Check everything works** (or type `/gf check`). You get one line per feature:
+   `+` works, `!` is worth a look, `x` is missing.
+
+**Goldfang Guide** is listed under Goldfang. It's the levelling guide. If you'd rather use a different guide, untick
+it: everything to do with gold keeps working.
+
+## The companion (optional, Windows)
+
+The companion is a small app that runs in the background. Every hour it updates your auction prices and your plans
+(your route, crafting, flips, the weekly review). It also keeps itself and the addon up to date. Goldfang works without
+it, but it does a lot more with it.
+
+1. Log in to the game once with Goldfang on, so the companion has something to read.
+2. Run `GoldfangCompanionSetup.exe`. It isn't code-signed yet, so Windows may say "Windows protected your PC". Click
+   **More info**, then **Run anyway**.
+3. Pick your World of Warcraft folder (the one with `_forever_` in it) and click **Save**.
+4. It sits by the clock. Right-click it to open its window or to **Refresh now** (new prices and plans now, not on the hour). In game, `/reload` after an update
+   to see the new plan.
+
+Prices need no setup. The companion downloads your realm's auction house prices every hour. It works out your realm
+from your own visits to the auction house, so open it in game once. Your own **Scan prices** in the AH panel adds to
+them.
+
+Its data is in `%LOCALAPPDATA%\Goldfang`. If something goes wrong, `work\pipeline.log` there is the first place to look.
+Deleting the folder starts the companion over; your game files aren't touched.
+
+Developers can give their own Battle.net API keys under **Advanced** in the setup. Nobody else needs to. The keys are
+kept as Windows environment variables, never in a file.
+
+## First run
+
+A new character gets a welcome window. It asks a few questions (your route, Mount money, dungeon and group quests,
+and whether to share data) and you can change any of them later in Settings. Then open the auction house and click
+**Scan prices** in the Goldfang AH panel, so the tooltips and post prices have something to go on.
+
+## Where things are
+
+| Where | What it's for |
+|---|---|
+| **Next box** (on screen) | Your next step and the two after it, then your level, quest log and gold. Hover a line for more. **Skip** skips a step; **Open** opens the full window. |
+| **Arrow** (on screen) | Points at the current step, with how far it is. Hover it for the step and why. Drag it to move it. |
+| **Today** (`/gf`) | Your gold this session, your mount money and the next quick win, then your other characters' errands. |
+| **Details** (top right of the window) | The big window: Gold, Guide, Dungeons, Class quests, Market, Flips, Review and more, with Settings at the bottom. |
+| **AH panel** (at the auctioneer) | Post, Cancel, Buy, Flip and Snipe tabs, and **Scan prices**. Every click is one action. |
+| **Mail panel** (at a mailbox) | Take all gold, take everything, and send what your other characters need. |
+| **Vendor panel** (at a merchant) | Buy crafting materials, sell junk, and see what's worth keeping for the AH. |
+| **Tooltips** | What an item sells for, how fast, what you've seen it at and who drops it. |
+| **Map and minimap** | Quest givers, objectives and turn-ins (with Goldfang Guide). |
+
+![The Next box: your next step and the two after it, on screen while you play](site/shots/next-box.png)
+
+## Making gold
+
+**The Gold page** (Details > Gold, or `/gf gold`) is the place to start.
+
+![Details: the best ways to make gold right now, ranked for your goal, with raid prep and what you supply](site/shots/details.png)
+
+- **Got an hour?** A plan for 30 minutes, an hour or two hours: post what's in your bags, work your flips, make your
+  crafts, then spend the rest on the best farm or gathering for your level. `/gf hour 45` plans any length of time.
+- **Mount money**: how much you need for your mount at 40 and at 60, how much you're short, and where to farm the rest.
+  When the gap is big early on, it tells you which farm opens up nearer the mount's level and how long it takes there.
+- **Gathering that pays**: which gathering profession earns most over the next levels, at today's prices.
+- **Selling**: what's in your bags that's worth more on the AH than at a vendor, when your auction house is busiest,
+  and any of your auctions that someone has undercut.
+- **Did it pay?**: your auction sales this week and what your flips made.
+- **Cheap now**: items you use or watch that are 20% or more under their usual price.
+
+A few things happen without you asking:
+
+- **Worth keeping**: a chat line when you loot something that sells well on the AH, so it doesn't end up at a vendor.
+- **Last session**: a line at login with what your last session earned and how much that was an hour.
+- **Undercut alerts**: a line at login when someone lists under your auctions. At the AH, the Cancel tab cancels them
+  so you can repost. It never suggests going under your floor price.
+- **Price alerts**: Details > Gold > **Watch an item** (or `/gf watch <item>`) tells you when that item is cheap.
+
+Each of these can be turned off in Details > Settings > Money and AH.
+
+**For fun**:
+
+- **Gold race**: in a party where others have Goldfang, the Next box shows who's earned most this session, and chat says
+  who won when the party breaks up.
+- **Trophies**: gold milestones, your first sales, a good day out and more, in Details > Trophies.
+- **Jackpot**: coins rain down when you loot something worth a lot.
+- **Daily bounty**: one small gold challenge a day, with a streak for days in a row.
+- **Brag card**: `/gf brag` puts your week in one line to copy.
+
+**Leaderboards** on goldfang.gg are opt in, per character: Details > Settings > Money and AH > **Leaderboard on
+goldfang.gg**, then pick a name (3 to 16 letters, numbers or spaces), or `/gf board on`. They show this week's gold earned out in the world, gold an hour and bounty streaks. Only
+gold earned out in the world counts, never trades, mail or the auction house. Names are reviewed before they show.
+Turn it off there to come off. **How you compare** on the Gold page shows where your gold an hour sits among other
+Goldfang players at your level.
+
+**Tooltips** show what an item sells for, its last 7 days' low and high, and on a recipe, whether crafting it pays.
+
+![The AH panel: post, cancel, buy, flip and snipe, one click per action](site/shots/ah-panel.png)
+
+**The AH panel** posts no more than sells in an auction's time, never posts under your floor price, and holds your
+stock through a price dip instead of selling cheap. **Flip** lists items selling under their usual price. **Snipe**
+scans the whole auction house for mistakes and keeps a list while you do other things.
+
+**Your other characters** each get their own errands (what to train, what to mail and to whom). Mark a character as
+your bank in Details > Settings > Characters (or `/gf bank` on it): banks don't level, and your AH goods get mailed to
+them.
+
+**Details > Review** has a weekly review: where your gold came from, your best gold per hour, and a scorecard of how
+Goldfang's suggestions turned out (it says plainly when there's too little data to judge).
+
+![The weekly review: where your gold came from, and how the advice worked out](site/shots/review.png)
+
+## The levelling guide
+
+The levelling guide is its own addon, **Goldfang Guide**. Untick it in the AddOns list to follow another guide. Gold
+features keep working, and what you play is still learned (and shared, if you share).
+
+### How it works
+
+The guide takes you step by step: accept these quests, do their objectives, hand them in. The current step is at the
+top of the Next box and the arrow points at it. It reads your quest log, so it picks up wherever you are and skips what
+you've done, quests too low for you, and quests for other classes or races.
+
+The route is one journey from your starting zone to 60. It finishes a zone's quests for your level before moving on,
+and stays on a continent until the other one clearly has more for you. In each camp it does the objectives in the
+order that walks least. Objectives in the same place are one step. As you play, it re-plans the next few stops from
+where you actually are.
+
+![Details > Guide: each step in order, and where to go for it](site/shots/guide.png)
+
+There are two routes, set per character (Details > Settings > Levelling guide > Route, or `/gf path`):
+
+| Route | What it is |
+|---|---|
+| **Levelling** | The quickest way to 60, judged by each quest's kills, drops and walking. It stops at 60. |
+| **Completionist** | Every quest, zone by zone, dungeon and group quests included. It carries on at 60. |
+
+### Towns and travel
+
+When you reach a town with things to do, the guide plans a **visit**: your hand-ins and pick-ups, your class trainer if
+you have training due, and a vendor if your bags are nearly full or your gear needs repairing. They're put in the
+shortest walk round, and the list only shrinks as you go ("In Brill: 2 of 5").
+
+Between quests it adds the travel a guide would: the boat or zeppelin to another continent, flight paths to learn and
+fly, your hearthstone, and an inn to make home before a long stretch somewhere.
+
+When your bags are nearly full, the Next box shows the least valuable thing in them. At a vendor, a click sells it and
+**shift-click deletes it**. It never suggests quest items, things your quests need, tools, reagents, food, bags or gear
+you might wear.
+
+### Mount money
+
+**Mount money** (Settings > Levelling guide, or `/gf money on`) adds gold to the guide. With it on:
+
+- In the last few levels before 40, and at 60, the guide adds a farm stop when you're short for your mount. Each stop
+  is about an hour.
+- A town visit stops at the auction house (or the mailbox, if you have a bank character) when your bags hold enough to
+  sell.
+- The status line shows your mount money, for example "38g/100g".
+- Vendor items and trainer spells say what they'd do to your mount money.
+
+It aims for your goal's gold at 40 and 1,000g at 60. **Gold at 60**, under it in Settings, changes the 60 target
+(or `/gf goal60 800g`).
+
+### Questions it asks
+
+- **Dungeon quests**: Yes keeps them in (you'll want a group), No keeps the route to solo questing.
+- **Group and elite quests**: asked one at a time, when the guide reaches each.
+- **Skipped twice**: skip the same quest twice and it asks whether to leave it out for good.
+
+If you leave dungeon or group quests out, the Levelling route makes up their XP with spare quests in the zones you're
+already in.
+
+### Dungeons, events, reputation and professions
+
+- **Details > Dungeons** shows each dungeon's quests and the levels it's best at. Pick one (or `/gf dungeon wc`) and the
+  guide takes you through the run. The Next box also suggests the dungeon at its best for your level: click it to plan
+  the run. While a run (or an event's guide, a reputation plan or class quests first) leads the guide, the Next box
+  has a row for it: click it twice to stop. With Dungeon quests on, quests whose mobs outside are elite wait for the run.
+- **Details > Events** lists the world events and their quests. Follow one (`/gf event winter veil`) and the guide does
+  its quests first.
+- **Details > Class quests** lists your class's quests in order and where you are with each. "Do my class quests
+  first" (or `/gf class`) puts every one you can do now before the route, say before a dungeon you want to tank.
+- **Details > Reputation** lists each faction's quests. Plan one (`/gf rep timbermaw`) and its quests come first.
+- **Details > Professions** shows when each rank can be trained, and for mining and herbalism where to level.
+
+### Other things it does
+
+- **In a party**, each of you sees the other's step, and your step says when someone still needs the quest.
+- **Two buttons** sit by the arrow: one uses the step's quest item, the other targets the step's mob or NPC. Bind keys
+  to them in Key Bindings > AddOns. Shift-drag to move them.
+- **When you die**, the arrow points back to your corpse, then returns to the guide.
+- **Find the nearest** (Details > Guide) points the arrow at the nearest repair, inn, flight master, bank, auction
+  house, mailbox, stable master, food, ammo, reagents, poisons or trainer (or `/gf near repair`).
+- **Out-levelled quests** on the Levelling route are offered for dropping, one at a time, unless they're right where
+  you are or a later quest needs them.
+
+Bank characters don't get the guide.
+
+## Commands
+
+> Everything Goldfang does can be reached with clicks: the Next box, Details and its Settings. Commands are only
+> shortcuts for those who like typing.
+
+`/gf` and `/goldfang` both work. Text in angle brackets is yours to fill in.
+
+**Windows and views**
+
+| Command | What it does |
+|---|---|
+| `/gf` | Opens the full window, or folds it back into the Next box |
+| `/gf today`, `/gf plan` | Today or Plan |
+| `/gf gold`, `/gf route`, `/gf quests`, `/gf crafting`, `/gf market`, `/gf flips`, `/gf characters`, `/gf review` | That page of Details |
+| `/gf settings`, `/gf settings <category>` | Settings, or one category of it (goal, guide, quests, money, characters, display) |
+| `/gf next` | Next box on or off |
+| `/gf arrow` | Arrow on or off |
+| `/gf scale <0.6-1.6>` | The size of Goldfang's frames |
+| `/gf welcome`, `/gf new` | The welcome window, or What's new |
+
+**Gold and the auction house**
+
+| Command | What it does |
+|---|---|
+| `/gf hour <minutes>` | A gold plan for that much time |
+| `/gf watch <item>` | Tells you when the item is 20%+ under its usual price (again to stop) |
+| `/gf scan` | Scans AH prices (the AH must be open) |
+| `/gf bank` | Marks this character as your bank |
+| `/gf money on`, `/gf money off` | Mount money |
+| `/gf goal60 <gold>` | Mount money's target at 60 |
+| `/gf reserve <gold>` | Gold kept out of every budget |
+| `/gf maxprice <percent>` | The most the Buy tab pays, as a percent of the plan's price |
+| `/gf holds` | Flips and gear snipes that can take days to sell, on or off |
+| `/gf bags` | The least valuable thing in your bags, always or only when they're nearly full |
+| `/gf bounty` | Today's bounty |
+| `/gf race` | The gold race with your party |
+| `/gf trophies` | Your trophies |
+| `/gf brag` | Your week in one line, to copy |
+| `/gf board on`, `/gf board off`, `/gf board name <name>` | The leaderboard on goldfang.gg, for this character |
+| `/gf ah`, `/gf vendor`, `/gf tooltip` | The AH panel, vendor panel or tooltip lines on or off |
+
+**Levelling guide** (with Goldfang Guide)
+
+| Command | What it does |
+|---|---|
+| `/gf guide` | The guide on or off |
+| `/gf skip`, `/gf unskip` | Skip the current step, or bring back the last skip |
+| `/gf guide reset` | Brings back every skipped step |
+| `/gf steps` | The full step list |
+| `/gf stay` | Keeps the guide in the zone you're in |
+| `/gf path levelling`, `/gf path completionist` | The route |
+| `/gf dungeons`, `/gf group` | Dungeon quests, or group and elite quests, in or out |
+| `/gf dungeon <name>`, `/gf dungeon stop` | Plan a dungeon run, or stop |
+| `/gf event <name>`, `/gf event stop` | Follow a world event's guide, or stop (`/gf event` says what's on) |
+| `/gf class`, `/gf class stop` | Your class quests first, or back to the route |
+| `/gf rep <faction>`, `/gf rep stop` | Plan a faction's quests, or stop |
+| `/gf cleanup` | The quests in your log the guide won't use |
+| `/gf near <what>` | The arrow to the nearest repair, inn, trainer, mailbox and so on (`/gf near` again stops) |
+
+**Quests**
+
+| Command | What it does |
+|---|---|
+| `/gf autoaccept` | Take the quests a giver offers when you talk to them (hold Shift to stop it once) |
+| `/gf autoturnin` | Hand in finished quests when you talk to their giver (a reward choice waits for you) |
+
+**Information and help**
+
+| Command | What it does |
+|---|---|
+| `/gf check` | Checks every feature and says what's missing |
+| `/gf xp` | XP per hour, time to the next level, and how long each level took |
+| `/gf learned` | What Goldfang has learned from your play: routes walked, ways out of caves, quest times |
+| `/gf crowd` | How busy the spot you're in is |
+| `/gf bug`, `/gf idea` | Report a bug or an idea |
+| `/gf why` | Save what the guide was thinking right now, to send with a bug report or screenshot (it stays on your PC) |
+| `/gf tour` | The first-time tour again |
+
+## Good to know
+
+- **Other addons are optional.** If you use popular auction or quest addons, Goldfang can read their data too.
+- **Prices** come from your own AH scans in game, and with the companion, hourly prices for your realm.
+- **Privacy**: the addon makes no internet connections. The companion shares nothing unless you turn sharing on. The
+  details are on [the privacy page](PRIVACY.md).
+
+## Help
+
+**Report a bug or an idea in game**: Details > Settings > Help > **Report a bug or an idea**, or **Report** at the top
+of the Details window (or `/gf bug`). Write what happened, and Goldfang adds what's needed to look into it: the version, where you are, your guide steps,
+the check's problems and recent errors, with no names. You see all of it first. With the companion, tick
+**Send this** and it goes on its next update. Without it, you get the text to paste into the Discord.
+
+Questions and chat: the Goldfang Discord, https://discord.gg/FWYU4E5hZf. With a bug, paste what **Check everything
+works** (Details > Settings > Help) says, and any error text. Bugs can also go to GitHub issues: https://github.com/goldfanggg/goldfang/issues
+
+Goldfang is not affiliated with Blizzard Entertainment. Credits: [the credits page](CREDITS.md).

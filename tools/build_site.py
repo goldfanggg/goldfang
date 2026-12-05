@@ -1,0 +1,819 @@
+"""The Goldfang home page (goldfang.gg; the owner's choice on 2026-11-16: a few pages on the VPS, built now, live only
+at launch). Home and Download are written here; Guide, Privacy and Changelog are made from docs/player-guide.md,
+PRIVACY.md and CHANGELOG.md, so the site says what the docs say.
+
+    python tools/build_site.py          # -> dist/site (the downloads go in dist/site/downloads at deploy)
+
+Store links (CurseForge, Wago) stay hidden until they're set in LINKS. Screenshots: drop PNG or JPG files named as in
+SHOTS into site/shots/ and they replace the placeholders.
+"""
+from __future__ import annotations
+
+import html
+import os
+import json
+import re
+import shutil
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SRC, OUT = ROOT / "site", ROOT / "dist" / "site"
+
+LINKS = {
+    "discord": "https://discord.gg/FWYU4E5hZf",
+    "github": "https://github.com/goldfanggg/goldfang",
+    "issues": "https://github.com/goldfanggg/goldfang/issues/new/choose",
+    "curseforge": None,   # set once the project is live
+    "wago": None,
+}
+# what's public yet (2026-11-28, the owner chose "Site, no downloads": the site goes up while the beta is tested; the
+# zips go to testers on the Discord). DOWNLOADS: the Download page offers the zips; GITHUB_PUBLIC: links to the
+# repository (it's private until it's made public, so a link would only say "not found")
+DOWNLOADS = False
+GITHUB_PUBLIC = False
+# the Discord's beta channels open to everyone (docs/discord-posts.md 7, on the owner's yes): the Beta page's step 2
+# says "open #beta-download" instead of "ask for the beta role"
+BETA_OPEN = False
+SHOTS = [   # file in site/shots/, caption (2026-11-29, the owner: the site's wording "sounds very AI", plainer)
+    ("next-box.png", "The Next box", "your next steps, on screen while you play"),
+    ("guide.png", "The levelling guide", "each step in order, and where to go for it"),
+    ("ah-panel.png", "The auction house panel", "post, buy, flip and snipe from one place"),
+    ("details.png", "Details", "the best ways to make gold right now, raid prep, crafting and more"),
+    ("review.png", "The weekly review", "where your gold came from, and what paid"),
+]
+# the opt-in leaderboards (2026-11-30): a page that reads the share server's /v1/board in the browser
+LEADERBOARD = True
+BOARD_API = "https://share.goldfang.gg"
+# your dashboard (2026-12-02, the owner: "a login process on the site and add dashboards for users based on their data"):
+# me.html and me.js, logged in from the companion (server/dash.py). Built (the owner: "yes do steps 1, 2 and 3"), not in
+# the nav or the sitemap, and not indexed, until the owner says it's for everyone (DASHBOARD_LINKED)
+DASHBOARD = os.environ.get("GF_DASHBOARD", "1") != "0"
+DASHBOARD_LINKED = False
+SITE = "https://goldfang.gg"   # (link previews need absolute URLs; 2026-11-30)
+NAV = ([("index.html", "Home"), ("guide.html", "Guide")] + ([("leaderboard.html", "Leaderboard")] if LEADERBOARD else [])
+       + [("download.html", "Download"), ("privacy.html", "Privacy")])
+
+
+def css_hash() -> str:
+    """the stylesheet's fingerprint in its link (2026-12-03: a restyle under the same version stayed cached)"""
+    import hashlib
+    return hashlib.sha1((SRC / "style.css").read_bytes()).hexdigest()[:8]
+
+
+def version() -> str:
+    toc = (ROOT / "addon" / "Goldfang" / "Goldfang.toc").read_text(encoding="utf-8")
+    return re.search(r"^## Version:\s*(\S+)", toc, re.M).group(1)
+
+
+# ----------------------------------------------------------------------------- a little Markdown (our docs' subset)
+
+DOC_LINKS = {"PRIVACY.md": "privacy.html", "docs/player-guide.md": "guide.html", "player-guide.md": "guide.html",
+             "CHANGELOG.md": "changelog.html", "README.md": "index.html", "CREDITS.md": "credits.html"}
+
+
+def _link(url: str) -> str:
+    if url.startswith(("http://", "https://", "#", "mailto:")):
+        return url
+    if url in DOC_LINKS:
+        return DOC_LINKS[url]
+    return f"{LINKS['github']}/blob/main/{url.lstrip('./')}"
+
+
+def inline(s: str) -> str:
+    out, i = [], 0
+    for m in re.finditer(r"`([^`]+)`", s):   # code spans first: nothing inside them is formatted
+        out.append(_fmt(s[i:m.start()]))
+        out.append(f"<code>{html.escape(m.group(1))}</code>")
+        i = m.end()
+    out.append(_fmt(s[i:]))
+    return "".join(out)
+
+
+def _fmt(s: str) -> str:
+    # (quotes escaped too, and a link's address unescaped before it's escaped once for its href: 2026-12-02, the security
+    # review: a bare URL with a " in it broke out of its href, and & in a [text](url) link came out as &amp;amp;)
+    s = html.escape(s, quote=True)
+    s = re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)",
+               lambda m: f'<a href="{html.escape(_link(html.unescape(m.group(2))))}">{m.group(1)}</a>', s)
+    s = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", s)
+    s = re.sub(r"(?<![\w*])\*(?!\s)(.+?)(?<!\s)\*(?![\w*])", r"<em>\1</em>", s)
+    s = re.sub(r"(?<![\"=/])(https?://[^\s<)]+?)([.,;:]?)(?=[\s<)]|$)", r'<a href="\1">\1</a>\2', s)   # (not a trailing comma)
+    return s
+
+
+def markdown(text: str) -> str:
+    lines, out, i = text.splitlines(), [], 0
+    para: list[str] = []
+
+    def flush():
+        if para:
+            out.append("<p>" + inline(" ".join(x.strip() for x in para)) + "</p>")
+            para.clear()
+    while i < len(lines):
+        ln = lines[i]
+        if not ln.strip():
+            flush(); i += 1; continue
+        if ln.startswith("```"):
+            flush()
+            j = i + 1
+            while j < len(lines) and not lines[j].startswith("```"):
+                j += 1
+            out.append("<pre><code>" + html.escape("\n".join(lines[i + 1:j])) + "</code></pre>")
+            i = j + 1; continue
+        m = re.match(r"(#{1,4})\s+(.*)", ln)
+        if m:
+            flush()
+            n = len(m.group(1))
+            slug = re.sub(r"[^a-z0-9]+", "-", m.group(2).lower()).strip("-")
+            out.append(f'<h{n} id="{slug}">{inline(m.group(2))}</h{n}>')
+            i += 1; continue
+        im = re.fullmatch(r"!\[([^\]]*)\]\(([^)\s]+)\)", ln.strip())
+        if im:   # a screenshot with its caption (2026-12-03, the owner: the guide "needs something to break it up")
+            flush()
+            src = im.group(2).removeprefix("site/")
+            out.append(f'<figure class="pic"><a href="{html.escape(src)}"><img src="{html.escape(src)}" alt="{html.escape(im.group(1))}" '
+                       f'loading="lazy"></a><figcaption>{inline(im.group(1))}</figcaption></figure>')
+            i += 1; continue
+        if ln.startswith(">"):   # a callout (2026-12-03, the owner: "so its not just blocks of text")
+            flush()
+            quote = []
+            while i < len(lines) and lines[i].startswith(">"):
+                quote.append(lines[i][1:].strip())
+                i += 1
+            out.append('<aside class="note">' + markdown("\n".join(quote)) + "</aside>")
+            continue
+        if ln.lstrip().startswith("|"):
+            flush()
+            rows = []
+            while i < len(lines) and lines[i].lstrip().startswith("|"):
+                rows.append([c.strip() for c in lines[i].strip().strip("|").split("|")])
+                i += 1
+            head, body = rows[0], [r for r in rows[1:] if not all(re.fullmatch(r":?-+:?", c) for c in r)]
+            if [h.lower() for h in head] == ["where", "what it's for"]:   # (the guide's map of the screen: cards)
+                def where(a):   # ("**Next box** (on screen)": the name, then where it is, small)
+                    m = re.fullmatch(r"\*\*(.+?)\*\*\s*(?:\((.+)\))?", a)
+                    return (f"<h4>{inline(m.group(1))}</h4>" + (f'<span class="at">{inline(m.group(2))}</span>' if m.group(2) else "")
+                            if m else f"<h4>{inline(a)}</h4>")
+                out.append('<div class="places">' + "".join(f'<div class="place">{where(a)}<p>{inline(b)}</p></div>'
+                                                            for a, b in body) + "</div>")
+                continue
+            out.append("<table><thead><tr>" + "".join(f"<th>{inline(c)}</th>" for c in head) + "</tr></thead><tbody>"
+                       + "".join("<tr>" + "".join(f"<td>{inline(c)}</td>" for c in r) + "</tr>" for r in body) + "</tbody></table>")
+            continue
+        m = re.match(r"(\s*)([-*]|\d+\.)\s+(.*)", ln)
+        if m:
+            flush()
+            tag = "ol" if m.group(2)[0].isdigit() else "ul"
+            items = []
+            while i < len(lines):
+                m2 = re.match(r"(\s*)([-*]|\d+\.)\s+(.*)", lines[i])
+                if m2 and len(m2.group(1)) == len(m.group(1)):
+                    items.append([m2.group(3)])
+                elif lines[i].startswith("  ") and items and lines[i].strip():
+                    items[-1].append(lines[i].strip())   # a continuation line (or a nested item, kept as text)
+                else:
+                    break
+                i += 1
+            out.append(f"<{tag}>" + "".join(f"<li>{inline(' '.join(it))}</li>" for it in items) + f"</{tag}>")
+            continue
+        para.append(ln)
+        i += 1
+    flush()
+    return "\n".join(out)
+
+
+# ----------------------------------------------------------------------------- pages
+
+def page(name: str, title: str, body: str, desc: str) -> str:
+    nav = "".join(f'<a href="{href}"{" class=on" if href == name else ""}>{label if (href, DOWNLOADS) != ("download.html", False) else "Beta"}</a>' for href, label in NAV)
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{html.escape(title)}</title>
+<meta name="description" content="{html.escape(desc)}">
+<meta property="og:title" content="{html.escape(title)}">
+<meta property="og:description" content="{html.escape(desc)}">
+<meta property="og:type" content="website">
+<meta property="og:url" content="{SITE}/{'' if name == 'index.html' else name}">
+<meta property="og:image" content="{SITE}/share.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="{SITE}/{'' if name == 'index.html' else name}">
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="style.css?v={version()}-{css_hash()}">
+</head>
+<body>
+<header class="top"><div class="in">
+  <a class="brand" href="index.html"><img src="logo-mark.webp" alt="Goldfang"></a>
+  <nav>{nav}<a href="{LINKS['discord']}">Discord</a></nav>
+</div></header>
+<main>
+{body}
+</main>
+<footer><div class="in">
+  <span>Goldfang {version()} · GPLv3 · <a href="{LINKS['github']}">source</a> ·
+    <a href="changelog.html">changelog</a> · <a href="credits.html">credits</a></span>
+  <span>World of Warcraft is a trademark of Blizzard Entertainment, Inc. Goldfang is not affiliated with Blizzard Entertainment.</span>
+</div></footer>
+</body>
+</html>
+"""
+
+
+def shots_html() -> str:
+    cards = []
+    for fname, title, cap in SHOTS:
+        f = SRC / "shots" / fname
+        img = (f'<a href="shots/{fname}" title="Full size"><img src="shots/{fname}" alt="{html.escape(title)}" loading="lazy"></a>'
+               if f.is_file()
+               else f"<span>Screenshot to come:<br>{html.escape(title)}</span>")
+        cards.append(f'<figure class="shot"><div class="img">{img}</div>'
+                     f'<figcaption class="cap"><b>{html.escape(title)}</b>: {html.escape(cap)}</figcaption></figure>')
+    return '<div class="shots">' + "".join(cards) + "</div>"
+
+
+def store_buttons() -> str:
+    b = []
+    for key, label in (("curseforge", "CurseForge"), ("wago", "Wago")):
+        if LINKS[key]:
+            b.append(f'<a class="btn" href="{LINKS[key]}">{label}</a>')
+    return "".join(b)
+
+
+ROMAN = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"]
+
+
+def sec(i: int, title: str) -> str:
+    """A section title: its roman numeral, the title in spaced capitals, a hairline to the edge."""
+    return f'<div class="sec"><span class="no">{ROMAN[i - 1]}</span><h2>{title}</h2></div>'
+
+
+def home() -> str:
+    # (2026-11-29, the owner: "it all sounds very AI, can we clean it up?": shorter, plainer, no slogans. 2026-12-03,
+    # the owner: gold first, the features listed, "not just blocks of text"; and no "with an arrow" anywhere: "it's not
+    # a feature, it's expected")
+    feats = [
+        ("Your next gold steps",
+         "Questing, farming, gathering, crafting and the auction house are compared for your character. The best "
+         "options right now are in the Next box, with what each is worth."),
+        ("Got an hour?",
+         "Say how long you've got and it plans the session: post what's in your bags, work your flips, make your "
+         "crafts, then the best farm or gathering for your level."),
+        ("The auction house",
+         "Post, buy, flip and snipe from one panel. It never posts under your floor price, posts only what sells in an "
+         "auction's time, and holds your stock through a dip instead of selling cheap."),
+        ("Mount money",
+         "What you need for your mount at 40 and at 60, how short you are, and the quickest way to close the gap."),
+        ("Tooltips and alerts",
+         "What an item sells for, how fast, its week's low and high, and who drops it. A line when loot is worth "
+         "keeping, when you're undercut, and when something you watch is cheap."),
+        ("Did it pay?",
+         "Your week's sales, what your flips made, and a weekly review of where your gold came from."),
+    ]
+    cards = "".join(f'<div class="card"><span class="num">{ROMAN[i - 1]}</span><h3>{t}</h3><p>{d}</p></div>'
+                    for i, (t, d) in enumerate(feats, 1))
+    guide = [
+        ("One route to 60", "Built from Forever's own quests, from your starting zone on. It picks up from your quest log "
+                            "wherever you are."),
+        ("Fewer trips", "Everything at the same NPC is one stop, a camp's quests are done together, and a town visit "
+                        "covers your hand-ins, trainer and vendor in one walk."),
+        ("Your plans first", "Class quests or a dungeon's quests can go ahead of the route when you want them to, and "
+                             "there are event and reputation guides."),
+        ("Better as people play", "Players who opt in share anonymous quest times and kill pace, so the route is "
+                                  "measured on real play and improves as more people use it."),
+    ]
+    guide_html = "".join(f"<li><b>{t}</b><span>{d}</span></li>" for t, d in guide)
+    body = f"""
+<section class="hero">
+  <div class="embers"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+  <img class="logo" src="logo-hero.webp" alt="Goldfang">
+  <p class="kicker caps">For World of Warcraft Forever</p>
+  <p class="tag">The <em>gold planner</em> &amp; <em>levelling guide</em></p>
+  <p class="sub">Goldfang shows you the best way to make gold with the time you have, and keeps track of what
+    actually paid.</p>
+  <div class="buttons">
+    <a class="btn primary" href="download.html">{'Download Goldfang' if DOWNLOADS else 'Join the beta'}</a>
+    <a class="btn" href="guide.html">How it works</a>
+  </div>
+</section>
+
+<section class="pillars" aria-label="In short">
+  <div><b>Knows what pays</b><span>Questing, farming, gathering, crafting and the auction house, compared for your
+    character at today's prices.</span></div>
+  <div><b>Fits your time</b><span>Say how long you've got, and it plans the session around what pays most.</span></div>
+  <div><b>Gets smarter</b><span>Routes and prices come from real players' play, and improve as more people
+    share.</span></div>
+</section>
+
+<section>
+  {sec(1, "Making gold")}
+  <div class="grid">{cards}</div>
+</section>
+
+<section>
+  {sec(2, "The levelling guide")}
+  <div class="feature">
+    <div class="feature-text">
+      <p class="lead">Questing is a good source of gold too, so Goldfang comes with a levelling guide. It's a separate
+        addon in the same download: untick it and keep the guide you're used to.</p>
+      <ul class="ticks">{guide_html}</ul>
+    </div>
+  </div>
+</section>
+
+<section>
+  {sec(3, "Three parts")}
+  <div class="parts">
+    <div class="card"><h3>Goldfang <span>the addon</span></h3>
+      <p>The Gold page, the auction house, mail and vendor panels, price tooltips and the quest tracker. It works on
+      its own.</p></div>
+    <div class="card"><h3>Goldfang Guide <span>optional</span></h3>
+      <p>The levelling guide. It comes in the same download. Untick it in the AddOns list to use a different
+      guide.</p></div>
+    <div class="card"><h3>The companion <span>optional, Windows</span></h3>
+      <p>Brings in your auction house's prices every hour, plans from your own play, and keeps itself and the addon
+      up to date.</p></div>
+  </div>
+</section>
+
+<section>
+  {sec(4, "In game")}
+  {shots_html()}
+</section>
+
+<section class="cta">
+  <h2>{'Get Goldfang' if DOWNLOADS else 'Try the beta'}</h2>
+  <p>{'Free, from the Download page or your addon manager.' if DOWNLOADS else
+      "Goldfang is being tested now. Join the Discord to try it, tell us what you think, and hear when it's out."}</p>
+  <div class="buttons">
+    <a class="btn primary" href="download.html">{'Download' if DOWNLOADS else 'How to join'}</a>
+    <a class="btn" href="{LINKS['discord']}">Join the Discord</a>
+  </div>
+</section>
+"""
+    return page("index.html", "Goldfang", body, "The gold planner and levelling guide for World of Warcraft Forever.")
+
+
+def coming_soon() -> str:
+    """the Download page while the beta is with testers (DOWNLOADS off). 2026-12-03: how to join in steps, what each
+    part is, and what testers are asked; BETA_OPEN once the Discord's beta channels are open to everyone"""
+    v = version()
+    join = ("Open <b>#beta-download</b>: the downloads and how to install them are pinned there." if BETA_OPEN else
+            "Say hello in <b>#general</b> and ask for the beta role. Then <b>#beta-download</b> has the downloads and how "
+            "to install them.")
+    body = f"""
+<section class="doc">
+  <h1>The beta</h1>
+  <p class="lead">Goldfang {v} is being tested now, and you can try it. Downloads open here when testing is done.</p>
+</section>
+<section class="beta-steps">
+  <ol class="big-steps">
+    <li><b>Join the Discord</b><span>The Goldfang Discord is where the beta lives.</span>
+      <a class="btn primary" href="{LINKS['discord']}">Join the Discord</a></li>
+    <li><b>Get the downloads</b><span>{join}</span></li>
+    <li><b>Install and play</b><span>Run the companion's installer: it finds World of Warcraft and installs the addon for
+      you. Then log in and play as you normally would.</span></li>
+  </ol>
+</section>
+<section>
+  <div class="dl">
+    <div class="card">
+      <div class="k">The addon</div>
+      <h3>Goldfang and Goldfang Guide</h3>
+      <p>The gold planner, the auction house, mail and vendor panels, tooltips, and the levelling guide (untick it to
+        keep your usual guide). Works on any system.</p>
+    </div>
+    <div class="card">
+      <div class="k">Optional · Windows</div>
+      <h3>The companion</h3>
+      <p>Brings in your auction house's prices every hour, plans from your own play, and keeps itself and the addon up
+        to date, so you're always on the newest beta. Windows may warn the first time, because it isn't code-signed yet:
+        <strong>More info</strong>, then <strong>Run anyway</strong>.</p>
+    </div>
+  </div>
+</section>
+<section class="doc">
+  <h2 id="what-wed-like-from-testers">What we'd like from testers</h2>
+  <ul class="ticks">
+    <li><b>Play normally</b><span>A few evenings of what you'd do anyway: levelling, the auction house, farming.</span></li>
+    <li><b>Tell us what felt wrong</b><span>A step that sent you somewhere odd, something confusing, anything slow. Post in
+      #beta-feedback, even if you're not sure it's a bug.</span></li>
+    <li><b>Report bugs from the game</b><span>Details &gt; Settings &gt; Help &gt; Report a bug or an idea. It adds what we need
+      and never your name.</span></li>
+    <li><b>Share if you're happy to</b><span>Sharing is off unless you turn it on. If you do, real quest times and prices
+      make Goldfang better for everyone. <a href="privacy.html">What's sent</a>.</span></li>
+  </ul>
+  <p class="muted">What it does: <a href="guide.html">the guide</a>. What's new: <a href="changelog.html">the changelog</a>.</p>
+</section>
+"""
+    return page("download.html", "Goldfang beta", body, f"Goldfang {v} is in beta: join the Discord to try it.")
+
+
+def unlink_github(text: str) -> str:
+    """the repository's links as plain text while it's private (GITHUB_PUBLIC off); the footer's "source ·" goes"""
+    text = re.sub(r'<a href="https://github\.com/goldfanggg/goldfang">source</a> ·\s*', "", text)
+    text = re.sub(r'<a href="https://github\.com/goldfanggg/[^"]*">([^<]*)</a>', r"\1", text)
+    # (a sentence pointing at the repository goes: the player guide's "Bugs can also go to GitHub issues: <url>")
+    text = re.sub(r"\s*Bugs can also go to GitHub issues:\s*https://github\.com/goldfanggg/\S*", "", text)
+    return re.sub(r"https://github\.com/goldfanggg/goldfang[^\s<,]*", "GitHub (once the source is public)", text)
+
+
+def download() -> str:
+    v = version()
+    body = f"""
+<section class="doc">
+  <h1>Download</h1>
+  <p class="lead">Goldfang {v}. Nothing to sign up for. If something's wrong, tell us on the Discord.</p>
+</section>
+<section>
+  <div class="dl">
+    <div class="card">
+      <div class="k">The addon</div>
+      <h3>Goldfang {v}</h3>
+      <p>The addon, with Goldfang Guide (the levelling guide) in the same zip. It works on its own.</p>
+      <div class="buttons"><a class="btn primary" href="downloads/Goldfang-{v}.zip">Download the addon (.zip)</a>{store_buttons()}</div>
+      <ol class="steps">
+        <li>Unzip it into <code>World of Warcraft\\_forever_\\Interface\\AddOns\\</code> (you get <code>Goldfang</code> and <code>Goldfang_Guide</code> folders).</li>
+        <li>Start the game, tick Goldfang in the AddOns list, and log in. Goldfang Guide, under it, is the levelling
+          guide: untick it if you'd rather follow another guide and keep only the gold side.</li>
+        <li>Type <code>/gf check</code>: one line per feature, so you can see that everything works.</li>
+      </ol>
+    </div>
+    <div class="card">
+      <div class="k">Optional · Windows</div>
+      <h3>Goldfang companion {v}</h3>
+      <p>Updates your prices and plans every hour, and keeps itself and the addon up to date.</p>
+      <div class="buttons"><a class="btn" href="downloads/GoldfangCompanionSetup-{v}.exe">Download the companion</a></div>
+      <ol class="steps">
+        <li>Log in to the game once with Goldfang on, so there's something for it to read.</li>
+        <li>Run <code>GoldfangCompanionSetup.exe</code>. If Windows says it protected your PC, click
+          <strong>More info</strong>, then <strong>Run anyway</strong> (the app isn't code-signed yet).</li>
+        <li>Pick your World of Warcraft folder. It then runs from the tray by the clock.</li>
+      </ol>
+      <p class="muted">Prices come with it, so there are no accounts or keys to set up. More in
+        <a href="guide.html#the-companion-optional-windows">the guide</a>.</p>
+    </div>
+  </div>
+</section>
+<section class="doc">
+  {sec(1, "Source and help")}
+  <p>The source code is on <a href="{LINKS['github']}">GitHub</a>. Questions: the <a href="{LINKS['discord']}">Goldfang Discord</a>.
+    Bugs: <a href="{LINKS['issues']}">open an issue</a> and paste what <code>/gf check</code> says. What's new:
+    <a href="changelog.html">the changelog</a>.</p>
+</section>
+"""
+    return page("download.html", "Download Goldfang", body, f"Download Goldfang {v} and the optional Goldfang companion.")
+
+
+LEADERBOARD_JS = r"""
+(function () {
+  var API = %(api)s;
+  var q = new URLSearchParams(location.search);
+  if (/^(localhost|127\.0\.0\.1)$/.test(location.hostname) && /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(q.get("api") || "")) {
+    API = q.get("api");   // (the local preview, pointed at a local test server)
+  }
+  var state = {region: "us", board: "earned", band: "all"};
+  var h = (location.hash || "").slice(1).split("/");
+  if (["us", "eu"].indexOf(h[0]) >= 0) state.region = h[0];
+  if (["earned", "gph", "streak"].indexOf(h[1]) >= 0) state.board = h[1];
+  if (["all", "1-29", "30-49", "50-60"].indexOf(h[2]) >= 0) state.band = h[2];
+  var cache = {};
+  var rows = document.getElementById("lb-rows"), note = document.getElementById("lb-note"),
+      col = document.getElementById("lb-col"), when = document.getElementById("lb-when");
+  var COLS = {earned: "Gold earned", gph: "Gold per hour", streak: "Days"};
+
+  function money(c) {
+    c = Math.max(0, Math.floor(c));
+    var g = Math.floor(c / 10000), s = Math.floor(c / 100) %% 100;
+    if (g) return g.toLocaleString("en") + "g" + (s ? " " + s + "s" : "");
+    return s ? s + "s" + (c %% 100 ? " " + (c %% 100) + "c" : "") : (c %% 100) + "c";
+  }
+  function value(v) {
+    if (state.board === "streak") return v + (v === 1 ? " day" : " days");
+    return money(v) + (state.board === "gph" ? " /h" : "");
+  }
+  function cell(tr, text, cls) {
+    var td = document.createElement("td");
+    td.textContent = text;
+    if (cls) td.className = cls;
+    tr.appendChild(td);
+  }
+  function say(text) { rows.replaceChildren(); note.textContent = text; }
+  function show() {
+    var d = cache[state.region];
+    col.textContent = COLS[state.board];
+    if (!d) return;
+    if (d === "error") return say("Couldn't reach the leaderboard just now. Try again in a few minutes.");
+    when.textContent = d.week_of ? "The 7 days since " + d.week_of + "." : "";
+    var list = ((d.boards || {})[state.board] || {})[state.band] || [];
+    if (!list.length) return say("No one yet this week.");
+    note.textContent = "";
+    var frag = document.createDocumentFragment();
+    list.forEach(function (r, i) {
+      var tr = document.createElement("tr");
+      cell(tr, String(i + 1), "n");
+      cell(tr, String(r.name || "A player"), r.name === "A player" ? "anon" : "");
+      cell(tr, String(r.level || ""), "n");
+      cell(tr, value(Number(r.value) || 0), "n");
+      frag.appendChild(tr);
+    });
+    rows.replaceChildren(frag);
+  }
+  function load() {
+    var region = state.region;
+    if (cache[region]) return show();
+    say("Loading...");
+    fetch(API + "/v1/board?region=" + region, {headers: {"Accept": "application/json"}})
+      .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+      .then(function (d) { cache[region] = d; })
+      .catch(function () { cache[region] = "error"; setTimeout(function () { delete cache[region]; }, 60000); })
+      .then(function () { if (state.region === region) show(); });
+  }
+  function tabs(id, key) {
+    var el = document.getElementById(id);
+    Array.prototype.forEach.call(el.querySelectorAll("button"), function (b) {
+      b.setAttribute("aria-pressed", b.dataset.v === state[key] ? "true" : "false");
+      b.addEventListener("click", function () {
+        state[key] = b.dataset.v;
+        Array.prototype.forEach.call(el.querySelectorAll("button"), function (o) {
+          o.setAttribute("aria-pressed", o === b ? "true" : "false");
+        });
+        history.replaceState(null, "", "#" + [state.region, state.board, state.band].join("/"));
+        load();
+      });
+    });
+  }
+  tabs("lb-region", "region"); tabs("lb-board", "board"); tabs("lb-band", "band");
+  load();
+})();
+"""
+
+
+# the dashboard's script: its own file (tools/dashboard.js, 2026-12-03, charts), the share server's address put in
+DASH_JS = Path(__file__).with_name("dashboard.js")
+
+
+def dashboard() -> str:
+    """your dashboard (2026-12-02): logged in from the companion; filled in the browser from the share server"""
+    body = f"""
+<section class="doc board dashboard">
+  <h1>Your Goldfang</h1>
+  <div id="dash-wait"><p class="muted">Loading...</p></div>
+  <div id="dash-login" hidden>
+    <p class="lead">Your gold, your levelling and your auctions, beside everyone else's: from what your companion shares.</p>
+    <p>In the companion, click <strong>Open my dashboard</strong>: it opens this page logged in. On your phone, type the code
+      it shows:</p>
+    <form id="dash-form" class="dash-form" autocomplete="off">
+      <input id="dash-code" inputmode="text" maxlength="12" placeholder="ABCD-EFGH" aria-label="Code from the companion">
+      <button type="submit" class="btn primary">Log in</button>
+    </form>
+    <p class="err" id="dash-err"></p>
+    <p class="muted">No password, no e-mail: the code comes from your companion and works once, for 10 minutes. You stay
+      logged in on this device for 30 days. What it shows is what you share:
+      <a href="privacy.html">privacy</a>.</p>
+  </div>
+  <div id="dash-main" hidden>
+    <p class="muted" id="dash-who"></p>
+    <div id="dash-body"></div>
+    <p><button type="button" class="btn" id="dash-out">Log out</button></p>
+  </div>
+</section>
+<noscript><p class="muted">The dashboard needs JavaScript.</p></noscript>
+<script src="me.js?v={version()}"></script>
+"""
+    return page("me.html", "Your Goldfang", body, "Your Goldfang dashboard: your gold, levelling and auctions beside everyone's.").replace(
+        '<meta name="description"', '<meta name="robots" content="noindex">\n<meta name="description"', 1)
+
+
+def names_files(out: Path) -> int:
+    """names/quests.json and names/items-<n>.json (4,000 ids a file) for the dashboard: from QuestieDB on this PC (GPLv3,
+    credited), the names the share server doesn't keep. How many names"""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from wowgold import questie as Q
+    from wowgold.paths import discover
+    from wowgold.pipeline import load_config
+    cfg = load_config(ROOT)
+    addons = str(discover(cfg.get("install_dir"), cfg.get("account")).addons)
+    meta = Q._meta(addons)
+    quests, items, npcs = {}, {}, {}
+    for k in meta:
+        if not k.endswith("-S"):
+            continue
+        parts = k.split("-")
+        if len(parts) != 4 or parts[1] not in ("Quest", "Item", "Npc"):
+            continue
+        r = Q._row(meta, k)
+        name = r.get(1) if isinstance(r, dict) else (r[0] if isinstance(r, list) and r else None)
+        if isinstance(name, str) and name:
+            {"Quest": quests, "Item": items, "Npc": npcs}[parts[1]][int(parts[2])] = name
+    d = out / "names"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "quests.json").write_text(json.dumps(quests, separators=(",", ":")), encoding="utf-8")
+    chunks = {}
+    for i, n in items.items():
+        chunks.setdefault(i // 4000, {})[i] = n
+    for c, part in chunks.items():
+        (d / f"items-{c}.json").write_text(json.dumps(part, separators=(",", ":")), encoding="utf-8")
+    # (the mobs you've killed, on the dashboard: 4,000 ids a file too)
+    chunks = {}
+    for i, n in npcs.items():
+        chunks.setdefault(i // 4000, {})[i] = n
+    for c, part in chunks.items():
+        (d / f"npcs-{c}.json").write_text(json.dumps(part, separators=(",", ":")), encoding="utf-8")
+    return len(quests) + len(items) + len(npcs)
+
+
+def leaderboard() -> str:
+    """the opt-in leaderboards (2026-11-30): filled in the browser from the share server; names put in as text only"""
+    def tabs(id_, label, items):
+        return (f'<div class="tabs" id="{id_}" role="group" aria-label="{label}">' +
+                "".join(f'<button type="button" data-v="{v}">{html.escape(t)}</button>' for v, t in items) + "</div>")
+    body = f"""
+<section class="doc board">
+  <h1>Leaderboard</h1>
+  <p class="lead">Opt-in, weekly. Only gold earned out in the world counts: quests and loot, never trades, mail or the
+    auction house. Names are reviewed before they show.</p>
+  {tabs("lb-region", "Region", [("us", "US"), ("eu", "EU")])}
+  {tabs("lb-board", "Board", [("earned", "Gold earned"), ("gph", "Gold per hour"), ("streak", "Bounty streak")])}
+  {tabs("lb-band", "Level", [("all", "All"), ("1-29", "1-29"), ("30-49", "30-49"), ("50-60", "50-60")])}
+  <table class="lb">
+    <thead><tr><th class="n">#</th><th>Name</th><th class="n">Level</th><th class="n" id="lb-col">Gold earned</th></tr></thead>
+    <tbody id="lb-rows"></tbody>
+  </table>
+  <p class="lb-note" id="lb-note">No one yet this week.</p>
+  <p class="muted"><span id="lb-when"></span> Gold per hour needs 3 hours out in the world. The bounty streak is how
+    many days in a row a character has done Goldfang's daily bounty.</p>
+  <p class="muted">To join, in game on that character: <strong>Details &gt; Settings &gt; Money and AH &gt; Leaderboard on
+    goldfang.gg</strong>, then pick a name (or type <code>/gf board on</code>). The companion
+    sends it with its hourly update, and turning it off takes you off at the next one. What's sent:
+    <a href="privacy.html#leaderboards-off-unless-you-turn-them-on">privacy</a>.</p>
+</section>
+<noscript><p class="muted">The leaderboard needs JavaScript.</p></noscript>
+<script src="leaderboard.js?v={version()}"></script>
+"""
+    return page("leaderboard.html", "Goldfang leaderboard", body,
+                "This week's opt-in Goldfang leaderboards: gold earned out in the world, gold per hour and bounty streaks.")
+
+
+def toc(body: str) -> str:
+    """an "On this page" box from a page's h2s (2026-12-03: the guide and privacy pages were one long scroll)"""
+    heads = re.findall(r'<h2 id="([^"]+)">(.*?)</h2>', body)
+    if len(heads) < 4:
+        return ""
+    items = "".join(f'<li><a href="#{i}">{re.sub(r"<[^>]+>", "", t)}</a></li>' for i, t in heads)
+    return f'<nav class="toc" aria-label="On this page"><div class="toc-t caps">On this page</div><ol>{items}</ol></nav>'
+
+
+def doc(name: str, src: Path, title: str, desc: str) -> str:
+    body = markdown(src.read_text(encoding="utf-8"))
+    # (the first paragraph under the title reads as the page's lead; the contents box goes under it)
+    body = re.sub(r"(</h1>\s*)<p>", r'\1<p class="lead">', body, count=1)
+    # (commands are shortcuts: folded under their heading, 2026-12-03)
+    m = re.search(r'(<h2 id="commands">.*?</h2>)(.*?)(?=<h2 id=|$)', body, re.S)
+    if m:
+        rest = m.group(2)
+        lead = re.match(r"\s*<aside.*?</aside>", rest, re.S)   # (its note stays in view, above the fold)
+        keep, rest = (lead.group(0), rest[lead.end():]) if lead else ("", rest)
+        body = (body[:m.start()] + m.group(1) + keep + '<details class="older cmds"><summary>All commands</summary>' + rest
+                + "</details>" + body[m.end():])
+    box = toc(body)
+    if box:
+        m = re.search(r'<p class="lead">.*?</p>', body, re.S)
+        at = m.end() if m else body.find("</h1>") + 5
+        body = body[:at] + box + body[at:]
+    return page(name, title, f'<section class="doc">{body}</section>', desc)
+
+
+def changelog(open_n: int = 5) -> str:
+    """the changelog as release cards (2026-12-03): the newest open, the rest folded under "Older versions"; Added,
+    Changed and Fixed as tags"""
+    body = markdown((ROOT / "CHANGELOG.md").read_text(encoding="utf-8"))
+    body = re.sub(r'<h3 id="[^"]*">(Added|Changed|Fixed|Removed|Security)</h3>',
+                  lambda m: f'<h3 class="tag tag-{m.group(1).lower()}">{m.group(1)}</h3>', body)
+    parts = re.split(r'(?=<h2 id=")', body)
+    head, rels = parts[0], parts[1:]
+    cards = []
+    for r in rels:
+        m = re.match(r'<h2 id="([^"]+)">(.*?)</h2>', r, re.S)
+        title = m.group(2) if m else ""
+        v = re.match(r"([\d.]+)\s*\(([^)]*)\):?\s*(.*)", re.sub(r"<[^>]+>", "", title))
+        hdr = (f'<header><span class="ver">{v.group(1)}</span><span class="date">{v.group(2)}</span>'
+               f'<span class="what">{v.group(3)}</span></header>' if v else f"<header>{title}</header>")
+        cards.append(f'<article class="rel" id="{m.group(1) if m else ""}">{hdr}{r[m.end():] if m else r}</article>')
+    older = "".join(cards[open_n:])
+    more = (f'<details class="older"><summary>Older versions ({len(cards) - open_n})</summary>{older}</details>'
+            if older else "")
+    head = re.sub(r"(</h1>)", r'\1<p class="lead">What changed in each version, newest first. The short version of each '
+                  r"is in game, in What's new.</p>", head, count=1)
+    return page("changelog.html", "Goldfang changelog", f'<section class="doc changelog">{head}{"".join(cards[:open_n])}{more}</section>',
+                "What's new in each version of Goldfang.")
+
+
+def bone_logo():
+    """The logo recoloured (2026-11-16, the owner's pick "F"): bone-white letters, deep red claw marks with an ember edge,
+    and only the two fangs (the tusks under the first and last g) left gold. Made from the original every build, as
+    (rgb float array, transparency 0-1): the original's black becomes transparent, so the letters stay solid."""
+    import numpy as np
+    from PIL import Image, ImageDraw, ImageFilter
+    im = Image.open(ROOT / "docs" / "goldfang-logo.png").convert("RGB")
+    a = np.asarray(im).astype(np.float32)
+    w, h = im.size
+    lum = 0.3 * a[..., 0] + 0.55 * a[..., 1] + 0.15 * a[..., 2]
+    mx = a.max(axis=2)
+    fang = Image.new("L", (w, h), 0)
+    d = ImageDraw.Draw(fang)
+    d.polygon([(60, 702), (110, 690), (165, 694), (172, 716), (148, 750), (132, 800), (127, 912), (112, 912), (86, 840),
+               (66, 780)], fill=255)
+    d.polygon([(962, 702), (1040, 690), (1100, 708), (1116, 760), (1094, 840), (1040, 905), (1018, 910), (1046, 840),
+               (1052, 780), (1030, 735), (985, 716)], fill=255)
+    fang = np.asarray(fang.filter(ImageFilter.GaussianBlur(2))).astype(np.float32) / 255
+    # letters are thick bright shapes, the claw marks thin: an opening (shrink, then grow back) keeps only the letters
+    bright = Image.fromarray(((mx > 60) * 255).astype(np.uint8))
+    letters = np.asarray(bright.filter(ImageFilter.MinFilter(13)).filter(ImageFilter.MaxFilter(17))
+                         .filter(ImageFilter.GaussianBlur(3))).astype(np.float32) / 255
+    lit = np.clip((mx - 9) * 4.5, 0, 255) / 255
+    claws = np.clip(lit - letters, 0, 1)
+
+    def ramp(L, stops):
+        L = np.clip(L, 0, 255)
+        return np.dstack([np.interp(L, [s[0] for s in stops], [s[1][c] for s in stops]) for c in range(3)])
+    bone = ramp(lum * 1.08, [(0, (0, 0, 0)), (60, (70, 64, 58)), (140, (176, 168, 156)), (200, (226, 220, 208)),
+                             (255, (255, 252, 244))])
+    blood = ramp(lum * 1.15, [(0, (0, 0, 0)), (55, (86, 12, 8)), (130, (182, 36, 17)), (200, (236, 98, 38)),
+                              (255, (255, 180, 118))])
+    cover = letters + claws * (1 - letters)
+    rgb = (bone * letters[..., None] + blood * (claws * (1 - letters))[..., None]) / np.maximum(cover, 1e-3)[..., None]
+    rgb = rgb * np.clip(letters + claws, 0, 1)[..., None]
+    rgb = rgb * (1 - fang[..., None]) + np.clip(a * 1.08, 0, 255) * fang[..., None]
+    return rgb, lit
+
+
+def logos(out: Path) -> None:
+    """The site's logos: the bone-and-gold version (bone_logo), transparent, so there's no box and no fade
+    (2026-11-16: "the fade fades the letters too much"). The hero has the claw marks; the top bar just the word."""
+    import numpy as np
+    from PIL import Image
+    rgb, lit = bone_logo()
+    img = Image.fromarray(np.dstack([np.clip(rgb, 0, 255), lit * 255]).astype(np.uint8), "RGBA")
+    img.save(ROOT / "docs" / "goldfang-logo-bone.png")   # full size, transparent: for anywhere else it's wanted
+    hero = img.crop((30, 170, 1224, 1020))
+    hero.resize((1100, round(1100 * hero.height / hero.width)), Image.LANCZOS).save(out / "logo-hero.webp", quality=88, method=6)
+    mark = img.crop((40, 300, 1220, 930))
+    mark.resize((360, round(360 * mark.height / mark.width)), Image.LANCZOS).save(out / "logo-mark.webp", quality=90, method=6)
+    # for link previews (an opaque image: some apps don't show transparency)
+    share = Image.new("RGB", img.size, (4, 3, 3))
+    share.paste(img, (0, 0), img)
+    share.resize((630, 630), Image.LANCZOS).save(out / "share.jpg", quality=85)
+    Image.open(ROOT / "docs" / "goldfang-icon-bone.png").resize((128, 128), Image.LANCZOS).save(out / "icon.png")
+
+
+def build(out: Path = OUT) -> Path:
+    if out.exists():
+        shutil.rmtree(out)
+    out.mkdir(parents=True)
+    shutil.copy2(SRC / "style.css", out / "style.css")
+    logos(out)
+    if (SRC / "shots").is_dir():
+        shutil.copytree(SRC / "shots", out / "shots")
+    pages = {
+        "index.html": home(),
+        "download.html": download() if DOWNLOADS else coming_soon(),
+        "guide.html": doc("guide.html", ROOT / "docs" / "player-guide.md", "Goldfang guide",
+                          "Installing Goldfang, the first run, the levelling guide, what's where, and the companion."),
+        "privacy.html": doc("privacy.html", ROOT / "PRIVACY.md", "Goldfang privacy",
+                            "What Goldfang and its companion record, and what sharing sends (only if you turn it on)."),
+        "changelog.html": changelog(),
+        # (2026-12-04, the owner: "credits.md doesn't link": the guide's last line, and the footer; the one page that
+        # names other addons, as CREDITS.md is the one file that may)
+        "credits.html": doc("credits.html", ROOT / "CREDITS.md", "Goldfang credits",
+                            "Where Goldfang's data comes from, and the licences it's under."),
+    }
+    if LEADERBOARD:
+        pages["leaderboard.html"] = leaderboard()
+        # (its own file, not inline: the site's CSP allows no inline script; 2026-11-30, the page stayed "No one yet"
+        # because the browser blocked it)
+        (out / "leaderboard.js").write_text(LEADERBOARD_JS % {"api": json.dumps(BOARD_API)}, encoding="utf-8")
+    if DASHBOARD:   # (not in the nav or the sitemap: reached from the companion)
+        (out / "me.html").write_text(dashboard() if GITHUB_PUBLIC else unlink_github(dashboard()), encoding="utf-8")
+        (out / "me.js").write_text(DASH_JS.read_text(encoding="utf-8").replace("__GOLDFANG_API__", json.dumps(BOARD_API)),
+                                   encoding="utf-8")
+        names_files(out)
+        if (SRC / "maps").is_dir():   # (the zone maps its map of where you've walked is drawn on: tools/zone_maps.py)
+            shutil.copytree(SRC / "maps", out / "maps")
+    for name, text in pages.items():
+        (out / name).write_text(text if GITHUB_PUBLIC else unlink_github(text), encoding="utf-8")
+    # (for search engines; 2026-11-30, before the launch's advertising)
+    (out / "robots.txt").write_text(f"User-agent: *\nAllow: /\nSitemap: {SITE}/sitemap.xml\n",
+                                    encoding="utf-8")
+    urls = "".join(f"  <url><loc>{SITE}/{'' if n == 'index.html' else n}</loc></url>\n" for n in pages)
+    (out / "sitemap.xml").write_text('<?xml version="1.0" encoding="UTF-8"?>\n'
+                                     f'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n{urls}</urlset>\n',
+                                     encoding="utf-8")
+    return out
+
+
+if __name__ == "__main__":
+    print(build(Path(sys.argv[1]) if len(sys.argv) > 1 else OUT))

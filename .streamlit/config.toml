@@ -1,0 +1,7 @@
+[server]
+# Also reload when the analytics code in wowgold/ changes, not just dashboard/app.py.
+folderWatchList = ["wowgold"]   # relative to the project folder (where you run streamlit)
+headless = true
+
+[browser]
+gatherUsageStats = false

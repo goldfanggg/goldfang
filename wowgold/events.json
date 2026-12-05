@@ -1,0 +1,21 @@
+{
+  "_about": "Dated Forever events Goldfang plans around (release plan section 1: no dates in the code). Updated with releases.",
+  "events": [
+    {
+      "date": "2026-12-09",
+      "kind": "raids",
+      "name": "Raids unlock (Barrow Deeps, Hyjal Summit, Onyxia's Lair)",
+      "raids": ["Onyxia's Lair", "Barrow Deeps", "Hyjal Summit"],
+      "notes": [
+        "Dec 9 opens Onyxia (40), Barrow Deeps (10) and Hyjal Summit (20). Molten Core has no date, but Onyxia is a fire fight: fire mats and fire protection potions are watched with the other raid mats; fire resistance gear can wait.",
+        "Onyxia's attunement runs through Blackrock Spire: expect level 55-60 dungeon demand (potions, bandages, food) in the weeks before."
+      ]
+    },
+    {
+      "date": "2026-11-17",
+      "ts": 1794938400,
+      "kind": "ah_rules",
+      "name": "AH deposits reported cut at the Nov 17 maintenance"
+    }
+  ]
+}

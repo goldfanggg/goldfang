@@ -1,0 +1,261 @@
+-- What the gold side and the levelling guide both use (2026-11-29, the owner: split Goldfang in two, "Some users may not
+-- want the leveling guide but want all the gold info"; "go with the two part split"). Goldfang works without the
+-- Goldfang Guide addon: where you are on the map, how far things are, your bags and gear, Mount money and its targets,
+-- and the map sizes the companion measures with. The guide (Goldfang_Guide, its own folder) uses them too.
+local _, ns = ...
+
+local function secret(v) return issecretvalue and issecretvalue(v) end
+
+-- the guide's own functions stand in for these when it's loaded (Goldfang_Guide's Guide.lua sets ns.HasGuide)
+ns.HasGuide = false
+function ns.GuideOn() return false end
+
+-- ---------------------------------------------------------------- where things are
+
+-- world position of a map point (x, y in 0-1): continent, north, west (yards)
+-- a map's world corners, from the game once (its (0, 0) and (1, 1)): a UI map is a rectangle on its continent, world x
+-- running north with the map's y and world y west with its x, so any point on it is a sum, not a call. 2026-12-04, the
+-- owner's profiler: the nearest vendor, inn or repairer was looked for among every spawn, two calls and a vector each.
+-- (kept with the game's function they came from: a test that swaps it gets new corners)
+local corners = {}
+local function cornersOf(mapID)
+	local fn = C_Map and C_Map.GetWorldPosFromMapPos
+	local c = corners[mapID]
+	if c and c.fn == fn then return c.ok and c or nil end
+	c = { fn = fn }
+	if fn and CreateVector2D then
+		local ca, a = fn(mapID, CreateVector2D(0, 0))
+		local _, b = fn(mapID, CreateVector2D(1, 1))
+		if ca and a and b and a.x ~= b.x and a.y ~= b.y then
+			c.ok, c.cont, c.an, c.aw, c.bn, c.bw = true, ca, a.x, a.y, b.x, b.y
+		end
+	end
+	corners[mapID] = c
+	return c.ok and c or nil
+end
+local function world(mapID, x, y)
+	if not (C_Map and C_Map.GetWorldPosFromMapPos and CreateVector2D) then return nil end
+	local c = mapID and cornersOf(mapID)
+	if c then return c.cont, c.an + (c.bn - c.an) * y, c.aw + (c.bw - c.aw) * x end
+	local cont, pos = C_Map.GetWorldPosFromMapPos(mapID, CreateVector2D(x, y))
+	if cont and pos then return cont, pos.x, pos.y end
+end
+ns.WorldOf = world
+-- (the play-through gives its maps their places after login: the corners and the services' places kept till then go)
+function ns.WorldReset()
+	corners = {}
+	if ns.ServicePlacesReset then ns.ServicePlacesReset() end
+end
+
+-- a point's continent and world position ({area, x, y} or {map, x, y}); nil if the game can't place it
+function ns.WorldPos(t)
+	local tmap = t and (t.map or (ns.qdb and ns.qdb.maps and ns.qdb.maps[t.area]))
+	if not tmap then return nil end
+	return world(tmap, t.x / 100, t.y / 100)
+end
+
+-- a world point on a UI map: x, y in percent, or nil (another continent, or off the map by more than margin, a share of
+-- its size). A map's world corners are kept once asked for (2026-12-03, the owner: the map's route line "sometimes its
+-- just pieces or not at all": a city and its zone are two maps, and each drew only its own steps)
+function ns.MapPosOfWorld(mapID, cont, wn, ww, margin)
+	if not (mapID and cont and wn and ww) then return nil end
+	local c = cornersOf(mapID)
+	if not c or c.cont ~= cont then return nil end
+	-- (world x runs north, world y west: the map's x is the west span, its y the north span)
+	local x, y = (ww - c.aw) / (c.bw - c.aw), (wn - c.an) / (c.bn - c.an)
+	margin = margin or 0
+	if x < -margin or x > 1 + margin or y < -margin or y > 1 + margin then return nil end
+	return x * 100, y * 100
+end
+
+-- your continent and world position
+function ns.PlayerWorld()
+	local mapID = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
+	local pos = mapID and C_Map.GetPlayerMapPosition and C_Map.GetPlayerMapPosition(mapID, "player")
+	if not pos then return nil end
+	return world(mapID, pos:GetXY())
+end
+
+-- yards between two points on one continent (nil across continents or off the map)
+-- a spell's name by its id, nil when the game won't say (2026-12-01 in game: Forever's GetSpellInfo gives nothing,
+-- "/dump GetSpellInfo(2687)" printed no value, so the class trainer was never recognised and no trainer list was kept;
+-- the newer C_Spell calls first, the old one last)
+function ns.SpellName(id)
+	id = tonumber(id)
+	if not id then return nil end
+	if C_Spell and C_Spell.GetSpellName then
+		local ok, n = pcall(C_Spell.GetSpellName, id)
+		if ok and type(n) == "string" and n ~= "" then return n end
+	end
+	if C_Spell and C_Spell.GetSpellInfo then
+		local ok, i = pcall(C_Spell.GetSpellInfo, id)
+		if ok and type(i) == "table" and type(i.name) == "string" and i.name ~= "" then return i.name end
+	end
+	if GetSpellInfo then
+		local ok, n = pcall(GetSpellInfo, id)
+		if ok and type(n) == "string" and n ~= "" then return n end
+	end
+	return nil
+end
+
+function ns.YardsBetween(a, b)
+	if not (a and b) then return nil end
+	local ca, na, wa = ns.WorldPos(a)
+	local cb, nb, wb = ns.WorldPos(b)
+	if not (ca and cb) or ca ~= cb then return nil end
+	return math.sqrt((na - nb) ^ 2 + (wa - wb) ^ 2)
+end
+
+-- "120 yd", "2,450 yd" (the guide, travel, services and the Next box say distances the same way)
+function ns.YardsText(y)
+	local n = math.floor(y + 0.5)
+	local s = tostring(n):reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
+	return s .. " yd"
+end
+
+-- a UI map's size in yards { w, h }, or nil (cached)
+local sizeCache = {}
+function ns.MapYards(mapID)
+	if sizeCache[mapID] == nil then
+		sizeCache[mapID] = false
+		if C_Map and C_Map.GetWorldPosFromMapPos and CreateVector2D then
+			local _, a = C_Map.GetWorldPosFromMapPos(mapID, CreateVector2D(0, 0))
+			local _, b = C_Map.GetWorldPosFromMapPos(mapID, CreateVector2D(1, 1))
+			if a and b then
+				-- world x runs north, world y runs west: the map's width is the y span, its height the x span
+				sizeCache[mapID] = { w = math.abs(a.y - b.y), h = math.abs(a.x - b.x) }
+			end
+		end
+	end
+	return sizeCache[mapID] or nil
+end
+
+-- each quest map's size, yards, kept for the companion (GoldfangDB.mapYards: map -> "width,height"; 2026-11-24, the
+-- owner: "fix hillsbrad too": the route took every zone as 1,200 yards across, and the game knows each one's size).
+-- Once a map, at login
+local function recordMapYards()
+	if not (ns.db and ns.qdb and ns.qdb.maps) then return end
+	ns.db.mapYards = ns.db.mapYards or {}
+	for _, m in pairs(ns.qdb.maps) do
+		if not ns.db.mapYards[m] then
+			local s = ns.MapYards(m)
+			if s and s.w > 0 and s.h > 0 then ns.db.mapYards[m] = string.format("%.1f,%.1f", s.w, s.h) end
+		end
+	end
+end
+ns.RecordMapYards = recordMapYards   -- (tests)
+
+-- the area a UI map is: several share one (the Barrens' map is also Razorfen Kraul's entrance, 2026-11-17: a level 13
+-- at the Crossroads was sent to Thunder Bluff), so the one the guide's route has a leg on, else the lowest id
+function ns.AreaOfMap(mapID)
+	if not mapID then return nil end
+	local guided = {}
+	for _, a in pairs(ns.GuideLegAreas and ns.GuideLegAreas() or {}) do guided[a] = true end
+	local best
+	for a, m in pairs(ns.qdb and ns.qdb.maps or {}) do
+		if m == mapID and (not best or (guided[a] and not guided[best]) or (guided[a] == guided[best] and a < best)) then best = a end
+	end
+	return best
+end
+
+-- where you are: the quest database's area, and x, y (map percent), or nil
+function ns.MyArea()
+	local mapID = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
+	if not mapID then return nil end
+	local area = ns.AreaOfMap(mapID)
+	local pos = C_Map.GetPlayerMapPosition and C_Map.GetPlayerMapPosition(mapID, "player")
+	if pos then
+		local x, y = pos:GetXY()
+		return area, x * 100, y * 100
+	end
+	return area
+end
+ns.GuideMyArea = ns.MyArea   -- (the older name)
+
+-- how many quests your log holds
+function ns.QuestLogMax()
+	local m = C_QuestLog and C_QuestLog.GetMaxNumQuestsCanAccept and C_QuestLog.GetMaxNumQuestsCanAccept()
+	return (type(m) == "number" and m > 0) and m or (MAX_QUESTLOG_QUESTS or 20)
+end
+
+-- ---------------------------------------------------------------- bags and gear
+
+local BAGS_AT = 4          -- free slots in your bags: time to sell (and the "least worth" row, Bags.lua)
+local REPAIR_AT = 0.30     -- your most worn item at this share or under (broken too): time to repair
+ns.BAGS_AT, ns.REPAIR_AT = BAGS_AT, REPAIR_AT
+
+-- free slots in your bags (the backpack and bags; not a quiver, ammo pouch or a profession's bag), or nil when the game
+-- won't say
+function ns.BagsFree()
+	local C = C_Container
+	if not (C and C.GetContainerNumFreeSlots) then return nil end
+	local free, any = 0, false
+	for bag = 0, NUM_BAG_SLOTS or 4 do
+		local n, family = C.GetContainerNumFreeSlots(bag)
+		if type(n) == "number" and not secret(n) and (family == nil or family == 0) then
+			free, any = free + n, true
+		end
+	end
+	return any and free or nil
+end
+
+-- bags at BAGS_AT free slots or fewer: true, and the free slots
+function ns.BagsNearlyFull()
+	local f = ns.BagsFree()
+	return f ~= nil and f <= BAGS_AT, f
+end
+
+-- gear worn down to REPAIR_AT or under (or broken): true, and the most worn item's share
+function ns.RepairDue()
+	local w = ns.WornShare and ns.WornShare() or 1
+	return w <= REPAIR_AT, w
+end
+
+-- ---------------------------------------------------------------- Mount money
+
+-- Mount money for this character (2026-11-25: the gold toggle on either route; 2026-11-29 a gold feature of its own,
+-- with or without the guide): true on, false off, nil not answered yet (off until then)
+local function moneySaved()
+	if ns.GuideMigratePaths then ns.GuideMigratePaths() end   -- (the guide's paths before 2026-11-25 carried it)
+	local me = ns.PlayerName and ns.PlayerName() or "?"
+	local m = ns.db and ns.db.guideMoney
+	if m == nil then return nil end
+	return m[me]
+end
+ns.MountMoneySaved = moneySaved
+function ns.MountMoney() return moneySaved() == true end
+
+-- Mount money on or off for this character (the first question, Settings, /gf money)
+function ns.SetMountMoney(on)
+	if not ns.db then return false end
+	if ns.GuideMigratePaths then ns.GuideMigratePaths() end
+	local me = ns.PlayerName and ns.PlayerName() or "?"
+	ns.db.guideMoney = ns.db.guideMoney or {}
+	ns.db.guideMoney[me] = on and true or false
+	if ns.GuideRouteChanged then ns.GuideRouteChanged() end   -- (the guide's quests after 60 come and go with it)
+	if ns.RefreshPlan then ns.RefreshPlan() end
+	return true
+end
+
+-- mount money (2026-11-24, the owner: the gold path is "to help players get their level 40 and 60 mount money";
+-- "1000g (Classic)" at 60): your goal's gold for the mount at 40 (Goldfang's goal, 100g by default) and
+-- settings.goal60 (1,000g) at 60
+function ns.MountTargets()
+	local g = ns.GoalSetting and ns.GoalSetting() or {}
+	return { { level = 40, gold = (g.level == 40 and g.gold) or 1000000 },
+		{ level = 60, gold = (ns.db and ns.db.settings.goal60) or 10000000 } }
+end
+
+function ns.SetGoal60(copper)
+	if not (ns.db and copper and copper > 0) then return false end
+	ns.db.settings.goal60 = math.floor(copper)
+	if ns.GuideInvalidate then ns.GuideInvalidate(); if ns.GuideChanged then ns.GuideChanged() end end
+	if ns.RefreshPlan then ns.RefreshPlan() end
+	return true
+end
+
+do
+	local f = CreateFrame("Frame")
+	pcall(f.RegisterEvent, f, "PLAYER_LOGIN")
+	f:SetScript("OnEvent", function() pcall(recordMapYards) end)
+end

@@ -1,0 +1,22 @@
+[Unit]
+Description=Goldfang shared database: the daily trust list, as a private Discord message to the owner
+After=network-online.target
+
+[Service]
+Type=oneshot
+# (started as root only to hand each part to its own user: the database is read as goldfang, and the message is sent as
+# goldfang-discord, the one user besides root that can read the bot's token, /etc/goldfang/discord-bot.env, 640
+# root:goldfang-discord in a 710 root:goldfang-discord folder. 2026-12-02, the security review: the report's text, which
+# the goldfang user writes, was handed to the bot running as root)
+ExecStart=/bin/sh -c '{ echo "Goldfang trust, daily (weight 1.00 counts in full; <- low: shared a week, keeps disagreeing)"; /usr/sbin/runuser -u goldfang -- sh -c "cd /opt/goldfang && /usr/bin/python3 -m server.app --db /var/lib/goldfang/server.sqlite --trust"; } | /usr/sbin/runuser -u goldfang-discord -- /usr/local/bin/gfdiscord dm-owner --or "#bug-inbox"'
+ProtectSystem=full
+ReadWritePaths=/var/lib/goldfang
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictRealtime=yes
+LockPersonality=yes
