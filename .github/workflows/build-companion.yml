@@ -11,11 +11,16 @@ on:
 
 permissions:
   contents: read
+  id-token: write   # (signing: GitHub's sign-in token, which Azure trusts for the signing environment only)
 
 jobs:
   build:
     runs-on: windows-2025
     timeout-minutes: 60
+    # Code signing (2026-12-05): Microsoft's Artifact Signing, the certificate profile "goldfang". Azure trusts this
+    # repository's runs in the "signing" environment (main and v* tags only) by a federated credential: no password or
+    # key is stored anywhere. Smart App Control runs a program only when every file in it is signed.
+    environment: signing
     steps:
       - uses: actions/checkout@v7
 
@@ -48,8 +53,53 @@ jobs:
         run: |
           if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
 
-      - name: Build, then its self-test
+      - name: Sign in to Azure (no secret: GitHub's token for the signing environment)
+        uses: azure/login@v3
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: .NET 10 (the signing library runs on it)
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: SignTool and the signing library (Microsoft's NuGet packages, checked against the copies the releases use)
+        shell: pwsh
+        run: |
+          $dir = Join-Path $HOME ".goldfang/signing"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          $pkgs = @{
+            "microsoft.windows.sdk.buildtools/10.0.28000.3231" = "8a4264ae5b6294fbe74718f954fe276a5ee88c0df2b2483a6e5f53ce2be963d0"
+            "microsoft.artifactsigning.client/1.0.151"         = "35375a4bc4e1102da729fc3d8d9925f774c3baae6b8b7ff6398d948ca9ab0d8a"
+          }
+          foreach ($k in $pkgs.Keys) {
+            $id, $v = $k.Split("/")
+            $nupkg = Join-Path $dir "$id.$v.nupkg"
+            Invoke-WebRequest -Uri "https://api.nuget.org/v3-flatcontainer/$id/$v/$id.$v.nupkg" -OutFile $nupkg
+            $h = (Get-FileHash $nupkg -Algorithm SHA256).Hash.ToLower()
+            if ($h -ne $pkgs[$k]) { throw "$id $v isn't the copy the releases use ($h)" }
+            Expand-Archive $nupkg -DestinationPath (Join-Path $dir $id) -Force
+          }
+          $cfg = @{
+            endpoint = "https://eus.codesigning.azure.net"; account = "goldfang-signing"; profile = "goldfang"
+            signtool = (Join-Path $dir "microsoft.windows.sdk.buildtools/bin/10.0.28000.0/x64/signtool.exe")
+            dlib     = (Join-Path $dir "microsoft.artifactsigning.client/bin/x64/Azure.CodeSigning.Dlib.dll")
+          }
+          $cfg | ConvertTo-Json | Out-File -Encoding utf8NoBOM (Join-Path $HOME ".goldfang/signing.json")
+
+      - name: Build (every program file, the installer and its uninstaller signed), then its self-test
         run: python tools/build_companion.py --ci
+
+      - name: Check the signatures
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem dist/GoldfangCompanion -Recurse -Include *.exe,*.dll,*.pyd) + @(Get-Item dist/GoldfangCompanionSetup-*.exe)
+          $bad = $files | Get-AuthenticodeSignature | Where-Object Status -ne "Valid"
+          if ($bad) { $bad | Format-Table Status, Path -AutoSize | Out-String | Write-Host; throw "$(@($bad).Count) files not validly signed" }
+          $s = Get-AuthenticodeSignature (Get-Item dist/GoldfangCompanionSetup-*.exe)
+          "$($files.Count) files signed: $($s.SignerCertificate.Subject)"
 
       - uses: actions/upload-artifact@v7
         with:

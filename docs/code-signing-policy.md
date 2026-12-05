@@ -8,13 +8,21 @@ who published it and that it hasn't been changed (Windows 11's Smart App Control
 - `GoldfangCompanionSetup-<version>.exe`, the installer, and the uninstaller it writes
 - each `.exe`, `.dll` and `.pyd` inside the companion that isn't signed by its own publisher already
 
-Only builds made by this repository's build workflow (`.github/workflows/build-companion.yml`) from its own source are
-signed. Nothing built on a personal computer is.
+Signing is done with Microsoft's Artifact Signing, on a certificate issued to the project's maintainer after Microsoft
+checked their identity. Windows shows that name as the verified publisher. Every signature is timestamped, so a signed
+file stays valid after the short-lived certificate behind it is renewed.
+
+Builds are signed in two places, both from this repository's source:
+
+- this repository's build workflow (`.github/workflows/build-companion.yml`), which signs through a federated sign-in
+  that Azure accepts only from this repository's `signing` environment (the `main` branch and `v*` tags), with no
+  password or key stored anywhere
+- the maintainer's own computer, signed in to the same account
 
 ## Who
 
 - Committers and reviewers: the project's maintainer, Vzi
-- Approvers (who approve each signing request): Vzi
+- Signing: Vzi, the only person with access to the signing account
 
 Every account with access to the repository and to signing uses two-factor sign-in.
 
