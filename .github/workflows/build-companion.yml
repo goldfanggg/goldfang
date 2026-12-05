@@ -53,7 +53,7 @@ jobs:
         run: |
           if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
 
-      - name: Sign in to Azure (no secret: GitHub's token for the signing environment)
+      - name: Sign in to Azure (no secret, only GitHub's token for the signing environment)
         uses: azure/login@v3
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
