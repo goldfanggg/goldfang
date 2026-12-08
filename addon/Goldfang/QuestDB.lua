@@ -8,6 +8,17 @@ local GREY, WHITE, GREEN, YELLOW, ORANGE, RED = "|cff8d8b85", "|cffffffff", "|cf
 
 local function has(mask, n) return mask and math.floor(mask / 2 ^ (n - 1)) % 2 == 1 end
 local function db() return ns.qdb or { quests = {}, npcs = {}, objects = {}, items = {}, zones = {} } end
+-- (a packed table's rows can't change while it's the same table, Pack.lua: its row isn't looked up again to check)
+local packedT = setmetatable({}, { __mode = "k" })
+local function isPacked(t)
+	local v = packedT[t]
+	if v == nil then
+		local mt = getmetatable(t)
+		v = mt ~= nil and mt.packed ~= nil
+		packedT[t] = v
+	end
+	return v
+end
 
 -- Quests.lua keeps spawns as one string per NPC/object ("zone:x,y,x,y|zone:x,y") and a lone quest giver as a number,
 -- to save memory; these turn them back into {zone = {x, y, ...}} and {{npcs}, {objects}, {items}}, once each.
@@ -120,8 +131,22 @@ local function questLevel(raw)
 	return raw and raw[2]
 end
 
--- a quest's level without decoding the rest of it (the guide checks hundreds of steps)
-function ns.QuestLevelOf(id) return questLevel(db().quests[id]) end
+-- a quest's level without decoding the rest of it (the guide checks hundreds of steps; kept for a packed table, whose
+-- rows can't change: 2026-12-05, a guide pass asked for the same ones again each time)
+local levels, levelsT, levelsN, LEVELS_MAX = {}, nil, 0, 1500
+function ns.QuestLevelOf(id)
+	local t = db().quests
+	if not isPacked(t) then return questLevel(t[id]) end
+	if t ~= levelsT then levels, levelsT, levelsN = {}, t, 0 end
+	local v = levels[id]
+	if v == nil then
+		v = questLevel(t[id]) or false
+		levelsN = levelsN + 1
+		if levelsN > LEVELS_MAX then levels, levelsN = {}, 1 end
+		levels[id] = v
+	end
+	return v or nil
+end
 
 -- its spawns with where you found it (Learn.lua's ns.LearnedSpawnsOf: where you found it when the data has it in one
 -- place, else the data's with yours added), whether the newest place you found it was indoors (inside: reached by its
@@ -157,8 +182,8 @@ function ns.PathLoops(pts)
 end
 
 -- the words for where it is up or down (Quests.lua's floor: "d" downstairs, "u" upstairs), short and for the hover
-local FLOOR_WORDS = { d = { "downstairs", "Downstairs: in a cellar or on a floor below the ground round it",
-	"downstairs: take the stairs down" }, u = { "upstairs", "Upstairs: on a floor above the ground round it",
+local FLOOR_WORDS = { d = { "downstairs", "Downstairs: in a cellar or a lower floor",
+	"downstairs: take the stairs down" }, u = { "upstairs", "Upstairs: on a higher floor",
 	"upstairs: take the stairs up" },
 	-- (inside a dungeon, at its entrance: Quests.lua's "i", 2026-12-02; Forever's dungeons' givers and hand-ins)
 	i = { "inside", "Inside the dungeon: the arrow goes to its entrance", "inside the dungeon: go in" } }
@@ -168,43 +193,119 @@ function ns.FloorWords(floor, which)
 end
 
 -- who a step's place is, as the arrow and the Next box say it: "Captured Scarlet Zealot (downstairs)", "Deathguard
--- Bartholomew (walks a path)"
-function ns.WhoWords(w, who)
+-- Bartholomew (walks a path)". plain: in words alone, for where there's no icon (chat, the hover, your group): an
+-- objective with no known spot says so, "(no exact spot: search near here)"; the Next box's card has its icon for that
+-- (ns.WhereSure, 2026-12-07)
+function ns.WhoWords(w, who, plain)
 	who = who or (w and w.who ~= "" and w.who) or nil
 	if not (who and w) then return who end
 	if w.floor == "i" and w.dungeon then who = who .. " (inside " .. w.dungeon .. ")"
 	elseif w.floor and FLOOR_WORDS[w.floor] then who = who .. " (" .. FLOOR_WORDS[w.floor][1] .. ")" end
 	if w.walks then who = who .. (w.route and w.route.loops and " (walks a loop)" or " (walks a path)") end
+	-- (an objective the data has no place for: its giver or hand-in, said so; Guide's GuideWhere, 2026-12-06)
+	if w.unknown and plain then who = who .. " (no exact spot: search near here)" end
 	return who
 end
 
+-- NPCs and objects decoded once a redraw (ns.QBatch: 2026-12-05, the owner's profiler while questing in a camp: the Next
+-- box, the buttons and the arrow each asked for your log's mobs again when the guide redrew, each a new table, its row
+-- split and its path parsed). Read-only, as the spawns already were (they're shared). (All of them kept for the session
+-- were ~170 KB at 60.)
+-- And kept between redraws too, the last RECS_MAX of them (2026-12-05, the owner's profiler running round the Barrens:
+-- the target button asked for its mobs every second, the minimap's route for its steps' NPCs, each decoded again): a
+-- kept one is given while its row and where you found it (Learn.lua) are as they were, so it's never out of date
+local batch, batchDepth = nil, 0
+local RECS_MAX = 200
+local recs, recsN = { n = {}, o = {} }, 0
+function ns.QBatch(fn, ...)
+	batchDepth = batchDepth + 1
+	if batchDepth == 1 then batch = { n = {}, o = {} } end
+	local out = { pcall(fn, ...) }
+	batchDepth = batchDepth - 1
+	if batchDepth == 0 then batch = nil end
+	if not out[1] then error(out[2], 0) end
+	return unpack(out, 2, table.maxn(out))
+end
+local function learnedRaw(kind, id)
+	local l = ns.db and ns.db.learn
+	local t = l and (kind == "n" and l.npc or l.obj)
+	return t and t[id] or false
+end
+local function keptRec(kind, id, t)
+	local b = batch and batch[kind][id]
+	if b then return b end
+	local c = recs[kind][id]
+	if c and c.t == t and c.db == ns.db and c.learned == learnedRaw(kind, id) and (c.packed or c.raw == t[id]) then
+		if batch then batch[kind][id] = c.rec end
+		return c.rec
+	end
+	return nil
+end
+local function keepRec(kind, id, t, raw, rec)
+	if batch then batch[kind][id] = rec end
+	if type(raw) == "string" then   -- (a table row, an older file's or a test's, may be changed in place: not kept)
+		recsN = recsN + 1
+		if recsN > RECS_MAX then recs, recsN = { n = {}, o = {} }, 1 end
+		recs[kind][id] = { t = t, packed = isPacked(t), raw = raw, learned = learnedRaw(kind, id), db = ns.db, rec = rec }
+	end
+	return rec
+end
 function ns.QNpc(id)
-	local n = fields(db().npcs[id])
+	local t = db().npcs
+	local c = keptRec("n", id, t)
+	if c then return c end
+	local raw = t[id]
+	local n = fields(raw)
 	if not n then return nil end
-	local sp, inside, last = placed("n", id, n[6])
-	return { id = id, kind = "n", name = n[1], min = tonumber(n[2]), max = tonumber(n[3]), zone = tonumber(n[4]), f = n[5],
-		spawns = sp, inside = inside or nil, insideAt = inside and last or nil, path = pathOf(n[7]),
+	-- (learned: its places are all where players found it, not the data's: the Next box's icon, ns.WhereSure, 2026-12-07)
+	local sp, inside, last, learned = placed("n", id, n[6])
+	return keepRec("n", id, t, raw, { id = id, kind = "n", name = n[1], min = tonumber(n[2]), max = tonumber(n[3]),
+		zone = tonumber(n[4]), f = n[5], spawns = sp, inside = inside or nil, insideAt = inside and last or nil, path = pathOf(n[7]),
+		learned = learned or nil,
 		outsideAt = inside == false and last or nil,   -- (where you found it outdoors: Paths.lua's way in passes it over)
-		floor = n[8] }   -- ("d" downstairs, "u" upstairs, "i" inside its zone, a dungeon: Quests.lua's 8th field; Guide.lua's pt.floor)
+		floor = n[8] })   -- ("d" downstairs, "u" upstairs, "i" inside its zone, a dungeon: Quests.lua's 8th field; Guide.lua's pt.floor)
 end
 function ns.QObject(id)
-	local o = fields(db().objects[id])
+	local t = db().objects
+	local c = keptRec("o", id, t)
+	if c then return c end
+	local raw = t[id]
+	local o = fields(raw)
 	if not o then return nil end
-	local sp, inside, last = placed("o", id, o[3])
-	return { id = id, kind = "o", name = o[1], zone = tonumber(o[2]), spawns = sp, inside = inside or nil,
-		insideAt = inside and last or nil, outsideAt = inside == false and last or nil, floor = o[4] }   -- (as an NPC's)
+	local sp, inside, last, learned = placed("o", id, o[3])
+	return keepRec("o", id, t, raw, { id = id, kind = "o", name = o[1], zone = tonumber(o[2]), spawns = sp, inside = inside or nil,
+		learned = learned or nil,
+		insideAt = inside and last or nil, outsideAt = inside == false and last or nil, floor = o[4] })   -- (as an NPC's)
 end
+local items, itemsT, itemsN, ITEMS_MAX = {}, nil, 0, 300   -- (kept for a packed table: its rows can't change)
 function ns.QItem(id)
-	local i = fields(db().items[id])
+	local t = db().items
+	local keep = isPacked(t)
+	if keep then
+		if t ~= itemsT then items, itemsT, itemsN = {}, t, 0 end
+		local c = items[id]
+		if c ~= nil then return c or nil end
+	end
+	local i = fields(t[id])
 	-- (vendors: who sells one nothing drops, Quests.lua's 4th field)
-	return i and { id = id, name = i[1] or "", npcs = ids(i[2]), objects = ids(i[3]), vendors = ids(i[4]) } or nil
+	local rec = i and { id = id, name = i[1] or "", npcs = ids(i[2]), objects = ids(i[3]), vendors = ids(i[4]) } or nil
+	if keep then
+		itemsN = itemsN + 1
+		if itemsN > ITEMS_MAX then items, itemsN = {}, 1 end
+		items[id] = rec or false
+	end
+	return rec
 end
 -- ---- other languages (2026-11-30, the owner: "make Goldfang work on non-English clients": German, French, Spanish,
 -- Russian). Quests.lua's names are English; the game's quest log, units, zones and professions are in the client's
 -- language. So Goldfang goes by ids and by position where the game gives them, and by name only on an English client.
+local englishKept, englishKey   -- (asked once a pin, an NPC, a step: kept a moment, ns.KeptKey)
 function ns.EnglishClient()
+	local key = ns.KeptKey and ns.KeptKey()
+	if key and key == englishKey then return englishKept end
 	local l = GetLocale and GetLocale()
-	return l == nil or l == "enUS" or l == "enGB"
+	englishKept, englishKey = l == nil or l == "enUS" or l == "enGB", key
+	return englishKept
 end
 
 -- which of the quest's mobs, objects or items each objective in your log is for: { [i] = { kind = "n"|"o"|"i", id,
@@ -358,9 +459,11 @@ end
 -- mouse over units, or talk to them), else nil: no button rather than one that finds nothing
 function ns.NpcTargetName(id)
 	if not id then return nil end
-	if ns.EnglishClient() then
-		local n = ns.QNpc(id)
-		return n and n.name ~= "" and n.name or nil
+	if ns.EnglishClient() then   -- (its row's name: the NPC isn't decoded for it, 2026-12-05)
+		local c = recs.n[id]
+		local t = db().npcs
+		local n = (c and c.t == t and c.packed) and c.rec.name or rowName(t[id])
+		return n and n ~= "" and n or nil
 	end
 	return (ns.npcNames and ns.npcNames[id]) or (ns.db and ns.db.npcNames and ns.db.npcNames[id]) or nil
 end
@@ -380,16 +483,47 @@ function ns.ZoneName(z) return z and db().zones[z] or nil end
 -- the review). JUST_FOR seconds: a repeatable one isn't flagged at all, and is takeable again after
 local justIn, JUST_FOR = {}, 5
 local function nowS() return GetTime and GetTime() or 0 end
+-- (the game's answers kept a moment, ns.KeptKey: a guide pass asks ~4,800 times, 2026-12-05)
+local doneKept, doneKey, doneFn, inLogKept, inLogKey, inLogFn = {}, nil, nil, {}, nil, nil
 function ns.QuestDone(id)
 	local f = C_QuestLog and C_QuestLog.IsQuestFlaggedCompleted
-	if f and f(id) then return true end
+	if doneKey and doneKey == ns.keptKey and f == doneFn then   -- (asked thousands of times a pass: the kept answer first)
+		local v = doneKept[id]
+		if v then return true end
+		if v == false then
+			local t = justIn[id]
+			return t ~= nil and nowS() - t < JUST_FOR
+		end
+	end
+	if f then
+		local key = ns.KeptKey and ns.KeptKey()
+		local v
+		if key then
+			if key ~= doneKey or f ~= doneFn then doneKept, doneKey, doneFn = {}, key, f end
+			v = doneKept[id]
+			if v == nil then v = f(id) and true or false; doneKept[id] = v end
+		else
+			v = f(id)
+		end
+		if v then return true end
+	end
 	local t = justIn[id]
 	return t ~= nil and nowS() - t < JUST_FOR
 end
 function ns.QuestJustTurnedIn(id) justIn[id] = nowS() end
 function ns.QuestInLog(id)
 	local f = C_QuestLog and C_QuestLog.GetLogIndexForQuestID
-	return f and f(id) ~= nil or false
+	if not f then return false end
+	if inLogKey and inLogKey == ns.keptKey and f == inLogFn then
+		local v = inLogKept[id]
+		if v ~= nil then return v end
+	end
+	local key = ns.KeptKey and ns.KeptKey()
+	if not key then return f(id) ~= nil end
+	if key ~= inLogKey or f ~= inLogFn then inLogKept, inLogKey, inLogFn = {}, key, f end
+	local v = inLogKept[id]
+	if v == nil then v = f(id) ~= nil; inLogKept[id] = v end
+	return v
 end
 
 -- where something is: "Zone 51.5, 30.9" (the zone with most spawn points; preferring `zone` if it's there), or the zone
@@ -445,12 +579,15 @@ end
 
 -- could you pick it up now: your class, race and profession, prerequisites done, not done, not in your log, your level
 function ns.QuestEligible(q, level)
-	if not q or ns.QuestDone(q.id) or ns.QuestInLog(q.id) then return false end
+	if not q then return false end
+	-- (what the quest's own row says first, then what the game's asked: 2026-12-05, a scan at 60 asked the game about
+	-- every other side's quest)
 	if q.req and level and q.req > level then return false end
 	local race, class = me()
 	if q.cls and q.cls > 0 and class and not has(q.cls, class) then return false end
 	-- the other faction's quests (an account with both has both in Quests.lua): race mask, bit = race id
 	if q.races and q.races > 0 and race and not has(q.races, race) then return false end
+	if ns.QuestDone(q.id) or ns.QuestInLog(q.id) then return false end
 	if q.skill and not hasSkill(q.skill, q.skillRank) then return false end
 	for _, p in ipairs(q.pre or {}) do if not ns.QuestDone(p) then return false end end
 	-- one of the quests it rules out is done or in your log (another trainer's Call of Fire; the other race's chain)
@@ -561,12 +698,47 @@ function ns.AvailableQuests(level, zoneName, withOther)
 	return here, other
 end
 
+-- the quests around a level (its 6 under to 5 over), in the data's order: kept for a packed table, whose rows can't
+-- change, till your level does (2026-12-05: each quest taken, handed in or a new zone read every quest's row again,
+-- the dry run's worst frames running around at 60)
+local nearIds, nearT, nearLevel
+-- (and the zone each is in, as it's asked: the map pins ask for this zone's only, and every quest around your level was
+-- decoded and checked for you before its zone was looked at, ~10 ms at 60 after each quest taken or handed in;
+-- 2026-12-07, Details > Speed's "Map pins" and the speed check)
+local nearZone = {}
+local function questsNear(level)
+	local t = db().quests
+	if not isPacked(t) then return nil end
+	if t ~= nearT or level ~= nearLevel then
+		nearIds, nearT, nearLevel, nearZone = {}, t, level, {}
+		for id, raw in ns.Rows(t) do
+			local lvl = questLevel(raw)
+			if lvl and lvl >= level - 6 and lvl <= level + 5 then nearIds[#nearIds + 1] = id end
+		end
+	end
+	return nearIds
+end
 function ns.ScanAvailableQuests(level, zoneName, hereOnly)
 	local here, other = {}, {}
-	for id, raw in ns.Rows(db().quests) do
+	local near = questsNear(level)   -- (the kept ones, else every row)
+	local iter, state, init
+	if near then iter, state, init = ipairs(near) else iter, state, init = ns.Rows(db().quests) end
+	for a, b in iter, state, init do
+		local id, raw = a, b
+		if near then id, raw = b, nil end
 		-- 2026-11-22: a quest without a level isn't "around your level" (read as 0, it showed as "[?] Rekindle | ?" to
 		-- levels 1-6 only: the dry run's level 1 character)
-		local lvl = questLevel(raw)
+		local lvl = near and level or questLevel(raw)
+		-- (this zone's only: one elsewhere passed over before it's checked, its zone kept, nearZone above)
+		if near and hereOnly then
+			local z = nearZone[id]
+			if z == nil then
+				local q0 = ns.Quest(id)
+				z = q0 and questZone(q0) or false
+				nearZone[id] = z
+			end
+			if not (z and ns.ZoneName(z) == zoneName) then lvl = nil end
+		end
 		local q = lvl and lvl >= level - 6 and lvl <= level + 5 and ns.Quest(id)
 		-- (2026-11-22: a world event's quests are its own guide's, Details > Events; they only open while it's on, and a
 		-- few showed at every level: the Winter Veil presents)
@@ -859,7 +1031,7 @@ end
 -- one a party member shared or one an item started; nothing is accepted with a full log.
 local visit = { t = nil }
 local function now() return (GetTime and GetTime()) or (time and time()) or 0 end
-local function npcGUID() return UnitGUID and UnitGUID("npc") or nil end
+local function npcGUID() return ns.SafeGUID("npc") end   -- (nil when the game hands a secret one)
 local function visitFor(event)
 	local g, t = npcGUID(), now()
 	if visit.t == nil or visit.guid ~= g or (visit.closed and t - visit.closed > 1) then
@@ -917,8 +1089,8 @@ end
 -- its quest to you is passed over). Read-only: it only reads the window the game shows
 local function seenOffers(event)
 	if not ns.GuideNotOffered then return end
-	local g = UnitGUID and UnitGUID("npc")
-	local npc = type(g) == "string" and tonumber(g:match("^Creature%-%d+%-%d+%-%d+%-%d+%-(%d+)"))
+	local id, kind = ns.UnitNpcID("npc")
+	local npc = kind == "Creature" and id or nil
 	if not npc then return end
 	local offered = {}
 	if event == "GOSSIP_SHOW" and C_GossipInfo and C_GossipInfo.GetAvailableQuests then
@@ -1052,6 +1224,11 @@ qf:SetScript("OnEvent", function(_, event, a1)
 	end
 	-- the game marks a quest completed a moment after QUEST_TURNED_IN: look again so its follow-up shows up
 	if event == "QUEST_TURNED_IN" and C_Timer then
-		C_Timer.After(2, function() availCache, otherCache = nil, nil; if ns.RefreshPins then pcall(ns.RefreshPins) end end)
+		C_Timer.After(2, function()
+			availCache, otherCache = nil, nil
+			if ns.KeptChanged then ns.KeptChanged() end
+			-- (at the pins' next look, in a frame the guide's pass hasn't taken: ns.PinsStale; without the guide, now)
+			if ns.PinsStale then ns.PinsStale() elseif ns.RefreshPins then pcall(ns.RefreshPins) end
+		end)
 	end
 end)

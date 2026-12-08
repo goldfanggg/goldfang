@@ -55,6 +55,11 @@ NAV = ([("index.html", "Home"), ("guide.html", "Guide")] + ([("leaderboard.html"
        + [("download.html", "Download"), ("privacy.html", "Privacy")])
 
 
+def home_href(href: str) -> str:
+    """a page's link: the home page by its one address, "/" (not index.html, which Google then lists as a duplicate)"""
+    return "/" if href == "index.html" else href
+
+
 def css_hash() -> str:
     """the stylesheet's fingerprint in its link (2026-12-03: a restyle under the same version stayed cached)"""
     import hashlib
@@ -69,7 +74,7 @@ def version() -> str:
 # ----------------------------------------------------------------------------- a little Markdown (our docs' subset)
 
 DOC_LINKS = {"PRIVACY.md": "privacy.html", "docs/player-guide.md": "guide.html", "player-guide.md": "guide.html",
-             "CHANGELOG.md": "changelog.html", "README.md": "index.html", "CREDITS.md": "credits.html"}
+             "CHANGELOG.md": "changelog.html", "README.md": "/", "CREDITS.md": "credits.html"}
 
 
 def _link(url: str) -> str:
@@ -186,7 +191,9 @@ def markdown(text: str) -> str:
 # ----------------------------------------------------------------------------- pages
 
 def page(name: str, title: str, body: str, desc: str) -> str:
-    nav = "".join(f'<a href="{href}"{" class=on" if href == name else ""}>{label if (href, DOWNLOADS) != ("download.html", False) else "Beta"}</a>' for href, label in NAV)
+    # the home page's links go to "/", its one address (2026-12-07: Google Search Console listed /index.html as an
+    # "alternative page with proper canonical tag", found by following the menu's Home link)
+    nav = "".join(f'<a href="{home_href(href)}"{" class=on" if href == name else ""}>{label if (href, DOWNLOADS) != ("download.html", False) else "Beta"}</a>' for href, label in NAV)
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -206,7 +213,7 @@ def page(name: str, title: str, body: str, desc: str) -> str:
 </head>
 <body>
 <header class="top"><div class="in">
-  <a class="brand" href="index.html"><img src="logo-mark.webp" alt="Goldfang"></a>
+  <a class="brand" href="/"><img src="logo-mark.webp" alt="Goldfang"></a>
   <nav>{nav}<a href="{LINKS['discord']}">Discord</a></nav>
 </div></header>
 <main>

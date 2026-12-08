@@ -5,9 +5,40 @@
 local _, ns = ...
 
 local GREY = "|cff8d8b85"
--- the trainer ranks: at the cap of one you train the next (from the level it needs)
-local RANKS = { { cap = 75, name = "Journeyman", level = 10 }, { cap = 150, name = "Expert", level = 20 },
-	{ cap = 225, name = "Artisan", level = 35 } }
+-- the trainer ranks: at the cap of one you train the next (from the level it needs); skill: the rank you can train it
+-- from (2026-12-07, the skill-up coach: Journeyman from 50, Expert from 125, Artisan from 200, as the trainers' data has)
+local RANKS = { { cap = 75, name = "Journeyman", level = 10, skill = 50 }, { cap = 150, name = "Expert", level = 20, skill = 125 },
+	{ cap = 225, name = "Artisan", level = 35, skill = 200 } }
+-- Cooking's, First Aid's and Fishing's Expert is a book from a vendor, their Artisan a quest (the recipe data's
+-- RankBooks, RankQuests): the trainer only teaches Journeyman
+local OTHER_RANKS = {
+	Cooking = { [150] = { how = "book", item = 16072, book = "Expert Cookbook", level = 0 },
+		[225] = { how = "quest", quest = { A = 6610, H = 6610 }, level = 35, skill = 225 } },
+	["First Aid"] = { [75] = { how = "trainer", level = 0 }, [150] = { how = "book", item = 16084, book = "Expert First Aid - Under Wraps", level = 0 },
+		[225] = { how = "quest", quest = { A = 6624, H = 6622 }, level = 35, skill = 225 } },
+	Fishing = { [75] = { how = "trainer", level = 0 }, [150] = { how = "book", item = 16083, book = "Expert Fishing - The Bass and You", level = 20 },
+		[225] = { how = "quest", quest = { A = 6607, H = 6607 }, level = 35, skill = 225 } },
+}
+-- where to fish: each zone's fishing level (Classic's, the cmangos world database's skill_fishing_base_level). You catch
+-- a fish on (your skill - the zone's + 5)% of casts once you're at the zone's level, every cast from 95 over it.
+-- side: the starting zones of one side
+local FISH = {
+	{ base = -70, zones = { { 14, "Durotar", "H" }, { 215, "Mulgore", "H" }, { 85, "Tirisfal Glades", "H" }, { 12, "Elwynn Forest", "A" },
+		{ 1, "Dun Morogh", "A" }, { 141, "Teldrassil", "A" } } },
+	{ base = -20, zones = { { 17, "The Barrens", "H" }, { 130, "Silverpine Forest", "H" }, { 40, "Westfall", "A" }, { 38, "Loch Modan", "A" },
+		{ 148, "Darkshore", "A" } } },
+	{ base = 55, zones = { { 406, "Stonetalon Mountains" }, { 331, "Ashenvale" }, { 267, "Hillsbrad Foothills" }, { 11, "Wetlands" },
+		{ 44, "Redridge Mountains" }, { 10, "Duskwood" } } },
+	{ base = 130, zones = { { 400, "Thousand Needles" }, { 405, "Desolace" }, { 15, "Dustwallow Marsh" }, { 33, "Stranglethorn Vale" },
+		{ 45, "Arathi Highlands" }, { 36, "Alterac Mountains" }, { 8, "Swamp of Sorrows" } } },
+	{ base = 205, zones = { { 357, "Feralas" }, { 440, "Tanaris" }, { 490, "Un'Goro Crater" }, { 361, "Felwood" }, { 16, "Azshara" },
+		{ 47, "The Hinterlands" }, { 28, "Western Plaguelands" } } },
+	{ base = 330, zones = { { 618, "Winterspring" }, { 1377, "Silithus" }, { 139, "Eastern Plaguelands" }, { 46, "Burning Steppes" } } },
+}
+local FISH_GOOD = 75   -- a zone's worth fishing at when you land this % of casts
+-- professions with nothing to craft (their page is this one): the rest open their own page on Details > Crafting
+local GATHER_ONLY = { Herbalism = true, Mining = true, Skinning = true, Fishing = true }
+ns.GATHER_ONLY = GATHER_ONLY
 local KNOWN = { Alchemy = true, Blacksmithing = true, Enchanting = true, Engineering = true, Herbalism = true,
 	Leatherworking = true, Mining = true, Skinning = true, Tailoring = true, Cooking = true, ["First Aid"] = true, Fishing = true }
 
@@ -61,13 +92,92 @@ function ns.CanReadProfessions()
 	return (GetNumSkillLines ~= nil and GetSkillLineInfo ~= nil) or (GetProfessions ~= nil and GetProfessionInfo ~= nil)
 end
 
--- the next rank to train: { name, level, ready } when you're at your cap (nil otherwise)
-function ns.ProfessionRankDue(p)
+local function mySide()
+	local f = UnitFactionGroup and UnitFactionGroup("player")
+	return f == "Alliance" and "A" or "H"
+end
+
+-- the next rank of a profession {name, rank, max}: { name, cap (the new one), skill (trainable from), level, how
+-- ("trainer", "book", "quest"), book, item, quest, due (your skill is there), ready (and your level) }, or nil at the top
+function ns.ProfessionRankInfo(p)
+	if not (p and p.max and p.rank) then return nil end
 	for _, r in ipairs(RANKS) do
-		if p.max == r.cap and p.rank >= r.cap then
-			return { name = r.name, level = r.level, ready = (UnitLevel and UnitLevel("player") or 1) >= r.level }
+		if p.max == r.cap then
+			local o = OTHER_RANKS[p.name] and OTHER_RANKS[p.name][r.cap]
+			local level = (o and o.level) or r.level
+			local skill = (o and o.skill) or r.skill
+			local due = p.rank >= skill
+			return { name = r.name, cap = r.cap + 75, skill = skill, level = level, how = o and o.how or "trainer",
+				book = o and o.book, item = o and o.item, quest = o and o.quest and o.quest[mySide()],
+				due = due, ready = due and (UnitLevel and UnitLevel("player") or 1) >= level }
 		end
 	end
+end
+
+-- the next rank to train: { name, level, ready, how, ... } when you're at your cap (nil otherwise)
+function ns.ProfessionRankDue(p)
+	if not (p and p.max and p.rank and p.rank >= p.max) then return nil end
+	local info = ns.ProfessionRankInfo(p)
+	if not info then return nil end
+	info.ready = (UnitLevel and UnitLevel("player") or 1) >= info.level
+	return info
+end
+
+-- The coach's line for the next rank: "Expert at 125: Zamja, Orgrimmar", or "Train Expert now: ..." once you can;
+-- a book's and a quest's say what to get. { text, tip, onClick, ready, due } or nil (at the top, or a cap the data
+-- doesn't know). A click points the arrow at the nearest trainer, or opens the quest
+function ns.ProfessionTrainerLine(p)
+	local r = ns.ProfessionRankInfo(p)
+	if not r then return nil end
+	local head = r.ready and string.format("Train %s now", r.name) or string.format("%s at %d", r.name, r.skill)
+	local lvl = (not r.ready and r.due and r.level > (UnitLevel and UnitLevel("player") or 1))
+		and string.format(" (level %d)", r.level) or ""
+	local prof = p.name
+	if r.how == "book" then
+		return { text = string.format("%s%s: the %s, from a vendor", r.ready and string.format("Get %s now", r.name) or head, lvl, r.book or "book"),
+			tip = string.format("%s %s takes %s to %d: the book is sold by a vendor (not the trainer). Read it to learn it.",
+				r.name, prof, r.book or "a book", r.cap), ready = r.ready, due = r.due, item = r.item }
+	elseif r.how == "quest" then
+		local q = r.quest
+		return { text = string.format("%s%s: a quest", head, lvl), ready = r.ready, due = r.due,
+			tip = string.format("%s %s (to %d) comes from a quest, from level %d.", r.name, prof, r.cap, r.level)
+				.. (q and "\nClick: the quest's details." or ""),
+			onClick = q and function() ns.questPick = q; if ns.ShowDetails then ns.ShowDetails("quests") end end or nil }
+	end
+	local t, yards = nil, nil
+	if ns.NearestService then t, yards = ns.NearestService(prof, true) end
+	local where = t and string.format("%s, %s", t.who or "a trainer", (ns.ZoneName and ns.ZoneName(t.area)) or "") or "a trainer"
+	return { text = string.format("%s%s: %s", head, lvl, where), ready = r.ready, due = r.due, yards = yards,
+		tip = string.format("%s %s takes it to %d (from skill %d, level %d).%s", r.name, prof, r.cap, r.skill, r.level,
+			t and "\nClick: the arrow to the nearest trainer." or ""),
+		onClick = t and function() if ns.Near then ns.Near(prof:lower()) end end or nil }
+end
+
+-- Where to fish at your skill: { good = {base, zones}, next = {base, zones, at} } (zones: { {area, name}, ... }, your
+-- side's starting zones only)
+function ns.FishingSpots(rank)
+	local side = mySide()
+	local function zones(t)
+		local out = {}
+		for _, z in ipairs(t.zones) do
+			if not z[3] or z[3] == side then out[#out + 1] = { area = z[1], name = (ns.ZoneName and ns.ZoneName(z[1])) or z[2] } end
+		end
+		return out
+	end
+	local good, nxt
+	for _, t in ipairs(FISH) do
+		if (rank or 0) - t.base + 5 >= FISH_GOOD then good = t elseif not nxt then nxt = t end
+	end
+	good = good or FISH[1]
+	return { good = { base = good.base, zones = zones(good) },
+		next = nxt and { base = nxt.base, at = nxt.base + FISH_GOOD - 5, zones = zones(nxt) } or nil }
+end
+
+-- open one profession's page (Details > Crafting, that profession on top, the others folded below it)
+function ns.ShowProfession(prof)
+	ns.craftFocus = prof
+	if ns.ShowDetails then ns.ShowDetails("crafting") end
+	if ns.RefreshPlan then ns.RefreshPlan() end
 end
 
 -- the gathering node that still levels you (orange or yellow: under 50 points past what it needs), and its zones on
@@ -106,14 +216,29 @@ function ns.ProfessionItems()
 	for _, p in ipairs(mine) do
 		local due = ns.ProfessionRankDue(p)
 		local ready = due and due.ready
-		local sub = due and (ready and string.format("train %s now", due.name)
-			or string.format("%s at level %d", due.name, due.level)) or ""
-		-- (a click: the arrow to the nearest trainer; 2026-12-03, the owner: the UI, not commands)
+		local sub = due and (ready and string.format(due.how == "book" and "get %s now" or due.how == "quest" and "%s: a quest"
+			or "train %s now", due.name) or string.format("%s at level %d", due.name, due.level)) or ""
+		-- (a click: the arrow to the nearest trainer; 2026-12-03, the owner: the UI, not commands). A profession you craft
+		-- with opens its own page (2026-12-07, the owner: "If I click 'your climb' it sends me to this page with every
+		-- profession, it's not very user friendly at all")
 		local pname = p.name
-		items[#items + 1] = { title = string.format("%s  %d/%d", p.name, p.rank, p.max), sub = sub,
+		local gather = GATHER_ONLY[pname]
+		local row = { title = string.format("%s  %d/%d", p.name, p.rank, p.max), sub = sub,
 			pill = ready and "train" or nil, pillStyle = "warn",
-			click = ready and ("Click: the arrow to the nearest " .. pname:lower() .. " trainer.") or nil,
-			onClick = ready and function() if ns.Near then ns.Near(pname:lower()) end end or nil }
+			click = ready and gather and ("Click: the arrow to the nearest " .. pname:lower() .. " trainer.") or nil,
+			onClick = ready and gather and function() if ns.Near then ns.Near(pname:lower()) end end or nil }
+		if not gather then
+			row.click = "Click: its own page, the next steps, mats and trainer."
+			row.onClick = function() ns.ShowProfession(pname) end
+		end
+		items[#items + 1] = row
+		-- the next rank: who trains it and where (a click: the arrow), or the book or quest it comes from
+		local tl = ns.ProfessionTrainerLine(p)
+		if tl and (not gather or not ready) then
+			items[#items + 1] = { title = GREY .. tl.text .. "|r", tip = tl.tip, onClick = tl.onClick,
+				pill = tl.ready and "train" or nil, pillStyle = "warn",
+				click = tl.onClick and (tl.tip and tl.tip:match("Click: [^\n]+$") or "Click: the arrow to it.") or nil }
+		end
 		local kind = p.name == "Mining" and "M" or p.name == "Herbalism" and "H" or nil
 		if kind then
 			local node = ns.GatherNode(kind, p.rank)
@@ -130,21 +255,65 @@ function ns.ProfessionItems()
 			end
 		elseif p.name == "Skinning" then
 			items[#items + 1] = { title = GREY .. "Skin what you kill|r", sub = string.format("beasts up to level %d", skinLevel(p.rank)) }
-		elseif p.name ~= "Fishing" then
+		elseif p.name == "Fishing" then
+			-- where you land most casts, and the zones a few points on (2026-12-07, the skill-up coach)
+			local f = ns.FishingSpots(p.rank)
+			local function names(t)
+				local n = {}
+				for _, z in ipairs(t.zones) do n[#n + 1] = z.name end
+				return table.concat(n, ", ")
+			end
+			items[#items + 1] = { title = GREY .. "Fish in: " .. names(f.good) .. "|r", sub = "you land most casts there; every catch can give a point",
+				tip = "Any water works. In these zones you land at least 3 casts in 4 at your skill: the more you land, the faster you climb." }
+			if f.next then
+				items[#items + 1] = { title = GREY .. string.format("From %d: %s|r", f.next.at, names(f.next)), sub = "better fish, worth more" }
+			end
+		else
 			items[#items + 1] = { title = GREY .. "Your climb|r", sub = (ns.data and ns.data.plan)
-				and "Details > Crafting: the cheapest path at your prices" or "the Goldfang companion plans the cheapest path at your prices",
-				onClick = function() if ns.data and ns.data.plan and ns.ShowDetails then ns.ShowDetails("crafting") end end }
+				and "the next steps at your prices, what you have, the trainer" or "the Goldfang companion plans the cheapest path at your prices",
+				click = "Click: this profession's page.", onClick = function() ns.ShowProfession(pname) end }
 		end
 	end
 	return items
 end
 
--- for the Next box: a profession rank you can train now
+-- for the Next box: a profession rank you can train now (a book or a quest says so)
 function ns.ProfessionLine()
 	for _, p in ipairs(ns.MyProfessions()) do
 		local due = ns.ProfessionRankDue(p)
 		if due and due.ready then
+			if due.how == "book" then
+				return string.format("%sGet the %s: %s %s (%d/%d) (Details > Professions)|r", GREY, due.book or "book", due.name, p.name, p.rank, p.max)
+			elseif due.how == "quest" then
+				return string.format("%s%s %s (%d/%d) comes from a quest (Details > Professions)|r", GREY, due.name, p.name, p.rank, p.max)
+			end
 			return string.format("%sTrain %s %s (%d/%d) (Details > Professions)|r", GREY, due.name, p.name, p.rank, p.max)
 		end
 	end
+end
+
+-- The guide box's "Cooking: train Journeyman here": a rank you can train now from a trainer of yours close by (the
+-- straight line, PROF_HERE yards). { text, tip, onClick } or nil. Kept a few seconds: the box asks each redraw
+local PROF_HERE, HERE_FOR = 60, 2
+local hereKept, hereAt = nil, nil
+function ns.ProfTrainHere()
+	local now = GetTime and GetTime() or 0
+	if hereAt and now - hereAt < HERE_FOR then return hereKept or nil end
+	hereAt, hereKept = now, false
+	if ns.IsBank and ns.IsBank(ns.PlayerName and ns.PlayerName()) then return nil end
+	for _, p in ipairs(ns.MyProfessions()) do
+		local r = ns.ProfessionRankInfo(p)
+		if r and r.ready and r.how == "trainer" and ns.NearestService then
+			local t, yards = ns.NearestService(p.name, true)
+			if t and yards and yards <= PROF_HERE then
+				local prof = p.name
+				hereKept = { text = string.format("%s: train %s here", prof, r.name), prof = prof,
+					tip = { string.format("%s: train %s here", prof, r.name), string.format("%s %d/%d: %s takes it to %d.", prof, p.rank, p.max,
+						t.who or "the trainer", r.cap), "Click: the arrow to the trainer." },
+					onClick = function() if ns.Near then ns.Near(prof:lower()) end end }
+				return hereKept
+			end
+		end
+	end
+	return nil
 end

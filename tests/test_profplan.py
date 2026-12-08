@@ -47,7 +47,7 @@ def test_ranks_are_trained_at_the_cap_and_stop_at_your_level(monkeypatch):
     _setup(monkeypatch)
     pl = P.plan(None, None, _chars(140, 150), "Tarn Ember", "Blacksmithing", level=28, target=300)
     ranks = [t for t in pl["training"] if "cap" in t]
-    assert ranks == [{"cap": 225, "fee": 4500, "level": 20}]                 # Expert at 150 (you're 28)
+    assert ranks == [{"cap": 225, "fee": 4500, "level": 20, "skill": 125}]   # Expert at 150 (you're 28), trainable from 125
     assert {"recipe": "Helm", "fee": 500} in pl["training"]                 # Helm learned when it's the better skill-up
     assert pl["to"] <= 160 and "no recipe" in pl["stop"]                    # nothing left that gives skill-ups
     low = P.plan(None, None, _chars(149, 150), "Tarn Ember", "Blacksmithing", level=15, target=300)

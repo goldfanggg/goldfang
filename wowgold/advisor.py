@@ -191,6 +191,11 @@ def opt_sell_inventory(con, char: str) -> Option | None:
                   steps=[f"Post from the Goldfang AH panel (Post tab): {top}"])
 
 
+def _xp_rate(x: float) -> str:
+    """an XP rate as it reads: "10.9k", "850" """
+    return f"{x / 1000:.1f}k" if x >= 1000 else f"{x:.0f}"
+
+
 def opt_level(con, char: str, goal: dict) -> Option | None:
     lv = leveling(con, char, goal["level"])
     if not lv or not lv.get("hours_left"):
@@ -199,8 +204,9 @@ def opt_level(con, char: str, goal: dict) -> Option | None:
     gold = gph * lv["hours_left"] if gph else None
     return Option("level", f"Level to {goal['level']} (quests, mobs, vendor loot)", gold=gold, hours=lv["hours_left"],
                   confidence="measured" if gph else "estimate", verdict="required",
-                  why=(f"~{lv['hours_left']:.0f} h of play to {goal['level']} at {lv['xp_per_hour']:.0f} XP/h now, more as you "
-                       f"level ({lv['source']}). "
+                  # (2026-12-07, the text audit: no nested parentheses, the XP rate readable)
+                  why=(f"~{lv['hours_left']:.0f} h to {goal['level']} at your pace ({_xp_rate(lv['xp_per_hour'])} XP/h), faster "
+                       f"as you level. "
                        + (f"Out in the world you earn ~{A.money(gph)}/h (money + gathered goods)." if gph else
                           "Gold/hour out in the world is measured once you've played 30+ min outside cities.")),
                   steps=["Quest/level: the mount needs level 40 anyway"])
@@ -265,7 +271,7 @@ def opt_mining(con, char: str, chars: dict, addons: str) -> Option | None:
     nxt = sorted((skill[n], n) for n in MINING_NODES if skill.get(n) is not None and skill[n] > rank)
     unlock = f" At Mining {nxt[0][0]} you unlock {nxt[0][1]} (~{A.money(node_value(nxt[0][1], price))}/node)." if nxt else ""
     gph = val * NODES_PER_HOUR_DEDICATED
-    confidence, pace = "estimate", f"a farming route of ~{NODES_PER_HOUR_DEDICATED} nodes/h"
+    confidence, pace = "estimate", f"on a farming route of ~{NODES_PER_HOUR_DEDICATED} nodes/h"
     try:   # your own measured pace, as the route uses it (activity.rates), instead of the generic 25 nodes/h
         from . import activity
         g = activity.rates(con, char, chars, addons).get("gathering")
@@ -273,12 +279,13 @@ def opt_mining(con, char: str, chars: dict, addons: str) -> Option | None:
             import re
             gph, confidence = g["gph"], "measured"
             m = re.search(r"(\d+) nodes/h", str(g["source"]))
-            pace = f"at your measured pace of {m.group(1)} nodes/h" if m else f"at your measured pace ({g['source']})"
+            pace = f"at your {m.group(1)} nodes/h" if m else "at your pace"
     except Exception:  # noqa: BLE001  (the estimate stands)
         pass
     return Option("mine", f"Mine {best}s (and level Mining for free)", gold=gph, hours=1.0, confidence=confidence,
-                  why=(f"~{A.money(val)} per {best} node after the cut (rough Classic yields); {pace} that's "
-                       f"~{A.money(gph)}/h, and every node you pass while questing is free money.{bonus}{unlock}"),
+                  # (2026-12-07, the text audit: "after the cut" was jargon)
+                  why=(f"~{A.money(val)} a {best} after AH fees (rough Classic yields) · {pace}: ~{A.money(gph)}/h, and "
+                       f"every node you pass while questing is free money.{bonus}{unlock}"),
                   steps=[f"Mine {best}s and anything else on your way; sell ore raw (don't smelt Silver)"])
 
 

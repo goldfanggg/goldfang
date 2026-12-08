@@ -140,7 +140,7 @@ function ns.SummaryText(me, money)
 				legs[#legs + 1] = string.format("%s%s%s ~%d h %s(+%s)|r", i > 1 and "then " or "", sgm.label,
 					sgm.skill and (" at Mining " .. sgm.skill) or "", math.floor((sgm.hours or 0) + 0.5), GREY, ns.MoneyShort(sgm.gold or 0))
 			end
-			add(string.format("%sRoute (~%d h):|r %s%s|r", GOLD, math.floor((g.route.hours or 0) + 0.5), WHITE,
+			add(string.format("%sRoute (~%d h of play):|r %s%s|r", GOLD, math.floor((g.route.hours or 0) + 0.5), WHITE,
 				table.concat(legs, WHITE .. ", ")))
 		else
 			-- no route yet (pipeline hasn't run with the activity data, or it failed: say so): the general strategy
@@ -708,6 +708,12 @@ local function health()
 		if i > 3 then break end
 		add("problem", string.format("%sGoldfang error%s: %s|r", RED_, (e.n or 1) > 1 and string.format(" (x%d)", e.n) or "", e.m))
 	end
+	-- the companion and this addon at different versions (Formats.lua, 2026-12-07: the addon also comes from CurseForge)
+	local mm, mtip = nil, nil
+	if ns.DataMismatch then mm, mtip = ns.DataMismatch() end
+	if mm then
+		out[#out + 1] = { kind = "versions", text = "|cffffd200" .. mm .. "|r", tip = mtip }
+	end
 	local gen = ns.data and ns.data.generated
 	if not problem and gen and (loadedAt - gen) / 3600 >= STALE_HOURS then   -- (a problem already says why it's old)
 		add("companion", string.format("%sData was %.0f h old when it loaded: the Goldfang companion hasn't updated it. Is it " ..
@@ -745,6 +751,12 @@ function ns.HealthItems(companion, problems)
 		if h.kind == "problem" then
 			probs[#probs + 1] = h.text
 			plain[#plain + 1] = ns.UI.Plain(h.text)
+		elseif h.kind == "versions" then
+			-- (with Goldfang's own problems, on every Today: one row, its why on hover)
+			if problems then
+				items[#items + 1] = { title = ns.UI.Plain(h.text), titleColor = { 1, 0.82, 0 },
+					icon = "Interface\\Icons\\INV_Misc_Note_01", tip = table.concat(h.tip or {}, "\n") }
+			end
 		elseif companion then
 			items[#items + 1] = { text = h.text }
 		end
@@ -814,7 +826,7 @@ function ns.GuideTodayRows()
 		or "Interface\\Icons\\INV_Misc_Map_01"
 	local rows = { { title = g.title, sub = #thens > 0 and table.concat(thens, " · ") or g.sub, icon = icon, pill = "now", pillStyle = "good",
 		tip = table.concat(tip, "\n"), guide = true,
-		click = "Click: the quest's detail (who, where, what it pays).\nRight-click: skip this step (Details > Guide > Undo the last skip brings it back).",
+		click = "Click: the quest's detail (who, where, what it pays).\nRight-click: skip this step (Details > Guide > Undo last skip brings it back).",
 		onClick = function() ns.questPick = g.st.q; if ns.ShowDetails then ns.ShowDetails("quests") end end,
 		onRightClick = function() if ns.GuideSkip then ns.GuideSkip() end; re() end } }
 	local q = ns.NextQuestion and ns.NextQuestion()   -- (Tracker.lua: the guide's questions, the box asks the same)
@@ -846,7 +858,7 @@ local function cardLines(me, g)
 			math.floor((sgm.hours or 0) + 0.5), ns.UI.Plain(ns.MoneyShort(sgm.gold or 0)))
 	end
 	if #legs > 0 then
-		right, route = string.format("Route ~%d h", math.floor((g.route.hours or 0) + 0.5)), table.concat(legs, "  |cffd4af37>|r  ")
+		right, route = string.format("Route ~%d h of play", math.floor((g.route.hours or 0) + 0.5)), table.concat(legs, "  |cffd4af37>|r  ")
 	elseif other and ns.IsBank(me) then
 		right, route = "", string.format("Your bank: buy, sell and post at the AH for %s. No leveling here.", ownerGoal(g))
 	elseif other then

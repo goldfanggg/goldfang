@@ -34,11 +34,14 @@ from . import walkratio as WR
 from . import guide as G
 from . import routetime as RT
 
-VERSION = 47   # bump when the journey changes (questdb's cache of the built route goes by it; the release refuses a
+VERSION = 50   # bump when the journey changes (questdb's cache of the built route goes by it; the release refuses a
                # route a planner of another version built: 2026-12-01, 0.29.9's solo route, sweep and item steps never
                # reached a game, the cached route of before still matching. 43: no_group, sweep, Quest.objstart;
                # 44: the builder's measure with mobs' levels and the guide's hold, routetime.hours;
-               # 45: walks over the terrain, walkratio)
+               # 45: walks over the terrain, walkratio; 48: picks that don't go by a set's order, the solo route's
+               # removal-walk selection, EXTRA_PICKS; 49: the zones' sizes in any process (guide.build_steps),
+               # early_keep, each side's EARLY_TRIM and the Alliance's ZONE_WAIT in FACTION_SETTINGS); 50: a kill's
+               # time with the quests' gear (killtime.green_share, weapon_dps: whites to 9, greens in by 20)
 
 LOG_CAP = G.LOG_CAP
 LEVEL_AHEAD = 3      # a quest up to this many levels over you is taken (orange: guides take them)
@@ -87,8 +90,19 @@ SMALL_TRIP_SEC = 240.0   # ...and when only those are left, one farther than thi
 # 14.7/41.7/90.8 -> 14.5/41.6/85.9, Undead priest 15.1/48.0/93.3 -> 15.1/41.2/89.0 and 15.0/42.1/90.1 -> 14.6/40.7/86.5.
 # (Each alone was less: SMALL_VISIT 6 -2.2/+1.0/+0.3 h to 60, CONTINENT_STICK 2.0 -1.9/-1.9/-0.9; 5 and 7, and a
 # crossing priced at 10 minutes, DOCK_SEC 600, helped on one capture and less on the other.) The Alliance keeps the
-# module's: there the same were up to 0.5 h slower to 25 (Human 14.5 -> 15.0) and the Night Elf 0.2 h slower to 60
-FACTION_SETTINGS = {"H": {"CONTINENT_STICK": 2.0, "SMALL_VISIT": 6}}
+# module's: there the same were up to 0.5 h slower to 25 (Human 14.5 -> 15.0) and the Night Elf 0.2 h slower to 60.
+# 2026-12-07, each side's early trim (EARLY_TRIM: the long trips cut from the quests under SPLIT_LEVEL) and the
+# Alliance's zone wait (ZONE_WAIT), on the route check's data (the release's quest data, played as tools/route_check.py
+# plays it: warrior, --camps --field, levelling, to 60 (to 25), grouped and solo), with early_keep. The Horde's trim
+# 0.5 (0.7 before): grouped Orc 140.3 (21.1) -> 141.0 (19.9), Undead 137.0 (19.7) -> 138.1 (18.9); solo Orc 157.2
+# (20.3 -> 20.2), Undead 154.9 (19.1 -> 18.9); 1.0 the same as 0.7, none Orc 142.7 (20.0) / 159.6 (20.5) solo. The
+# Alliance's no trim and a zone wait of 0.3 (0.7 and 0.4 before): grouped Human 137.5 (19.4) -> 134.4 (17.7), Night Elf
+# 139.9 (21.3) -> 138.0 (20.4); solo Human 151.9 (19.1) -> 142.5 (18.0), Night Elf 152.0 (20.2) -> 142.5 (19.3). The
+# same wait with the trims of 0.7 and 1.0: grouped 132.0/133.3 both, solo 148.3/149.9 and 145.0/147.1 (the Human 18.8
+# and 18.7 h to 25); the wait 0.3 for the Horde: grouped Orc 143.5-144.6, solo 167.8 h. (One capture: the route moves
+# a few hours either way with small changes, 2026-12-07's four quest orders, journey.py's note by EXTRA_PICKS)
+FACTION_SETTINGS = {"H": {"CONTINENT_STICK": 2.0, "SMALL_VISIT": 6, "EARLY_TRIM": 0.5},
+                    "A": {"EARLY_TRIM": None, "ZONE_WAIT": 0.3}}
 # what the walk's order costs besides walking, in map percent (2026-11-23: Vile Familiars and Thazz'ril's Pick, taken in
 # the valley at 4, were done on the way north and handed in at 11, the shortest walk but not how anyone plays it): each
 # step a finished quest waits to be handed in, each level a hand-in is under you past GREY_FROM; and the next stop is
@@ -110,6 +124,9 @@ AREA_MOVES = 0      # improve's area moves on (0: off)
 AREA_RADIUS = 5.0  # map percent: objectives this close, one to the next, are one area (improve's area moves)
 AREA_JOIN = 15.0   # ...and its stretch is tried after steps this close to where it starts
 CARRY_COST = 0.0   # map percent a step, for each quest taken whose objectives are here and doable, not being done
+# (measured again 2026-12-06 with kill times by class, the release's data, ways at margins 1.0/1.2 and the gold pick,
+# no trim, each played to 60: the best way Orc/Human 128.9/126.2 h at 0, 130.3/126.1 at 0.5, 136.4/126.7 at 2.0;
+# the planner's own pick 128.9/127.3, 130.3/126.1, 137.1/133.1; quests carried 3+ h no fewer. Left off)
 # two quests whose objectives share a place (within guide.MERGE_DIST) done in two goes, not one step: what it costs, in
 # map percent (2026-11-25 in game, the owner, at the Crossroads: "you have me farming plainstriders without picking up
 # the other quests when some of these mob groups overlap, I could be doing 3 quests at the same time but im doing one
@@ -310,7 +327,7 @@ class Quest:
                  "give", "fin", "obj", "objmap", "item", "name", "kills", "mins0", "kxp0", "dropmap", "spread", "objstart",
                  "olvl", "flvl", "nkills")
 
-    def __init__(self, q, x, npcs, objects, items, drops=None):
+    def __init__(self, q, x, npcs, objects, items, drops=None, usual=None):
         self.id, self.name = q, x.get("name")
         self.req, self.lvl = x.get("req") or 1, x.get("lvl") or 1
         # the quest's own reward: gx is all in, its kills too, and the kills are kxp (2026-11-25, the play-through with
@@ -354,7 +371,9 @@ class Quest:
         # against 1.15 M in the play-through: the planner's level ran ahead of yours, its route stopped short of 60)
         fl = f if OBJ_BY_FIGHT else CM.fight_level(x, npcs, items)
         self.flvl = fl[0] if fl else None
-        self.nkills = RT.objective_kills(x)
+        # (2026-12-06, as the play-through counts them: a quest the data has neither XP nor counts for at its level's usual
+        # counts, usual: routetime.usual_counts; what only objects hold gathered, not killed, so no kills' XP for it)
+        self.nkills = RT.objective_kills(x, usual, npcs, items or {})
         if KXP_BY_PHYSICS:
             self.kxp = RT.mob_xp(self.lvl, self.flvl, self.nkills) if self.nkills else 0.0
         self.mins0, self.kxp0 = self.mins, self.kxp
@@ -530,6 +549,71 @@ def quest_xp(Q: Quest, level: int) -> float:
     return Q.xp * max(0.1, 1.0 - 0.2 * (gap - 5))
 
 
+def _level_counts():
+    return defaultdict(int)
+
+
+class _Done:
+    """A state's quests done as s0's (not copied: improve's trials start from it hundreds of thousands of times) and
+    those done since"""
+    __slots__ = ("base", "extra")
+
+    def __init__(self, base, extra):
+        self.base, self.extra = base, extra
+
+    def __contains__(self, q):
+        return q in self.extra or q in self.base
+
+    def add(self, q):
+        self.extra.add(q)
+
+
+def _same_start(a, b) -> int:
+    """how many steps a and b start with alike"""
+    n, i = min(len(a), len(b)), 0
+    while i < n and (a[i] is b[i] or a[i] == b[i]):
+        i += 1
+    return i
+
+
+class _Trials:
+    """improve's trials, measured as check measures them, quicker (2026-12-07, the owner: "is there a way to make the
+    route builds faster": check was 97% of a build, 5.3 million trials): a trial starts from the state where it parts
+    from the order it would replace (kept a step at a time for that order), and stops once its walk reaches the best
+    less 0.01, as it can't be taken then (every cost check counts adds). The same order taken, the same walks: the
+    route alike to the byte."""
+
+    def __init__(self, J, m, s0: State, pool):
+        self.J, self.m, self.s0, self.pool = J, m, s0, pool
+        self.seq = None
+        self.snaps = [(s0.xp, s0.pos, dict(s0.open), set(), 0.0)]   # (the state before each step of seq)
+
+    def _state(self, n):
+        xp, pos, open_, extra, walk = self.snaps[n]
+        s = State.__new__(State)
+        s.map, s.pos, s.xp = self.s0.map, pos, xp
+        s.done, s.open = _Done(self.s0.done, set(extra)), dict(open_)
+        return s, walk
+
+    def __call__(self, cur, cand, best):
+        """check(m, s0, cand, pool) where it's under best - 0.01, else None; cur: the order it would replace"""
+        if cur is not self.seq:
+            if self.seq is not None:
+                del self.snaps[_same_start(self.seq, cur) + 1:]
+            self.seq = cur
+        n = _same_start(cur, cand)
+        have = len(self.snaps) - 1
+        if have < n:
+            s, walk = self._state(have)
+            self.J._walk(self.m, s, walk, cur, have, n, self.pool, snaps=self.snaps)
+        s, walk = self._state(n)
+        bound = best - 0.01
+        if walk >= bound:
+            return None
+        walk = self.J._walk(self.m, s, walk, cand, n, len(cand), self.pool, bound=bound)
+        return None if walk is None else self.J._walk_end(self.m, self.s0, s, walk, cand)
+
+
 class Journey:
     """The planner for one faction: the pool's quests, indexed by map."""
 
@@ -546,7 +630,8 @@ class Journey:
         self._trips = {}
         self.camps = {}      # map -> camps (wowgold.camps.parse; build sets them): the walk round those over you
         self._danger, self._detours = {}, {}
-        self.Q = {q: Quest(q, x, npcs, objects, items, drops) for q, x in pool.items()}
+        usual = RT.db_usual_counts(pool)
+        self.Q = {q: Quest(q, x, npcs, objects, items, drops, usual) for q, x in pool.items()}
         # the quest before it in its chain ("next" in the data, mostly a breadcrumb to it): handed in first while it's in
         # your log, not needed otherwise (2026-11-23: Sergra Darkthorn, a Tauren's breadcrumb from Thunder Bluff, held
         # Plainstrider Menace and The Zhevra back for an Orc at the Crossroads)
@@ -564,13 +649,19 @@ class Journey:
         # quests for each level on each map (whether another map is worth carrying a quest to)
         self.reset()
 
+    def __getstate__(self):
+        """pickled for the build's workers (_ways): the camp detours' cache left behind (it fills again as asked)"""
+        d = dict(self.__dict__)
+        d["_detours"] = {}
+        return d
+
     def share(self, pool):
         """Kill quests on the same mobs, of about the same level, among pool: their kills overlap (killing the most any
         of them needs does them all), so each quest's minutes and kill XP count only its share of those kills (2026-11-23,
         the owner: "yes fix the shared mobs": Plainstrider Menace and The Zhevra by the Crossroads were timed as if each
         were done alone, and gold and fast left out quests a guide does on the way)."""
         by_mob = defaultdict(list)
-        for q in pool:
+        for q in sorted(pool):   # (in quest order: a set's own order is no rule, and the shares' sums go by it)
             Q = self.Q.get(q)
             if Q is None:
                 continue
@@ -594,7 +685,7 @@ class Journey:
 
     def reset(self, pool=None):
         """The quests still to do on each map, per level (counted down as the journey hands them in)."""
-        self.left = defaultdict(lambda: defaultdict(int))
+        self.left = defaultdict(_level_counts)
         for q, Q in self.Q.items():
             if pool is not None and q not in pool:
                 continue
@@ -843,8 +934,14 @@ class Journey:
     def check(self, m, s0: State, seq, pool):
         """The walk of seq from s0 (map percent), or None if it breaks a rule."""
         s = s0.copy()
-        walk = 0.0
-        for k, q, p in seq:
+        walk = self._walk(m, s, 0.0, seq, 0, len(seq), pool)
+        return None if walk is None else self._walk_end(m, s0, s, walk, seq)
+
+    def _walk(self, m, s: State, walk: float, seq, i: int, j: int, pool, bound=None, snaps=None):
+        """check's walk over seq[i:j] from s (moved along) and the walk so far: the walk then, or None if a step breaks
+        a rule or (bound) the walk reaches bound, past which it can't be taken (every cost adds). snaps: the state
+        after each step kept (_Trials)"""
+        for k, q, p in seq[i:j]:
             Q = self.Q[q]
             lv = s.level()
             if k == "a":
@@ -875,6 +972,14 @@ class Journey:
                 walk += CARRY_COST * sum(1 for x, st in s.open.items() if st == "acc" and x != q
                                          and self.Q[x].objmap == m and self.Q[x].olvl < lv + HARD_OVER)
             self.apply((k, q, p), s)
+            if snaps is not None:
+                snaps.append((s.xp, s.pos, dict(s.open), set(s.done.extra), walk))
+            elif bound is not None and walk >= bound:
+                return None
+        return walk
+
+    def _walk_end(self, m, s0: State, s: State, walk: float, seq) -> float:
+        """check's walk with what comes after the steps: the way out of the map, objectives done in two goes"""
         if self.exit is not None and s.pos is not None:   # (and out of the map towards the next one: refine_exits)
             walk += _d(s.pos, self.exit) * WR.factor(m, s.pos, self.exit)
         if OVERLAP_COST:   # (objectives sharing a place done in two goes: OVERLAP_COST)
@@ -896,6 +1001,9 @@ class Journey:
             if not lst:
                 v = 0.0
             else:
+                # (from the key's spots, not a and b: the cached walk is the same whichever pair asked first, so a way
+                # built on the cache another left plans as one built afresh; 2026-12-07)
+                a, b = key[1:3], key[3:5]
                 pa, pb = (a[0] * w / 100, a[1] * h / 100), (b[0] * w / 100, b[1] * h / 100)
                 straight = ((pa[0] - pb[0]) ** 2 + (pa[1] - pb[1]) ** 2) ** 0.5
                 v = max(0.0, CM.path_yards(lst, pa, pb) - straight) / max(G.yd_per_pct(m), 1e-6)
@@ -968,6 +1076,7 @@ class Journey:
         best = self.check(m, s0, seq, pool)
         if best is None:
             return seq
+        trial = _Trials(self, m, s0, pool)
         timed = {q for _, q, _ in seq if self.Q[q].timer or self.Q[q].escort}
         for _ in range(8):
             better = False
@@ -994,7 +1103,7 @@ class Journey:
                         added = _d(a, block[0][2]) + _d(block[-1][2], d) - _d(a, d)
                         if added < saved - 0.01:
                             cand = rest[:j] + block + rest[j:]
-                            w = self.check(m, s0, cand, pool)
+                            w = trial(seq, cand, best)
                             if w is not None and w < best - 0.01:
                                 seq, best, better, moved = self.placed(m, s0, cand), w, True, True
                                 break
@@ -1025,7 +1134,7 @@ class Journey:
                             nxt_tries.append(r[:j] + [a] + r[j:])
                     tries = nxt_tries
                 for cand in tries:
-                    w = self.check(m, s0, cand, pool)
+                    w = trial(seq, cand, best)
                     if w is not None and w < best - 0.01:
                         seq, best, better = self.placed(m, s0, cand), w, True
                         break
@@ -1050,7 +1159,7 @@ class Journey:
                         if gain <= 0.01:
                             continue
                         cand = seq[:i] + seq[i:j + 1][::-1] + seq[j + 1:]
-                        w = self.check(m, s0, cand, pool)
+                        w = trial(seq, cand, best)
                         if w is not None and w < best - 0.01:
                             seq, best, better = self.placed(m, s0, cand), w, True
                             n = len(seq)
@@ -1071,7 +1180,7 @@ class Journey:
                         cand = rest[:j] + block + rest[j:]
                         if cand == seq:
                             continue
-                        w = self.check(m, s0, cand, pool)
+                        w = trial(seq, cand, best)
                         tried += 1
                         if w is not None and w < best - 0.01:
                             seq, best, better = self.placed(m, s0, cand), w, True
@@ -1110,7 +1219,7 @@ class Journey:
                             end += 1
                         cands.append(r4[:at4] + [seq[i]] + r4[at4:end] + after + r4[end:])
                     for cand in cands:
-                        w = self.check(m, s0, cand, pool)
+                        w = trial(seq, cand, best)
                         if w is not None and w < best - 0.01:
                             seq, best, better = self.placed(m, s0, cand), w, True
                             break
@@ -1125,7 +1234,7 @@ class Journey:
                     delta = _d(prev, seq[j][2]) + _d(seq[i][2], nxt) - _d(prev, seq[i][2]) - _d(seq[j][2], nxt)
                     if delta < -0.01:
                         cand = seq[:i] + seq[i:j + 1][::-1] + seq[j + 1:]
-                        w = self.check(m, s0, cand, pool)
+                        w = trial(seq, cand, best)
                         if w is not None and w < best - 0.01:
                             seq, best, better = self.placed(m, s0, cand), w, True
                             prev = seq[i - 1][2] if i > 0 else s0.pos
@@ -1189,7 +1298,7 @@ class Journey:
         self.share(pool)
         self.scale, self.grey = 1.0, grey
         if pace:
-            total = sum(self.Q[q].xp + self.Q[q].kxp for q in pool)
+            total = sum(self.Q[q].xp + self.Q[q].kxp for q in sorted(pool))
             need = xp_at(stop_level) - s.xp
             self.scale = min(1.0, need / total * PACE_MARGIN) if total > 0 else 1.0
         if order is not None:
@@ -1204,8 +1313,8 @@ class Journey:
                                                    | {m for q in s.open for m in self.Q[q].fin})
             best, bv, big = None, 0.0, False
             smalls = []
-            for m in cands:
-                if m is None or not self.place(m):
+            for m in sorted(m for m in cands if m is not None):   # (in map order: a tie goes by it, not by a set's)
+                if not self.place(m):
                     continue
                 xp, sec, n, work = self.value(m, s, pool)
                 if xp <= 0:
@@ -1419,7 +1528,9 @@ def pool_of(db: dict, f: str) -> dict:
     theirs = G.HOME[other] | LANDS[f]
     out = {}
     for q, x in G.guide_quests(db, f, dungeons=True).items():
-        if G.one_class(x) or q in POOL_OUT or zones.get(x.get("zone")) in G.RAIDS or (x.get("req") or 0) >= 60:
+        # (a raid's: filed under it, or an objective found only inside one, guide.instance_quest; 2026-12-06, The Molten
+        # Core's Lord Garr and the rest were on the completionist's route, filed under Blackrock Mountain's mouth)
+        if G.one_class(x) or q in POOL_OUT or G.instance_quest(x, db, G.RAIDS) or (x.get("req") or 0) >= 60:
             continue
         g = G._who(x.get("start") or {}, npcs, objects)
         places = {zones.get(m) for m in ((g or {}).get("spawns") or {})}
@@ -1492,6 +1603,9 @@ def unsure_quests(J: Journey, pool: dict) -> set:
         if x.get("skill"):
             out.add(q)
             continue
+        # (one filed under its dungeon is the game's question, Dungeon quests. One filed outside whose objectives are
+        # only inside, guide.instance_quest, stays here: counted on, 2026-12-06, it took Haze of Evil and Bloodpetal
+        # Sprouts into the Alliance's levelling route and the Human 1.9 h longer to 60 in the play-through)
         if has_obj and Q.objmap is None and J.zones.get(x.get("zone")) not in INSTANCES:
             out.add(q)
             continue
@@ -1571,7 +1685,7 @@ def finish_sets(J: Journey, keep: set, done: set, pool) -> None:
     grew = True
     while grew:
         grew = False
-        for q in done - keep:
+        for q in sorted(done - keep):
             Q = J.Q[q]
             if (len(Q.pre) >= 2 and any(p in keep for p in Q.pre) and all(p in done for p in Q.pre)
                     and all(abs(J.Q[p].lvl - Q.lvl) <= SET_LEVELS for p in Q.pre)):
@@ -1580,8 +1694,31 @@ def finish_sets(J: Journey, keep: set, done: set, pool) -> None:
                 grew = grew or len(keep) > n   # (none of it, when it needs a quest not counted on: unsure_quests)
 
 
+def select_walks(J: Journey, visits: list, walk: str = "near") -> dict:
+    """{quest: minutes of walking it adds where visits do it} (select's walk: its note)"""
+    add = {}
+    if walk == "removal":
+        for m, seq in visits:
+            base = visit_walk(seq, m)
+            for q in sorted({q for _, q, p in seq if p is not None}):
+                add[q] = add.get(q, 0.0) + walk_sec(max(0.0, base - visit_walk([a for a in seq if a[1] != q], m)), m,
+                                                    J.Q[q].lvl) / 60
+        return add
+    for m, seq in visits:
+        here = {}
+        for k, q, p in seq:
+            if p is not None:
+                here.setdefault(q, []).append(p)
+        for q, mine in here.items():
+            others = [p for r, ps in here.items() if r != q for p in ps]
+            d = min((_d(a, b) for a in mine for b in others), default=0.0)
+            add[q] = max(add.get(q, 0.0), walk_sec(2 * d, m, J.Q[q].lvl) / 60)
+    return add
+
+
 def select(J: Journey, visits: list, start_level: int, path: str, pool: set, solo: set | None = None,
-           margin: float | None = None, gold_worth: float = 0.0, farm_gpm=None, gold=None) -> tuple[set, set]:
+           margin: float | None = None, gold_worth: float = 0.0, farm_gpm=None, gold=None,
+           walk: str = "near") -> tuple[set, set]:
     """The gold or fast path's quests (the module's note): for each level, the quests of about that level that pay best
     for their time (fast: XP a minute; gold: gold a minute first, KEEP_SHARE of the best or better, then XP a minute)
     until that level's XP is covered BAND_MARGIN times over, with what each needs before it in its chain. A quest's
@@ -1595,19 +1732,13 @@ def select(J: Journey, visits: list, start_level: int, path: str, pool: set, sol
     gold_worth, farm_gpm (the gold and balanced paths, 2026-11-24, the owner: the gold path is "to help players get
     their level 40 and 60 mount money"): a quest's worth is the levelling time its XP saves (at its level's usual XP a
     minute) plus gold_worth times the time its gold would take farming (farm_gpm(level): copper a minute at the best
-    farm); it's kept when that's more than its own minutes, and its level's XP is still covered as above."""
+    farm); it's kept when that's more than its own minutes, and its level's XP is still covered as above.
+
+    walk: a quest's walk where the completionist's journey does it, "near": to its nearest neighbour there and back,
+    straight; "removal": what the visit's walk over the terrain is longer for its steps (lone_trips' measure; EXTRA_PICKS)"""
     from .advisor import XP_TO_NEXT
     gold = gold or (lambda Q: Q.gold)
-    add = {}
-    for m, seq in visits:
-        here = {}
-        for k, q, p in seq:
-            if p is not None:
-                here.setdefault(q, []).append(p)
-        for q, mine in here.items():
-            others = [p for r, ps in here.items() if r != q for p in ps]
-            d = min((_d(a, b) for a in mine for b in others), default=0.0)
-            add[q] = max(add.get(q, 0.0), walk_sec(2 * d, m, J.Q[q].lvl) / 60)
+    add = select_walks(J, visits, walk)
     done_in_full = set(add)
     J.share(done_in_full)   # (each quest's time with the kills it shares: among what's done)
 
@@ -1618,7 +1749,7 @@ def select(J: Journey, visits: list, start_level: int, path: str, pool: set, sol
         return (Q.xp + Q.kxp) / mins(Q)
     keep = set()
     bands = defaultdict(list)
-    for q in pool:   # (a quest under the level you start at is done at that level: its XP counts there; 2026-11-23,
+    for q in sorted(pool):   # (a quest under the level you start at is done at that level: its XP counts there; 2026-11-23,
         # Plainstrider Menace at 12, with the journey starting at 13, had no level of its own to count for)
         if q in done_in_full and q not in J.unsure:   # (unsure_quests: not counted on)
             bands[max(J.Q[q].lvl, start_level)].append(J.Q[q])
@@ -1627,7 +1758,7 @@ def select(J: Journey, visits: list, start_level: int, path: str, pool: set, sol
         if not qs:
             continue
         need = XP_TO_NEXT.get(max(lv, start_level), 0) * (margin or BAND_MARGIN) if lv >= start_level else 0
-        got = sum(J.Q[q].xp + J.Q[q].kxp for q in keep if max(J.Q[q].lvl, start_level) == lv)
+        got = sum(J.Q[q].xp + J.Q[q].kxp for q in sorted(keep) if max(J.Q[q].lvl, start_level) == lv)
         if gold_worth and farm_gpm:
             xr = sum(Q.xp + Q.kxp for Q in qs) / max(sum(mins(Q) for Q in qs), 1.0)   # (the level's usual XP a minute)
 
@@ -1639,7 +1770,7 @@ def select(J: Journey, visits: list, start_level: int, path: str, pool: set, sol
                 if Q.id not in keep:
                     before = set(keep)
                     _chain_back(J, Q.id, pool, keep)
-                    got += sum(J.Q[q].xp + J.Q[q].kxp for q in keep - before if max(J.Q[q].lvl, start_level) == lv)
+                    got += sum(J.Q[q].xp + J.Q[q].kxp for q in sorted(keep - before) if max(J.Q[q].lvl, start_level) == lv)
             continue
         if path == "gold":
             best = max(gold(Q) / mins(Q) for Q in qs)
@@ -1647,7 +1778,7 @@ def select(J: Journey, visits: list, start_level: int, path: str, pool: set, sol
                 if best > 0 and gold(Q) / mins(Q) >= KEEP_SHARE * best and Q.id not in keep:
                     before = set(keep)
                     _chain_back(J, Q.id, pool, keep)
-                    got += sum(J.Q[q].xp + J.Q[q].kxp for q in keep - before if max(J.Q[q].lvl, start_level) == lv)
+                    got += sum(J.Q[q].xp + J.Q[q].kxp for q in sorted(keep - before) if max(J.Q[q].lvl, start_level) == lv)
         bar = KEEP_SHARE * max(xpm(Q) for Q in qs)
         for Q in sorted(qs, key=xpm, reverse=True):
             if got >= need and xpm(Q) < bar:
@@ -1657,7 +1788,7 @@ def select(J: Journey, visits: list, start_level: int, path: str, pool: set, sol
             if Q.id not in keep:
                 before = set(keep)
                 _chain_back(J, Q.id, pool, keep)
-                got += sum(J.Q[q].xp + J.Q[q].kxp for q in keep - before if max(J.Q[q].lvl, start_level) == lv)
+                got += sum(J.Q[q].xp + J.Q[q].kxp for q in sorted(keep - before) if max(J.Q[q].lvl, start_level) == lv)
     finish_sets(J, keep, done_in_full, pool)
     spare = set()
     if solo is None:
@@ -1670,7 +1801,7 @@ def select(J: Journey, visits: list, start_level: int, path: str, pool: set, sol
         return q not in solo or bool(J.Q[q].grp)
     debt = 0.0   # (a level without solo quests to spare: the next levels' make it up, as the game does it)
     for lv in range(1, 61):
-        debt += SPARE_MARGIN * sum(J.Q[q].xp + J.Q[q].kxp for q in keep if band(q) == lv and grouped(q))
+        debt += SPARE_MARGIN * sum(J.Q[q].xp + J.Q[q].kxp for q in sorted(keep) if band(q) == lv and grouped(q))
         for Q in sorted(bands.get(lv) or [], key=xpm, reverse=True):
             if debt <= 0:
                 break
@@ -1684,7 +1815,7 @@ def select(J: Journey, visits: list, start_level: int, path: str, pool: set, sol
             if any(grouped(q) for q in new):
                 continue   # (it needs a group quest first)
             spare |= new
-            debt -= sum(J.Q[q].xp + J.Q[q].kxp for q in new)
+            debt -= sum(J.Q[q].xp + J.Q[q].kxp for q in sorted(new))
     return keep, spare
 
 
@@ -1735,13 +1866,95 @@ if os.environ.get("GF_JY_TRIMS"):
 # to 25, correlation 0.0 to 0.3 with the play-through; with them held, of the 8 races to 25 none slower by more than
 # 0.1 h, Fast quicker for six, and to 60 the Orc warlock's Fast 92.1 h and Gold 92.4, the Human warrior's 92.1 and 93.3)
 SPLIT_LEVEL, EARLY_TRIM = 25, 0.7
+if os.environ.get("GF_SPLIT_LEVEL"):   # (experiments)
+    SPLIT_LEVEL = int(os.environ["GF_SPLIT_LEVEL"])
+if os.environ.get("GF_EARLY_TRIM"):
+    EARLY_TRIM = None if os.environ["GF_EARLY_TRIM"] == "none" else float(os.environ["GF_EARLY_TRIM"])
+# ...and a way's later quests don't pull quests under it into the way (early_keep): 2026-12-07, a later quest of the
+# gold selection that needed one under SPLIT_LEVEL the early selection had left out brought it in (the Horde's Weapons of
+# Choice, 24, for the quests after it; the Alliance solo route's Ashenvale and Barrens chains), and the route under 25
+# moved with the way chosen. The route check's data, the play-through (warrior, --camps --field, levelling) to 60
+# (to 25), grouped then solo: Orc 145.7 (20.6) -> 140.3 (21.1), Undead 143.2 (19.5) -> 137.0 (19.7), Human and Night Elf
+# grouped the same; solo Orc and Undead the same, Human 159.3 (19.3) -> 151.9 (19.1), Night Elf 159.5 (20.6) -> 152.0
+# (20.2): -26.5 h to 60 over the eight
+EARLY_PULL = os.environ.get("GF_EARLY_PULL", "0") != "0"   # (1: pulled in, as before)
+
+
+def early_keep(J, kept, early: set, pool, band) -> set:
+    """a levelling way's quests: the early selection's under SPLIT_LEVEL and its own from SPLIT_LEVEL on, with what
+    they need first; one whose chain needs a quest under SPLIT_LEVEL the early selection hasn't is left out (EARLY_PULL:
+    pulled in, as before 2026-12-07)"""
+    keep = set(early)
+    for q in sorted(q for q in kept if band(q) >= SPLIT_LEVEL):
+        chain = set(keep)
+        _chain_back(J, q, pool, chain)
+        if EARLY_PULL or not any(band(p) < SPLIT_LEVEL for p in chain - keep):
+            keep = chain
+    return keep
+
+# the levelling ways' more selections (2026-12-07, the 25-40 band, slower than the reference guide's mostly by walking):
+# each select's settings ({"path": "gold" (the default) or "fast", "gold_worth", "margin", "walk", "only": "solo" or
+# "group": the solo route's (no_group) or the grouped one's alone}), built with EXTRA_TRIMS and chosen among the others
+# as they are. {"walk": "removal"}: the gold selection with each quest's walk what its steps add to the completionist's
+# visit over the terrain (lone_trips' measure), not to its nearest neighbour and back in a line (a quest given and
+# handed in at the hub had no walk at all, however far its objectives). Measured 2026-12-07, the play-through (warrior,
+# --camps --field --bags, levelling) on four copies of one capture, its quests listed in four orders (the route moves
+# with the order of ties: the Human to 40 59.0 h on one, 66.2 on another), each against the same without it, hours to
+# 60 summed over Orc, Undead, Human, Night Elf: solo -32.0, -28.5, -4.5, -19.6 (no race slower to 25 or 60 on any);
+# grouped -4.2, +6.5, -1.0, -1.8 (the Horde's 25-40 quicker on all four, Orc -1.6 to -2.7 h; on the second the Orc and
+# Undead 2.8 and 3.7 h slower to 60). On for the solo route alone (2026-12-07: no race slower on any of the four);
+# the grouped route's waits for a measure that holds on every order
+EXTRA_PICKS = ({"walk": "removal", "only": "solo"},)
+EXTRA_TRIMS = (None,)
+# (tried 2026-12-07 for the 25-40 band, the same play-through, hours to 25/40/60 summed over the four races against the
+# route without it, grouped, first capture: the Alliance's ZONE_WAIT 0.3 (FACTION_SETTINGS) -2.1/-5.3/-4.0, the Human
+# to 40 -4.3, -11.2, -9.1 h on three quest orders but +6.0 to 60 on the fourth, and 0.1-0.7 h later to 25 solo; ZONE_WAIT
+# 0.3 for both sides -2.1/-4.8/-0.8 (the Horde slower to 60), 0.5 -0.3/-2.2/+1.0; LONE_MIN 2 +1.8/-5.8/-2.9 (the Night
+# Elf 1.5 h later to 25); lone_trips counting a visit's trip on its quests (half of it) -0.2/+1.4/-7.4, (all of it)
+# -0.4/-1.0/+7.6, its walks over the terrain -2.1/-1.4/+0.5; LONE_ROUNDS 4 -0.7/+10.2/+3.2; a trim at 1.3 more: not
+# chosen; SPLIT_LEVEL 35 -0.3/+2.5/+8.3; LEVEL_AHEAD 4 +0.6/+8.5/+7.6; RETURN_VISIT 6 -0.4/-5.0/+8.5; group quests timed
+# with their elites and the group's finding (routetime's) +0.3/+3.5/+4.2, half the finding -0.8/+15.5/+16.0; the gold
+# selection at gold_worth 0.5 more: +0.0/+0.5/+1.3; the gold selection's own walk "removal" (under 25 too)
+# -0.7/+0.4/-1.1; "removal" measured again on its own journey -0.6/-6.4/-1.9; the 25-40 quests of the "removal"
+# selection for every way -0.6/-7.4/-2.5, solo the Human 1.1 h later to 25, on another order +0.7/-15.0/-1.1; the
+# Alliance's CONTINENT_STICK 2.0 -1.0/+1.6/+6.0; AREA_MOVES -0.7/+11.4/+3.0; VISIT_SEC_EARLY 900 +0.8/+3.7/+4.4;
+# TWO_OPT -0.0/-0.3/-0.5, on another order +0.0/+0.1/+0.1; a margin of 0.9 more: not chosen)
 LONE_ROUNDS = 2     # (each round can trim the new end of a chain)
 LONE_SHARE = 0.7    # ...and is left out when, with that walk, it pays under this share of its level's typical quest
 
 
-def visit_walk(seq) -> float:
+# each visit's order improved again once the levelling route is whole (2026-12-06, the walking): a visit is planned and
+# improved as the journey goes (plan_visit), and then the route changes under it: what the journey took and never handed
+# in comes out and two visits to one map, one after the other, become one (prune), the spare quests go in where they add
+# least (fit_spares), the quests after the levelling ones go on the end (level_tail). Improving each visit of the
+# finished route again (Journey.improve, its rules and measure, from where the route has you by then) shortened the
+# biggest visits' walks 10-33% by the planner's own measure (the Hinterlands 629 -> 477 map %, Silithus 940 -> 628)
+REFINE = os.environ.get("GF_REFINE", "1") != "0"
+
+
+def refine_visits(J: "Journey", visits: list, s: "State") -> list:
+    """visits (the levelling route's, [(map, [(k, q, spot)])]) each improved again (Journey.improve) from the state s,
+    the route's start (moved along); one whose order breaks the rules as it is stays as it is"""
+    pool = {q for _, seq in visits for _, q, _ in seq}
+    out = []
+    for m, seq in visits:
+        if s.map != m:
+            s.pos = None
+        s.map = m
+        if len(seq) > 2:
+            seq = J.improve(m, s.copy(), seq, pool)
+        for a in seq:
+            J.apply(a, s)
+        out.append((m, seq))
+    return out
+
+
+def visit_walk(seq, m=None) -> float:
+    """the walk through seq's spots (map percent); with its map m, over the terrain (walkratio)"""
     pts = [p for _, _, p in seq if p is not None]
-    return sum(_d(a, b) for a, b in zip(pts, pts[1:]))
+    if m is None:
+        return sum(_d(a, b) for a, b in zip(pts, pts[1:]))
+    return sum(_d(a, b) * WR.factor(m, a, b) for a, b in zip(pts, pts[1:]))
 
 
 def lone_trips(J: Journey, visits: list, kept: set, start_level: int, share: float = None) -> set:
@@ -1753,20 +1966,21 @@ def lone_trips(J: Journey, visits: list, kept: set, start_level: int, share: flo
     added = defaultdict(float)   # (minutes of walking each quest's steps add)
     for m, seq in visits:
         base = visit_walk(seq)
-        for q in {q for _, q, _ in seq}:
+        for q in sorted({q for _, q, _ in seq}):
             added[q] += walk_sec(base - visit_walk([a for a in seq if a[1] != q]), m, J.Q[q].lvl) / 60
 
     def rate(qs):
+        qs = sorted(qs)
         return (sum(J.Q[q].xp + J.Q[q].kxp for q in qs)
                 / sum(max(J.Q[q].mins, 0.5) + added.get(q, 0.0) for q in qs))
     by_band = defaultdict(list)
-    for q in kept:
+    for q in sorted(kept):
         if q in added:
             Q = J.Q[q]
             by_band[max(Q.lvl, start_level)].append((Q.xp + Q.kxp) / max(Q.mins, 0.5))
     typical = {lv: sorted(r)[len(r) // 2] for lv, r in by_band.items() if r}
     after = defaultdict(set)   # quest -> the kept quests that need it
-    for q in kept:
+    for q in sorted(kept):
         for p in J.Q[q].pre + J.Q[q].pre1:
             after[p].add(q)
 
@@ -1776,10 +1990,10 @@ def lone_trips(J: Journey, visits: list, kept: set, start_level: int, share: flo
             c = stack.pop()
             if c not in out:
                 out.add(c)
-                stack += list(after.get(c, ()))
+                stack += sorted(after.get(c, ()), reverse=True)   # (the lowest quest first off the stack)
         return out
     out = set()
-    for q, w in sorted(added.items(), key=lambda kv: -kv[1]):
+    for q, w in sorted(added.items(), key=lambda kv: (-kv[1], kv[0])):
         if q not in kept or q in out or w <= LONE_MIN:
             continue
         t = tail(q)
@@ -2004,7 +2218,8 @@ def build(db: dict, f: str, paths=("levelling", "all"), no_group: bool = False) 
     settings (FACTION_SETTINGS) while it's built. no_group: planned without group and elite quests (the solo route,
     guide.build_steps' "H.solo")."""
     g = globals()
-    mine = FACTION_SETTINGS.get(f) or {}
+    # (a setting given for an experiment, GF_<NAME>, wins over the faction's: 2026-12-07, the review)
+    mine = {k: v for k, v in (FACTION_SETTINGS.get(f) or {}).items() if not os.environ.get("GF_" + k)}
     keep = {k: g[k] for k in mine}
     g.update(mine)
     try:
@@ -2099,31 +2314,15 @@ def _build(db: dict, f: str, paths=("levelling", "all"), no_group: bool = False)
     out = {"all": starter_all + steps_of(full + swept, J.Q)}
     lvl0 = level_of(start_xp)
 
+    # (the levelling ways' own: _way, here and in the build's workers)
+    ctx = {"shared": shared, "solo": solo, "home": home, "start_xp": start_xp, "lvl0": lvl0, "leg_races": leg_races,
+           "starter": starter, "pool": pool, "db": db, "f": f}
+
     def band(q):
         return max(J.Q[q].lvl, lvl0)
 
     def trimmed(kept0, share):
-        """a selection's quests, less lone_trips' at bar share, and its journey (a levelling path: done at 60)"""
-        kept = set(kept0)
-        visits = prune(J.run(begin(), kept, stop_level=59))
-        for _ in range(LONE_ROUNDS if share is not None else 0):
-            lone = lone_trips(J, visits, kept, lvl0, share)
-            if not lone:
-                break
-            kept -= lone
-            visits = prune(J.run(begin(), kept, stop_level=59))
-        return kept, visits
-
-    def measure(steps):
-        """(hours, the level its quests reach) for the shared journey's steps: played from each starting zone's leg,
-        level 1 on (2026-11-25: from the starting legs' middle XP with no leg before it, it chose the Orc's Fast 2 h
-        slower than playing it from Durotar did), the mean of them"""
-        runs = []
-        for race in leg_races or [None]:
-            walk = RT.walk_of(db, " ".join((starter if race else []) + steps), race, solo=True, left_out=set(pool) - solo)
-            h, _, reached = RT.hours(db, f, walk, start_xp=0.0 if race else start_xp, finish=True)
-            runs.append((h, reached))
-        return sum(r[0] for r in runs) / len(runs), min(r[1] for r in runs)
+        return _trimmed(J, ctx, kept0, share)
     if "levelling" not in paths:
         return out
     # the levelling route (2026-11-25, the owner: "collapse the paths as you described": Fast, Balanced and Gold, chosen
@@ -2148,42 +2347,39 @@ def _build(db: dict, f: str, paths=("levelling", "all"), no_group: bool = False)
         ek, _ = trimmed(gk, EARLY_TRIM)
         early = ({q for q in ek if band(q) < SPLIT_LEVEL}, {q for q in gs if band(q) < SPLIT_LEVEL})
 
-    def with_early(kept, spare):
-        keep = set(early[0])
-        for q in sorted(q for q in kept if band(q) >= SPLIT_LEVEL):
-            _chain_back(J, q, shared, keep)
-        return keep, (early[1] | {q for q in spare if band(q) >= SPLIT_LEVEL}) - keep
     picks = [select(J, full, lvl0, "fast", lshared, solo, margin=m) for m in LEVELLING_MARGINS] + [(gk, gs)]
+    jobs = [(pi, share) for pi in range(len(picks)) for share in LEVELLING_TRIMS]
+    for x in EXTRA_PICKS:   # (more selections, each a way or more: EXTRA_PICKS)
+        if x.get("only") and x["only"] != ("solo" if no_group else "group"):
+            continue   # (the solo route's only, or the grouped one's)
+        if x.get("path", "gold") == "gold":
+            picks.append(select(J, full, lvl0, "gold", lshared, solo, gold_worth=x.get("gold_worth", GOLD_WORTH),
+                                farm_gpm=lambda lv: farm(lv) / 60, margin=x.get("margin"), walk=x.get("walk", "near")))
+        else:
+            picks.append(select(J, full, lvl0, "fast", lshared, solo, margin=x.get("margin"), walk=x.get("walk", "near")))
+        jobs += [(len(picks) - 1, share) for share in EXTRA_TRIMS]
     best = None
-    for (kept0, spare0), share in [(p, t) for p in picks for t in LEVELLING_TRIMS]:
-        kept, visits = trimmed(kept0, share)
-        if early:
-            kept, spare0 = with_early(kept, spare0)
-            visits = prune(J.run(begin(), kept, stop_level=59))
-        # measured as the play-through plays it (2026-11-25): solo, the dungeon quests left out and the spare quests
-        # fitted in to make up for them, with the quests after the levelling ones (level_tail) and without, the quicker
-        # kept (J's minutes and kill XP put back after, so the next way plans the same)
-        held = {q: (Q.mins, Q.kxp) for q, Q in J.Q.items()}
-        J.share(kept)
-        with_spares = fit_spares(J, visits, spare0, start_xp)
-        # (the kept quests the journey stopped short of too: it stops at what the planner counts as 60)
-        tails = [[], level_tail(J, with_spares, lshared - spare0, solo, home)]
-        for q, (mn, kx) in held.items():
-            J.Q[q].mins, J.Q[q].kxp = mn, kx
-        for ti, tail in enumerate(tails):
-            h, reached = measure(steps_of(with_spares + tail, J.Q, spare=spare0))
+    # (a quick build, tools/route_time.py --quick: only the way a full build chose last time, GF_ROUTE_WAYS)
+    name = f + (".solo" if no_group else "")
+    only = (json.loads(os.environ.get("GF_ROUTE_WAYS") or "{}")).get(name)
+    if only and tuple(only) in jobs:
+        jobs = [tuple(only)]
+    ctx.update(picks=picks, early=early, lshared=lshared)
+    for (pi, share), ways in zip(jobs, _ways(J, ctx, jobs)):
+        kept0 = picks[pi][0]
+        for ti, (h, reached, kept, visits, spare0, tail, wsteps) in enumerate(ways):
             if ALTS is not None:   # (each way, for the route guard to play the likeliest through: ALTS)
                 ALTS.setdefault((f, no_group), []).append({
                     "h": h, "pick": next(i for i, p in enumerate(picks) if p[0] is kept0), "trim": share,
-                    "tail": bool(ti), "steps": starter + steps_of(with_spares + tail, J.Q, spare=spare0)})
+                    "tail": bool(ti), "steps": starter + wsteps})
             if os.environ.get("GF_JY_DUMP"):   # (each way's steps, as the route would have them: route_explore)
                 dump = Path(os.environ["GF_JY_DUMP"])
                 dump.mkdir(parents=True, exist_ok=True)
-                pi = next(i for i, p in enumerate(picks) if p[0] is kept0)
-                name = f"{f}{'.solo' if no_group else ''}_p{pi}_t{share}_{'tail' if ti else 'notail'}"
+                pi2 = next(i for i, p in enumerate(picks) if p[0] is kept0)
+                name = f"{f}{'.solo' if no_group else ''}_p{pi2}_t{share}_{'tail' if ti else 'notail'}"
                 (dump / f"{name}.json").write_text(json.dumps({
-                    "steps": starter + steps_of(with_spares + tail, J.Q, spare=spare0), "planner_h": h,
-                    "pick": pi, "margin": (LEVELLING_MARGINS + ("gold",))[pi], "trim": share, "tail": bool(ti),
+                    "steps": starter + wsteps, "planner_h": h,
+                    "pick": pi2, "margin": (LEVELLING_MARGINS + ("gold",) + tuple(EXTRA_PICKS))[pi2], "trim": share, "tail": bool(ti),
                     "faction": f, "solo": no_group}), encoding="utf-8")
             if os.environ.get("JY_DEBUG"):   # (route tuning: each way's time)
                 print(f"[{f} levelling] variant {share}{' +tail' if tail else ''}: {h:.1f} h, {len(kept)} quests, "
@@ -2194,14 +2390,227 @@ def _build(db: dict, f: str, paths=("levelling", "all"), no_group: bool = False)
             # or waiting till you're high enough, and the grinding is in the hours
             if best is None or h < best[0]:
                 best = (h, kept, visits, spare0, tail)
+                WAYS_CHOSEN[name] = [pi, share]
     h, kept, visits, spare, tail = best
     if os.environ.get("JY_DEBUG"):
         print(f"[{f} levelling] chosen: {h:.1f} h", flush=True)
     J.share(kept)
     visits = fit_spares(J, visits, spare, start_xp) + tail
+    if REFINE:
+        visits = refine_visits(J, visits, begin())
     out["levelling"] = starter + steps_of(visits, J.Q, spare=spare)
     # Mount money's quests after 60 (2026-11-24, the owner: "I would also expect gold to continue after level 60?"; they
     # were the Gold and Balanced routes' end): built once, after the levelling route; the game adds them with Mount
     # money on ("H.money", wowgold.guide.build_steps)
     out["money"] = steps_of(after_sixty(J, visits, shared, farm, home), J.Q)
     return out
+
+
+# ------------------------------------------------------------------------------------------------- the levelling ways
+# Each of _build's levelling ways (a selection, LEVELLING_MARGINS and gold, with a trim, LEVELLING_TRIMS) is built and
+# measured on its own: here, one after the other, or in worker processes side by side (2026-12-07, the owner: "is there
+# a way to make the route builds faster": 12 ways a build, four builds a release). Each way is built from its own copy
+# of the Journey as it is when the ways start (the planner's settings of then in a worker), here or in a worker alike,
+# and the quickest chosen in the same order: the same route whatever the number of workers (_ways).
+BUILD_WORKERS = int(os.environ.get("GF_BUILD_WORKERS") or 0)   # 0: by the machine (_workers); 1: one after the other
+WAYS_CHOSEN = {}     # "H", "H.solo", ...: the way each build chose ([pick, trim]; tools/route_time.py --quick)
+PARALLEL_MIN = 300   # quests in the pool: under this, the ways one after the other (a test's small data)
+
+
+def _begin(c) -> "State":
+    return State(c["start_xp"], c["home"], None)
+
+
+def _trimmed(J, c, kept0, share):
+    """a selection's quests, less lone_trips' at bar share, and its journey (a levelling path: done at 60)"""
+    kept = set(kept0)
+    visits = prune(J.run(_begin(c), kept, stop_level=59))
+    for _ in range(LONE_ROUNDS if share is not None else 0):
+        lone = lone_trips(J, visits, kept, c["lvl0"], share)
+        if not lone:
+            break
+        kept -= lone
+        visits = prune(J.run(_begin(c), kept, stop_level=59))
+    return kept, visits
+
+
+def _measure(c, steps):
+    """(hours, the level its quests reach) for the shared journey's steps: played from each starting zone's leg,
+    level 1 on (2026-11-25: from the starting legs' middle XP with no leg before it, it chose the Orc's Fast 2 h
+    slower than playing it from Durotar did), the mean of them"""
+    db, pool, solo = c["db"], c["pool"], c["solo"]
+    runs = []
+    for race in c["leg_races"] or [None]:
+        walk = RT.walk_of(db, " ".join((c["starter"] if race else []) + steps), race, solo=True,
+                          left_out=set(pool) - solo)
+        h, _, reached = RT.hours(db, c["f"], walk, start_xp=0.0 if race else c["start_xp"], finish=True)
+        runs.append((h, reached))
+    return sum(r[0] for r in runs) / len(runs), min(r[1] for r in runs)
+
+
+def _way(J, c, pi, share) -> list:
+    """one levelling way, without the tail and with it: [(hours, level reached, kept, visits, spare, tail, steps)]"""
+    kept0, spare0 = c["picks"][pi]
+    kept, visits = _trimmed(J, c, kept0, share)
+    early = c["early"]
+    if early:
+        band = lambda q: max(J.Q[q].lvl, c["lvl0"])
+        keep = early_keep(J, kept, early[0], c["shared"], band)
+        kept, spare0 = keep, (early[1] | {q for q in spare0 if band(q) >= SPLIT_LEVEL}) - keep
+        visits = prune(J.run(_begin(c), kept, stop_level=59))
+    # measured as the play-through plays it (2026-11-25): solo, the dungeon quests left out and the spare quests
+    # fitted in to make up for them, with the quests after the levelling ones (level_tail) and without, the quicker
+    # kept (J's minutes and kill XP put back after, so the next way plans the same)
+    held = {q: (Q.mins, Q.kxp) for q, Q in J.Q.items()}
+    J.share(kept)
+    with_spares = fit_spares(J, visits, spare0, c["start_xp"])
+    # (the kept quests the journey stopped short of too: it stops at what the planner counts as 60)
+    tails = [[], level_tail(J, with_spares, c["lshared"] - spare0, c["solo"], c["home"])]
+    for q, (mn, kx) in held.items():
+        J.Q[q].mins, J.Q[q].kxp = mn, kx
+    out = []
+    for tail in tails:
+        way = refine_visits(J, with_spares + tail, _begin(c)) if REFINE else with_spares + tail
+        steps = steps_of(way, J.Q, spare=spare0)
+        h, reached = _measure(c, steps)
+        out.append((h, reached, kept, visits, spare0, tail, steps))
+    return out
+
+
+def _budget() -> int:
+    """the worker processes a build may have in all: GF_BUILD_WORKERS, else the cores less two; one in the packaged
+    companion (a worker would start the app again)"""
+    import sys
+    if getattr(sys, "frozen", False):
+        return 1
+    return max(1, BUILD_WORKERS or (os.cpu_count() or 1) - 2)
+
+
+def _workers(n_jobs: int) -> int:
+    """worker processes for n_jobs jobs: the budget's, at most one a job"""
+    return max(1, min(_budget(), n_jobs))
+
+
+_W = {}   # a worker's Journey and ways (_way_start)
+
+
+def _main_guarded() -> bool:
+    """A worker starts by loading the script that started the build (Windows starts processes afresh): one whose build
+    isn't under `if __name__ == "__main__":` would build again in every worker. Such a script's ways go one after the
+    other (a script given to python -c, or none, has nothing to load)"""
+    import sys
+    path = getattr(sys.modules.get("__main__"), "__file__", None)
+    if not path:
+        return True
+    try:
+        src = Path(path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return "__name__ == \"__main__\"" in src or "__name__ == '__main__'" in src
+
+
+def _settings() -> dict:
+    """the planner's settings as they are now (FACTION_SETTINGS put on, an experiment's changes): every module of the
+    planner's upper-case names, for a worker to have them too"""
+    import pickle
+    import sys
+    out = {}
+    for name, mod in list(sys.modules.items()):
+        if not name.startswith("wowgold.") or name.endswith("_data") or mod is None:
+            continue
+        vals = {}
+        for k, v in vars(mod).items():
+            if k.isupper() and not callable(v) and not isinstance(v, type(sys)):
+                try:
+                    pickle.dumps(v)
+                except Exception:   # noqa: BLE001  (not a setting a worker needs)
+                    continue
+                vals[k] = v
+        out[name] = vals
+    return out
+
+
+def _way_start(blob: bytes, settings: dict):
+    import importlib
+    for name, vals in settings.items():
+        try:
+            mod = importlib.import_module(name)
+        except Exception:   # noqa: BLE001
+            continue
+        for k, v in vals.items():
+            setattr(mod, k, v)
+    _W["blob"] = blob
+
+
+def _way_job(job):
+    """a way in a worker: from its own copy of the Journey (a worker may build more than one)"""
+    import pickle
+    return _way(*pickle.loads(_W["blob"]), *job)
+
+
+def _build_one(db, f, paths, no_group, alts):
+    """build's routes for one task, with its ways for the route guard (ALTS) when alts, and the way it chose"""
+    global ALTS
+    ALTS = {} if alts else None
+    try:
+        routes = build(db, f, paths, no_group=no_group)
+        ways = (ALTS or {}).get((f, no_group)) or []
+    finally:
+        ALTS = None
+    return routes, ways, WAYS_CHOSEN.get(f + (".solo" if no_group else ""))
+
+
+def _builds_start(blob: bytes, settings: dict, inner: int):
+    _way_start(blob, settings)
+    global BUILD_WORKERS
+    BUILD_WORKERS = inner   # (this build's share of the budget, for its ways)
+
+
+def _builds_job(task):
+    import pickle
+    (f, paths, no_group), alts = task
+    return _build_one(pickle.loads(_W["blob"]), f, paths, no_group, alts)
+
+
+def builds(db: dict, tasks, alts: bool = False) -> list:
+    """build for each task ((faction, paths, no_group)), [(routes, ways)] in tasks' order: side by side in worker
+    processes where it pays, each with its share of the budget for its own ways (guide.build_steps: a side's journey
+    and its solo route, both sides; 2026-12-07). Each from its own copy of db, here and in a worker alike (_ways). alts:
+    the route guard's ways (ALTS) of each task, the solo routes' too (the guard plays them: routeguard.alternatives)"""
+    import pickle
+    n = _workers(len(tasks)) if len(db.get("quests") or {}) >= PARALLEL_MIN and _main_guarded() else 1
+    blob = pickle.dumps(db, protocol=pickle.HIGHEST_PROTOCOL)
+    jobs = [(t, alts) for t in tasks]
+    if n <= 1:
+        res = [pickle.loads(pickle.dumps(_build_one(pickle.loads(blob), *t, a), protocol=pickle.HIGHEST_PROTOCOL))
+               for t, a in jobs]
+    else:
+        from concurrent.futures import ProcessPoolExecutor
+        inner = max(1, _budget() // n)
+        with ProcessPoolExecutor(max_workers=n, initializer=_builds_start,
+                                 initargs=(blob, _settings(), inner)) as ex:
+            res = list(ex.map(_builds_job, jobs))
+    out = []
+    for (f, _, no_group), (routes, ways, chosen) in zip(tasks, res):
+        if chosen is not None:
+            WAYS_CHOSEN[f + (".solo" if no_group else "")] = chosen
+        out.append((routes, ways))
+    return out
+
+
+def _ways(J, c, jobs) -> list:
+    """_way for each job ((pick, trim)), in jobs' order: side by side in worker processes where it pays (_workers)"""
+    import pickle
+    n = _workers(len(jobs)) if len(J.Q) >= PARALLEL_MIN and _main_guarded() else 1
+    # (each way from a copy of the Journey and back as a copy, here too: the same start for each way whatever the number
+    # of workers; 2026-12-07, the Alliance's levelling route had one quest's place apart, built one way after the other
+    # against side by side. Since then nothing the planner picks goes by the order a set lists its quests in, or by what
+    # an earlier way left in its caches: sets are walked in quest or map order where a tie or a sum could go by it, and
+    # the camp detours' cache keeps the same walk whichever spots asked first, Journey.detour; tests/test_journey.py)
+    blob = pickle.dumps((J, c), protocol=pickle.HIGHEST_PROTOCOL)
+    if n <= 1:
+        return [pickle.loads(pickle.dumps(_way(*pickle.loads(blob), *job), protocol=pickle.HIGHEST_PROTOCOL))
+                for job in jobs]
+    from concurrent.futures import ProcessPoolExecutor
+    with ProcessPoolExecutor(max_workers=n, initializer=_way_start, initargs=(blob, _settings())) as ex:
+        return list(ex.map(_way_job, jobs))

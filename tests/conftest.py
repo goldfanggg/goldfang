@@ -19,5 +19,17 @@ def _no_terrain(monkeypatch, request):
     monkeypatch.setattr(WR, "_D", None)
 
 
+def pytest_terminal_summary(terminalreporter):
+    """the dry runs' memory after login (test_dryrun's show_memory()), so the live data's growth shows on every run, not only
+    when a loose limit fails (2026-12-05)"""
+    rows = [(rep.nodeid.split("::", 1)[-1], v) for key in ("passed", "failed")
+            for rep in terminalreporter.stats.get(key, []) if getattr(rep, "when", "call") == "call"
+            for k, v in getattr(rep, "user_properties", []) if k == "memory"]
+    if rows:
+        terminalreporter.section("dry run memory")
+        for name, v in rows:
+            terminalreporter.write_line(f"{v}  {name}")
+
+
 def pytest_configure(config):
     config.addinivalue_line("markers", "terrain: uses the real walk ratios (wowgold.walkratio)")

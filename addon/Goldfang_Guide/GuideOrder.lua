@@ -1,0 +1,1021 @@
+-- Goldfang Guide: the rules that order the steps a pass has found (Guide.lua's GuideSteps calls each, through ns):
+-- the zone, your class quests, re-planning from where you are, the step you're walking to held, the hearth first,
+-- hand-ins first, a camp's quests together, a quest to take beside you, objectives right here, a timed quest's clock
+-- (a giver who isn't there: GuideWatch.lua). Split from Guide.lua 2026-12-05 (GuideRoute.lua says how).
+local _, ns = ...
+local GS = ns.GuideShared
+-- (GuideRoute.lua's)
+local stays, heldAt, myArea = GS.stays, GS.heldAt, GS.myArea
+
+-- which zone to quest in (2026-11-16, the owner's choice: "value, with a travel margin"): stay where you are unless
+-- another zone pays MARGIN more gold per level for what's left in it; a zone is only worth the trip with MIN_LEFT of a
+-- level's XP left in it (never across the map for one quest)
+local MARGIN, MIN_LEFT = 0.25, 0.3
+-- the route is a journey (wowgold.journey, 2026-11-23): its own order of zones, not a choice between them as you go
+-- (the "value, with a travel margin" choice above stays for older quest data, which is a set of zones to pick from)
+local JOURNEY = true
+local TRAVEL_MIN = 8   -- minutes: getting to another zone (the fast path's XP per minute)
+
+local NEAR_OBJ, NEAR_GIVER = 100, 60   -- yards: "while you're here"
+local MATE_NEAR = 400   -- yards: a quest sharing an objectives step, taken this near you, is taken before it's done
+local HUB_NEAR = 150    -- yards: a quest to take this near you comes before objectives right beside you
+
+-- (2026-11-25 review, the play-through: 120 left Kharanos's Frostmane Hold and Bitter Rivals at 140-150 yd, and Elwynn's
+-- A Bundle of Trouble at 127, for a step 560 yd off: a town is bigger than 120 yards. 150, not the review's 200: the
+-- play-through to 12 at 200 was ~1 min slower for the Dwarf and 1.5 for the Night Elf than at 150, same for the rest)
+local HANDIN_NEAR = 150   -- yards: a quest ready to hand in this close comes first (you're in town)...
+local HANDIN_DETOUR = 0.3 -- ...or farther, when stopping there on the way to the next step adds this share of that walk
+ns.HANDIN_NEAR = HANDIN_NEAR   -- (the catch-up card's finish part counts its hand-ins as near the same: CatchUp.lua)
+
+-- (TAKE_NEAR 150 -> 300, 2026-12-03: with RED_GAP 5, 0.1 to 0.4 h quicker to 60 for each of the four races; solo the same)
+local TAKE_FAR, TAKE_NEAR, TAKE_SCAN = 600, 300, 40   -- yards, yards, steps: a quest to take this near first (GuideSteps)
+-- ...and one right beside you before a shorter walk (2026-11-27, the play-through's "away and back": a giver within 40
+-- yards while the guide sent you 200-300 off, and back for it after)
+local TAKE_MID, TAKE_HERE = 150, 40
+local OBJ_WIDE = 250   -- yards: objectives this near go first when the step is TAKE_FAR off (and 4 times as far)
+-- your class quests (2026-11-25 review, the play-through: every class step on your map went first and every one elsewhere
+-- next, so an Orc at Sen'jin was sent 2,300 yd to Skull Rock with the Sen'jin accepts 47 yd away, and a Human warrior
+-- 1,738 yd to Goldshire with an accept 35 yd off): one within CLASS_HERE yards still comes first (2026-11-24, the owner:
+-- the next warlock quest was right at the hand-in and the guide walked off), the rest go in just after the route's first
+-- step within CLASS_PASS of them (else after the zone's steps): so never ahead of the step you're at
+local CLASS_HERE, CLASS_PASS = 300, 300
+local CLASS_SCAN = 40   -- route steps looked at for where it passes a class quest (each is a where worked out)
+local CLASS_FAR_SCAN = 400   -- ...and for one in another zone, the route's steps until it gets there (2026-12-01)
+
+-- training before a long trip (where else training goes: GuideTrain.lua's TRAIN_HERE, TRAIN_BEHIND)
+-- ...or first when the trainer's within TRAIN_TRIP yards and the route's next step is TRAIN_TRIP_X times as far or more (or
+-- on another continent): a long trip's about to start, and the trainer's a small step aside from it (2026-12-02 in game,
+-- the owner, a level 15 warrior in Orgrimmar with 8 spells due, the next step the zeppelin to the Undercity: "I've not
+-- been to the trainer in a long time but im not far from a trainer, and it's not telling me to visit it". The route
+-- passing the trainer was looked for from its first quest step on, in Tirisfal)
+local TRAIN_TRIP, TRAIN_TRIP_X = 500, 3
+
+-- re-planned from where you are (2026-11-23, the owner: "does it dynamically define the guide as we do the next step?",
+-- then "yes do all of it"): the zone's next objective steps, up to REPLAN_MAX of them and up to its next accept or
+-- hand-in, go in the order that's the shortest walk from you through them all and on to that next step, by the walking
+-- cost (Paths.lua: over water you've swum in, slower). The route's own order stands until another is REPLAN_GAIN
+-- shorter, and once changed the new order stands the same way (no flip-flopping as you move). Not for a timed quest or
+-- an escort, nor objectives off the map you're on. The steps moved are marked (t.replanned) for the Next box
+local REPLAN_MAX, REPLAN_GAIN = 6, 0.9
+local PERM_SLICE = 120   -- orders tried between looks at the pass's share of the frame (replan)
+local lastPlan   -- the step keys (route index) in the order last chosen
+local function permute(n, f)   -- f(perm) for each order of 1..n (Heap's algorithm)
+	local a, c = {}, {}
+	for i = 1, n do a[i], c[i] = i, 1 end
+	f(a)
+	local i = 1
+	while i <= n do
+		if c[i] < i then
+			local j = (i % 2 == 1) and 1 or c[i]
+			a[j], a[i] = a[i], a[j]
+			f(a)
+			c[i] = c[i] + 1
+			i = 1
+		else
+			c[i] = 1
+			i = i + 1
+		end
+	end
+end
+local function replan(order, chosen, here, px, py, log)
+	if not (chosen and here and px and chosen.area == here) then return end
+	local s
+	for i, t in ipairs(order) do if t.key == chosen.key and not t.special then s = i; break end end
+	if not s then return end
+	local mapID = ns.qdb and ns.qdb.maps and ns.qdb.maps[here]
+	local units, at = {}, s
+	-- (not a step done as you go: it stays last in the zone, t.spread)
+	while order[at] and order[at].key == chosen.key and order[at].st.k == "c" and not order[at].special and not order[at].spread
+		and #units < REPLAN_MAX do
+		local t = order[at]
+		local u = { t }
+		while t.st.grp and order[at + #u] and order[at + #u].st.grp == t.st.grp do u[#u + 1] = order[at + #u] end
+		at = at + #u
+		local best, bd
+		for _, m in ipairs(u) do
+			local Q = ns.Quest(m.st.q)
+			if Q and (Q.timer or Q.escort) then return end   -- (the clock's running: the route's order)
+			local _, _, w = ns.GuideText(m.st, log[m.st.q])
+			w = m.where or w
+			if w and w.area == here then
+				local d = (w.x - px) ^ 2 + (w.y - py) ^ 2
+				if not bd or d < bd then best, bd = w, d end
+			end
+		end
+		if not best then return end   -- (somewhere else: the route's order)
+		u.x, u.y, u.key = best.x, best.y, t.i
+		units[#units + 1] = u
+	end
+	local n = #units
+	if n < 2 then return end
+	local endW   -- the step after them (an accept or a hand-in here): the walk goes on to it
+	local nt = order[at]
+	if nt and nt.key == chosen.key and not nt.special then
+		local _, _, w = ns.GuideText(nt.st, log[nt.st.q])
+		w = nt.where or w
+		if w and w.area == here then endW = w end
+	end
+	local function cost(ax, ay, bx, by)
+		return ns.PathWalkCost and ns.PathWalkCost(mapID, ax, ay, bx, by) or math.sqrt((ax - bx) ^ 2 + (ay - by) ^ 2)
+	end
+	-- (a pass's share of the frame looked at between the walks and every PERM_SLICE orders tried: 6 steps are 720 orders,
+	-- ~1.5 ms with the walks, and it ran in one go past the share; 2026-12-07, the speed check's stress run)
+	local slice = ns.GuideSlice or function() end
+	local from, to, d = {}, {}, {}
+	for i, u in ipairs(units) do
+		from[i] = cost(px, py, u.x, u.y)
+		to[i] = endW and cost(u.x, u.y, endW.x, endW.y) or 0
+		d[i] = {}
+		for j, v in ipairs(units) do d[i][j] = i == j and 0 or cost(u.x, u.y, v.x, v.y) end
+	end
+	slice()
+	local function walk(p)
+		local c = from[p[1]] + to[p[n]]
+		for k = 2, n do c = c + d[p[k - 1]][p[k]] end
+		return c
+	end
+	-- the order kept: the last one chosen for those still to do (new ones after, as the route has them), else the route's
+	local rank = {}
+	for k, key in ipairs(lastPlan or {}) do rank[key] = k end
+	local kept = {}
+	for i = 1, n do kept[i] = i end
+	table.sort(kept, function(a, b)
+		local ra, rb = rank[units[a].key] or (1000 + a), rank[units[b].key] or (1000 + b)
+		return ra < rb
+	end)
+	local keptCost, best, bestCost = walk(kept), nil, nil
+	local tried = 0
+	permute(n, function(p)
+		tried = tried + 1
+		if tried % PERM_SLICE == 0 then slice() end
+		local c = walk(p)
+		if not bestCost or c < bestCost then
+			best, bestCost = {}, c
+			for k = 1, n do best[k] = p[k] end
+		end
+	end)
+	local use = (bestCost < keptCost * REPLAN_GAIN) and best or kept
+	lastPlan = {}
+	for k, i in ipairs(use) do lastPlan[k] = units[i].key end
+	local moved = false
+	for k, i in ipairs(use) do if i ~= k then moved = true end end
+	if not moved then return end
+	local out = {}
+	for _, i in ipairs(use) do for _, t in ipairs(units[i]) do out[#out + 1] = t end end
+	for k, t in ipairs(out) do order[s + k - 1] = t end
+	for _, t in ipairs(units[use[1]]) do t.replanned = true end
+end
+ns.GuideReplanReset = function() lastPlan = nil end   -- (tests)
+
+-- the step you're walking to holds (2026-12-04, the owner: "I am seeing my next quest change a lot... I think the route
+-- should be predetermined"; "I was just walking south for a while (around 2 mins) and then it just sent me running back
+-- up to ratchet undoing all the running I'd done", then "your suggestion above makes sense"): the first step shown
+-- stays first while you walk to it. The order is decided again only at a step's boundary: the step done or skipped
+-- (gone from the list), your quest log changed (an accept, a hand-in, a quest dropped), a level, a new zone; or someone
+-- to talk to HOLD_NEAR yards from you, right where you stand. The "near you" rules (a hand-in or a quest to take close
+-- by, the camp's shortest way round) had re-ordered the steps every 60 yards walked
+local HOLD_NEAR = 40
+-- GS.heldStep: { id = the step's, fp = your log, level and zone when it was shown }
+local function stepId(t)
+	if t.special then return "s:" .. tostring(t.special.skipKey or t.special.title) end
+	return (t.st and (t.st.k .. ":" .. tostring(t.st.q))) or "?"
+end
+ns.GuideStepId = stepId
+function ns.GuideStepHold(order, log, level, here)
+	local ids = {}
+	for id in pairs(log) do ids[#ids + 1] = id end
+	table.sort(ids)
+	local fp = table.concat(ids, ",") .. "|" .. tostring(level) .. "|" .. tostring(here)
+	local first = order[1]
+	if not first then GS.heldStep = nil; return end
+	-- (a town visit orders its own stops, and training before a long trip goes first: neither held back; 2026-12-05, the
+	-- review: "In Crossroads: 1 of 4" showed over the step you'd been walking to)
+	if GS.heldStep and GS.heldStep.fp == fp and stepId(first) ~= GS.heldStep.id and not order.visit and not first.beforeTravel then
+		local at
+		for i, t in ipairs(order) do if stepId(t) == GS.heldStep.id then at = i; break end end
+		if at then
+			local w = first.where or first.special and first.special.where
+			if not w and first.st and not first.special then local _, _, ww = ns.GuideText(first.st, log[first.st.q]); w = ww end
+			-- (only someone to talk to right by you: a hand-in or an accept. Not a kill or a loot because its mobs came
+			-- near: they're on the "Also here" row, and taking over the step was the change as you walk again)
+			-- (and a step of its own right here: a flight path, an item to use, a vendor: same 40 yards)
+			local talk = first.st and (first.st.k == "a" or first.st.k == "t") and not first.special
+				or (first.special and w and true)
+			local y = talk and w and ns.ArrowBearing and ns.ArrowBearing(w)
+			if not (y and y <= HOLD_NEAR) then
+				-- (the held step with its spot's other objectives: one block)
+				local g = order[at].st and order[at].st.grp
+				local a, b = at, at
+				if g then
+					while a > 1 and order[a - 1].st and order[a - 1].st.grp == g do a = a - 1 end
+					while order[b + 1] and order[b + 1].st and order[b + 1].st.grp == g do b = b + 1 end
+				end
+				local block = {}
+				for i = b, a, -1 do table.insert(block, 1, table.remove(order, i)) end
+				for i = #block, 1, -1 do table.insert(order, 1, block[i]) end
+			end
+		end
+	end
+	GS.heldStep = { id = stepId(order[1]), fp = fp }
+end
+ns.GuideStepHoldReset = function() GS.heldStep = nil end   -- (tests)
+
+-- the far stop first, then home (2026-11-28 in game, the owner, a level 13 Undead paladin at Agamand Mills: sent 780 yd
+-- to Brill for the one hand-in left there, then 1,780 yd back west to Bandarion Keep; the keep first and the hearth home
+-- was shorter. The route had a batch of Brill stops there, done already on the route before it changed). When you're
+-- away from your home town, the next stops are in it and the ones after them are out of it, the out-of-town ones first
+-- when that's the shorter walk:
+--   back     the route comes back to town after them (town, out, town): out first, then town. The way home is the same
+--            walk (or hearth) either way, so the hearthstone needn't be ready
+--   hearth   it doesn't come back: with your hearthstone ready, the stops by the first out-of-town one, then home by the
+--            hearth (TravelSteps offers it: they're far from home), then on from home
+-- Not for a stop the town's steps lead to (its accept is there, or a quest before it in its chain), nor when the town's
+-- hand-ins would level you (what that opens could be out there)
+GS.HEARTH_FIRST = true   -- (the play-through's experiments turn it off: GF_HEARTH_FIRST)
+local HF_HOME, HF_AWAY, HF_CLUSTER, HF_SCAN, HF_GAIN = 400, 600, 300, 30, 300   -- yards, yards, yards, steps, yards
+local HEARTH_YARDS = 30 * 7   -- (the hearth's cast and the load, as a walk)
+local hfKeep   -- the town step it was last used for: kept while that's still the step (no flip-flop as you walk)
+local function hearthFirst(order, log)
+	if not (ns.HearthHome and ns.YardsBetween and ns.ArrowBearing) then return end
+	local home, ready = ns.HearthHome()
+	if not home then return end
+	local away = ns.ArrowBearing(home)
+	if not away or away < HF_AWAY then hfKeep = nil; return end
+	-- the steps ahead and where each is (stopping at anything else: a dungeon run, an item to use)
+	local W = {}
+	for k = 1, math.min(#order, HF_SCAN) do
+		local t = order[k]
+		if t.special or (t.st and (t.st.dungeon or t.st.k == "use")) or not (t.st and t.st.q) then break end
+		local _, _, w = ns.GuideText(t.st, log[t.st.q])
+		w = t.where or w
+		if not w then break end
+		W[k] = w
+	end
+	local n = #W
+	local function near(w) local y = ns.YardsBetween(w, home); return y and y <= HF_HOME end
+	if n < 2 or not near(W[1]) then return end
+	local h2 = 1   -- the town's steps: 1..h2
+	while h2 < n and near(W[h2 + 1]) do h2 = h2 + 1 end
+	if h2 == n then return end
+	local town, xp = {}, 0
+	for i = 1, h2 do
+		local t = order[i]
+		town[t.st.q] = true
+		if t.st.k == "t" then local Q = ns.Quest(t.st.q); xp = xp + (Q and (Q.gx or Q.xp) or 0) end
+	end
+	local left = UnitXPMax and UnitXP and (UnitXPMax("player") - UnitXP("player"))
+	if left and left > 0 and xp >= left then return end
+	local function needsTown(q)
+		if town[q] then return true end
+		local Q = ns.Quest(q)
+		for _, x in ipairs(Q and Q.pre or {}) do if town[x] then return true end end
+		for _, x in ipairs(Q and Q.pre1 or {}) do if town[x] then return true end end
+		local b = GS.before[q]
+		if type(b) == "number" then b = { b } end
+		for _, x in ipairs(b or {}) do if town[x] then return true end end
+		return false
+	end
+	-- the out-of-town run (h2+1..o2), to the first step back in town
+	local o2 = h2 + 1
+	while o2 < n and not near(W[o2 + 1]) do o2 = o2 + 1 end
+	local back = o2 < n
+	local last = o2
+	if not back then
+		if not ready then return end
+		last = h2 + 1   -- (the stops by the first one)
+		while last < n do
+			local d = ns.YardsBetween(W[last + 1], W[h2 + 1])
+			if not (d and d <= HF_CLUSTER) then break end
+			last = last + 1
+		end
+		if last == n then return end   -- (what comes after them isn't in sight)
+	end
+	for i = h2 + 1, last do if needsTown(order[i].st.q) then return end end
+	local dTown, dOut = ns.ArrowBearing(W[1]), ns.ArrowBearing(W[h2 + 1])
+	local townOut = ns.YardsBetween(W[h2], W[h2 + 1])
+	if not (dTown and dOut and townOut) then return end
+	-- (the route's way may hearth too: to town when it's FAR off, TravelSteps; once, an hour's cooldown)
+	local FAR = ns.HEARTH_FAR or 1500
+	local function hearthable(d) return ready and d and d >= FAR end
+	local aUsed = hearthable(dTown)
+	local a, b = (aUsed and HEARTH_YARDS or dTown) + townOut, dOut
+	if back then
+		-- (from the last out stop back to town: walked, or the hearth if it's FAR and still ready)
+		local ret = ns.YardsBetween(W[o2], W[o2 + 1])
+		if not ret then return end
+		a = a + ((not aUsed and hearthable(ret)) and HEARTH_YARDS or ret)
+		b = b + (hearthable(ret) and HEARTH_YARDS or ret)
+	else
+		local nx = W[last + 1]
+		local an, bn, hy = ns.YardsBetween(W[last], nx), ns.YardsBetween(home, nx), ns.YardsBetween(W[last], home)
+		if not (an and bn and hy and hy >= FAR) then return end
+		a, b = a + an, b + HEARTH_YARDS + bn
+	end
+	local key = order[1].i or order[1].st.q
+	if not (b + HF_GAIN < a or hfKeep == key) then return end
+	hfKeep = key
+	local moved = {}
+	for i = h2 + 1, last do moved[#moved + 1] = order[i] end
+	for i = 1, h2 do moved[#moved + 1] = order[i] end
+	for i = 1, last do order[i] = moved[i] end
+	local where = home.name or "town"
+	order[1].hearthFirst = back and ("on the way: then back to " .. where .. ", as the route goes there after")
+		or ("nearer from here: then hearth to " .. where)
+end
+ns.GuideHearthFirst = hearthFirst   -- (tests)
+ns.GuideHearthFirstSet = function(on) GS.HEARTH_FIRST = on; hfKeep = nil end   -- (tests, the play-through's experiments)
+
+-- a held step's words (GuideSteps' held, heldAt): "Seeking Refuge: come back at level 8 (its giver is in the Vile Fin
+-- Muckdweller camp, level 9-10)"; short: "Seeking Refuge at level 8 (Vile Fin Muckdweller camp, level 9-10)"
+function ns.GuideHeldWords(h, short)
+	local Q = h and h.st and ns.Quest(h.st.q)
+	local name = Q and Q.name or "a quest"
+	local camp = ns.DangerCampWords and ns.DangerCampWords(h.camp) or ""
+	if h.camp and h.camp.own then   -- (its own mobs over you, fightLevel: "its mobs are level 14-18")
+		local lv = h.camp.lo == h.camp.hi and tostring(h.camp.lo) or (h.camp.lo .. "-" .. h.camp.hi)
+		if short then return string.format("%s at level %d (its mobs: level %s)", name, h.lift or 0, lv) end
+		return string.format("%s: come back at level %d (its mobs are level %s)", name, h.lift or 0, lv)
+	end
+	if short then return string.format("%s at level %d (%s)", name, h.lift or 0, (camp:gsub("^the ", ""))) end
+	local where = h.at == "giver" and "its giver is in " or "its objectives are in "
+	return string.format("%s: come back at level %d (%s%s%s)", name, h.lift or 0, where, camp,
+		(Q and Q.escort) and "; an escort drags you through it" or "")
+end
+
+-- said in chat once a session, a quest held in the zone you're doing (the Next box has the first on its row: GuideHeld)
+local saidHeld = {}
+-- quests ready to hand in, their NPC on this map (2026-11-24 in game, the owner: "just went back to town and i have a
+-- bunch of quests that I could hand in but instead it sends me back out?"; and "the hand in for another quest is
+-- infront of me but you dont do it?", The Adventurer at Brakk, off the route): within HANDIN_NEAR yards they come
+-- first, nearest first, on the route or not; one off the route and farther goes with this zone's steps.
+-- In the town by you on another map (a capital from its zone): first too when it's within HANDIN_TOWN yards and going
+-- there and on to the next step (there and back, with the next on another continent) adds no more than
+-- HANDIN_TOWN_EXTRA (2026-12-05, the play-through's carry check, after the owner's "I've been picking up a lot of quests
+-- and either not doing them or not handing them in": a Tauren's three deliveries to Undercity from Silverpine, done at
+-- 12, were taken past the city at the zeppelin tower five times, 29 to 36, and handed in at 45, the route's own visit;
+-- the rule above looked only at the map you were on. Bethor Iceshard is 640 yards from the tower).
+-- Returns the order and how many of them are within HANDIN_NEAR (travel goes after those)
+do
+local HANDIN_TOWN, HANDIN_TOWN_EXTRA = 700, 1400
+local LEAVE_NEAR = 600   -- yards: a hand-in this close is done before you hearth or fly off (you'd come back for it)
+local HUB = { min = 0, spot = 60, back = 1500, extra = 1500 }   -- (back to the hub, below)
+ns.GuideHub = HUB   -- (the play-through's experiments)
+-- (the towns: the capitals' maps, the hand-in's or yours: Stormwind, Orgrimmar, Ironforge, Thunder Bluff, Darnassus,
+-- Undercity)
+local TOWN_MAPS = { [1453] = true, [1454] = true, [1455] = true, [1456] = true, [1457] = true, [1458] = true }
+ns.GuideHandinTune = function(town, extra) HANDIN_TOWN, HANDIN_TOWN_EXTRA = town, extra or town end   -- (the play-through's experiments)
+function ns.GuideHandinsFirst(order, log, skipped, here, chosen)
+	local handinsHere = 0
+	local first, later, have, rest = {}, {}, {}, {}
+	for _, t in ipairs(order) do if t.st and t.st.k == "t" and not t.special then have[t.st.q] = have[t.st.q] or t end end
+	-- the next step that isn't a hand-in, and how far it is (2026-11-24 in game, the owner: "why is it not sending me
+	-- to the hand-in again?": Misha Tor'kren 260 yards off, the step 1,280 yards the other side of her)
+	-- (the guide's next step whatever it is, a hand-in too: 2026-12-02 in game, the owner by Vrang Wildgore, Vrang's
+	-- Game to hand in to him 190 yards off and Bruised Pride and Lion Hides done early for him too, sent to the
+	-- Crossroads for Fungal Spores first, 1,173 yards: on the way to the first step that wasn't a hand-in. "just did
+	-- this quest and now its sending me away instead of handing it in?"; Bruised Pride's is with Vrang's Game then, as
+	-- he's within HANDIN_NEAR once you're there)
+	local nextW, nextY
+	for _, t in ipairs(order) do
+		if not t.special and t.st then
+			local _, _, w = ns.GuideText(t.st, log[t.st.q])
+			nextW = t.where or w
+			nextY = nextW and ns.ArrowBearing and ns.ArrowBearing(nextW)
+			break
+		end
+	end
+	for q, e in pairs(log) do
+		if ns.ReadyToHandIn(e) and not skipped[q] then
+			local t = have[q] or { st = { k = "t", q = q, leg = 0 }, i = 0, key = chosen.key }
+			local _, _, w = ns.GuideText(t.st, e)
+			if w and here and w.area == here then
+				t.where = t.where or w
+				local yards = ns.ArrowBearing and ns.ArrowBearing(w)
+				local on = nextY and yards and yards < nextY and ns.YardsBetween and ns.YardsBetween(w, nextW)
+				-- (or, before a long trip (a hearth's or a flight's), one within LEAVE_NEAR: 2026-12-05 in game, the owner, the
+				-- escort done at the foot of Ratchet's hill, hand-in up in Ratchet: "would make more sense to hand it in at
+				-- ratchet and then hearth"; "and you need to run back")
+				-- (or one Travel.lua's clock sent you off to by a flight or the hearth, nearer than that: ns.TravelLeaves)
+				local leaving = nextY and ((ns.HEARTH_FAR and nextY >= ns.HEARTH_FAR) or (ns.TravelLeaves and ns.TravelLeaves(nextW)))
+					and yards and yards <= LEAVE_NEAR
+				if yards and (yards <= HANDIN_NEAR or leaving or (on and yards + on - nextY <= HANDIN_DETOUR * nextY)) then
+					first[#first + 1] = { t = t, y = yards }
+				else
+					if not have[q] then later[#later + 1] = t end
+					rest[#rest + 1] = t
+				end
+			elseif w and HANDIN_TOWN > 0 and ns.ArrowBearing and (TOWN_MAPS[ns.qdb.maps and ns.qdb.maps[w.area] or 0]
+				or TOWN_MAPS[C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player") or 0]) then
+				local yards = ns.ArrowBearing(w)
+				if yards and yards <= HANDIN_TOWN then
+					-- (there and on to the next step, less the walk to it; there and back with none on this continent)
+					local on = nextY and ns.YardsBetween and ns.YardsBetween(w, nextW)
+					local extra = on and (yards + on - nextY) or 2 * yards
+					if extra <= HANDIN_TOWN_EXTRA then
+						t.where = t.where or w
+						first[#first + 1] = { t = t, y = yards }
+					end
+				end
+			end
+		end
+	end
+	-- back to the hub (2026-12-06, the owner: "go to camp grab quests, make a loop to complete them, hand them in, grab
+	-- next quests or move on"): HUB.min or more quests finished with their hand-ins at one spot on this map (within
+	-- HUB.spot yards of each other), HUB.back yards from you at most, go first when going there before the next step
+	-- adds HUB.extra yards at most. Off (HUB.min 0) unless measured worth it (the play-through's experiments: GF_HUB)
+	if HUB.min > 0 and #rest > 0 and ns.ArrowBearing and ns.YardsBetween then
+		local spots = {}
+		for _, t in ipairs(rest) do
+			local w = t.where
+			local s
+			for _, x in ipairs(spots) do if ns.YardsBetween(x.w, w) <= HUB.spot then s = x; break end end
+			if not s then s = { w = w, ts = {} }; spots[#spots + 1] = s end
+			s.ts[#s.ts + 1] = t
+		end
+		local moved = {}
+		for _, s in ipairs(spots) do
+			local y = ns.ArrowBearing(s.w)
+			local on = nextW and ns.YardsBetween(s.w, nextW)
+			if #s.ts >= HUB.min and y and y <= HUB.back and (not nextY or not on or y + on - nextY <= HUB.extra) then
+				for _, t in ipairs(s.ts) do first[#first + 1] = { t = t, y = y }; moved[t] = true end
+			end
+		end
+		if next(moved) then
+			local keep = {}
+			for _, t in ipairs(later) do if not moved[t] then keep[#keep + 1] = t end end
+			later = keep
+		end
+	end
+	if #first > 0 then
+		table.sort(first, function(a, b) return a.y < b.y end)
+		local moved, out = {}, {}
+		for _, x in ipairs(first) do
+			moved[x.t] = true; out[#out + 1] = x.t
+			x.t.pullThr = math.max(HANDIN_NEAR, x.y)   -- (held first while you're near it: Visit.lua's hold)
+			if x.y <= HANDIN_NEAR then handinsHere = handinsHere + 1 end
+		end
+		for _, t in ipairs(order) do if not moved[t] then out[#out + 1] = t end end
+		order = out
+	end
+	if #later > 0 then
+		local at = 0
+		for i, t in ipairs(order) do if t.key == chosen.key then at = i end end
+		for j, t in ipairs(later) do table.insert(order, at + j, t) end
+	end
+	return order, handinsHere
+end
+end
+
+-- a camp's quests together (2026-12-05 in game, the owner, done with Consumed by Hatred's 60 Bristleback tusks and sent
+-- back to the same quilboar for Tribes at War: "this quest I'm doing now can definitely be bundled with the 60 tusk quest
+-- I just completed"; the route took Tribes at War's accept from Mangletooth, by the camp, after the tusks' hand-in, as it
+-- planned the tusks at 18 and Tribes at War's kills only from 19). Before the next objectives step of a quest in your
+-- log, a quest of the same visit to the zone (the route's leg: a later round's waits for it, as Visit.lua's pickups do)
+-- whose mobs are the same ones (its kills, or what drops its items) and whose objectives
+-- you can do at your level now: its accept first, when its giver is no more than CAMP_TAKE yards out of the way; and
+-- once it's in your log its objectives step next to this one, one step (their mobs killed together)
+do
+local CAMP_TAKE, CAMP_SCAN = 600, 60
+-- (the route's zones only: not a dungeon run's, an event's or a reputation plan's steps, nor your class quests)
+local CAMP_KEYS_OFF = { dungeon = true, event = true, rep = true, class = true }
+local campMobs, campData = {}, nil
+local function mobsOf(q)
+	if campData ~= ns.qdb then campMobs, campData = {}, ns.qdb end
+	local m = campMobs[q]
+	if m then return m end
+	m = {}
+	local Q = ns.Quest(q)
+	for _, nid in ipairs(Q and Q.obj and Q.obj[1] or {}) do m[nid] = true end
+	for _, iid in ipairs(Q and Q.obj and Q.obj[3] or {}) do
+		local it = ns.QItem(iid)
+		for _, nid in ipairs(it and it.npcs or {}) do m[nid] = true end
+	end
+	campMobs[q] = m
+	return m
+end
+local function sameMobs(a, b)
+	local mb = mobsOf(b)
+	for nid in pairs(mobsOf(a)) do if mb[nid] then return true end end
+	return false
+end
+function ns.GuideCampTogether(order, log, level)
+	local fi
+	for k, t in ipairs(order) do
+		if not t.special and t.st and t.st.k == "c" and log[t.st.q] then fi = k; break end
+		if not t.special and t.st and t.st.k == "t" then break end   -- (a hand-in first: not before the camp)
+	end
+	if not fi then return order end
+	local t = order[fi]
+	local A = t.st.q
+	if not next(mobsOf(A)) or CAMP_KEYS_OFF[t.key] then return order end
+	-- (room in your log for what it takes: none past it, as any accept)
+	local room = ns.QuestLogMax and ns.QuestLogMax() or 40
+	for _ in pairs(log) do room = room - 1 end
+	local campW
+	local take, join = {}, {}
+	for k = fi + 1, math.min(#order, fi + CAMP_SCAN) do
+		local u = order[k]
+		local q = not u.special and u.st and u.st.q
+		if q and q ~= A and u.key == t.key and not (t.st.grp and u.st.grp == t.st.grp) then
+			if u.st.k == "c" and log[q] and not u.spread and sameMobs(A, q) then
+				join[#join + 1] = k
+			elseif u.st.k == "a" and u.st.leg == t.st.leg and room > 0 and not log[q] and not heldAt({ k = "c", q = q }, level) and sameMobs(A, q) then
+				local Q = ns.Quest(q)
+				if Q and not (Q.timer or Q.escort) and ns.ArrowBearing and ns.YardsBetween then
+					if campW == nil then
+						local _, _, w = ns.GuideText(t.st, log[A])
+						campW = t.where or w or false
+					end
+					local _, _, gw = ns.GuideText(u.st, nil)
+					local toG, toC = gw and ns.ArrowBearing(gw), campW and ns.ArrowBearing(campW)
+					local gc = gw and campW and ns.YardsBetween(gw, campW)
+					if toG and toC and gc and toG + gc - toC <= CAMP_TAKE then take[#take + 1] = k; u.campTake = true; room = room - 1 end
+				end
+			end
+		end
+	end
+	if #take == 0 and #join == 0 then return order end
+	local moved, out = {}, {}
+	for _, k in ipairs(take) do moved[k] = true end
+	for _, k in ipairs(join) do moved[k] = true end
+	for k, u in ipairs(order) do
+		if k == fi then
+			for _, j in ipairs(take) do out[#out + 1] = order[j] end
+			out[#out + 1] = u
+			if #join > 0 then
+				local g = t.st.grp or ("camp" .. A)
+				t.st.grp = g
+				-- (after the rest of its own step, the route's "c<q>+<q>")
+				local n = fi + 1
+				while order[n] and order[n].st and order[n].st.grp == g and not moved[n] do out[#out + 1] = order[n]; moved[n] = true; n = n + 1 end
+				for _, j in ipairs(join) do order[j].st.grp = g; out[#out + 1] = order[j] end
+			end
+		elseif not moved[k] then
+			out[#out + 1] = u
+		end
+	end
+	return out
+end
+end
+
+-- (GuideSteps' ordering rules below, through ns: its pass was at Lua 5.1's 60 upvalues)
+-- the zone (GuideSteps): where you are, unless another pays clearly more per level (or you've pinned this one: /gf
+-- stay). legs: each zone's quests left, gold and XP; name: a zone's name for the words. The zone chosen, why, and the
+-- best zone for your level (nil when it's the route's order that decides)
+function ns.GuideChooseZone(legs, todo, here, level, name)
+	local xpMax = UnitXPMax and UnitXPMax("player") or 0
+	if type(xpMax) ~= "number" then xpMax = 0 end
+	local best, cur, start
+	for _, L in pairs(legs) do
+		if L.start and (not start or L.first < start.first) then start = L end
+		-- what a zone is worth: gold per XP (a level) with Mount money on, else XP per minute (2026-11-25: Fast's, now
+		-- the Levelling route's) counting getting there: TRAVEL_MIN for a zone you're not in, so one quick quest isn't a trip
+		local byXp = not ns.MountMoney()
+		if byXp then
+			local m = (L.mins or 0) + ((here and L.area == here) and 0 or TRAVEL_MIN)
+			L.rate = m > 0 and L.xp / m or 0
+		else
+			L.rate = L.xp > 0 and L.gold / L.xp or 0
+		end
+		if L.xp >= MIN_LEFT * xpMax and (not best or L.rate > best.rate or (L.rate == best.rate and L.first < best.first)) then
+			best = L
+		end
+		if here and L.area == here and (not cur or L.first < cur.first) then cur = L end
+	end
+	local pinned = stays()[ns.PlayerName and ns.PlayerName() or "?"]
+	local perLevel = function(L) return xpMax > 0 and ns.MoneyShort and ns.MoneyShort(L.rate * xpMax) or nil end
+	local chosen, why
+	local unit = not ns.MountMoney() and "XP per minute" or "gold per level"
+	if GS.completionist and not (pinned and legs[pinned]) then   -- every quest: finish the zone you're in, then the route's next
+		if cur then
+			chosen, why = cur, "completing " .. name(cur) .. " (every quest)"
+		elseif todo[1] then
+			chosen = legs[todo[1].key]
+			why = "next zone in level order, " .. name(chosen) .. " (every quest)"
+		end
+		best = nil
+	elseif pinned and legs[pinned] then   -- /gf stay, or a zone picked in Details > Guide
+		chosen = legs[pinned]
+		why = (chosen == cur and "staying in " or "you picked ") .. name(chosen)   -- (the Next box's row: follow the route)
+	-- your starting zone first, as a guide starts you (to 12, not 10: 2026-11-25, the play-through against the reference,
+	-- hours to 25: a Troll shaman's Call of Fire ends at the Crossroads at 11 with Durotar unfinished, and "here in The
+	-- Barrens" kept him there, the route's Silverpine passed over: Gold 17.6 to 16.3, Fast 18.4 to 17.5, the rest the same)
+	elseif start and (start == cur or level < 12) then
+		chosen, why = start, "your starting zone, " .. name(start)
+	elseif JOURNEY then
+		-- the route is one journey (2026-11-23, wowgold.journey: the owner, "it should flow though the zones"): what's
+		-- left here first, then the route's next zone in its order; no switching to another zone that pays a bit more
+		if cur then
+			chosen, why = cur, "here in " .. name(cur) .. ", on your route"
+		elseif todo[1] then
+			chosen = legs[todo[1].key]
+			why = "next on your route, " .. name(chosen)
+		end
+		best = nil
+	elseif cur and (not best or best == cur or cur.rate >= best.rate * (1 - MARGIN)) then
+		chosen = cur
+		local more = (best and best ~= cur) and math.floor((best.rate / math.max(cur.rate, 1e-9) - 1) * 100 + 0.5) or 0
+		why = more >= 5 and string.format("here in %s: %s pays only %d%% more, not worth the trip", name(cur), name(best), more)
+			or ("here in " .. name(cur) .. ": the best for your level right now")
+	elseif best then
+		chosen = best
+		if cur and cur.rate > 0 then
+			why = string.format("%s pays %d%% more " .. unit .. " than here (%d %s left)", name(best),
+				math.floor((best.rate / cur.rate - 1) * 100 + 0.5), best.n, best.n == 1 and "quest" or "quests")
+		else
+			local pl = ns.MountMoney() and perLevel(best) or nil
+			why = string.format("best for your level: %s (%d quests%s)", name(best), best.n, pl and (", ~" .. pl .. " a level") or "")
+		end
+	elseif todo[1] then
+		chosen = legs[todo[1].key]
+		why = "next on your route, " .. name(chosen)
+	end
+	if chosen and not chosen.area then why = "next on your route" end   -- (older quest data: no zones marked in the route)
+	chosen = chosen or { key = "none" }
+	return chosen, why, best
+end
+-- your class quests not right here (GuideSteps' clsAway), placed in the order: where the route passes each, else after
+-- the place you're at, or when the route takes you to its zone or continent; training before a long trip. zoneEnd: the
+-- order's last step of the chosen zone. The order
+function ns.GuideClassPlaces(order, clsHere, clsAway, zoneEnd, log)
+	local after, tail, wh, far, now1 = {}, {}, {}, {}, {}
+	-- (each step's place worked out as it's needed, ~3 ms over a long order: in a guide pass, its share of the frame
+	-- spent, on from here next frame; Guide.lua's GuideSlice. 2026-12-07, the speed check)
+	local slice = ns.GuideSlice or function() end
+	for _, c in ipairs(clsAway) do
+		local at, looked = nil, 0
+		-- (training before a long trip, TRAIN_TRIP: the trainer near you, the route's next step far off)
+		-- (the trainer's distance from where you are now: the nearest trainer's answer is kept a while, Services.lua)
+		local ty = c.train and c.where and ns.ArrowBearing and ns.ArrowBearing(c.where)
+		if ty and ty <= TRAIN_TRIP then
+			for k = #clsHere + 1, #order do
+				local u = order[k]
+				if not u.special and u.key ~= "class" then
+					if wh[u] == nil then
+						slice()
+						local _, _, w = ns.GuideText(u.st, log[u.st.q])
+						wh[u] = u.where or w or false
+					end
+					if wh[u] then
+						local yn, _, whyNot = ns.ArrowBearing(wh[u])
+						if (yn and yn >= ty * TRAIN_TRIP_X) or (not yn and whyNot == "on another continent") then
+							c.beforeTravel = true
+							now1[#now1 + 1] = c
+						end
+					end
+					break
+				end
+			end
+		end
+		if c.where and ns.YardsBetween then
+			for k = #clsHere + 1, #order do
+				local u = order[k]
+				if not u.special and u.key ~= "class" then
+					looked = looked + 1
+					if looked > CLASS_SCAN then break end
+					if wh[u] == nil then   -- (each step's place worked out once in this pass)
+						slice()
+						local _, _, w = ns.GuideText(u.st, log[u.st.q])
+						wh[u] = u.where or w or false
+					end
+					local d = wh[u] and ns.YardsBetween(wh[u], c.where)
+					if d and d <= CLASS_PASS then at = u; break end
+				end
+			end
+		end
+		-- in another zone the route goes to later: when it's there (by a step passing close, else its first step
+		-- there), not a trip now. 2026-12-01 in game, the owner, a level 10 warrior in Mulgore sent 3,491 yards to
+		-- Veteran Uzzek in the Barrens: "do I need to run there now? wouldn't it be better to get Thunder Bluff flight
+		-- path". The route's Barrens steps were more than CLASS_SCAN steps on
+		if not at and c.where and not c.train and c.where.area ~= myArea() then
+			local first, inZone, looked2 = nil, 0, 0
+			for k = #clsHere + 1, #order do
+				local u = order[k]
+				if not u.special and u.key ~= "class" then
+					looked2 = looked2 + 1
+					if looked2 > CLASS_FAR_SCAN then break end
+					if wh[u] == nil then
+						slice()
+						local _, _, w = ns.GuideText(u.st, log[u.st.q])
+						wh[u] = u.where or w or false
+					end
+					local w = wh[u]
+					if w and w.area == c.where.area then
+						first = first or u
+						local d = ns.YardsBetween and ns.YardsBetween(w, c.where)
+						if d and d <= CLASS_PASS then at = u; break end
+						inZone = inZone + 1
+						if inZone > CLASS_SCAN then break end
+					end
+				end
+			end
+			at = at or first
+		end
+		local _, _, why = nil, nil, nil
+		if not at and c.where and ns.ArrowBearing then _, _, why = ns.ArrowBearing(c.where) end
+		if now1[#now1] == c then
+			-- (placed first, below)
+		elseif at then
+			after[at] = after[at] or {}
+			table.insert(after[at], c)
+		elseif c.train then   -- (behind: after this place; else when the route passes a trainer)
+			if c.special.behind then tail[#tail + 1] = c else far[#far + 1] = c end
+		elseif why == "on another continent" then
+			-- (when the route takes you there: 2026-11-25, the play-through, a Troll shaman at 23 in the Barrens
+			-- was sent by zeppelin to Alterac for Grant's Shield's accept and straight back)
+			far[#far + 1] = c
+		else
+			tail[#tail + 1] = c
+		end
+	end
+	-- the ones the route doesn't pass: once you've done the place you're at, not after the whole zone
+	-- (2026-11-25: after the zone, a hunter's pet and a warlock's Voidwalker came past level 12; the owner wants
+	-- class quests worked in, and the Voidwalker taken where it's offered)
+	local hubEnd = #clsHere
+	for k = #clsHere + 1, math.min(#order, zoneEnd) do
+		local u = order[k]
+		if u.special or u.key == "class" then break end
+		if wh[u] == nil then
+			local _, _, w = ns.GuideText(u.st, log[u.st.q])
+			wh[u] = u.where or w or false
+		end
+		local d = wh[u] and ns.ArrowBearing and ns.ArrowBearing(wh[u])
+		if not d or d > CLASS_HERE then break end
+		hubEnd = k
+	end
+	zoneEnd = hubEnd
+	local out, pending = {}, {}
+	for k, t in ipairs(order) do
+		out[#out + 1] = t
+		for _, c in ipairs(after[t] or {}) do pending[#pending + 1] = c end
+		-- (after the step and the rest of its spot's objectives: not in the middle of a "c<q>+<q>" step)
+		local nx = order[k + 1]
+		if not (t.st.grp and nx and nx.st.grp == t.st.grp) then
+			for _, c in ipairs(pending) do out[#out + 1] = c end
+			pending = {}
+		end
+		if k == zoneEnd then for _, c in ipairs(tail) do out[#out + 1] = c end end
+	end
+	for _, c in ipairs(pending) do out[#out + 1] = c end
+	if zoneEnd == 0 then for i = #tail, 1, -1 do table.insert(out, 1, tail[i]) end end
+	for _, c in ipairs(far) do out[#out + 1] = c end
+	for i = #now1, 1, -1 do table.insert(out, #clsHere + 1, now1[i]) end
+	order = out
+	return order
+end
+-- a quest to take right beside you, before a step a walk away (GuideSteps, after the hand-ins first: handinsHere of
+-- them); the order changed in place
+function ns.GuideTakeNear(order, handinsHere, log, here)
+	local first
+	for k, t in ipairs(order) do if not t.special and k > handinsHere then first = k; break end end
+	local nlog0 = 0
+	for _ in pairs(log) do nlog0 = nlog0 + 1 end
+	if first and ns.ArrowBearing and nlog0 < ns.QuestLogMax() and not (IsIndoors and IsIndoors()) then
+		local t1 = order[first]
+		local _, _, w1 = ns.GuideText(t1.st, log[t1.st.q])
+		w1 = t1.where or w1
+		local d1, _, why1 = nil, nil, nil
+		if w1 then d1, _, why1 = ns.ArrowBearing(w1) end
+		local reach = (((d1 and d1 >= TAKE_FAR) or why1 == "on another continent") and TAKE_NEAR)
+			or (d1 and d1 >= TAKE_MID and TAKE_HERE) or nil
+		if reach then
+			local pick, pd
+			for k = first + 1, math.min(#order, first + TAKE_SCAN) do
+				local t = order[k]
+				-- (not a timed or escort quest: taking it starts the clock, or the escort, and the step after is
+				-- a walk away)
+				local Q = not t.special and t.st.k == "a" and t.key ~= "class" and ns.Quest(t.st.q)
+				if Q and not (Q.timer or Q.escort) then
+					local _, _, w = ns.GuideText(t.st, log[t.st.q])
+					w = t.where or w
+					local y = w and w.area == here and ns.ArrowBearing(w)
+					if y and y <= reach and (not pd or y < pd) then pick, pd = k, y end
+				end
+			end
+			if pick then
+				local t = table.remove(order, pick)
+				t.takeNear, t.pullThr = true, reach
+				table.insert(order, first, t)
+			end
+		end
+	end
+end
+-- objectives right beside you first (GuideSteps' list, changed in place)
+function ns.GuideNearFirst(list, log)
+	if #list > 1 and not list[1].special and not list[1].visit and not list[1].held and list[1].where and ns.ArrowBearing
+		and not (IsIndoors and IsIndoors()) then
+		local first = ns.ArrowBearing(list[1].where)
+		local pick, py
+		-- ...but not while a quest that shares its step (the route's "c<q>+<q>": their mobs mixed) is about to be taken
+		-- near you (2026-11-25 in game, the owner, at the Crossroads: "you have me farming plainstriders without picking
+		-- up the other quests when some of these mob groups overlap, I could be doing 3 quests at the same time"; the
+		-- beaks were pulled ahead of Raptor Thieves' and Thork's accepts, the route's step for all three after them)
+		local function waitsForMates(l, upto)
+			local g = l.i and GS.steps.grp[l.i]
+			if not g then return false end
+			local mates, j = {}, l.i
+			while j > 1 and GS.steps.grp[j - 1] == g do j = j - 1 end
+			while GS.steps.grp[j] == g do mates[math.floor(GS.steps.kq[j] / 8192)] = true; j = j + 1 end
+			for k = 1, upto - 1 do
+				local e = list[k]
+				for _, q in ipairs(e.quests or {}) do
+					if mates[q] and not log[q] and e.where then
+						local y = ns.ArrowBearing(e.where)
+						if y and y <= MATE_NEAR then return true end
+					end
+				end
+			end
+			return false
+		end
+		-- ...nor ahead of a quest to take right here: what you'll do out there is taken before you head out (2026-11-25 in
+		-- game, the owner: "We should really be collecting what we can / what we intend to do in each area before we
+		-- head out")
+		local takeHere = false
+		local f1 = list[1]
+		if first and first <= HUB_NEAR and (f1.st.k == "a" or f1.does) then
+			for _, d in ipairs(f1.does or { f1.st }) do if d.k == "a" then takeHere = true end end
+		end
+		for i = 2, takeHere and 1 or #list do   -- (the pass's 8: what the play-through has always measured, 2026-12-04)
+			local l = list[i]
+			-- (not one done as you go: its step is for finishing it, after the rest of the zone)
+			if l.st.k == "c" and not l.special and not l.spread and l.where and not waitsForMates(l, i) then
+				local y = ns.ArrowBearing(l.where)
+				if y and (y <= NEAR_OBJ or (first and first >= TAKE_FAR and y <= OBJ_WIDE and y < first / 4)) and (not first or y < first) and (not py or y < py) then pick, py = i, y end
+			end
+		end
+		-- (not ahead of a timed quest running: ns.GuideClockFirst put it first, its clock is going)
+		local f1q = not f1.special and f1.st.k == "c" and ns.Quest(f1.st.q)
+		if pick and not (f1q and f1q.timer) then
+			local l = table.remove(list, pick)
+			l.why = "right here: do it on the way"
+			l.pull = (py <= NEAR_OBJ) and NEAR_OBJ or OBJ_WIDE
+			table.insert(list, 1, l)
+		end
+	end
+end
+-- while you're here (GuideSteps): a later step right beside you, from the order, not one the list shows; or nil
+function ns.GuideNearbyStep(list, order, log, here)
+	local shown = {}   -- (the pass's 8: limited to the Next box's 3, a Human took 1.6 h longer to 60; 2026-12-04)
+	for k = 1, #list do for _, q in ipairs(list[k].quests or {}) do shown[q] = true end end
+	local nearby
+	for _, t in ipairs(order) do
+		if not shown[t.st.q] and (t.st.k == "c" or (t.st.k == "a" and t.key == (here or "?"))) then
+			local title, sub, w = ns.GuideText(t.st, log[t.st.q])
+			local yards = w and ns.ArrowBearing and ns.ArrowBearing(w)
+			if yards and yards <= (t.st.k == "c" and NEAR_OBJ or NEAR_GIVER) and (not nearby or yards < nearby.yards) then
+				nearby = { st = t.st, title = title, sub = sub, where = w, yards = yards }
+			end
+		end
+	end
+	return nearby
+end
+
+local function sayHeld(held, chosen)
+	if not (ns.Print and chosen and chosen.key) then return end
+	for _, h in ipairs(held) do
+		if h.key == chosen.key and not saidHeld[h.st.q] then
+			saidHeld[h.st.q] = true
+			ns.Print("Guide: holding " .. ns.GuideHeldWords(h) .. ".")
+		end
+	end
+end
+
+-- a quest in your log ready to hand in: done, or with nothing to do but the hand-in (2026-11-24 in game: A Simmering
+-- Storm, "bring the orb to Rezlak", has no objectives and the game never calls it complete; it read "Drop")
+-- seconds left on a timed quest in your log, or nil (the newer client's C_QuestLog.GetTimeAllowed: allowed, elapsed;
+-- the older one's quest timers by log index)
+function ns.QuestTimeLeft(q)
+	local Q = C_QuestLog
+	if Q and Q.GetTimeAllowed then
+		local ok, total, elapsed = pcall(Q.GetTimeAllowed, q)
+		if ok and type(total) == "number" and type(elapsed) == "number" and total > 0 then return math.max(0, total - elapsed) end
+	end
+	if GetQuestTimers and GetQuestIndexForTimer and GetQuestLogTitle then
+		local timers = { GetQuestTimers() }
+		for i, secs in ipairs(timers) do
+			local idx = GetQuestIndexForTimer(i)
+			local id = idx and select(8, GetQuestLogTitle(idx))
+			if id == q and type(secs) == "number" then return secs end
+		end
+	end
+	return nil
+end
+
+-- the clock (2026-12-05 in game, the owner: Trial at the Field of Giants "is already failed before I was told to start
+-- it and there was no urgency given on it"): a timed quest in your log, running, has its steps first, ahead of every
+-- "near you" rule, hold and visit (a hand-in right by you, HANDIN_NEAR, stays ahead: seconds). A failed quest's steps
+-- give way to one: abandon it and take it again from its giver
+function ns.GuideClockFirst(order, log)
+	-- (a giver taken to be away, below: their quests to take set aside for now)
+	if ns.GiverAwayAny and ns.GiverAwayAny() then
+		local kept = {}
+		for _, t in ipairs(order) do
+			local w = t.where
+			if not w and t.st and t.st.k == "a" and not t.special then local _, _, ww = ns.GuideText(t.st, nil); w = ww end
+			if not (t.st and t.st.k == "a" and not t.special and w and w.whoId and ns.GiverAway(w.whoId)) then kept[#kept + 1] = t end
+		end
+		order = kept
+	end
+	local running, failed = {}, {}
+	for q, e in pairs(log) do
+		local Q = ns.Quest(q)
+		-- (an escort failed: its NPC takes a long while to come back, so it's skipped, not sent back to; 2026-12-05 in
+		-- game, the owner, Gilthares gone after Free From the Hold failed: "this quest should be a skip if the dude isn't
+		-- here, the respawn is very very long")
+		if e.failed and Q and Q.escort then
+			ns.GuideSkipFor(q, "the escort failed and its NPC takes a long while to come back")
+			failed[q] = false
+		elseif e.failed then failed[q] = Q
+		elseif Q and Q.timer and not ns.ReadyToHandIn(e) then running[q] = true end
+	end
+	if not next(running) and not next(failed) then return order end
+	local front, rest, keep = {}, {}, 0
+	for k, t in ipairs(order) do   -- (hand-ins right by you, already first, stay first)
+		if t.st and t.st.k == "t" and not t.special and k == keep + 1 and (t.pullThr or 0) <= HANDIN_NEAR and t.pullThr then
+			keep = k
+		end
+	end
+	for k, t in ipairs(order) do
+		local q = t.st and t.st.q
+		if k <= keep then front[#front + 1] = t
+		elseif q and failed[q] ~= nil and not t.special then   -- (its own steps go: the one below stands for them, or none)
+		elseif q and running[q] and not t.special and t.st.k ~= "a" then table.insert(front, keep + 1 + (#front - keep), t)
+		else rest[#rest + 1] = t end
+	end
+	for q, Q in pairs(failed) do
+		if Q ~= false then   -- (an escort: skipped above)
+		local _, _, w = ns.GuideText({ k = "a", q = q }, nil)
+		table.insert(front, keep + 1, { st = { k = "redo", q = q }, key = "redo", special = {
+			title = "Take " .. (Q and Q.name or "the quest") .. " again",
+			sub = (w and w.who) and ("abandon it, then " .. w.who) or "abandon it in your quest log, then take it again",
+			where = w, why = "it failed" .. ((Q and Q.timer) and " (its time ran out)" or "")
+				.. ": abandon it in your quest log and its giver gives it again" } })
+		end
+	end
+	for _, t in ipairs(rest) do front[#front + 1] = t end
+	return front
+end
+
+-- a planned dungeon run's steps come first, but not ahead of the quests you carry where you are when the run's next step
+-- is somewhere else: their steps on this map (objectives, hand-ins) are moved to the front, in their order, and the run
+-- goes after them; the quests you haven't taken here yet wait till after it. Returns how many went first (the run goes
+-- in after them). 2026-12-05, the quest-carry investigation (the owner's level 13-20 Tauren warrior): his Ragefire Chasm
+-- run, planned at 16 in the Barrens, sent him at once to Orgrimmar and Undercity for its pick-ups; Silverpine was next
+-- door, and about 20 Barrens quests he carried waited ~8 hours of play.
+-- For RUN_WAIT levels from when the run first would take you away (db.dungeonWait, per character and run), then the run
+-- goes first as before (2026-12-05, the play-through: waiting with no end, a Zul'Farrak run waited from 45 to 60, every
+-- zone having quests of yours in it). Measured on the play-through, dungeons on, runs to 30 (warriors; hours to 60,
+-- quests carried 3+ h): Tauren 134.1 -> 132.3 h and 165 -> 145, Orc 134.1 -> 133.2 and 160 -> 143, Troll 133.4 -> 132.6
+-- and 158 -> 145, Undead 136.6 -> 133.6 and 167 -> 152, Human 131.5 -> 129.0 and 150 -> 131, Night Elf 134.4 -> 133.4
+-- and 153 -> 136, Dwarf and Gnome 131.2 -> 129.2 and 156 -> 129; to 25 the same or quicker, dungeon quests done the same
+local RUN_WAIT = 2
+function ns.GuideRunAfter(order, runTodo, log, here, run)
+	local first = runTodo[1]
+	if not (here and first and ns.GuideText and ns.db) then return 0 end
+	local w = first.special and first.special.where or first.where
+	if not w then
+		local _, _, fw = ns.GuideText(first.st, log[first.st.q])
+		w = fw
+	end
+	if w and w.area == here then return 0 end   -- (the run's next step is here: nothing left behind)
+	local who, id = ns.PlayerName and ns.PlayerName() or "?", run and run.id or 0
+	local level = UnitLevel and UnitLevel("player") or 1
+	ns.db.dungeonWait = ns.db.dungeonWait or {}
+	local W = ns.db.dungeonWait[who]
+	if not (W and W.id == id) then
+		W = { id = id, level = level }
+		ns.db.dungeonWait[who] = W
+	end
+	if level - W.level >= RUN_WAIT then return 0 end
+	local front, rest = {}, {}
+	for _, t in ipairs(order) do
+		local st, mine = t.st, false
+		if st and st.q and log[st.q] and (st.k == "c" or st.k == "t") and not t.special then
+			local _, _, tw = ns.GuideText(st, log[st.q])
+			tw = t.where or tw
+			mine = tw and tw.area == here or false
+		end
+		if mine then front[#front + 1] = t else rest[#rest + 1] = t end
+	end
+	if #front == 0 then return 0 end
+	local n = #front
+	for i, t in ipairs(rest) do front[n + i] = t end
+	for i, t in ipairs(front) do order[i] = t end
+	return n
+end
+
+function ns.ReadyToHandIn(e)
+	if not e or e.failed then return false end   -- (a failed one is taken again, not handed in: 2026-12-05)
+	if e.complete then return true end
+	if not (type(e.objectives) == "table" and #e.objectives == 0) then return false end
+	-- (and the data agrees it has nothing to do: not one whose objectives the game hasn't sent yet)
+	local Q = ns.Quest and ns.Quest(e.id)
+	local o = Q and Q.obj
+	-- (nor an escort or a quest with a place to reach: nothing in the data to count, but done only when the game says;
+	-- 2026-12-05 in game, Free From the Hold read "Hand in" while Gilthares was still being walked to Ratchet)
+	if Q and (Q.escort or (ns.GuideTrigOf and ns.GuideTrigOf(e.id))) then return false end
+	return Q ~= nil and not (o and ((o[1] and #o[1] > 0) or (o[2] and #o[2] > 0) or (o[3] and #o[3] > 0)))
+end
+
+-- (for the guide's other files: ns.GuideShared)
+GS.CLASS_HERE, GS.replan, GS.hearthFirst, GS.sayHeld = CLASS_HERE, replan, hearthFirst, sayHeld

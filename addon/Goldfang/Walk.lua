@@ -15,14 +15,17 @@ local MAX_NODES = 60000 -- cells looked at, at most, in one search
 -- a search a frame at a time (2026-12-02 in game, the owner: "the latest releases ... are making me stutter"; the
 -- profiler had Goldfang and the guide at 360-380 ms a frame: a search to its limit took 130 ms in one go, and the
 -- nearest-service and travel lookups ran one each time you'd gone 25 yards): ns.WalkLater's searches run BUDGET_MS a
--- frame (ns.WalkPump, on every frame while there are any), the answer when they're done
-local BUDGET_MS = 2
-local CHECK_EVERY = 128   -- cells between looks at the clock
+-- frame (ns.WalkPump, on every frame while there are any), the answer when they're done. 2026-12-05, the owner's
+-- profiler running round the Barrens: Goldfang over 1 ms 155 times in 30 s; a frame with a search in it was always 2 ms,
+-- so the share is under 1 ms now (a search takes more frames, the same work in all)
+local BUDGET_MS = 0.7
+local CHECK_EVERY = 64   -- cells between looks at the clock
 local clockMs = debugprofilestop or function() return os.clock() * 1000 end
 local sliceEnd            -- (while ns.WalkPump runs one: when this frame's share is up; nil: a search all at once)
 local function pause(seen)
 	if sliceEnd and seen % CHECK_EVERY == 0 and clockMs() > sliceEnd then coroutine.yield() end
 end
+ns.WalkPause = pause   -- (other searches run by ns.WalkLater: Paths.lua's walked routes)
 
 -- per character: can be there, east side open, south side open, water
 local THERE, EAST, SOUTH, WET = {}, {}, {}, {}
@@ -73,6 +76,8 @@ local function grid(cont)
 	return g
 end
 ns.WalkGrid = grid   -- (tests)
+-- is there a walking map for the continent (without reading it in)
+function ns.WalkHasMap(cont) return ns.walkData ~= nil and ns.walkData[cont] ~= nil end
 
 local function at(g, i) return g.s:byte(i) end
 
@@ -318,9 +323,13 @@ function ns.WalkFromFresh(cont, wx, wy, targets, limit)   -- (the search before 
 	return out
 end
 
+local smoothPath   -- (below: the way drawn as it's walked)
+
 -- the way on foot from a world point to another (A*, Walk.lua's steps): the cells' centres in order from yours to the
--- target's, world yards { {n, w}, ... }, and its length in yards; nil when there's no map or no way within MAX_NODES
-function ns.WalkPath(cont, wx, wy, tx, ty)
+-- target's, world yards { {n, w}, ... }, and its length in yards; nil when there's no map or no way within MAX_NODES.
+-- smooth (the arrow's and the map's ways): the points it bends at, as it's walked, not every cell (smoothPath); the
+-- length is the cells' still
+function ns.WalkPath(cont, wx, wy, tx, ty, smooth)
 	local g = grid(cont)
 	if not g then return nil end
 	local src, dst = standOn(g, wx, wy), standOn(g, tx, ty)
@@ -366,7 +375,225 @@ function ns.WalkPath(cont, wx, wy, tx, ty)
 	end
 	-- (the ends where you and the target are, not their cells' centres)
 	out[1], out[#out] = { wx, wy }, { tx, ty }
+	if smooth then out = smoothPath(g, out) end
 	return out, dist[dst] * g.cell
+end
+
+-- can the straight line from one world point to another be walked, cell by cell (true), or does it cross a cell you
+-- can't be in or a side you can't cross (false); nil with no walking map. 2026-12-05 in game, the owner, the way to
+-- Stonetalon drawn straight west from the Barrens: "there is no path here through that mountain". The way round
+-- (a canyon to the north) was only 1.1 times the line, so the line was drawn: a line over a ridge is drawn as the way
+-- round now, however little longer that is (Arrow.lua, Pins.lua)
+local function sideOpen(g, p, q)   -- (two cells side by side: the side between them open)
+	local C = g.c
+	if q == p + 1 then return EAST[at(g, p)] end
+	if q == p - 1 then return EAST[at(g, q)] end
+	if q == p + C then return SOUTH[at(g, p)] end
+	if q == p - C then return SOUTH[at(g, q)] end
+	return false
+end
+function ns.WalkLineOpen(cont, wx, wy, tx, ty)
+	local g = grid(cont)
+	if not g then return nil end
+	local a, b = standOn(g, wx, wy), standOn(g, tx, ty)
+	if not (a and b) then return false end
+	local C = g.c
+	local steps = math.max(1, math.ceil(math.sqrt((tx - wx) ^ 2 + (ty - wy) ^ 2) / (g.cell / 3)))
+	local prev = a
+	for k = 1, steps do
+		local i = cellOf(g, wx + (tx - wx) * k / steps, wy + (ty - wy) * k / steps)
+		if k == steps then i = b end
+		if not i then return false end
+		if i ~= prev then
+			if not THERE[at(g, i)] then return false end
+			local r0, c0 = math.floor((prev - 1) / C), (prev - 1) % C
+			local r1, c1 = math.floor((i - 1) / C), (i - 1) % C
+			local ok
+			if math.abs(r1 - r0) + math.abs(c1 - c0) == 1 then
+				ok = sideOpen(g, prev, i)
+			elseif math.abs(r1 - r0) == 1 and math.abs(c1 - c0) == 1 then   -- (a corner: either way round it)
+				local m1, m2 = r0 * C + c1 + 1, r1 * C + c0 + 1
+				ok = (THERE[at(g, m1)] and sideOpen(g, prev, m1) and sideOpen(g, m1, i))
+					or (THERE[at(g, m2)] and sideOpen(g, prev, m2) and sideOpen(g, m2, i))
+			else
+				ok = false   -- (a jump: a lift or a gap the line doesn't take)
+			end
+			if not ok then return false end
+			prev = i
+		end
+	end
+	return true
+end
+
+-- ---------------------------------------------------------------- the way drawn as it's walked
+-- (2026-12-06, the owner: the learned-path lines showed square corners, stair-steps from the grid's cells.) A way found
+-- cell by cell zigzags on the grid where it's walked in a straight line, and turns square where it's walked round a
+-- bend. Drawn and aimed along, it's the fewest points it bends at, each straight line between them checked on the grid
+-- (string-pulling), and each bend's corner cut a little where the cut is open too: never over a cell you can't be in, a
+-- side you can't cross (a wall, tools/terrain.py WALLS, closes the sides it crosses) or through water the way didn't
+-- swim. The same rule for the walked routes (Paths.lua), on the squares you've walked.
+
+-- the cells a straight line crosses, in order (cell coordinates as decimals, a cell 1 by 1): enter(r, c, dr, dc) for
+-- each, with its step from the last (0, 0 the first; dr and dc both set: through a corner exactly), false to stop.
+-- True when it went the whole way
+function ns.GridCross(r0, c0, r1, c1, enter)
+	local floor, abs, huge = math.floor, math.abs, math.huge
+	local r, c, re, ce = floor(r0), floor(c0), floor(r1), floor(c1)
+	if not enter(r, c, 0, 0) then return false end
+	local dr, dc = r1 - r0, c1 - c0
+	local sr, sc = dr > 0 and 1 or -1, dc > 0 and 1 or -1
+	local tdr, tdc = dr ~= 0 and abs(1 / dr) or huge, dc ~= 0 and abs(1 / dc) or huge
+	local tr = dr > 0 and (r + 1 - r0) * tdr or dr < 0 and (r0 - r) * tdr or huge
+	local tc = dc > 0 and (c + 1 - c0) * tdc or dc < 0 and (c0 - c) * tdc or huge
+	while r ~= re or c ~= ce do
+		local mr, mc
+		if r == re then mr, mc = 0, sc
+		elseif c == ce then mr, mc = sr, 0
+		elseif abs(tr - tc) < 1e-9 then mr, mc = sr, sc
+		elseif tr < tc then mr, mc = sr, 0
+		else mr, mc = 0, sc end
+		if mr ~= 0 then r, tr = r + mr, tr + tdr end
+		if mc ~= 0 then c, tc = c + mc, tc + tdc end
+		if not enter(r, c, mr, mc) then return false end
+	end
+	return true
+end
+
+-- a line of points (X[k], Y[k]) as the fewest that keep to it: from each, the farthest point on that open(x0, y0, x1, y1,
+-- i, j) says the straight line to is (twice as far each look, then back by halves: a few looks, not one a point); the
+-- next point always (a step of the way itself: a lift, a gap). Then each bend's corner cut a quarter of its shorter
+-- side, at most cut, where open says the cut is too (else half that, else the bend). Two arrays, the line's. wait
+-- (ns.WalkPause, in a search run a frame at a time): a look at the frame's clock after each line looked along
+function ns.PullLine(X, Y, open, cut, wait)
+	local n = #X
+	if n < 3 then return X, Y end
+	if wait then
+		local looks, look = 0, open
+		open = function(...)
+			local ok = look(...)
+			looks = looks + 1
+			wait(looks * CHECK_EVERY)   -- (each look: a line's a few hundred steps)
+			return ok
+		end
+	end
+	local floor, sqrt = math.floor, math.sqrt
+	local ox, oy, oi, ok = { X[1] }, { Y[1] }, { 1 }, {}   -- (oi: where each is in X; ok[k]: from point k on is ground)
+	local i = 1
+	while i < n do
+		local good, bad, seg, step = i + 1, nil, false, 2
+		while true do
+			local j = i + step
+			if j >= n then j = n end
+			if j <= good then break end
+			if open(X[i], Y[i], X[j], Y[j], i, j) then good, seg = j, true else bad = j; break end
+			if j == n then break end
+			step = step * 2
+		end
+		while bad and bad - good > 1 do
+			local mid = floor((good + bad) / 2)
+			if open(X[i], Y[i], X[mid], Y[mid], i, mid) then good, seg = mid, true else bad = mid end
+		end
+		if not seg then seg = open(X[i], Y[i], X[good], Y[good], i, good) end
+		ok[#ox] = seg
+		ox[#ox + 1], oy[#oy + 1], oi[#oi + 1] = X[good], Y[good], good
+		i = good
+	end
+	if not cut or cut <= 0 or #ox < 3 then return ox, oy end
+	local rx, ry = { ox[1] }, { oy[1] }
+	for m = 2, #ox - 1 do
+		local ax, ay, bx, by, cx, cy = ox[m - 1], oy[m - 1], ox[m], oy[m], ox[m + 1], oy[m + 1]
+		local l1, l2 = sqrt((ax - bx) ^ 2 + (ay - by) ^ 2), sqrt((cx - bx) ^ 2 + (cy - by) ^ 2)
+		local d = math.min(l1, l2, 4 * cut) / 4
+		local done = false
+		if ok[m - 1] and ok[m] and d > 0 then
+			for _ = 1, 2 do
+				local p1x, p1y = bx + (ax - bx) * d / l1, by + (ay - by) * d / l1
+				local p2x, p2y = bx + (cx - bx) * d / l2, by + (cy - by) * d / l2
+				if open(p1x, p1y, p2x, p2y, oi[m - 1], oi[m + 1]) then
+					rx[#rx + 1], ry[#ry + 1] = p1x, p1y
+					rx[#rx + 1], ry[#ry + 1] = p2x, p2y
+					done = true
+					break
+				end
+				d = d / 2
+			end
+		end
+		if not done then rx[#rx + 1], ry[#ry + 1] = bx, by end
+	end
+	rx[#rx + 1], ry[#ry + 1] = ox[#ox], oy[#oy]
+	return rx, ry
+end
+
+-- a straight line on the walking map (cell coordinates): every cell it crosses one you can be in, every side it crosses
+-- open, through a corner either way round (as WalkLineOpen, but every cell it touches); water only when wet's set
+local lineG, lineWet, linePrev
+local function walkEnter(r, c, dr, dc)
+	local g = lineG
+	if r < 0 or c < 0 or r >= g.r or c >= g.c then return false end
+	local i = r * g.c + c + 1
+	local f = at(g, i)
+	if not THERE[f] or (WET[f] and not lineWet) then return false end
+	local p = linePrev
+	linePrev = i
+	if dr == 0 and dc == 0 then return true end
+	if dr == 0 or dc == 0 then return sideOpen(g, p, i) end
+	local m1, m2 = p + dr * g.c, p + dc
+	local f1, f2 = at(g, m1), at(g, m2)
+	return (THERE[f1] and (lineWet or not WET[f1]) and sideOpen(g, p, m1) and sideOpen(g, m1, i))
+		or (THERE[f2] and (lineWet or not WET[f2]) and sideOpen(g, p, m2) and sideOpen(g, m2, i)) or false
+end
+local CUT_CELLS = 1   -- a bend's corner cut at most this many cells from it
+smoothPath = function(g, path)
+	local n, cell = #path, g.cell
+	if n < 3 then return path end
+	local X, Y, wet = {}, {}, { [0] = 0 }   -- (wet: cells of water on the way so far, by point)
+	for k = 1, n do
+		X[k], Y[k] = (g.n - path[k][1]) / cell, (g.w - path[k][2]) / cell
+		local i = cellOf(g, path[k][1], path[k][2])
+		wet[k] = wet[k - 1] + ((i and WET[at(g, i)]) and 1 or 0)
+	end
+	local function open(r0, c0, r1, c1, i, j)
+		lineG, lineWet, linePrev = g, wet[j] - wet[i - 1] > 0, nil
+		local ok = ns.GridCross(r0, c0, r1, c1, walkEnter)
+		lineG = nil
+		return ok
+	end
+	local rx, ry = ns.PullLine(X, Y, open, CUT_CELLS, pause)
+	local out = {}
+	for k = 1, #rx do out[k] = { g.n - rx[k] * cell, g.w - ry[k] * cell } end
+	out[1], out[#out] = path[1], path[n]   -- (the ends exactly)
+	return out
+end
+ns.WalkSmooth = function(cont, path) local g = grid(cont); return g and smoothPath(g, path) or path end   -- (tests)
+-- the straight line from one world point to another over ground you can walk or swim, every cell it touches (the walked
+-- routes' lines, Paths.lua); nil with no walking map
+function ns.WalkLineClear(cont, wx, wy, tx, ty)
+	local g = grid(cont)
+	if not g then return nil end
+	lineG, lineWet, linePrev = g, true, nil
+	local ok = ns.GridCross((g.n - wx) / g.cell, (g.w - wy) / g.cell, (g.n - tx) / g.cell, (g.w - ty) / g.cell, walkEnter)
+	lineG = nil
+	return ok
+end
+
+-- the piece of a way ({ {n, w}, ... }) nearest a point: k for the line from its point k to k + 1; #path when the
+-- nearest is its very end. (A smooth way's points are where it bends: the nearest point can be far behind you while
+-- you're on the line to the next, so the line's what's measured, not its points)
+function ns.WalkNearestPiece(path, pn, pw)
+	local n = #path
+	if n < 2 then return n end
+	local bk, best, atEnd
+	for k = 1, n - 1 do
+		local a, b = path[k], path[k + 1]
+		local dn, dw = b[1] - a[1], b[2] - a[2]
+		local len2 = dn * dn + dw * dw
+		local t = len2 > 0 and ((pn - a[1]) * dn + (pw - a[2]) * dw) / len2 or 0
+		if t < 0 then t = 0 elseif t > 1 then t = 1 end
+		local d = (a[1] + dn * t - pn) ^ 2 + (a[2] + dw * t - pw) ^ 2
+		if not best or d < best then best, bk, atEnd = d, k, t >= 1 end
+	end
+	if atEnd and bk == n - 1 then return n end
+	return bk
 end
 
 -- yards on foot between two points ({area, x, y} or {map, x, y}), nil when it can't be told (another continent, no
@@ -414,7 +641,12 @@ end
 if CreateFrame then
 	local pump = CreateFrame("Frame")
 	pump:SetScript("OnUpdate", function()
-		if queue[1] then ns.WalkPump() end
+		-- (its time noted as the frame's, ns.FrameNote: the guide's pass takes that much less of the frame)
+		if queue[1] then
+			local t0 = clockMs()
+			ns.WalkPump()
+			if ns.FrameNote then ns.FrameNote(clockMs() - t0) end
+		end
 		-- (the kept searches go FIELD_FOR seconds after they were last asked, asked again or not)
 		if fields[1] and nowSecs() - fields[1].used > FIELD_FOR then fields = {} end
 	end)

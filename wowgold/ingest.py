@@ -341,6 +341,9 @@ def ingest_addon(con, path: Path) -> dict:
                      r.get("ruleset") if isinstance(r.get("ruleset"), str) and r.get("ruleset") else None,
                      int(mode) if isinstance(mode, (int, float)) and not isinstance(mode, bool) else None))
     stats.update(ingest_learning(con, db))
+    from . import slowspots   # (Goldfang's slow moments in game, Speed.lua: kept here, shown in the window)
+    for k, v in slowspots.ingest(con, db).items():   # (a count and a line: set, not added)
+        stats[k] = v
     stats.update(ingest_map_yards(con, db))
     stats.update(ingest_trainer_lists(con, db))
     # auctions: the file holds the current state per character, so replace that character's rows

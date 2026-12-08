@@ -1,5 +1,274 @@
 # Changelog
 
+## 0.29.47 (2026-12-07): one big job a frame, dungeon XP by the game's rules
+
+### Fixed
+- The worst stress frame 8.2 -> 4.8 ms: the map pins claim the next frame when they wait (ns.FrameClaim), the guide pass skips a claimed or busy frame (3 at most), the walk pump's time counted against the pass's share, replan checks the share every 120 orderings, camp holds sorted once per area and looked up by 1000-yard squares (DangerLift). Login 10-21% cheaper with saved data.
+- Dungeon run XP by the game's rules: spawns with creature id 0 resolved (the Stockade 28 -> 105), each mob's XP at its own level, bosses' ExperienceMultiplier, triggers and friendly-to-all left out, rares not elite; FOREVER_DUNGEON_XP 0.45 -> 0.60 (Blizzard's 8 Nov hotfix, one secondary report). Play-through, dungeons on: Orc 149.1 -> 150.6 h (4 -> 5 runs), Human 144.2 -> 146.5 h.
+
+## 0.29.46 (2026-12-07): the profession coach, the catch-up card
+
+### Added
+- Profession coach: Cooking and First Aid planned (profplan rank_list: trainer ranks, rank books, rank quests; drop_sources: meats from mobs 3 under to 8 over you at their vendor value, plan.keep); one profession's page (ns.ShowProfession: "Cooking 75/150", trainer/book/quest line, others folded); a panel beside the profession window (ProfCoach.lua: next recipe, mats for N, click selects it; Settings > Money and AH > Profession panel); guide box rows "proftrain" and "keep"; fishing zones by skill in Details > Professions.
+- Own stock first: bags, bank, alts' mail (altStock) and what you can make from them (own: smelting your ore) before buying, unless buying saves 25% and 5s (OWN_SAVE_SHARE, OWN_SAVE_MIN); starting recipes count as known (free_spells), unscanned trainer recipes checked in game (IsPlayerSpell -> GoldfangDB.known -> known_from_game).
+- Catch-up card ("Starting from here", CatchUp.lua): a character new to the guide above 10 with 10+ quests (or 5+ it won't use) is offered Drop (two-click, ns.AbandonNow), Finish first (done or half-done quests 6 min each, 25 min in all, by the travel clock), Bags, Flight paths, then the route. Details > Guide > Catch up from here and /gf catchup on any character.
+
+## 0.29.45 (2026-12-07): the Guide box, quest stops by quest, map lines, the kill model
+
+### Fixed
+- AH window: the status text under the button has a fixed three lines ("Checking..." moved the buttons and list).
+- Mail: sent with no body (a mail with text stays as a letter once emptied; the owner deleted each by hand).
+- A skipped train step asks for your trainer by the straight line, every 3 s at most (by walk each pass, running around was 2x the work).
+- A finished dungeon run with none of its quests in your log is looked at again only when the log changes.
+- The guide box: whether a step's title names who it's at is kept, not worked out each redraw.
+- Big map route lines: anchored to their own frame (their parent), not the canvas; none showed in 0.29.44. A map line error is noted (/gf check) instead of swallowed.
+- A finished dungeon run is forgotten only once its quests are handed in (an empty or partial log read cleared it).
+- The guide box: bodies wrap again after the card; combat read at login/reload; the loop strip stays at 4 parts with the next hub kept, parts after a hidden one hidden too.
+- Dungeon worth: none at 60. /gf check: "1 kind". What's new names Details > Settings > Display.
+- A skipped train step comes back within 200 yd of your class trainer once you've been away (TRAIN_BACK), ahead of leaving.
+- Kill model: gear by the share of green quest rewards at your level (GAME["green"], GAME["white"]): quest gear is white until ~9; warrior kill at 7 23.6 -> 30.7 s, at 12 29.1 -> 34.0 s; unchanged from 20 (killtime.py). Planner 50.
+- Shared kill pace filtered: gaps capped at 120 s, none with a hand-in, none in dungeons, levels per corpse; used only with 3+ characters behind a figure (killpace.py, killtime.MIN_CHARACTERS).
+
+### Changed
+- The Next box is the Guide box: its title and "guide box" in settings, chat, the welcome and docs.
+- NPC stops verb first: "Hand in quest at X", "Accept 3 quests at X", "Hand in and accept at X", a line per quest ("Isha Awak · hand in") on the card; town visit stops the same. The place line doesn't repeat a name the step already says.
+- The arrow: distance and walk time, then who on its own line, then the way (to the door, round a camp) small under it.
+- Route and loop times say "of play, not counting breaks".
+- journey.build: an experiment's GF_<NAME> wins over FACTION_SETTINGS.
+
+### Added
+- Addon/companion versions: data format stamps (wowgold/dataformat.py FORMAT, addon Formats.lua DATA_READS), the addon's own shipped quest data and route (QuestsShipped.lua, GuideDataShipped.lua), a companion never writing older data over a newer addon's, and one line in the guide box, Today, /gf check and chat when they don't match.
+
+## 0.29.44 (2026-12-07): quicker routes, the new Next box
+
+### Fixed
+- Every process builds the same route: guide.build_steps sets the database's own zone sizes (the route guard, tools/route_time.py and the build's workers fell back to Classic sizes; the same code gave Horde grouped 140.3 h one way, 145.7 h the other).
+- A later quest no longer pulls an under-25 quest the early selection left out into the early route (journey.early_keep; "Weapons of Choice" cost the Horde grouped route ~3 h).
+
+### Changed
+- Planner 49: per-faction early trim (Horde 0.5) and the Alliance's zone wait 0.3 (FACTION_SETTINGS); GF_SPLIT_LEVEL, GF_EARLY_TRIM, GF_EARLY_PULL for experiments.
+- Route guard: the solo and grouped routes judged apart (SOLO_APART), the solo ways played too; a route 5 h or more sooner to 60 may reach 25 up to 15 min later (AT25_LEEWAY, AT25_GAIN). Route check, hours to 60 (to 25): Orc 142.5 (20.8) -> 141.0 (19.9), Undead 141.2 (19.9) -> 138.1 (18.9), Human 140.9 (18.9) -> 133.1 (17.7), Night Elf 141.7 (20.5) -> 134.9 (20.0); solo Orc 167.7 -> 157.2, Undead 164.3 -> 154.9, Human 162.4 -> 142.5, Night Elf 162.1 -> 142.5.
+- Next box, UI step 2: objective checklist (counts right-aligned, finished ones folded), place line split left/right, loop strip (accept / loop / hand in / next) in place of the "then" line, XP spine with XP waiting in finished quests and the mount money row, one context-row priority order sharing 4 lines with the card, one palette; text and textures set only on change (redraw 0-13% cheaper).
+
+### Added
+- Settings > Display > "Fade the Next box in combat" (nextFade, on): the box fades to 40%, back on hover or while the item button pulses; the item and target buttons never fade.
+
+## 0.29.43 (2026-12-07): fewer stutters, clearer steps, walk times, a 25x faster route build
+
+### Fixed
+- Events in play (flight path, hearth, town stops, durability, quest givers away/back, class trainer list, party messages) no longer work out the whole route inside the Next box redraw: ns.GuideRedo keeps the steps on show while a pass runs a frame at a time (the owner's Details > Speed: "Guide: showing the step" 47.7 ms, "Next box" 46.8 ms at a flight master).
+- A guide pass stops for the frame between its stages and inside camp holds, neededLater and class-quest placing; its share of a frame is 4 ms, less when the frame is already busy (ns.FrameUsed) ("working out the steps" 25.8 ms, "Every frame: Guide #1" 26 ms).
+- Speed check counts work inside coroutines (guide passes and walk searches went uncounted and their slicing clock stood still).
+- Details > Guide words a step as the Next box does (no more "Do <quest>").
+- Dungeon runs: a run is over once nothing of it is left inside (or to take for it), so the next dungeon is offered; its hand-ins wait where the route passes them. Replay snapshots carry db.dungeonLeft.
+- The arrow sets its text, texture and color only when they change (2.00 -> 0.07 SetText calls a tick, 18% less work while walking).
+
+### Changed
+- Objectives worded by rule: no verb of ours when the objective starts with one ("Find Mankrik's Wife"), one count format "Name · 2/6", no count for one; a stop at one NPC names the NPC first ("Mahren Skyseer: hand in 1, accept 1"); coordinates one decimal everywhere; the 48-row text audit of 2026-12-07.
+- Route choices shown as Fastest and Every quest (saved keys levelling/all unchanged; /gf path fastest|every, old words still work).
+- DangerLift about 3x quicker (camps sorted by lift, the first camp that holds a spot wins); the arrow's walked route and the walked-graph rebuild run a frame at a time; one travel walk search waits at a time.
+- Bag slots read once per moment (ns.BagSlot); restock, least-worth, AH and plan reuse that read; map pins scan this zone's quests first and wait for a free frame; cleanup maps kept by open objectives; mount gold kept by which spare quests are on.
+- Dungeon runs offered by time, not by level window: a run's XP an hour (finding the group, inside, its givers, entrance and hand-ins) against the route's questing pace at your level, offered at 55% of it or more (routetime.DUNGEON_WORTH, shipped as ns.qdb.drun). Play-through, dungeons on: Orc 144.0 -> 144.7 h, Human 156.2 -> 145.8 h to 60; dungeons off unchanged.
+- Route build about 25x faster (both sides 136 s, was ~1 h): improve's trials start where they part from the order they'd replace and stop past the best (journey._Trials, the same routes); the levelling ways and the four builds run in worker processes, each from its own copy (journey._ways, journey.builds; GF_BUILD_WORKERS; one in the packaged app). tools/route_time.py for timing runs (private).
+
+### Added
+- Walk time next to distance on the arrow and the Next box ("320 yd · ~40 s"); the arrow turns green in its last 40 yd.
+- The restock/repair line is clickable: the arrow points to the nearest such vendor, then back to the guide.
+- The quest item button pulses when you reach the spot where its item is used.
+- The step's place line ends with a small icon for where the spot comes from (quest data, found by you, unknown, inside a dungeon); replaces the "(spot unknown: start here)" text on the card.
+
+## 0.29.42 (2026-12-07): dungeon-only quest objectives
+
+### Fixed
+- A dungeon quest whose objectives are found only inside (Blueleaf Tubers) waits for its run: objects beside the giver no longer count as out in the world (GuideRoute.lua GS.objWhere, forRun(q, e)); 2026-12-06, the owner: the Next box sent him to Mebok Mizzyrix for tubers that grow in Razorfen Kraul.
+- An objective found only inside a dungeon points at the entrance, "(inside <dungeon>)", not at the quest giver (GuideText.lua GuideWhere).
+- Without a quest-log entry, objectives found at the giver (crate, manual, an item the giver hands you) no longer set the step's place.
+- The Molten Core's quests are out of the completionist route (objectives only inside a raid).
+
+### Changed
+- guide.inside_objective / instance_quest: the one rule for an objective found only inside an instance, used by the dungeon guides, class quests, solo quests and the planner's raid pool.
+- A step whose place isn't in the data still points at the giver, marked "(spot unknown: start here)" (ns.WhoWords).
+
+## 0.29.41 (2026-12-07): the world map's route line, stutters after hand-ins and at flight masters, shorter loops
+
+### Fixed
+- The world map's route lines (and the current step's shaded spots) are drawn on a frame of Goldfang's on the map canvas, over the map's layers and under its marks (Pins.lua lineHost, level 1990): they were the canvas's own textures, under the map's tile frames, so none showed in game (2026-12-07, the owner: "big map still not working").
+- Opening the flight map works the guide's steps out again only when it taught Goldfang a flight path or node it didn't have (Travel.lua's TAXIMAP_OPENED): every open threw the steps away and worked them all out at once (the owner at Devrak, Details > Speed: "Guide: TAXIMAP_OPENED" 48.1 ms).
+- Speed.lua's once-a-second look for Goldfang frames made since load (ns.SpeedLate, Core.lua's scale watcher) stops at 1 ms and goes on from there a second later: after a hand-in other addons made hundreds of frames at once and one look walked them all (the owner's Details > Speed: "Every frame: Goldfang #4" 92.9 ms, 6 times).
+
+### Changed
+- Route builder improves each visit of the finished leveling route again after prune, spares and tail (journey.refine_visits, REFINE; in the route cache key and the guard's ways): 0.3-1.2 h quicker to 60 on a rebuild, 3k-26k yd less walked.
+- publish_companion --protect changes a passphrase the key already has.
+
+### Added
+- Play-through GF_WALK_DUMP writes every walk (ours and the reference's) with kind, maps, straight/walked yards, seconds and positions.
+
+## 0.29.40 (2026-12-06): smooth route lines, bridges, a truer leveling clock, slow moments shared
+
+### Added
+- Walking map bridges from the game's own models (tools/models.py, private: ADT MODF/MDDF placements, WMO/M2 collision floors): 63 links where a model's floor crosses water or a gorge between walkable ground at its height (Thandol Span 5,388 -> 210 yd; Lakeshire, Southfury, Westfall-Duskwood, Thunder Bluff and Thousand Needles bridges); a bridge only adds a way (177k NPC-to-NPC walks: none longer, none cut off); planner walk ratios rebuilt; 8 CALIBRATION ways.
+- Slow moments shared under the error reports setting ("slow" upload kind: version, tag, worst ms, count, and at the worst only its level band, zone, fight, step kind, quests, quest items; names, folders, BattleTags and emails stripped, no times); server `slow` table (upsert per install/version/tag, 100 rows an upload, 2,000 an install, 90-day prune, never published); `server.app --slow [VERSION]` report, blocked installs left out.
+- Play-through: `--group[=N]` grouped questing, `GF_KILL_CLASS=average`, and each report's hours and XP/h by band and where the hours go each ten levels (walk, travel, talk, kill, elite, gather, grind, dungeon).
+
+### Changed
+- Walking-map routes (arrow, map, minimap) are drawn through their bends with corners cut at most a cell, every piece checked cell by cell (ns.GridCross: walkable cells, open sides, WALLS, water only where the route swam); Pins.lua draws every bend; lines and the arrow measure from the nearest piece (ns.WalkNearestPiece).
+- Walked-route lines (Paths.lua PathLine) straightened to stay within ~20 yd of walked squares and on walkable ground (ns.WalkLineClear), worked out once per route in its frame-sliced search (replaces the half-square simplification).
+- Travel.lua rides only once you can (seen mounted, or a riding spell known; remembered per character), not from level 40 regardless.
+- Speed.lua times frames Goldfang makes after load (a once-a-second walk of new frames: named Goldfang... or made on a Goldfang frame) and scripts set later on its frames; slow moments record your level; the coin shower frame is named GoldfangCoinShower.
+- The level-40 mount is bought for 100 g once quest money, kill coin and vendor loot less training cover it (play-through and route builder; `GF_MOUNT=level` for the old rule).
+- Dungeon runs timed from game data (routetime.dungeon_run: the dump's spawns, five players' damage, pull overhead, Forever's 45% mob XP, 15 min to find a group), each repeated run counted (`GF_DUNGEON_MIN` for the flat hour).
+- The planner's Quest.nkills counts like the play-through: usual counts for quests with no data, gathers not kills.
+- Dry run: `run(play=...)` is the one way to load a character's state (`state=` and replay.apply removed; PLAY_SETUP sets the client up before load; replay.play_of reads snapshots).
+
+### Fixed
+- Play-through and route builder: quests with no XP or counts in the data (Forever's own, half the 50-60 hand-ins) cost their level's usual work, the average count of each objective kind (named mobs one), not one kill an objective.
+- Play-through and route builder: elites take the game's health, damage and double XP (killtime.GAME["elite"]); one is killed alone only if one fight leaves you standing, else with the smallest party that survives, found in 10 min and kept 30 min a zone, XP split by the group rule. 50-60 for a warrior: 53.6k -> 45k XP/h (the expert record's 44k).
+- Kill time counts out-of-combat health and mana regeneration from spirit while you loot, search, eat and drink (killtime.REGEN_HP, REGEN_MP).
+- An object to use or an item no mob drops costs one gather (GATHER_SECS), not two kills and their XP, in the play-through, its reference replay and routetime.
+
+## 0.29.39 (2026-12-06): stutter fixes, Goldfang timing itself, map lines
+
+### Changed
+- The minimap draws only the leg from you to the step you're on, and a dot at the step after it (2026-12-06 in game, the owner: the later legs, cut at the minimap's edge, looked like stray lines, "do we need to show them?"); the world map keeps the whole way.
+- With the guide on, the quest item button holds only an item for the step you're on or the next ones, not any quest in your log (2026-12-06 in game, the owner on Lost in Battle with the Snufflenose Command Stick on it, a Razorfen Kraul quest's: "it's not relevant to my quest"); with the guide off, your log's as before.
+
+### Fixed
+- Leftover quest items: the look through the quest data for whether a quest still uses an item (~1 ms an item: every bucket searched for its number) ran again on every QUEST_LOG_UPDATE, every kill, for every quest item in your bags (~13 ms for 15; 2026-12-06, the owner's profiler: "getting stutters", Goldfang over 10 ms 83 times). Now kept till you take, finish or drop a quest or level up, one new item looked up a frame at most, and only the rows with the number read (not every row of the bucket).
+- The open world map's way is drawn again whenever the guide's steps change (Guide.lua's GuideChanged -> Pins.lua's ns.GuideMapStale, drawn on the ticker's next look). 2026-12-06 in game, the owner at Camp Taurajo with the world map open beside the quest log: "theres no line on the big map to my current mini map location but there's a later line". A hand-in or accept redrew the map at once (Pins' own quest events) with the steps on show, the guide's new ones came a second later from its pass (a frame at a time), and nothing drew the map again until you walked 0.3 of it or a walk search finished: it kept the old way, its leg from you to a step already done, while the minimap (drawn 5 times a second) had the new one.
+- Walking map: Mulgore's rim is closed north, west and south; its one way out on foot is the gate east to the Barrens (the owner, the way from Camp Taurajo to Stonetalon drawn into Mulgore, north past Thunder Bluff and out its north-west corner: "goes through land you cant traverse"). The cells didn't leak there: the ground itself climbs ~170 yd behind Windfury Ridge at 39 degrees at most (and west into Desolace as gently), and the game's models (the ADTs' WMO and doodad placements, their collision faces steeper than MAX_SLOPE rasterized onto the quads) don't close it either. tools/terrain.py has WALLS for what the terrain can't show: lines in world yards with the report that found each, closing every cell side whose center-to-center step crosses one (after the patrols' overlay) and dropping gap links across one; Mulgore's runs round the rim outside every Mulgore quest spawn, none cut off or made longer, no Desolace or Stonetalon spawn cut off. Thunder Bluff's foot to the Charred Vale 2,585 -> 7,211 yd (by the gate), Windfury Ridge to Malaka'jin 974 -> 4,447, Palemane Rock to Ghost Walker Post 2,240 -> 7,991; these three are in CALIBRATION as "closed", and every way passes at 59. WalkData.lua 79 KB (108 sides closed, 63 cells nobody could reach any more taken out); walk ratios rebuilt. Play-through to 60 (release data, --camps --field --bags): Tauren warrior 130.7 -> 130.8 h, Orc warrior 130.3 -> 130.5 (the terrain walked 243k -> 247k yd: walks that went over the rim go round).
+- Stutter while questing with a full log (2026-12-06, the owner's profiler at 23 round Camp Taurajo with ~15 quest items and a Wailing Caverns run planned: Goldfang Guide 141 frames over 10 ms in 15 minutes): the Next box's redraw after each guide pass, and the target row each second, worked everything out again. Speed check against 0.29.38, Tauren 23 in the Barrens: running around 123 -> 58 frames over 1 ms, worst 5.1 -> 3.6 ms, its work -37%; questing in a camp 91 -> 43, worst 4.3 -> 2.4 ms; the stress character running around 173 -> 104, worst 9.1 -> 4.9 ms (over the 8 ms limit before).
+- GuideRoute.lua's neededLater (what quests to come need) is worked out again when a quest is handed in, taken or dropped, your level or the route changes, not on every QUEST_LOG_UPDATE, BAG_UPDATE_DELAYED, PLAYER_REGEN_ENABLED or PLAYER_CONTROL_GAINED (~17 ms after each kill, in the redraw and unsliced in the pass).
+- The target row, the target button and "As you go" keep your log's mobs and their spawns on the map while the log's content is the same (Tracker.lua's ns.QuestLogVersion: quests, done, objectives); the nearest spawn within range and the spawns near you are found in the map squares round you (GS.nearestWithin, GS.spawnsNear), a list whose box is out of range passed over at once; nearest() looks only at your map's spawns when there are any.
+- Paths.lua's SpawnGroup: each spawn list's groups worked out once (neighbours from a grid, biggest groups first, the look stopping when none can score more); it was every spawn against every other, for each candidate mob, each redraw. Learn.lua's LearnedSpawns kept while what you found is as it was.
+- Kept until what they're made from changes: ns.AreaOfMap per map (every leg and map each look), DungeonSteps and ns.Dungeon, the planned run's/event's/reputation's quest set (inPlan), the route's gold to come (GuideFarm.lua, by quests done: GS.doneGen), the nearly-full log's prerequisites, GuideUnneeded's map of each quest's hand-in or objectives (per log, map, level, quests done and bags), each quest's items (Bags.lua), the Bags row's least worth item (till your bags or quests change), the Next box's gold plan (SummaryText: money, bags, data, else every 30 s), the log's route order before sorting it.
+- Pins.lua: a quest log update that changed nothing in the log no longer rebuilds every pin (~5 ms, up to every 5 s).
+
+### Added
+- Speed check (tools/speedcheck.py, wowgold/dryrun.py): every levelling character's camp and run now carry quest items in the bags (class 12, GetContainerItemQuestInfo), items with a use (C_Item.GetItemSpell: the item button and the steps' use text), a few gray quests, and Dungeon quests on with the nearest dungeon's run planned; two new characters, "Tauren, The Barrens, level 23" (the owner's) and "stress: full log, everything on" (dryrun.STRESS: 40 quests with gray, finished, timed, escort and failed ones, bags full of usable quest items, every display option on, the world map open while fighting and looting). dryrun.run(play=...) takes a character's state (log, bags, settings; dryrun.play_state, PLAY_STATE); the camp's result says what it held. The test client's quest log now has item and object objectives too (a quest with no kill objective had none: ipairs stopped at the first missing kind). Detail runs (camp_detail) also give each heavy frame's code by where it was entered and each handler's work over all its calls.
+
+### Added
+- Replay your real state: at logout the addon keeps a small snapshot of each character in GoldfangDB.replay (Replay.lua: the quest log with objectives and counts, a line a quest; the bags as one string with quest-item and has-a-use flags; the settings that change what runs, the route, the planned dungeon run, group answers, level, zone, map, spot, log size, free slots; ~3-6 KB a character, the newest 8, none over 60 days; on this PC only). tools/speedcheck.py plays the newest 2 as characters of their own (wowgold.replay: `scenario(snap)` -> label and dryrun.run kwargs; dryrun.run(state=...) sets the test client's log, bags with quest items (GetContainerItemQuestInfo, class 12, item spells), map, spot and saved settings from it; the camp's log gets its progress), so what real play carries is measured (2026-12-06: a 13 ms spike the check missed, its characters had no quest items).
+- Goldfang times itself in game (Speed.lua, loaded first): its frames' OnEvent and OnUpdate scripts (both addons, told apart by the order the game makes frames, EnumerateFrames, from each addon's first file to its last: Speed.lua to Replay.lua, Goldfang_Guide's SpeedMark.lua to SpeedEnd.lua; never a protected, forbidden or another addon's named frame), its minute tickers and the main passes by name at login (the guide's pass and redraw, the Next box, map pins, the item button, the arrow, bags, walking routes, the crowd count) are timed with debugprofilestop, one read either side (~20 Lua instructions a call in the test client). A call over 5 ms is noted in GoldfangDB.speed: tag (the event, the pass, the frame), worst, count, last seen, version, and for its worst 3 the zone, in a fight, the guide step's kind, log size and quest items in the bags; 40 tags at most (the mildest goes). Details > Settings > Help > Speed lists them worst first with a reset (a page with no sidebar button); /gf speed prints the top 5, /gf speed reset clears. Memory: only the timing stays compiled; wrapping, noting, the page and the snapshot are kept as minified text and compiled when used (ns.SpeedLater / ns.SpeedPart, a weak cache): fresh install after login 6,878 -> 6,898 KB (OWN_KB 6,900; ~45 KB compiled as plain files).
+- Companion: the slow moments are read each run into addon_slow (wowgold.slowspots; replaced, so a reset in game clears them; slow_spots and slow_worst in the run log) and the window's home page shows the worst 3; `python -m wowgold.slowspots` lists them all. Not shared (the share server would need a new kind: a follow-up).
+
+## 0.29.38 (2026-12-06): the quest item button, named mobs' routes, no way over ridges
+
+### Fixed
+- Walking map: no way over the ridge east of Red Rocks (the owner, Thunder Bluff to Hezrul Bloodmark drawn straight over it: "This TB to crossroads route is not possible"; in the gully at Mulgore 59.0, 27.6: "there's no path here"). tools/terrain.py now reads each terrain quad's inner height point and judges the steepest of its 4 triangles (was: the height step along the grid's two axes, outer points only, at 55; a slope across them read gentler than it is), and a 50-yard cell is the ground in it you can walk round within the cells beside it (PIECES on, AROUND 1; was any half-passable cell, so a cliff inside a cell joined the ground either side). MAX_SLOPE 59, the middle of 58-60 where every way in `terrain.py calibrate` holds (Red Rocks and Thunder Bluff to the Barrens, the Valley of Trials, the hills west of the Barrens closed; Thelsamar's and Coldridge's tunnels, Ironforge's road, Un'Goro's ramp open). Thunder Bluff's foot to Hezrul: 2,128 yd over the ridge -> 2,988 by Bloodhoof and Mulgore's gate. WalkData.lua 85 -> 79 KB; walk ratios rebuilt. Play-through to 60 (release data, --camps --field --bags): Tauren 132.2 -> 130.7 h, Orc 132.0 -> 130.6, Undead priest 128.1 -> 126.7, Human 125.3 -> 124.2, Night Elf 127.1 -> 126.2.
+- The quest item button showed for no quest item: Forever's client has C_Item.GetItemSpell and not the old GetItemSpell global, so no item counted as usable (the Horn of Echeyakee, 2026-12-06 in game: "the guide isn't telling me to or giving me an action button"). Core.lua's ns.ItemInfo / ns.ItemSpell / ns.ItemIcon use the client's C_Item functions; the item button's icon, a hand-in item's name, reward sell values, the target row's service lookups and the error check's item names used the old globals too. The test client has only the C_Item ones now.
+- A named mob with one spawn that walks a route now has it in the quest data, as quest givers do (questdb._classic_places): the arrow goes to the nearest point of the route and the map draws it, not the one spot it starts at (Hezrul Bloodmark walks a loop round the Lushwater Oasis, 2026-12-06 in game: "does this guy actually spawn here? I've been here a while"). 88 more NPCs with a route (Mor'Ladim, Gordo, the Defias and Galak Messengers), +12 KB.
+
+## 0.29.37 (2026-12-06): quest log size, gray chains, leftover quest items
+
+### Changed
+- Dungeon quests wait for their run (the owner, at 33-37 quests for hours: "I don't really see why we'd have 40 quests unless the guide is not handing quests in early enough"): with Dungeon quests on, the route's dungeon quests are taken with the run (its pick-ups, once you plan it from the Next box or Details > Dungeons), not along the way and carried until a run that may never come. Auto-accept leaves them too. Play-through to 60 (warrior / Undead priest, --camps --field --bags --dungeons), before -> after: Tauren 135.5 -> 134.9 h, Orc 138.8 -> 135.4, Undead 135.4 -> 133.8, Human 141.1 -> 134.7, Night Elf 148.3 -> 137.0; quest log at most 46-47 -> 29-41, hours with 30+ in it ~50-56 -> 0-22, mean in the log ~25 -> 15-20. To 25 within -0.3/+0.6 h (the Tauren's +0.6: dungeon quests with no objectives in the data were free XP along the way). With Forever's 40 kept (GF_LOG_CAP=40), the old way couldn't take 37-60 of the route's accepts for the Horde and was 2.7-11 h slower. Unanswered, the route's first dungeon quest still asks. Most of the hours saved are dungeon runs the play-through no longer repeats (without the runs' hours, within -2.3/+2.4 h).
+- Quests the route would carry 8+ levels from accept to hand-in are left out of the Leveling route (guide.LONG_CARRY 8, LONG_CARRY_TO "last"; the release and this PC's export; not the solo route, Group quests off: +0.3 to +2.4 h there, its log already small at a mean of 11-13; not Completionist): deliveries and chain hand-ins for zones 10-30 levels on (The Absent Minded Prospector taken at 21 and handed in at 46, Crushridge Bounty done at 34 and handed in at 57, The Defias Brotherhood 21 -> 42). The dungeons' quests and what they need first stay. 21 quests a side. Play-through to 60, 11 race/class pairs, no dungeons: -1.9 to +1.5 h (+0.3 on average), to 25 -0.8 to +0.5; the log's mean 15-19 -> 12-16, finished ones in it ~10 -> ~8, at most 35-40 -> 31-37, hours with 30+ 1-7 -> 0-5. With dungeons, without the runs' hours: -1.5 to +0.7 h.
+
+### Fixed
+- A gray quest in your log is no longer routed because the rest of its chain, all gray too, counted as quests to come (Winterhoof Cleansing, level 6, sent to at 23): only a chain that reaches a quest you'd still do keeps its first parts "needed later" (GuideRoute.lua's neededLater, by your level).
+- A quest ready to hand in on a map the route goes back to is no longer offered for dropping while the log has room (off the route or gray: Thule Ravenclaw and Mura Runetotem done for the Silverpine Sepulcher, the route back in Silverpine at 24); it's handed in when you're there.
+
+### Added
+- Leftover quest items: a quest item no quest in your log, on the route soon, or still open to you (not gray) uses is suggested first in the Next box's Bags row ("No quest needs ...", shift-click twice deletes), shown even with room in your bags (Bags.lua's leftover: the item's number found in the quest rows, kept per item till your quests change).
+- Play-through: the loop measures ("loops:" line, GF_LOOP_DUMP): hours with 35+ in the log, the log's mean and how many of it are finished (time weighted), hours from taken to done and from done to handed in, hand-ins an hour or more after done, hub returns.
+- Guide: a loop gate (GuideRoute.lua's LOOP.on, off): an accept whose quest isn't done on this visit (done on another map, or its objectives held for your level) waits for the route's last visit to its giver's map before it's needed. Measured, not adopted: 1-5 h slower to 60 for 1-2 fewer quests in the log on average (see the notes in GuideRoute.lua); on top of the long-carry rule, only objectives held 2-3+ levels: +0.0 to +2.2 h for 0-1 fewer.
+- Guide: back to the hub (GuideOrder.lua's HUB, off): 2+ finished quests handed in at one spot on this map, within 1,200-2,500 yd, go first when the detour is within as much. Measured, not adopted: +0.1 to +3.2 h to 60, the log the same (the play-through's GF_HUB=min,back,extra).
+
+## 0.29.36 (2026-12-06): travel by time, dungeon trips
+
+### Changed
+- Travel is decided by time (the owner: "I think we should be calculating the travel time, and going off that"): each way to the next step is timed (walking on the ground at your pace, riding from 40; flying with the walk to the flight master and from where you land; your hearth and the walk from the inn, a flight on too; a zeppelin or boat) and the quickest is taken. No more 1,500 yd cut-off: a step under 300 yd is walked, and a way is only worked out on the ground when its best case could beat the walk. A flight must save a minute, as must the hearth (HEARTH_SAVES 0 -> 60, since it's now weighed for shorter trips); the choice shown still sticks unless another is a minute quicker. Escorts, flight paths you know and the inn rules still apply on top.
+- The travel step's why lists each way's time, the one taken first: "Fly ~2 min (Omusa Thunderhorn → Thunder Bluff) · walk ~6 min · hearth on cooldown (~40 min)". When walking wins a comparison, the next step's why says so ("Walk ~4 min · fly ~3 min (...)").
+- Flights you take are timed, takeoff to landing, and kept per flight (GoldfangDB.learn.fly, the last 5; the middle one is used). The game gives no flight times (its flight map lists points, hops and costs); an unflown flight is still its straight line at 30 yd/s plus 20 s.
+- The inn rule's "you'll hearth back here" check uses the same clock (no 1,500 yd / 0.4-of-the-way gates; the hearth saves 2+ min).
+- A hand-in close by comes before a flight or hearth the clock offers for a step nearer than 1,500 yd too (the owner: "hand it in ... and then hearth").
+- Play-through reports flights taken. Played to 60 on one data snapshot (warrior, --camps --field --bags), before -> after: Tauren 130.2 -> 130.3 h, Orc 130.2 -> 130.7, Human 124.6 -> 125.0, Undead 129.1 -> 129.6 (to 25: 20.5 -> 20.8, 20.6 -> 20.3, 18.7 -> 18.6, 20.0 -> 19.9); flights 94/96/82/97 -> 89/93/74/93, hearths 17/20/18/19 -> 20/23/25/20. Variants (hearth only for 1,500+ yd, no riding pace, HEARTH_SAVES 180) all within the same ±0.5 h.
+- Walking map builder: `tools/terrain.py build --pieces` (off) keeps each 50-yard cell to one piece of ground, so cliffs inside a cell can't join a plateau top to the ground below. Measured, it breaks ramps and tunnels (a cell holds one level), so the shipped map is unchanged.
+
+### Fixed
+- A dungeon quest with nothing in the data to kill, loot or use inside is done outside, where its step goes (the owner: The Glowing Shard, "Speak with someone in Ratchet", shown as "In Wailing Caverns": "location is ratchet not wailing caverns").
+- Camp Taurajo to Thunder Bluff's trainer (the owner: "is walking to this trainer from camp taurajo genuinely faster than flying"): flights were only looked at for a step 1,500 yd away in a straight line, and weighed against that straight line, not the walk round the mesa and up the lift. Now any step is timed with the walk on the ground.
+- The way drawn straight over the hills from the Barrens to Stonetalon (the owner: "there is no path here through that mountain"): the arrow and the map lines drew the straight line whenever the walk was under 1.25 times it, or the leg over 3,000 yd. Now a leg whose straight line crosses ground you can't walk (Walk.lua's WalkLineOpen) is drawn along the walk however little longer it is, for legs up to 6,000 yd.
+- Flight masters and known flight paths are worked out once and kept until something changes (they were looked up on every guide pass).
+
+### Fixed
+- Dungeon runs and the quests you carry (the owner's Ragefire Chasm run, planned at 16 in the Barrens, sent him to Orgrimmar and Undercity at once, and ~20 Barrens quests waited ~8 hours of play): when a planned run's next step is in another zone, the objectives and hand-ins of the quests in your log in the zone you're in come first; the run follows, the zone's new quests after it. For two levels at most from when the run came up, then the run goes first as before.
+- A planned run's step inside the dungeon gets travel to its entrance (a flight or a boat); it had none (9,500 yd on foot from Thunder Bluff to Ragefire Chasm in the play-through).
+- A quest a planned run (or event or reputation plan) needs is never offered for dropping (a run's quest gone gray while the run waited was dropped and taken again, over and over).
+
+### Added
+- Play-through: --dungeons plans each dungeon the Next box offers once and runs it (GF_DUNGEON_MIN, GF_DUNGEON_UPTO); the quest log's most and hours with 30+ in it; GF_LOG_CAP=40 (Forever's log kept, off by default); GF_CARRY_DUMP; a check for two steps coming back by turns.
+- Route: guide.long_carries / GF_LONG_CARRY (levels; off): quests the route takes that many levels before their next step left out of the shipped route. Measured, not adopted (see the notes in guide.py).
+
+## 0.29.35 (2026-12-06): secret answers
+
+### Fixed
+- Secret answers about the player (2026-12-05 in game: "Goldfang/Core.lua:424: attempt to negate a secret boolean value" in IsOutInWorld, six times): AFK, resting, dead, in combat, on a taxi and grouped are read through known(): a secret answer is "can't tell", never an error (Core, Learn, Paths, Fun).
+
+## 0.29.34 (2026-12-05): running around without the stutter
+
+### Fixed
+- A secret NPC id (in a dungeon, 2026-12-05 in Wailing Caverns: "Travel.lua:791: attempt to index local 'guid' (a secret string value)" on talking to an NPC): every GUID read goes through ns.SafeGUID / ns.UnitNpcID, a secret one reading as nothing (Travel, training, quest offers, learning).
+- Stutter running around (the owner, level 21 in the Barrens with ~35 quests: "seems I'm still seeing lagg"; Goldfang over 1 ms 155 times in 30 s, peaks of 15 ms): the game's answers are kept a moment (Core.lua ns.KeptKey: a new moment on any quest event, every 30 frames or 1 s) for the quest log (ns.QuestLogEntries: each caller its own list), done quests (ns.QuestDone, ~4,800 asks a guide pass), quests in the log, the client's language and your name. In the dry run's three minutes running round: 62,000 -> 20,000 quest log calls, 41,000 -> 18,000 done-quest calls, 33,000 -> ~200 language calls.
+- NPC, object and item records and quest levels are kept while their rows stand (a packed table's rows can't change; where you found an NPC is checked each time), the last 200 NPCs/objects, 300 items, 1,500 levels: the target button and the minimap's route decoded the same NPCs every second. The target button's names come from the row, without decoding the NPC.
+- Walk searches (Walk.lua) take 0.7 ms a frame, not 2 ms: every frame with a search in it was over 1 ms (the same work, over more frames).
+- The quests you could pick up (ns.ScanAvailableQuests) read only the quests around your level, kept per level, not every quest's row on each quest taken, handed in or new zone; ns.QuestEligible checks the quest's own level, class and race before asking the game. The dry run's worst frame running around at 60 (a hand-in's pins redraw) ~10.7 -> ~7.6 ms.
+- Minimap (Goldfang Guide's Pins.lua): each pin's map is kept with it, the step's filter goes first and the loop stops at the 80 drawn; only the pins and route pieces shown last time are hidden (thousands of Hide calls a minute before).
+- Dry run / speed check: a "running around" scene (three minutes at 30 frames a second with a full log, the Next box and minimap route, nameplates, mouseovers, the log's updates, a loot, two NPC stops); frames over ~1 ms counted and gated (25% and 10 more fails); the Barrens and Durotar placed where the game has them, so walk searches run in the dry run as in game; per-addon counts in detail (whose function ran, the game's calls by function).
+
+## 0.29.33 (2026-12-05): timed and failed quests, absent givers, quest items kept
+
+### Changed
+- Memory: Prices.lua writes each posting rule's group and operation once (ns.postRuleNames), each row naming them by number, instead of in every row. On the owner's 8,323 rules: 428 -> 213 KB of file, ~210 KB less held in game after login (fresh install on the live data 7,675 -> 7,465 KB; with the owner's saved data 12,160 -> 11,950 KB). Every rule reads the same (ns.PostRule reads the older form too).
+- Memory test: the fresh install's budget (OWN_KB) is measured on the repo's addon with release-data/'s quest data and the source stubs (6,713 KB, budget 7,400 -> 6,900), not the hourly-changing installed files. The installed files and the owner's saved data have loose bounds (LIVE_KB 8,500 with no saved data: 7,675 KB; REAL_KB 12,000 -> 14,000 with it: 12,160 KB, met by the saved data's growth alone), and every dry run's memory after login is listed at the end of the test run.
+
+### Fixed
+- Timed quests (the owner: Trial at the Field of Giants "is already failed before I was told to start it and there was no urgency given on it"): a timed quest running has its steps first, ahead of holds, visits and "near you" rules, with the time left in its title ("(20 min left!)"). A failed quest's steps give way to "Take <quest> again" at its giver; a failed escort is skipped, said once (its NPC takes a long while to come back).
+- A quest giver who isn't there (the owner: "if the pickup isn't here it's not worth waiting for"): by the giver's spot 45 s without talking to them or taking the quest, their quests are set aside 10 minutes (30 for an escort's NPC), said once; talking to them brings them back.
+- Items a quest on your route wants within 4 levels stay off the bag cleanup, the vendor list and the AH sell list (the owner, sent to hunt a Blood Shard after vendoring every one); the vendor list never checked quests before.
+- Skip on "Make this inn your home" sticks (the inn rule's memo gave it back).
+- The items-needed-soon list kept as flat number arrays (a table per route quest was ~160 KB at login).
+- The plain-vs-packed dry run test's differences (row clicks 75 vs 73, the guide's step at the skip, the Next box's rows) were sliced searches pausing on the PC's own clock; both runs now use a clock that stands still (dryrun run(unsliced=True)), so every search ends in one go. Not a packing bug: nothing players see.
+
+## 0.29.32 (2026-12-05): quests carried, escorts, the hearth, the stutter
+
+### Fixed
+- Quests carried (the owner, level 20 with 33-36 quests in his log: "I've been picking up a lot of quests and either not doing them or not handing them in"):
+  - A quest whose objective is a place (a well to cleanse, an area to explore, where an escort ends) had no step between accept and hand-in, so nothing sent you there and its chain never opened (Winterhoof Cleansing, 14 h in the log). The data ships each one's place (ns.qdb.trig) and the guide gives it an objectives step there: 138 quests.
+  - A finished quest's hand-in in or just outside a capital comes first when you're near (700 yd, at most 1,400 yd added): the play-through's Tauren carried A Recipe For Death from 12 to 45 past Undercity five times. About +0.2 h to 60 for Horde.
+  - A camp's quests together (the owner: Tribes at War "can definitely be bundled with the 60 tusk quest"): before a camp is worked, a quest on the same mobs whose kills are open at your level is taken first if its giver adds at most 600 yd and the log has room; its objectives join the step. 170 route pairs.
+  - A quest gone gray that still pays 60-80% of its XP (7 levels under you or fewer) stays routed and isn't offered for dropping; a skipped quest is offered for dropping.
+- Escorts (the owner, walking Gilthares Firebough: "im on a patrol quest and it's asking me to hearth"): no hearth, flight or boat while an escort taken in the last 15 minutes is under way. An escort or a place quest isn't ready to hand in until the game says so (it read "Hand in" as soon as it was taken); a failed quest never is.
+- Before a long trip, a finished quest's hand-in within 600 yd comes first (the owner: "hand it in at ratchet and then hearth"; "and you need to run back").
+- Inns (the owner: "it needs to be a tactical usage"): "Make this inn your home" only at the inn you're at, when the route will leave and come back near it from 1,500+ yd away within 2 h and the hearth saves 2+ min with the stone ready; never before your current home has had its use while the route still goes near it. Play-through: binds never hearthed from 11 -> 3, hours to 60 within noise. Hearths to your home are counted on it.
+- Stutter while questing (the owner's profiler at 20 in the Barrens with 36 quests in the log, the guide peaking at 77 ms and Goldfang at 34 ms: "the stutter seems to happen after I kill a mob or loot it"). Measured in the dry run's new camp (run(camp=True): the owner's log, ten kills, each with its target, fight, credit, XP, loot and bags), 0.29.31 before -> after:
+  - Map and minimap lines: a walked route (Paths.lua's search) not worked out yet was searched at once, for each leg whose ends had moved: after a kill as the steps' spots moved, and every few yards. That was the worst frame (~5-8 ms a leg; 8 legs at once when every step moved). Now it's searched a frame at a time with the walking map's searches (ns.WalkLater, 2 ms a frame), the straight line meanwhile, drawn again once found. Its open list is two arrays, not a table per square, and a square's place is worked out once, not in every distance.
+  - The guide's redraw when a pass ends (Next box, arrow, buttons) runs on the next frame, not on top of the pass's last share.
+  - The pass after a fight waits a second, as after any other event, so the loot that follows is in the same pass: 23 passes -> 13 in ten kills.
+  - The Next box's own redraw 2 s after money, bags or XP is skipped when the box was drawn since, and waits up to 2 s for the guide's: 44 redraws -> 23.
+  - The target button and row are no longer rebuilt on each target change or raid mark (their macros don't depend on either since the star line above); a target change lights the row only.
+  - Nearest vendor, repairer and mailbox: the walked answer kept for where you are is given before looking through every spawn (each loot changed your bags, so the restock line asked again).
+  - NPCs and objects decoded once a redraw, not once per ask (ns.QBatch: nothing kept after, so no memory and nothing out of date); the nearest spot of a mob made once, not a table for each nearer one; a character's ruleset found without a new string per saved row.
+  - Worst moment ~7.4 -> ~2.3 ms, the camp's work -19%, memory made for the collector 93 -> 61 MB over the ten kills (two minutes). The speed check against 0.29.30: questing in a camp -13% (Orc 19), -25% (Human 12), -7% (level 60), every other moment within its limits. A vein's tooltip costs ~0.05 ms, first look or not: not a cause.
+
+
+### Added
+- Speed check: each leveling character also quests in a camp with a full log (dryrun run(camp=True): up to 36 quests near your level, the zone's first, objectives as Forever writes them, ten kills with target, fight, credit, XP, loot, bags and a vein's tooltip; timers when due). Its work and its worst moment are checked as walking's are. run(camp_quests=[...]) plays a given log; camp_detail=True adds the cost by handler (Lua, game and widget calls, memory made, each one's heaviest call's functions).
+
+- /gf check (Details > Settings > Help > Check everything works): quests ready to hand in, quests carried 5+ hours of play, quest items in your bags for no quest in your log.
+- The play-through: kill time from game data by class (wowgold/killtime.py: mob health and damage by level from the bundled database, class stats and gear, eating and drinking), quests carried and finished ones kept by their hand-in, homes set and hearths taken from each. Routes built are unchanged.
+
+## 0.29.31 (2026-12-05): from play
+
+### Changed
+- Minimap quest spots (the owner, in game: "The mini map dots is weird and confusing"): with the guide on, only the current step's quests show their spots, as small orange dots (7 px), not every quest in the log in the log's yellow marker beside the route's yellow step dots. Hand-ins and quests to pick up keep their icons; the world map keeps every quest's spots.
+
+- Flights (the owner at Tal in Thunder Bluff: "This says fly to the barrens but there are multiple paths"; "other addons highlight or point to the right point on the map"): a flight step names its flight point as your flight map lists it ("Fly to Crossroads"; without the game's name, the zone and the flight master who lands you), and while the flight map is open a pulsing gold ring marks that flight point (the newer map's pins or the older one's buttons; its own frame over the pin).
+
+### Fixed
+- Target star (the owner: "targeting isnt adding the star anymore"): the target button left the star out of its macro while the target you had when it was made wore the star, and a macro can't change in a fight, so the next mob got none. The button, the target row and the bar macro now always clear the mark, then set the star.
+- What's new says its version in the title; the label at the top right was drawn under the title bar.
+- Inn (the owner: "I was just told to make my inn at camp taurajo, and now its saying cross roads with no useage of the stone in between"): the home was kept under the first area of several on its map (Camp Taurajo as 1717, not the Barrens' 17), so "your home is in this zone" never held and every inn in the zone was offered. The home's area is the guide's own for its map now, set right on every read for homes already kept that way.
 ## 0.29.30 (2026-12-04): the stutter
 
 ### Fixed

@@ -3,6 +3,7 @@ GoldfangDB, every view opened and every row clicked, a session's events fired. S
 import re
 
 import pytest
+from pathlib import Path
 
 pytest.importorskip("lupa.lua51")
 from wowgold import dryrun  # noqa: E402
@@ -10,12 +11,58 @@ from wowgold import dryrun  # noqa: E402
 # memory after login (2026-11-27, the owner: "look into the memory test failure"): one limit of 10,500 KB was met by
 # Goldfang with the owner's own saved data, which grows as they play (10,634 KB: 5.4 MB Goldfang, ~3 MB saved data,
 # ~2 MB built from it). Now Goldfang's own, with no saved data (release plan: under 9 MB on a weaker PC), and with real
-# saved data a looser bound; test_saved_data_at_its_caps_stays_bounded holds the saved data's part
-OWN_KB = 7400   # (7000 to 2026-12-01; the owner: "raise it to 7200" for the walking map, WalkData.lua, ~85 KB;
-#   2026-12-03 at 7,209 with the data grown and Details > Class quests, the owner: "raise it, but look to see where we
-#   can optimize"): then 6,984, the other side's service NPCs not decoded and the route's first-step kinds kept only
-#   where they aren't the accept)
-REAL_KB = 12000
+# saved data a looser bound; test_saved_data_at_its_caps_stays_bounded holds the saved data's part.
+# OWN_KB: Goldfang's code and the data a release ships (2026-12-05, the owner: split the test "so it measures code, not
+# the owner's day"): the repo's addon with release-data/'s Quests.lua and GuideData.lua and the source stubs for the
+# companion's Data.lua and Prices.lua, no saved data (shipped_data below), the same on any PC at any hour. It was the
+# installed files, rewritten hourly from the price feed and the owner's plan: 7,381 KB at 19:00 and 7,506 at 20:40 with
+# no code change, over the 7,400 limit (7000 to 2026-12-01; the owner: "raise it to 7200" for the walking map,
+# WalkData.lua, ~85 KB; 2026-12-03 at 7,209 with the data grown and Details > Class quests, the owner: "raise it, but
+# look to see where we can optimize": then 6,984, the other side's service NPCs not decoded and the route's first-step
+# kinds kept only where they aren't the accept). The shipped data measured 6,544 KB on 2026-12-05: 6,900 is that and
+# ~5%, the same tight headroom as before (the owner sets this budget: raise it only on their word). Later that day
+# 6,713 with the guide's items-wanted-soon list (ns.GuideSoonItems, ~160 KB: a table per route quest that wants items)
+# 2026-12-06: 6,899 with the stutter fixes' caches (+21 KB) and the in-game timing to come; the owner: "Raise to 7,500
+# KB" (asked between 7,200, keeping 6,900 and trimming, and 7,500: room for several releases)
+OWN_KB = 7500
+# The installed (companion-written, live) files and the owner's saved data change by the hour as they play, so these
+# are loose bounds: growth still shows (each run's figures are listed at the end of the test run: conftest's summary),
+# a normal day's prices, plan and play don't fail the suite.
+# LIVE_KB: the fresh install on the installed files, no saved data: 7,506 KB on 2026-12-05 at 20:40, 7,675 with the
+# guide's soon items; ~210 KB less once the companion writes the price feed's posting rules compactly (0.29.33)
+LIVE_KB = 8500
+# REAL_KB: with the owner's saved data (12,000 to 2026-12-05, then met by the saved data's growth alone: 12,153-12,160 KB
+# on your main and at 60, no code change; ~11,950 with the compact posting rules): ~15% over that
+REAL_KB = 14000
+
+
+def show_memory(request, what: str, limit: int, r: dict) -> None:
+    """the run's memory after login, for the list at the end of the test run (conftest's pytest_terminal_summary)"""
+    request.node.user_properties.append(("memory", f"{r['memory_kb']['after login']:,} KB after login (limit {limit:,}; {what})"))
+
+
+@pytest.fixture(scope="module")
+def shipped_data(tmp_path_factory):
+    """An installed-looking addon folder with what a release ships and nothing of anyone's own: the companion's files as
+    the source stubs (Data.lua, Prices.lua, Status.lua, Migrate.lua), release-data/'s quest data and the guide's part"""
+    rel = dryrun.ROOT / "release-data"
+    if not (rel / "Quests.lua").is_file():
+        pytest.skip("no release-data/ (run from the source)")
+    root = tmp_path_factory.mktemp("shipped")
+    gf, guide = root / "Goldfang", root / "Goldfang_Guide"
+    gf.mkdir()
+    guide.mkdir()
+    for name in dryrun.GENERATED:
+        (gf / name).write_bytes((dryrun.SRC / name).read_bytes())
+    # (as the CurseForge zip has it since 2026-12-07: the companion's Quests.lua and GuideData.lua the source's stubs,
+    # the release's data in the shipped names, wowgold.dataformat)
+    from wowgold import dataformat as DF
+    (gf / DF.SHIPPED["quests"]).write_text(DF.shipped_text((rel / "Quests.lua").read_text(encoding="utf-8"), "quests"),
+                                           encoding="utf-8")
+    (guide / "GuideData.lua").write_bytes((dryrun.SRC.parent / "Goldfang_Guide" / "GuideData.lua").read_bytes())
+    (guide / DF.SHIPPED["guide"]).write_text(DF.shipped_text((rel / "GuideData.lua").read_text(encoding="utf-8"), "guide"),
+                                             encoding="utf-8")
+    return gf
 
 
 @pytest.fixture(scope="module")
@@ -27,7 +74,7 @@ def real():
 
 
 @pytest.mark.parametrize("n", [0, 1, 2, 3])
-def test_dry_run_with_real_data_has_no_errors(real, n):
+def test_dry_run_with_real_data_has_no_errors(request, real, n):
     """Your main without and with TSM, then with Goldfang Guide unticked (2026-11-29, the split), and your bank (or second)
     character: from the saved data (dryrun.runs_for)."""
     addon_dir, sv = real
@@ -36,6 +83,7 @@ def test_dry_run_with_real_data_has_no_errors(real, n):
         pytest.skip("only one character in the saved data")
     kw = runs[n]
     r = dryrun.run(addon_dir, sv, **kw)
+    show_memory(request, "live data and saved data", REAL_KB, r)
     assert r["errors"] == []
     assert r["odd"] == []
     assert all(r["panels"].values()), r["panels"]
@@ -71,9 +119,12 @@ SCENARIOS = {
     "addon-only, Alliance level 1": dict(data="stubs", kw=dict(char=("Pell", ""), race="Gnome", zone="Dun Morogh", level=1, new=True),
                                          clicks=20, pins=0, expect=["Companion data: none yet"]),
     # a character made today on a fresh install: no saved data, an empty quest log, no professions, no gold. The guide
-    # starts at its first step; fewer clicks than your main's (no plan of its own yet)
-    "new level 1, fresh install": dict(data="fresh", kw=dict(char=("Newbie", ""), zone="Durotar", level=1, new=True),
+    # starts at its first step; fewer clicks than your main's (no plan of its own yet). With the data a release ships
+    # (the memory budget, OWN_KB: no install needed), and with the companion's installed files (LIVE_KB)
+    "new level 1, fresh install": dict(data="shipped", kw=dict(char=("Newbie", ""), zone="Durotar", level=1, new=True),
                                        clicks=20, pins=1, expect=["Accept "], never=["nothing to do at your level here"]),
+    "new level 1, fresh install, live data": dict(data="fresh", kw=dict(char=("Newbie", ""), zone="Durotar", level=1, new=True),
+                                                  clicks=20, pins=1, expect=["Accept "], never=["nothing to do at your level here"]),
     # your main at the cap in a level 60 zone (the companion's data is from its lower level): the guide is off, or on
     # with Mount money's quests after 60 (2026-11-25, the paths collapsed: a Gold or Balanced path came over as
     # Levelling with Mount money on, and it carries on at 60)
@@ -93,6 +144,8 @@ def test_dry_run_in_situations_your_characters_never_play(request, name):
     s = SCENARIOS[name]
     if s["data"] == "stubs":
         addon_dir, sv = dryrun.SRC, None
+    elif s["data"] == "shipped":
+        addon_dir, sv = request.getfixturevalue("shipped_data"), None
     else:
         addon_dir, sv = request.getfixturevalue("real")
         if s["data"] == "fresh":
@@ -116,7 +169,10 @@ def test_dry_run_in_situations_your_characters_never_play(request, name):
     for t in s.get("never", []):
         assert t not in shown, t
     assert not re.search(r"-\d+ (min|h) old", shown)   # the dry run's clock is after the data's (run())
-    assert r["memory_kb"]["after login"] < (OWN_KB if s["data"] in ("stubs", "fresh") else REAL_KB), r["memory_kb"]
+    limit = {"stubs": OWN_KB, "shipped": OWN_KB, "fresh": LIVE_KB}.get(s["data"], REAL_KB)
+    show_memory(request, {"stubs": "no companion data", "shipped": "code and shipped data", "fresh": "live data"}.get(
+        s["data"], "live data and saved data"), limit, r)
+    assert r["memory_kb"]["after login"] < limit, (s["data"], limit, r["memory_kb"])
 
 
 def test_hourly_check_puts_the_last_good_data_back_when_new_data_breaks_a_view(tmp_path):
@@ -135,13 +191,26 @@ def test_hourly_check_puts_the_last_good_data_back_when_new_data_breaks_a_view(t
     assert (addon / "Data.lua").read_bytes() == good
 
 
-def test_packed_and_lazy_tables_show_the_same_as_plain_ones(real):
+def test_packed_and_lazy_tables_show_the_same_as_plain_ones(real, tmp_path):
     """2026-11-22: the same installed files read packed (as the game does) and with every packed and lazy table made
-    a plain one first (dryrun.UNPACK): every view, row, click, tooltip and chat line the same; packed is only smaller."""
+    a plain one first (dryrun.UNPACK): every view, row, click, tooltip and chat line the same; packed is only smaller.
+    Both runs read one copy of the files (2026-12-05: the game writes the saved data on a /reload and the companion its
+    files every hour, so two reads of the live files a minute apart could differ, and the test failed now and then)"""
+    import shutil
     addon_dir, sv = real
+    for name in ("Goldfang", "Goldfang_Guide"):
+        if (addon_dir.parent / name).is_dir():
+            shutil.copytree(addon_dir.parent / name, tmp_path / "AddOns" / name)
+    addon_dir = tmp_path / "AddOns" / "Goldfang"
+    if sv and sv.is_file():
+        (tmp_path / "sv").mkdir()
+        sv = Path(shutil.copy2(sv, tmp_path / "sv" / sv.name))
     kw = list(dryrun.runs_for(sv).values())[0]
-    a = dryrun.run(addon_dir, sv, **kw)
-    b = dryrun.run(addon_dir, sv, plain=True, **kw)
+    # unsliced (2026-12-05): on the PC's own clock a search run a slice a frame paused wherever the PC's load put it, so
+    # the guide's step at the skip, the Next box's rows and the row clicks (75 packed against 73 plain) changed from run
+    # to run and with the plain tables' speed: the same in game once each search ends, so neither run slices here
+    a = dryrun.run(addon_dir, sv, unsliced=True, **kw)
+    b = dryrun.run(addon_dir, sv, plain=True, unsliced=True, **kw)
     assert a["errors"] == [] and b["errors"] == []
     assert a["coverage"].pop("lazy tables built") > 0 and b["coverage"].pop("lazy tables built") == 0
     for k in ("views", "coverage", "texts", "chat", "calls", "odd"):

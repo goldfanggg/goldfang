@@ -4,7 +4,7 @@ import pytest
 
 pytest.importorskip("lupa.lua51")
 
-from tests.test_guide import boot
+from tests.test_guide import boot, settle
 
 
 def _grouped(L):
@@ -33,6 +33,7 @@ def test_the_same_message_again_redraws_nothing():
     L.execute("local ns = ...; local orig = ns.RefreshTracker; ns.RefreshTracker = function(...) MOCK.redraws = MOCK.redraws + 1; if orig then return orig(...) end end", ns)
     for _ in range(5):
         L.execute("MOCK.fire('CHAT_MSG_ADDON', 'Goldfang', 'G1|a|103|24|5001c|Accept Elsewhere', 'PARTY', 'Ayla-Realm')")
+    settle(ns)   # (one pass for them all, a frame at a time, and the box redrawn at its end)
     assert L.eval("MOCK.redraws") == 1
 
 

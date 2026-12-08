@@ -182,7 +182,7 @@ function ns.OnLogin()
 	local first = ns.db and not ns.db.welcomed
 	if first then
 		ns.db.welcomed = time()
-		DEFAULT_CHAT_FRAME:AddMessage("|cffd4af37Goldfang:|r welcome! The Next box on screen shows your next steps; its " ..
+		DEFAULT_CHAT_FRAME:AddMessage("|cffd4af37Goldfang:|r welcome! The guide box on screen shows your next steps; its " ..
 			"Details button opens the rest (setup is on Today).")
 	end
 	-- the old middle window left open (before 2026-12-03): Details at Today instead, once

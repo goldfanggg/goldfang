@@ -29,7 +29,12 @@ function ns.DungeonList()
 end
 
 function ns.Dungeon(id)
-	for _, d in ipairs(ns.DungeonList()) do if d.id == id then return d end end
+	local l = ns.DungeonList()
+	if not l.byId then
+		l.byId = {}
+		for _, d in ipairs(l) do l.byId[d.id] = l.byId[d.id] or d end
+	end
+	return l.byId[id]
 end
 
 -- the entrance nearest you
@@ -46,12 +51,28 @@ end
 -- the run's steps: { {k, q, outside}, ... } (Quests.lua's dsteps). "C": the objectives of a quest in the chain of one of
 -- the dungeon's, done outside it (Hidden Enemies' Lieutenant's Insignia, in Durotar, before Ragefire Chasm's part:
 -- 2026-12-02); not a dungeon quest (ns.DungeonOfQuest), shown as the route's own steps are
+-- (kept while the quest data and your side are as they were: the guide asks for the planned run's for each quest it
+-- looks at, ns.GuideHas, and each redraw; 2026-12-06, the owner's profiler at 23 with Wailing Caverns planned. The list
+-- is shared: read it, don't change it)
+local stepsKept = {}
 function ns.DungeonSteps(id)
-	local out = {}
 	local raw = ns.qdb and ns.qdb.dsteps and ns.qdb.dsteps[side()] and ns.qdb.dsteps[side()][id]
+	local c = stepsKept[id]
+	if c and c.raw == raw and c.qdb == ns.qdb then return c.out end
+	local out = {}
+	stepsKept[id] = { raw = raw, qdb = ns.qdb, out = out }
 	for k, q in (raw or ""):gmatch("(%a)(%d+)") do
 		if k == "C" then out[#out + 1] = { k = "c", q = tonumber(q), outside = true }
-		else out[#out + 1] = { k = k, q = tonumber(q) } end
+		else
+			-- (a dungeon quest with nothing to kill, loot or use in the data is done outside it: talk to someone, reach a
+			-- place. 2026-12-06 in game, the owner: The Glowing Shard, dropped in Wailing Caverns, "Speak with someone in
+			-- Ratchet": "location is ratchet not wailing caverns". Its step goes where the route's would)
+			local qn = tonumber(q)
+			local Q = k == "c" and ns.Quest and ns.Quest(qn)
+			local o = Q and Q.obj
+			local targets = o and ((o[1] and #o[1] > 0) or (o[2] and #o[2] > 0) or (o[3] and #o[3] > 0))
+			out[#out + 1] = { k = k, q = qn, outside = (Q and not targets) or nil }
+		end
 	end
 	return out
 end
@@ -78,29 +99,186 @@ function ns.DungeonPlanned()
 	return id and ns.Dungeon(id) or nil
 end
 
+-- runs that are over, their quests' hand-ins still to do (db.dungeonLeft, per character: { [id] = true }). A run is over
+-- once nothing of it is left to do inside (Guide.lua): the plan ends there, so the Next box can offer the next dungeon,
+-- and the quests of it still in your log are handed in where the route passes their givers. 2026-12-07, the
+-- play-through: an Orc warrior's Zul'Farrak run, planned at 45, stayed planned to 60 for its chain's far hand-ins (The
+-- Ancient Egg, The God Hakkar, The Lost Tablets of Mosh'aru), and no dungeon after it was offered: 6 runs, not 12
+local leftKey, leftFor = nil, nil
+local function leftSet(make)
+	if not ns.db then return nil end
+	if make and not ns.db.dungeonLeft then ns.db.dungeonLeft = {} end
+	local L = ns.db.dungeonLeft
+	if make and not L[me()] then L[me()] = {} end
+	return L and L[me()]
+end
+-- the runs over with hand-ins left, as dungeons (in a fixed order)
+function ns.DungeonsLeft()
+	local out = {}
+	for id in pairs(leftSet() or {}) do
+		local d = ns.Dungeon(id)
+		if d then out[#out + 1] = d end
+	end
+	table.sort(out, function(a, b) return tostring(a.id) < tostring(b.id) end)
+	return out
+end
+-- (the same string while the set is the same: GuideRoute.lua's plan set is kept by it)
+function ns.DungeonLeftKey()
+	local s = leftSet()
+	if not s then return "" end
+	if s ~= leftFor or leftKey == nil then
+		local ids = {}
+		for id in pairs(s) do ids[#ids + 1] = tostring(id) end
+		table.sort(ids)
+		leftKey, leftFor = table.concat(ids, ","), s
+	end
+	return leftKey
+end
+-- the planned run is over: the plan ends, its quests still in your log kept for their hand-ins
+function ns.DungeonRunOver(id)
+	if ns.db.dungeonPlan then ns.db.dungeonPlan[me()] = nil end
+	leftSet(true)[id] = true
+	leftKey = nil
+end
+-- none of a finished run's quests left in your log
+function ns.DungeonLeftDone(id)
+	local s = leftSet()
+	if s and s[id] then s[id] = nil; leftKey = nil end
+end
+
 function ns.PlanDungeon(id)
 	ns.db.dungeonPlan = ns.db.dungeonPlan or {}
 	ns.db.dungeonPlan[me()] = id
+	-- (planned again: its quests are the run's, not leftovers)
+	if id then ns.DungeonLeftDone(id) end
+	if ns.db.dungeonWait then ns.db.dungeonWait[me()] = nil end   -- (a new plan waits afresh: GuideOrder.lua's GuideRunAfter)
 	if ns.GuideInvalidate then ns.GuideInvalidate() end
 	if ns.GuideChanged then ns.GuideChanged() end
 end
 
--- how much of a dungeon is still yours: its quests you haven't done (all if the game can't say)
-local function left(d)
-	local n = 0
+-- how much of a dungeon is still yours: its quests with something to do inside that you haven't done (all if the game
+-- can't say). Not one finished in your log with only its hand-in left (a run over, ns.DungeonRunOver: the dungeon isn't
+-- offered again for its hand-ins). log: your quest log by id
+local function left(d, log)
+	local n, inside, hands = 0, false, 0
 	for _, s in ipairs(ns.DungeonSteps(d.id)) do
-		if s.k == "t" and not (ns.QuestDone and ns.QuestDone(s.q)) then n = n + 1 end
+		local done = ns.QuestDone and ns.QuestDone(s.q)
+		if s.k == "c" and not s.outside then
+			inside = true
+			if not done and not (log[s.q] and log[s.q].complete) then n = n + 1 end
+		elseif s.k == "t" and not done then
+			hands = hands + 1
+		end
 	end
-	return n
+	return inside and n or hands   -- (nothing inside: its hand-ins, as before)
 end
 
--- the dungeon at its best for your level now, with quests still to do (nil if none): for the Next box
+-- a run's worth (2026-12-07, the coordinator: "decided by time, not a level cap"): the play-through's Orc warrior was
+-- offered Blackrock Depths at 57 and Blackrock Spire at 59 and ran them, 8 h slower to 60 than questing on. A run is
+-- offered when its XP an hour beats the route's questing at your level. Its XP: its quests inside you have left and
+-- can take now (in your log, or not gray, not over RED_GAP above you and ns.QuestEligible), at your level (the
+-- game's cut for one 6 or more under you), and its mobs' for the share of the dungeon those quests are, no more than
+-- you still need to the level cap; its time: finding the group, that share of a whole run, and the way round it (its
+-- givers, the entrance, its hand-ins) from where the route has you then. The whole run's time and mob XP at each
+-- level, the way, the least share a run is, finding the group, the XP to the cap and the route's XP an hour come with
+-- the data (ns.qdb.drun: wowgold.routetime's dungeon_worth, the companion's model); without them, every run's offered
+-- as before. Measured on the play-through to 60 (warrior, dungeons on): Orc 152.0 -> 143.6 h, Human 154.0 -> 139.1 h
+local RED_GAP = 5   -- (GuideRoute.lua's: how far over you a quest's offered)
+local worthKept = {}
+local function worthData()
+	local R = ns.qdb and ns.qdb.drun
+	local S = R and R[side()]
+	if not S then return nil end
+	local c = worthKept[side()]
+	if c and c.src == S then return c end
+	c = { src = S, find = tonumber(R.find) or 0, share = tonumber(R.share) or 0, worth = tonumber(R.worth) or 1, pace = {}, runs = {},
+		tomax = {} }
+	worthKept[side()] = c
+	for lv, v in (S.pace or ""):gmatch("(%d+):(%d+)") do c.pace[tonumber(lv)] = tonumber(v) end
+	for lv, v in (R.tomax or ""):gmatch("(%d+):(%d+)") do c.tomax[tonumber(lv)] = tonumber(v) end
+	return c
+end
+local function runOf(c, id)
+	local r = c.runs[id]
+	if r == nil then
+		r = false
+		local raw = c.src[id]
+		if raw then
+			r = {}
+			for lv, secs, xp, way in raw:gmatch("(%d+):(%d+):(%d+):?(%d*)") do
+				r[tonumber(lv)] = { tonumber(secs), tonumber(xp), tonumber(way) or 0 }
+			end
+		end
+		c.runs[id] = r
+	end
+	return r or nil
+end
+local function nearest(t, level)   -- (the level's own, else the nearest the data has)
+	if t[level] then return t[level] end
+	for d = 1, 60 do
+		local v = t[level - d] or t[level + d]
+		if v then return v end
+	end
+end
+local function cut(xp, level, lvl)   -- (a quest's XP handed in at your level: the game's cut, routetime.hand_in_xp)
+	local d = level - lvl
+	return xp * ((d <= 5 and 1) or (d == 6 and 0.8) or (d == 7 and 0.6) or (d == 8 and 0.4) or (d == 9 and 0.2) or 0.1)
+end
+-- XP an hour of a run of d at your level, and the bar it must reach there: the route's XP an hour times the data's
+-- worth (routetime.DUNGEON_WORTH: a run offered at that share of questing's pace or more). nil without the numbers
+function ns.DungeonWorth(d, level, log)
+	local c = worthData()
+	local run = c and runOf(c, d.id)
+	local at, pace = run and nearest(run, level), c and nearest(c.pace, level)
+	if not (at and pace) then return nil end
+	if level >= 60 then return 0, pace * c.worth end   -- (no XP at 60: no run's worth it for XP; 2026-12-07, the review)
+	local qxp, n, seen = 0, 0, {}
+	for _, s in ipairs(ns.DungeonSteps(d.id)) do
+		if s.k == "c" and not s.outside and not seen[s.q] and not ns.QuestDone(s.q) and not (log[s.q] and log[s.q].complete) then
+			seen[s.q] = true
+			local Q = ns.Quest(s.q)
+			local lvl = ns.QuestLevelOf(s.q) or (Q and Q.lvl)
+			if Q and lvl and (log[s.q] or (lvl > ns.GreyLevel(level) and lvl <= level + RED_GAP and ns.QuestEligible(Q, level))) then
+				qxp, n = qxp + cut(Q.gx or Q.xp or 0, level, lvl), n + 1
+			end
+		end
+	end
+	pace = pace * c.worth   -- (the bar: DUNGEON_WORTH of the route's pace)
+	if n == 0 then return 0, pace end
+	local share = math.max(c.share, math.min(1, n / math.max(d.n or 1, 1)))
+	local secs = c.find + at[1] * share + at[3]
+	local xp = qxp + at[2] * share
+	local cap = c.tomax[level]
+	if cap and level == (UnitLevel and UnitLevel("player")) then
+		local into = UnitXP and UnitXP("player")   -- (the XP you have into this level; a secret value: none)
+		if type(into) == "number" and not (issecretvalue and issecretvalue(into)) then cap = cap - into end
+	end
+	if cap and xp > cap then xp = math.max(cap, 0) end
+	return xp / secs * 3600, pace
+end
+
+-- the dungeon at its best for your level now, with quests still to do and worth its time (nil if none): for the Next
+-- box. The best: the most XP an hour (with the numbers), else the most XP
 function ns.DungeonAdvice(level)
 	level = level or (UnitLevel and UnitLevel("player") or 1)
 	if ns.DungeonPlanned() then return nil end
-	local best
+	local log
+	local best, bestRate
 	for _, d in ipairs(ns.DungeonList()) do
-		if level >= d.lo and level <= d.hi and left(d) > 0 and (not best or d.xp > best.xp) then best = d end
+		if level >= d.lo and level <= d.hi then
+			if not log then
+				log = {}
+				for _, e in ipairs(ns.QuestLogEntries and ns.QuestLogEntries() or {}) do log[e.id] = e end
+			end
+			if left(d, log) > 0 then
+				local rate, pace = ns.DungeonWorth(d, level, log)
+				if not rate then
+					if not bestRate and (not best or d.xp > best.xp) then best = d end
+				elseif rate >= pace and (not bestRate or rate > bestRate) then
+					best, bestRate = d, rate
+				end
+			end
+		end
 	end
 	return best
 end
@@ -121,7 +299,7 @@ function ns.DungeonItems()
 			title = d.name,
 			sub = string.format("run at %d-%d (best %d) · %d %s · %s XP · %s%s", d.lo, d.hi, d.best, d.n, d.n == 1 and "quest" or "quests",
 				ns.UI and ns.UI.Plain(tostring(d.xp)) or d.xp,
-				money(d.gold), e and string.format(" · %s %.0f, %.0f", ns.ZoneName(e.area) or "", e.x, e.y) or ""),
+				money(d.gold), e and string.format(" · %s %.1f, %.1f", ns.ZoneName(e.area) or "", e.x, e.y) or ""),
 			pill = mark, pillStyle = (mark == "planned" and "warn") or (mark == "now" and "good") or "mute",
 			click = (planned and planned.id == d.id) and "Click: stop planning this run." or "Click: plan a run (the guide takes you through it).",
 			onClick = function() ns.PlanDungeon((planned and planned.id == d.id) and nil or d.id); refresh() end,

@@ -49,7 +49,10 @@ Only installs a day old count (ESTABLISHED_SECS), each once; a summed figure tak
 times the middle one's (fair_sum). Each install's stored rows are capped (MAX_INSTALL_ROWS), uploads and reports wait
 while the disk is short (MIN_FREE_BYTES, 507), and a write that meets a lock for BUSY_MS gets 503.
 No install id or house of any contributor appears in a published file. Error reports (Goldfang's own Lua errors, names
-and paths taken out on the player's PC) are kept for the author (--errors) and never published.
+and paths taken out on the player's PC) are kept for the author (--errors) and never published. So are Goldfang's slow
+moments (2026-12-06, "slow" in an upload, under the same setting as error reports): per install, version and tag, the
+worst ms, how many times, and at the worst the level band, zone, in a fight, the guide step's kind, quests in the log and
+quest items in the bags (--slow lists them by version and tag, worst first; blocked installs left out).
 """
 from __future__ import annotations
 
@@ -138,6 +141,11 @@ CREATE TABLE IF NOT EXISTS history (install TEXT, day INTEGER, quests INTEGER, x
                                     PRIMARY KEY (install, day)) WITHOUT ROWID;
 -- installs the owner left out of everything shared (--block; its family with it), 2026-12-01
 CREATE TABLE IF NOT EXISTS blocked (install TEXT PRIMARY KEY, t INTEGER, why TEXT) WITHOUT ROWID;
+-- Goldfang's slow moments (2026-12-06): its own work over 5 ms at a time, per install, version and tag, with what the
+-- player was doing at its worst (no names or times; t is when it was last sent). For the author (--slow), never published
+CREATE TABLE IF NOT EXISTS slow (install TEXT, version TEXT, tag TEXT, worst REAL, n INTEGER, band INTEGER, zone TEXT,
+                                 fight INTEGER, kind TEXT, log INTEGER, qitems INTEGER, t INTEGER,
+                                 PRIMARY KEY (install, version, tag)) WITHOUT ROWID;
 """
 # what Goldfang learned from a player's play (2026-11-28, the owner: "why wouldn't we just start capturing the data on
 # the server?"): the latest whole set per install, replaced by each upload that carries it ("learned": the companion sends
@@ -375,6 +383,13 @@ class Store:
         for x in r["errors"]:   # error reports: kept for the author, never published
             c.execute("INSERT INTO errors VALUES (?,?,?,?,?) ON CONFLICT DO UPDATE SET n = MAX(n, excluded.n), t = excluded.t",
                       (install, x[1], x[0], x[2], now))
+        # slow moments, the same: the most times seen, the worst, and what the player was doing at the worst
+        # (the game's list counts since its last reset, so a lower count is one from after a reset: the most is kept)
+        for x in r["slow"]:
+            c.execute("INSERT INTO slow VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET n = MAX(n, excluded.n), "
+                      "t = excluded.t, worst = MAX(worst, excluded.worst), "
+                      + ", ".join(f"{k} = CASE WHEN excluded.worst >= worst THEN excluded.{k} ELSE {k} END"
+                                  for k in SLOW_CONTEXT), (install, *x, now))
         return full
 
     def _history(self, install: str, now: int) -> None:
@@ -654,6 +669,29 @@ class Store:
             "SELECT version, message, COUNT(DISTINCT install), SUM(n) FROM errors WHERE t >= ? GROUP BY version, message "
             "ORDER BY COUNT(DISTINCT install) DESC, SUM(n) DESC", (since,))]
 
+    def slow_spots(self, version: str = "", days: int = 30, now: int | None = None) -> list[dict]:
+        """Goldfang's slow moments players sent (for the author; never published), by version (newest first) and tag
+        (worst first): players, the worst ms, the middle of the players' worst, times in all, and what the player was
+        doing at the worst. Sent in the last `days`; blocked installs and their families left out (--block)"""
+        now = int(now or time.time())
+        with self.lock:
+            out_ = left_out(self.con)
+            rows = self.con.execute(f"SELECT install, version, tag, worst, n, {', '.join(SLOW_CONTEXT)} FROM slow "
+                                    "WHERE t >= ?" + (" AND version = ?" if version else ""),
+                                    (now - days * 86400, *([version] if version else []))).fetchall()
+        groups: dict = {}
+        for install, v, tag, worst, n, *ctx in rows:
+            if install not in out_:
+                groups.setdefault((v, tag), []).append((worst, n, ctx))
+        out = []
+        for (v, tag), xs in groups.items():
+            top = max(xs, key=lambda x: x[0])
+            out.append({"version": v, "tag": tag, "players": len(xs), "worst": top[0],
+                        "median": statistics.median(x[0] for x in xs), "times": sum(x[1] for x in xs),
+                        "doing": dict(zip(SLOW_CONTEXT, top[2]))})
+        out.sort(key=lambda r: (_version_key(r["version"]), r["worst"]), reverse=True)
+        return out
+
     # -------------------------------------------------------------- leaderboards (2026-11-30)
     def board_post(self, install: str, token: str, body: bytes, now: int | None = None) -> tuple[int, dict]:
         """(HTTP status, answer): an install's opted-in characters. Each row replaces that character's (cid), "off"
@@ -883,7 +921,16 @@ FAIR_SHARE, FAIR_FLOOR = 5, 10
 # The owner's own data, 2026-11-29: ~8,000 scan rows an hour scanned, 241 quests, 135 mobs and 584 mob-item pairs; these
 # are many times a heavy player's. Past them an upload is still taken, the rest of that kind left out ("full")
 MAX_INSTALL_ROWS = {"scans": 2_000_000, "sales": 500_000, "quests": 50_000, "kills": 20_000, "drops": 100_000,
-                    "rates": 20_000, "nodes": 20_000, "errors": 1_000, "pace": 500}
+                    "rates": 20_000, "nodes": 20_000, "errors": 1_000, "pace": 500, "slow": 2_000}
+# Goldfang's slow moments (2026-12-06): an upload's rows at most (the addon keeps 40 tags, the companion 60), a tag's
+# characters (as the companion's wowgold.slowspots.TAG_RE: a test keeps the two agreeing), a version's, a step kind's,
+# and the context kept with the worst
+MAX_SLOW_ROWS = 100
+SLOW_TAG_RE = re.compile(r"^[A-Za-z0-9 _.:#,'()/<>+&-]{1,120}$")
+SLOW_VERSION_RE = re.compile(r"^[A-Za-z0-9.+-]{1,20}$")
+SLOW_KIND_RE = re.compile(r"^[a-z]{1,8}$")
+SLOW_CONTEXT = ("band", "zone", "fight", "kind", "log", "qitems")
+SLOW_MAX_MS = 60_000.0
 SCAN_AHEAD = 2 * 3600          # a scan dated more than this ahead of the server's clock: left out (and not published)
 MIN_FREE_BYTES = 2_000_000_000  # uploads and reports wait while the disk has less free (it's shared with other sites)
 BUSY_MS = 5000                 # a write that meets sqlite's lock waits this long, then the request gets 503
@@ -1085,12 +1132,41 @@ def family_for(c, install: str, net_h: str, now: int) -> str:
 def counted(c, now: int) -> set:
     """the established installs, less those the owner blocked (--block) and their families (2026-12-01)"""
     est = established(c, now)
+    out = left_out(c)
+    return est - out if out else est
+
+
+def left_out(c) -> set:
+    """the installs the owner blocked (--block) and their families"""
     blocked = {i for (i,) in c.execute("SELECT install FROM blocked")}
     if not blocked:
-        return est
+        return set()
     fam = dict(c.execute("SELECT install, COALESCE(family, install) FROM installs"))
     out_fams = {fam.get(i, i) for i in blocked} | blocked
-    return {i for i in est if i not in blocked and fam.get(i, i) not in out_fams}
+    return blocked | {i for i, f in fam.items() if f in out_fams}
+
+
+def _version_key(v: str) -> tuple:
+    """a version for sorting: its numbers ("0.29.40" -> (0, 29, 40))"""
+    return tuple(int(x) for x in re.findall(r"\d+", v or ""))
+
+
+def slow_doing(d: dict) -> str:
+    """what the player was doing at a slow moment's worst, in words (--slow)"""
+    p = []
+    if d.get("band") is not None:
+        p.append(f"level {d['band']}" + (f"-{d['band'] + 4}" if d["band"] < 60 else ""))
+    if d.get("zone"):
+        p.append(safe_text(d["zone"]))
+    if d.get("fight"):
+        p.append("in a fight")
+    if d.get("kind"):
+        p.append(f"step {d['kind']}")
+    if d.get("log") is not None:
+        p.append(f"{d['log']} quests")
+    if d.get("qitems") is not None:
+        p.append(f"{d['qitems']} quest items")
+    return ", ".join(p)
 
 
 def wmedian(pairs) -> float:
@@ -1452,7 +1528,7 @@ def _validate(b: dict, now: int | None = None) -> tuple[str, dict]:
     house = _int(house, 0) if isinstance(house, int) and not isinstance(house, bool) else None
     big = 10 ** 12
     r = {"scans": [], "sales": [], "quests": [], "kills": [], "drops": [], "rates": [], "nodes": [], "errors": [], "pace": [],
-         "learned": bool(b.get("learned")), "learn_paths": [], "learn_doors": [], "learn_mobs": [], "learn_places": [],
+         "slow": [], "learned": bool(b.get("learned")), "learn_paths": [], "learn_doors": [], "learn_mobs": [], "learn_places": [],
          "learn_quests": [], "week": None}
     # "How you compare" (2026-11-30): per character, its 5-level band, gold earned out in the world over the last 7 days
     # and hours out in the world. None when the upload doesn't carry it (an older companion): what's stored stays
@@ -1498,6 +1574,22 @@ def _validate(b: dict, now: int | None = None) -> tuple[str, dict]:
         if x[0] not in CLASSES:
             raise ValueError("pace: class")
         r["pace"].append((x[0], _int(x[1], 0, 60), _int(x[2], 1, 10 ** 7), _num(x[3], 1, 240), _num(x[4], 1, 240)))
+    # Goldfang's slow moments (2026-12-06; wowgold.slowspots.share_rows): version, tag, worst ms, times, and at the worst
+    # the 5-level band, zone, in a fight (1/0), the guide step's kind, quests in the log, quest items in the bags
+    xs = _rows(b, "slow", 10)
+    if len(xs) > MAX_SLOW_ROWS:
+        raise ValueError("slow: too many rows")
+    for x in xs:
+        v = x[0] if x[0] is not None else ""
+        if not isinstance(v, str) or (v and not SLOW_VERSION_RE.match(v)):
+            raise ValueError("slow: version")
+        if not isinstance(x[1], str) or not SLOW_TAG_RE.match(x[1]):
+            raise ValueError("slow: tag")
+        if x[7] is not None and not (isinstance(x[7], str) and SLOW_KIND_RE.match(x[7])):
+            raise ValueError("slow: kind")
+        r["slow"].append((v, x[1], _num(x[2], 0, SLOW_MAX_MS), _int(x[3], 1, 10 ** 7), _int(x[4], 0, 60, none=True),
+                          _zone(x[5]) if x[5] is not None else None, _int(x[6], 0, 1, none=True), x[7],
+                          _int(x[8], 0, 1000, none=True), _int(x[9], 0, 10 ** 5, none=True)))
     if r["learned"]:
         for x in _rows(b, "paths", 4):
             r["learn_paths"].append((_int(x[0], 0, 10 ** 6), _int(x[1], 0, 10 ** 7), _int(x[2], 0, 10 ** 7), _int(x[3], 1, 10 ** 7)))
@@ -1524,6 +1616,7 @@ def prune(con, now: int | None = None) -> None:
     con.execute("DELETE FROM scans WHERE t < ?", (now - KEEP_SCANS_DAYS * 86400,))
     con.execute("DELETE FROM uploads WHERE t < ?", (now - KEEP_LOG_DAYS * 86400,))
     con.execute("DELETE FROM errors WHERE t < ?", (now - KEEP_LOG_DAYS * 86400,))
+    con.execute("DELETE FROM slow WHERE t < ?", (now - KEEP_LOG_DAYS * 86400,))
     con.execute("DELETE FROM reports WHERE received < ?", (now - KEEP_REPORT_DAYS * 86400,))
     # (the leaderboards and compare: a row not updated in KEEP_BOARD_DAYS goes, and a pending name no one uses any more)
     con.execute("DELETE FROM board WHERE t < ?", (now - KEEP_BOARD_DAYS * 86400,))
@@ -1863,6 +1956,21 @@ def trust_report(store, folder: Path) -> str:
     return "\n".join(lines)
 
 
+def slow_report(rows: list[dict]) -> str:
+    """--slow: a heading a version, then a line a tag, worst first"""
+    if not rows:
+        return "No slow moments sent in the last 30 days."
+    lines, at = [], None
+    for r in rows:
+        if r["version"] != at:
+            at = r["version"]
+            lines.append(f"{safe_text(at) or 'unknown version'}")
+        doing = slow_doing(r["doing"])
+        lines.append(f"  {r['worst']:7.1f} ms worst, {r['median']:6.1f} middle, {r['players']:3d} players x{r['times']:<6d} "
+                     f"{safe_text(r['tag'])}" + (f"  ({doing})" if doing else ""))
+    return "\n".join(lines)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--port", type=int, default=8787)
@@ -1870,6 +1978,9 @@ def main(argv=None) -> int:
     ap.add_argument("--publish", action="store_true", help="rebuild the published files and exit")
     ap.add_argument("--errors", action="store_true", help="list the errors players sent in the last 14 days and exit")
     ap.add_argument("--reports", action="store_true", help="list the reports players sent in the last 14 days and exit")
+    ap.add_argument("--slow", nargs="?", const="", metavar="VERSION",
+                    help="list Goldfang's slow moments players sent in the last 30 days, by version and tag, worst first "
+                         "(only VERSION's, given one), and exit")
     ap.add_argument("--behind-proxy", action="store_true",
                     help="behind the host's web server on this machine: take the player's address from X-Forwarded-For")
     ap.add_argument("--backup", metavar="FILE", help="write a consistent copy of the database to FILE and exit")
@@ -1888,7 +1999,7 @@ def main(argv=None) -> int:
     # would run with the per-address limits on new installs and reports switched off (and those limits are part of what
     # keeps a burst of fake installs out of the published numbers). The listings, publish and backup don't need it
     serving = not (a.reports or a.errors or a.publish or a.backup or a.names or a.approve or a.reject or a.trust
-                   or a.block or a.unblock)
+                   or a.block or a.unblock or a.slow is not None)
     secret = ip_secret_from_env() if serving else None
     if serving and not secret:
         import sys
@@ -1933,6 +2044,9 @@ def main(argv=None) -> int:
             for r in sus:
                 print(f"{safe_text(r['name'])}\t{r['region']}\tlevel {r['level']}\t{r['earned'] / 10000:.1f}g in "
                       f"{r['hours']:.2f}h\tstreak {r['streak']}\t{r['why']}\tinstall {r['install'][:6]}")
+        return 0
+    if a.slow is not None:
+        print(slow_report(store.slow_spots(a.slow)))
         return 0
     if a.errors:
         for e in store.errors():

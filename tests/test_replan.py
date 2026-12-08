@@ -123,7 +123,7 @@ def _boot_near(px, py, steps, log, **errand):
             34: {"name": "Close Mob", "min": 25, "max": 25, "zone": 400, "f": None, "spawns": {400: [(52.0, 70.0)]}}}
     quests = {**DB["quests"],
               300: _q("East Job", 25, 10, obj={"n": [30]}),
-              303: _q("Errand Nearby", 25, 33, obj={"n": [30]}, **errand),
+              303: _q("Errand Nearby", 25, 33, **{"obj": {"n": [30]}, **errand}),
               304: _q("Close Job", 25, 10, obj={"n": [34]})}
     import tests.test_guide as TG
     old = TG.DB
@@ -145,12 +145,15 @@ def _boot_near(px, py, steps, log, **errand):
 def test_a_quest_to_take_right_beside_you_comes_before_a_long_walk():
     # 2026-11-27, the play-through: the step 600+ yards off while a later quest's giver was within 150, 85-97 times
     # on the way to 60, and a walk back for it later. At the hub, East Mob is ~660 yd off; Near Giver 8 yd
-    L, ns = _boot_near(0.457, 0.507, "z400 c300 a303 c303 t300 t303", [300])
+    # (Errand Nearby on the Close Mob here: on East Mob, East Job's own, it's taken first anyway, a camp's quests
+    # together, test_quest_carry)
+    close = {"obj": {"n": [34]}}
+    L, ns = _boot_near(0.457, 0.507, "z400 c300 a303 c303 t300 t303", [300], **close)
     first = ns.GuideSteps(1)[1]
     assert first.st.k == "a" and first.st.q == 303
     assert first.why == "right here: take it before you head out"
     # the giver farther off (~380 yd: over TAKE_NEAR's 300 since 2026-12-03): the route's order
-    L, ns = _boot_near(0.30, 0.85, "z400 c300 a303 c303 t300 t303", [300])
+    L, ns = _boot_near(0.30, 0.85, "z400 c300 a303 c303 t300 t303", [300], **close)
     assert ns.GuideSteps(1)[1].st.q == 300
 
 

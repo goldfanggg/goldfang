@@ -1,0 +1,115 @@
+-- Goldfang Guide: two watches: the items the route's quests will want soon (kept out of the bag cleanup, the vendor
+-- and AH lists), and a quest giver who isn't there (their quests set aside a while: GuideOrder.lua's GuideClockFirst
+-- reads it). Split from Guide.lua 2026-12-05 (GuideRoute.lua says how); its frame is made after Guide.lua's, as
+-- before (both have the quest accepted event: the guide's own marks first)
+local _, ns = ...
+local GS = ns.GuideShared
+-- (GuideRoute.lua's)
+local parse = GS.parse
+
+-- the items the route's quests will want soon: each quest on your route not done yet that you can take within SOON_LEVELS
+-- of your level, its objective items and the items it needs first (2026-12-05 in game, the owner: the guide sent him to
+-- hunt a Blood Shard after the bag cleanup had him vendor every one he'd collected: "if there's a quest item that I need
+-- soon I shouldn't be vendoring them"). Kept a minute, or until your level changes
+do
+local SOON_LEVELS = 4
+local soon, soonLvl, soonDirty = nil, nil, true
+-- (the route's quests that want items, once per route, as flat arrays of numbers: wq quest, wr level it's open at, wi
+-- where its items start in wit; a table per quest cost ~160 KB, 2026-12-05, the memory check)
+local wq, wr, wi, wit, wantsS
+do
+	local f = CreateFrame("Frame")
+	pcall(f.RegisterEvent, f, "QUEST_TURNED_IN")
+	f:SetScript("OnEvent", function() soonDirty = true end)
+end
+function ns.GuideSoonItems()
+	local level = UnitLevel and UnitLevel("player") or 1
+	local S = parse()
+	if soon and soonLvl == level and not soonDirty and wantsS == S then return soon end
+	if wantsS ~= S then
+		wq, wr, wi, wit, wantsS = {}, {}, {}, {}, S
+		local seen = {}
+		for i = 1, (S and S.n or 0) do
+			local q = math.floor(S.kq[i] / 8192)
+			if not seen[q] then
+				seen[q] = true
+				local Q = ns.Quest(q)
+				local o, nd = Q and Q.obj and Q.obj[3], Q and Q.need
+				if (o and #o > 0) or (nd and #nd > 0) then
+					local n = #wq + 1
+					wq[n], wr[n], wi[n] = q, Q.req or 1, #wit + 1
+					for _, iid in ipairs(o or {}) do wit[#wit + 1] = iid end
+					for _, iid in ipairs(nd or {}) do wit[#wit + 1] = iid end
+				end
+			end
+		end
+		wi[#wq + 1] = #wit + 1
+	end
+	soon, soonLvl, soonDirty = {}, level, false
+	for n = 1, #wq do
+		if wr[n] <= level + SOON_LEVELS and not (ns.QuestDone and ns.QuestDone(wq[n])) then
+			for k = wi[n], wi[n + 1] - 1 do soon[wit[k]] = true end
+		end
+	end
+	return soon
+end
+end
+
+-- ---------------------------------------------------------------- a quest giver who isn't there
+-- 2026-12-05 in game, the owner, at Gilthares Firebough's spot with Gilthares gone: "I meant generally, if the pickup isn't
+-- here it's not worth waiting for". An addon can't see who's standing by you, so: the step is a quest to take from an
+-- NPC, you've been within GIVER_NEAR yards of where they stand for GIVER_WAIT seconds and haven't talked to them (the
+-- game shows Goldfang every talk: gossip, a quest's text, a greeting) nor taken the quest. Then they're taken to be away
+-- (dead, gone on a walk, an escort out with someone): their quests are set aside GIVER_AWAY seconds (GIVER_AWAY_ESCORT
+-- for an escort's: a long respawn), said once, and come back after. Talking to them brings them back at once
+do
+-- (one table for all of it: Guide.lua's main chunk was at Lua 5.1's 200 locals)
+local G = { NEAR = 25, WAIT = 45, AWAY = 600, AWAY_ESCORT = 1800, SEEN_KEEP = 300, away = {}, seen = {}, tick = 0 }
+function ns.GiverAway(npc)
+	local u = npc and G.away[npc]
+	return u ~= nil and (time and time() or 0) < u
+end
+function ns.GiverAwayAny() return next(G.away) ~= nil end
+function ns.GiverCheck(now)
+	now = now or (GetTime and GetTime() or 0)
+	local st = ns.GuideOn and ns.GuideOn() and ns.GuideStepsCached and ns.GuideStepsCached(1)[1]
+	local w = st and not st.special and st.st and st.st.k == "a" and st.where
+	local npc = w and w.npc and w.whoId
+	local y = npc and ns.ArrowBearing and ns.ArrowBearing(w)
+	if not (y and y <= G.NEAR) or (G.seen[npc] and now - G.seen[npc] < G.SEEN_KEEP) then G.watch = nil; return end
+	if not G.watch or G.watch.npc ~= npc then G.watch = { npc = npc, since = now }; return end
+	if now - G.watch.since < G.WAIT then return end
+	local escort = false
+	for _, q in ipairs(st.quests or { st.st.q }) do
+		local Q = ns.Quest(q)
+		if Q and Q.escort then escort = true end
+	end
+	local secs = escort and G.AWAY_ESCORT or G.AWAY
+	G.away[npc] = (time and time() or 0) + secs
+	G.watch = nil
+	if ns.Print then
+		ns.Print(string.format("Guide: %s doesn't seem to be here, so their quests are set aside for %d minutes%s. Talk to them to bring them back.",
+			w.who or "the quest giver", secs / 60, escort and " (an escort's NPC takes a long while to come back)" or ""))
+	end
+	ns.GuideRedo()   -- (a frame at a time, the steps on show meanwhile: Guide.lua)
+end
+G.frame = CreateFrame("Frame")
+G.reg = function() for _, e in ipairs({ "GOSSIP_SHOW", "QUEST_DETAIL", "QUEST_GREETING", "QUEST_PROGRESS", "QUEST_ACCEPTED" }) do
+	pcall(G.frame.RegisterEvent, G.frame, e) end end
+G.reg()
+G.frame:SetScript("OnEvent", function()
+	local g = UnitGUID and UnitGUID("npc")
+	local npc = type(g) == "string" and not (issecretvalue and issecretvalue(g)) and tonumber(g:match("^%a+%-%d+%-%d+%-%d+%-%d+%-(%d+)"))
+	if npc then
+		G.seen[npc] = GetTime and GetTime() or 0
+		if G.away[npc] then G.away[npc] = nil; ns.GuideRedo() end
+	end
+	G.watch = nil
+end)
+G.frame:SetScript("OnUpdate", function(_, dt)
+	G.tick = G.tick + (dt or 0)
+	if G.tick < 1 then return end
+	G.tick = 0
+	pcall(ns.GiverCheck)
+end)
+end

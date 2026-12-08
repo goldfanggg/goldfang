@@ -27,10 +27,11 @@ PRIVATE = {"tools/rename_characters.py", "tools/pull_backups.py", "tests/test_pu
            "tests/test_guidehooks.py",
            # (the walking map's builders: they read the game's own files on the owner's PC; WalkData.lua, what they make,
            # ships. 2026-12-01)
-           "tools/casc.py", "tools/terrain.py", "tools/zone_maps.py", "tools/startitems.py",
+           "tools/casc.py", "tools/terrain.py", "tools/models.py", "tools/zone_maps.py", "tools/startitems.py",
            "tools/route_check.py",   # (the route check: it plays the private play-through, 2026-12-02)
            "tools/why.py",           # (/gf why played again: it plays the private play-through, 2026-12-02)
            "tools/route_explore.py", # (route ways played through: the private play-through, 2026-12-03)
+           "tools/route_time.py",    # (timing runs: the private play-through, 2026-12-07)
            # the owner's research and planning: which addons' data was looked at, licence notes, a profile audit
            # (2026-11-22, the owner: naming an addon you have installed is fine, "something that says I used this to
            # build my data is probably not great")

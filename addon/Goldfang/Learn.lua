@@ -61,7 +61,7 @@ end
 
 -- "Creature-0-1-2-3-<id>-..." / "GameObject-..." -> "n" or "o", id
 local function fromGUID(guid)
-	if type(guid) ~= "string" then return nil end
+	if type(guid) ~= "string" or (issecretvalue and issecretvalue(guid)) then return nil end
 	local kind, id = guid:match("^(%a+)%-%d+%-%d+%-%d+%-%d+%-(%d+)")
 	if kind == "Creature" then return "n", tonumber(id) end
 	if kind == "GameObject" then return "o", tonumber(id) end
@@ -113,15 +113,25 @@ function ns.LearnMob(npc)
 end
 
 -- where you've found a mob or thing on this area, as spawn points {x, y, x, y, ...} (LEARNED_MIN or more), else the data's
+-- (each mob's, kept while what you found of it is as it was: the guide asks each redraw, and Paths.lua's spawn groups
+-- are worked out once a list. 2026-12-06, the owner's profiler, "getting stutters")
+local learnedKept = {}   -- mob id -> { raw, [area] = pts or false }
 function ns.LearnedSpawns(thing, area)
 	if not (thing and area) then return nil end
 	local raw = thing.kind == "n" and ns.db and ns.db.learn and ns.db.learn.mob and ns.db.learn.mob[thing.id]
 	if raw then
-		local pts = {}
-		for a, x, y in raw:gmatch("(%d+):([%d.]+),([%d.]+)") do
-			if tonumber(a) == area then pts[#pts + 1] = tonumber(x); pts[#pts + 1] = tonumber(y) end
+		local c = learnedKept[thing.id]
+		if not c or c.raw ~= raw then c = { raw = raw }; learnedKept[thing.id] = c end
+		local pts = c[area]
+		if pts == nil then
+			pts = {}
+			for a, x, y in raw:gmatch("(%d+):([%d.]+),([%d.]+)") do
+				if tonumber(a) == area then pts[#pts + 1] = tonumber(x); pts[#pts + 1] = tonumber(y) end
+			end
+			if #pts < LEARNED_MIN * 2 then pts = false end
+			c[area] = pts
 		end
-		if #pts >= LEARNED_MIN * 2 then return pts end
+		if pts then return pts end
 	end
 	return (thing.spawns or {})[area]
 end
@@ -146,13 +156,13 @@ end
 -- an NPC's or object's spawns with where you found it (2026-11-22 review): the data's own when it has it in several
 -- places, with each place you found it that isn't near one of them; where you found it when the data has it in one (or
 -- none): Forever moved some, which is why the guide learns them. Returns spawns, inside (the newest place was indoors),
--- the newest place
+-- the newest place, and true when the spawns are all where you found it (the Next box's "found by players" icon)
 function ns.LearnedSpawnsOf(kind, id, data)
 	local at, inside, last = ns.LearnedPlace(kind, id)
 	if not at then return data, nil, nil end
 	local n = 0
 	for _, pts in pairs(data or {}) do n = n + math.floor(#pts / 2) end
-	if n <= 1 then return at, inside, last end
+	if n <= 1 then return at, inside, last, true end
 	local out = {}
 	for z, pts in pairs(data) do   -- (a copy: the data's own are cached, QuestDB.lua)
 		local c = {}
@@ -232,9 +242,15 @@ end
 -- back as a ghost, and the longest was kept for good): "pause the clock while you're AFK or in a city, and use the
 -- typical stall rather than the longest". So the clock counts only while you're not AFK, not resting (cities and inns)
 -- and not dead; each stall goes into the last STALL_KEEP, and the middle one counts (ns.LearnedStall)
+-- a game answer that may be secret (2026-12-05 in game: UnitIsAFK("player") came back a secret boolean, and "not" on
+-- it is an error): the answer, or nil when it's secret
+local function known(v)
+	if issecretvalue and issecretvalue(v) then return nil end
+	return v
+end
 local first, active = nil, 0
 local function away()
-	return (UnitIsAFK and UnitIsAFK("player")) or (IsResting and IsResting()) or (UnitIsDeadOrGhost and UnitIsDeadOrGhost("player"))
+	return known(UnitIsAFK and UnitIsAFK("player")) or known(IsResting and IsResting()) or known(UnitIsDeadOrGhost and UnitIsDeadOrGhost("player"))
 end
 -- doing something: moving, fighting, looting, casting, gaining XP (IDLE_SECS above)
 local lastBusy, lastX, lastY = nil, nil, nil
@@ -242,7 +258,7 @@ local function now() return GetTime and GetTime() or 0 end
 function ns.LearnBusy() lastBusy = now() end
 local function idle()
 	local t = now()
-	if UnitAffectingCombat and UnitAffectingCombat("player") then lastBusy = t end
+	if known(UnitAffectingCombat and UnitAffectingCombat("player")) then lastBusy = t end
 	local map = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
 	local pos = map and C_Map.GetPlayerMapPosition and C_Map.GetPlayerMapPosition(map, "player")
 	if pos then
@@ -438,3 +454,36 @@ f:SetScript("OnEvent", function(_, event, a1, a2)
 		end
 	end
 end)
+
+-- how long a flight took you, takeoff to landing (2026-12-05, the owner: "I think we should be calculating the travel time,
+-- and going off that"): fly, "<flight master>><flight master>" (the game's NPC ids, where you took off and where you
+-- landed) -> "s,s,s" (the last FLY_KEEP, seconds). Travel.lua times each flight and weighs a flight by the middle one;
+-- one you haven't flown is its straight line at a flight's speed. Kept with the rest of what you've learned (sharing
+-- can carry it with the rest)
+local FLY_KEEP, FLY_MIN, FLY_MAX = 5, 10, 1800
+local flyV = 0   -- (one more each flight kept: Travel.lua keeps each pair's seconds till it changes)
+function ns.LearnFlyVersion() return flyV end
+function ns.LearnFlightTime(from, to, secs)
+	if not (on() and from and to and from ~= to and type(secs) == "number") then return end
+	if secs < FLY_MIN or secs > FLY_MAX then return end
+	local l = store()
+	l.fly = l.fly or {}
+	local key = from .. ">" .. to
+	local ts = {}
+	for v in (l.fly[key] or ""):gmatch("[^,]+") do ts[#ts + 1] = v end
+	ts[#ts + 1] = tostring(math.floor(secs + 0.5))
+	while #ts > FLY_KEEP do table.remove(ts, 1) end
+	l.fly[key] = table.concat(ts, ",")
+	flyV = flyV + 1
+end
+-- seconds the flight from one flight master to another takes, as you've flown it (the middle of your times), or nil
+function ns.LearnedFlightTime(from, to)
+	local fly = ns.db and ns.db.learn and ns.db.learn.fly
+	local raw = fly and from and to and fly[from .. ">" .. to]
+	if type(raw) ~= "string" then return nil end
+	local ts = {}
+	for v in raw:gmatch("[^,]+") do ts[#ts + 1] = tonumber(v) end
+	if #ts == 0 then return nil end
+	table.sort(ts)
+	return ts[math.floor((#ts + 1) / 2)]
+end

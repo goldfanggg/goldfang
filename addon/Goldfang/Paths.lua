@@ -17,6 +17,12 @@
 -- Setting: Settings > Learn from your play (on; Learn.lua).
 -- In a group with Party sync on, your party's Goldfang sends its own (PathSync.lua): kept apart (.pe, .pd), used with yours.
 local _, ns = ...
+-- a game answer that may be secret (2026-12-05 in game: UnitIsAFK("player") came back a secret boolean, and "not" on
+-- it is an error): the answer, or nil when it's secret
+local function known(v)
+	if issecretvalue and issecretvalue(v) then return nil end
+	return v
+end
 
 local GRID = 200          -- squares per map side (0.5% each: ~25 yards on a zone map)
 local MAX_JUMP = 4        -- squares: a bigger step between samples is a hearth, a portal or a loading screen
@@ -219,7 +225,7 @@ end
 
 local function sampleNow()
 	if not on() then return end
-	if (UnitOnTaxi and UnitOnTaxi("player")) or (UnitIsDeadOrGhost and UnitIsDeadOrGhost("player") and not UnitIsGhost("player")) then
+	if known(UnitOnTaxi and UnitOnTaxi("player")) or (known(UnitIsDeadOrGhost and UnitIsDeadOrGhost("player")) and not known(UnitIsGhost("player"))) then
 		last, prev = nil, nil
 		return
 	end
@@ -299,22 +305,18 @@ local routes = {}   -- map -> { g, n, r = { "s:t" -> out | false } }: route sear
 local REBUILD, PARTY_QUIET = 60, 3
 local partyAt = {}  -- map -> when your party's routes there last changed
 local builds = 0    -- (tests)
-local function graph(map)
-	local m = store().maps[map]
-	if not m then return nil end
-	local g = graphs[map]
-	local now = GetTime and GetTime() or 0
-	local v = ver[map] or 0
-	if g and g.ver == v then return g end
-	local pa = partyAt[map]
-	if g and now - g.at < REBUILD and not (pa and pa >= g.at and now - pa >= PARTY_QUIET) then return g end
-	builds = builds + 1
-	g = { at = now, ver = v, adj = {} }
+-- (pause: a build a frame at a time, ns.WalkPause)
+local function build(m, v, now, pause)
+	local g, n = { at = now, ver = v, adj = {} }, 0
 	for k in both(m.e, m.pe) do
 		local a, b = edgeEnds(k)
 		g.adj[a] = g.adj[a] or {}; g.adj[a][#g.adj[a] + 1] = b
 		g.adj[b] = g.adj[b] or {}; g.adj[b][#g.adj[b] + 1] = a
+		if pause then n = n + 1; pause(n) end
 	end
+	return g
+end
+local function keep(map, g)
 	graphs[map] = g
 	-- kept for the two maps used last (where you are, and the one open on the world map): ~355 KB each on a busy map
 	-- (2026-11-22, measuring the learned data's cost: all 20 maps of a long session held 7 MB)
@@ -326,6 +328,33 @@ local function graph(map)
 			graphs[old], routes[old] = nil, nil
 		end
 	end
+end
+local function graph(map)
+	local m = store().maps[map]
+	if not m then return nil end
+	local g = graphs[map]
+	local now = GetTime and GetTime() or 0
+	local v = ver[map] or 0
+	if g and g.ver == v then return g end
+	local pa = partyAt[map]
+	if g and now - g.at < REBUILD and not (pa and pa >= g.at and now - pa >= PARTY_QUIET) then return g end
+	-- built again a frame at a time while the last one serves (ns.WalkLater; it's a minute behind what you walk anyway):
+	-- at once it was ~5 ms each minute you walked a map you know well, in whatever asked first, most often the arrow;
+	-- 2026-12-07, Details > Speed. (As it's built the version it was built for is kept: a stretch walked meanwhile is
+	-- in the next one.) The first on a map is built at once
+	if g and ns.WalkLater and ns.WalkPause then
+		local job = "graph:" .. map
+		if not ns.WalkBusy(job) then
+			builds = builds + 1
+			ns.WalkLater(job, function() return build(m, v, now, ns.WalkPause) end, function(ng)
+				if ng and graphs[map] then keep(map, ng) end
+			end)
+		end
+		return g
+	end
+	builds = builds + 1
+	g = build(m, v, now)
+	keep(map, g)
 	return g
 end
 
@@ -355,41 +384,48 @@ local function snap(g, c, r)
 	return best
 end
 
--- the open list: a binary heap of { f, cell } (the map asks for up to 8 legs at once)
-local function push(h, f, c)
-	local i = #h + 1
-	h[i] = { f, c }
+-- the open list: a binary heap of f values and cells, in two arrays (the map asks for up to 8 legs at once; a table per
+-- entry was thousands of tables a search for the collector, as Walk.lua's was: 2026-12-05, the stutter)
+local function push(hf, hc, f, c)
+	local i = #hf + 1
+	hf[i], hc[i] = f, c
 	while i > 1 do
 		local p = math.floor(i / 2)
-		if h[p][1] <= h[i][1] then break end
-		h[p], h[i] = h[i], h[p]
+		if hf[p] <= hf[i] then break end
+		hf[p], hf[i] = hf[i], hf[p]
+		hc[p], hc[i] = hc[i], hc[p]
 		i = p
 	end
 end
-local function pop(h)
-	local top, n = h[1], #h
-	if not top then return nil end
+local function pop(hf, hc)
+	local n = #hf
+	if n == 0 then return nil end
+	local topf, topc = hf[1], hc[1]
 	-- (not h[1], h[n] = h[n], nil: Lua sets those right to left, so the last one was put back and never left the
 	-- list; a search that ran out of squares, a step you've walked near but never reached, looped for ever and froze
 	-- the game. Found 2026-11-22, reviewing the learning.)
-	local tail = h[n]
-	h[n] = nil
+	local tailf, tailc = hf[n], hc[n]
+	hf[n], hc[n] = nil, nil
 	n = n - 1
-	if n == 0 then return top[2], top[1] end
-	h[1] = tail
+	if n == 0 then return topc, topf end
+	hf[1], hc[1] = tailf, tailc
 	local i = 1
 	while true do
 		local l, r, m = i * 2, i * 2 + 1, i
-		if l <= n and h[l][1] < h[m][1] then m = l end
-		if r <= n and h[r][1] < h[m][1] then m = r end
+		if l <= n and hf[l] < hf[m] then m = l end
+		if r <= n and hf[r] < hf[m] then m = r end
 		if m == i then break end
-		h[m], h[i] = h[i], h[m]
+		hf[m], hf[i] = hf[i], hf[m]
+		hc[m], hc[i] = hc[i], hc[m]
 		i = m
 	end
-	return top[2], top[1]
+	return topc, topf
 end
 
 local ROUTE_KEEP = 200
+-- a route's line (below, walkedLine): worked out with its route, a frame at a time as it is, and kept as long as it is
+local walkedLine
+local smoothed = setmetatable({}, { __mode = "k" })   -- route (PathRoute's) -> its line
 local ROUTE_REACH = 50   -- yards: a walked route's point this close to you is reached (the arrow aims past it)
 
 -- for PathSync.lua: the grid, the store, and "this map's routes changed" (built again when next asked for)
@@ -424,8 +460,59 @@ function ns.PathChanged(map, kind)
 	partyAt[map] = GetTime and GetTime() or 0
 end
 
--- a route along squares you've walked, from a point to a point on one map (percent): { {x, y}, ... } or nil
-function ns.PathRoute(map, fx, fy, tx, ty)
+-- A* from square s to square t (MAX_EXPAND squares at most): the route's squares as map points, or nil; and how many
+-- squares it looked at. It takes squares in order of f, the way so far plus the straight line on (never more than the
+-- walk), so once f passes the longest route that would be used, any route still to be found is longer: it stops there
+-- (2026-11-22, reviewing the learning: a step you've walked nowhere near looked at all MAX_EXPAND squares, 14 ms on a
+-- busy map, every couple of seconds for the arrow and every second for the map line). Run by ns.WalkLater (a frame at
+-- a time), it pauses when the frame's share is up (ns.WalkPause)
+local function search(g, s, t, straight)
+	local pause = ns.WalkPause
+	local n = 0
+	local limit = straight * DETOUR + 2
+	local gs, from, hf, hc, closed = { [s] = 0 }, {}, {}, {}, {}
+	local floor, sqrt = math.floor, math.sqrt
+	local tx, ty = cellXY(t)
+	push(hf, hc, dist(s, t), s)
+	while true do
+		local cur, f = pop(hf, hc)
+		if not cur or f > limit then return nil, n end
+		if cur == t then break end
+		if not closed[cur] then
+			closed[cur] = true
+			n = n + 1
+			if n > MAX_EXPAND then return nil, n end
+			if pause then pause(n) end
+			-- (dist() inline: the squares' places worked out once each, the same sums)
+			local adj, gc = g.adj[cur], gs[cur]
+			local cx, cy = floor(cur / GRID), cur % GRID
+			for k = 1, adj and #adj or 0 do
+				local nb = adj[k]
+				if not closed[nb] then
+					local nx, ny = floor(nb / GRID), nb % GRID
+					local ng = gc + sqrt((cx - nx) ^ 2 + (cy - ny) ^ 2)
+					local had = gs[nb]
+					if not had or ng < had then
+						gs[nb], from[nb] = ng, cur
+						push(hf, hc, ng + sqrt((nx - tx) ^ 2 + (ny - ty) ^ 2), nb)
+					end
+				end
+			end
+		end
+	end
+	if gs[t] > limit then return nil, n end   -- a long way round: maybe not the only way, so not this
+	local cells = { t }
+	while from[cells[1]] do table.insert(cells, 1, from[cells[1]]) end
+	local out = {}
+	for _, c in ipairs(cells) do local x, y = cellPct(c); out[#out + 1] = { x = x, y = y } end
+	return out, n
+end
+
+-- a route along squares you've walked, from a point to a point on one map (percent): { {x, y}, ... } or nil.
+-- later (the map's lines: a function, called once it's found): a route not worked out yet is searched a frame at a time
+-- (ns.WalkLater) and this answers nil, true meanwhile (2026-12-05, the owner's profiler while questing in a camp: the
+-- minimap's legs each searched at once when the steps moved, a kill or a few yards on, ~8 ms a leg in the dry run)
+function ns.PathRoute(map, fx, fy, tx, ty, later)
 	local g = map and graph(map)
 	if not g then return nil end
 	local s = cellOf(fx / 100, fy / 100)
@@ -440,80 +527,101 @@ function ns.PathRoute(map, fx, fy, tx, ty)
 	local key = s .. ":" .. t
 	local hit = rc.r[key]
 	if hit ~= nil then return hit or nil end
-	local n = 0
-	local function keep(out)
-		expanded = n
-		if rc.n < ROUTE_KEEP then rc.n = rc.n + 1; rc.r[key] = out or false end
-		return out
-	end
-	-- A* (MAX_EXPAND squares at most). It takes squares in order of f, the way so far plus the straight line on (never
-	-- more than the walk), so once f passes the longest route that would be used, any route still to be found is
-	-- longer: it stops there (2026-11-22, reviewing the learning: a step you've walked nowhere near looked at all
-	-- MAX_EXPAND squares, 14 ms on a busy map, every couple of seconds for the arrow and every second for the map line)
-	local limit = straight * DETOUR + 2
-	local gs, from, open, closed = { [s] = 0 }, {}, {}, {}
-	push(open, dist(s, t), s)
-	while true do
-		local cur, f = pop(open)
-		if not cur or f > limit then return keep(nil) end
-		if cur == t then break end
-		if not closed[cur] then
-			closed[cur] = true
-			n = n + 1
-			if n > MAX_EXPAND then return keep(nil) end
-			for _, nb in ipairs(g.adj[cur] or {}) do
-				if not closed[nb] then
-					local ng = gs[cur] + dist(cur, nb)
-					if not gs[nb] or ng < gs[nb] then
-						gs[nb], from[nb] = ng, cur
-						push(open, ng + dist(nb, t), nb)
-					end
+	if later and ns.WalkLater and ns.WalkPause then
+		local job = "path:" .. map .. ":" .. key
+		if not ns.WalkBusy(job) then
+			ns.WalkLater(job, function()
+				local out, n = search(g, s, t, straight)
+				if out and ns.PullLine then smoothed[out] = walkedLine(map, g, out, ns.WalkPause) end
+				return out, n
+			end, function(out, n)
+				expanded = n or 0
+				local kept = routes[map]
+				if kept and kept.g == g then
+					if kept.n >= ROUTE_KEEP then kept.r, kept.n = {}, 0 end   -- (full: started again, so it's kept)
+					kept.n = kept.n + 1
+					kept.r[key] = out or false
 				end
-			end
+				if type(later) == "function" then later() end
+			end)
+		end
+		return nil, true
+	end
+	local out, n = search(g, s, t, straight)
+	expanded = n
+	if rc.n < ROUTE_KEEP then rc.n = rc.n + 1; rc.r[key] = out or false end
+	return out
+end
+
+-- the map's line along a walked route, as it's walked (2026-12-06, the owner: the learned-path lines showed square
+-- corners): the fewest points it bends at, each straight line between them kept to where you've walked, every point of
+-- it within NEAR_SQUARE of a square you've walked, and over ground you can walk (the walking map, Walk.lua, where
+-- there's one: no cliff, wall or ridge crossed, tools/terrain.py WALLS included); each bend's corner cut a little where
+-- the cut keeps to the same (Walk.lua's ns.PullLine, as the walking map's own ways). Was: the fewest points within half
+-- a square (Douglas-Peucker), which kept the grid's stair-steps and could cut over ground nobody walked
+local CUT_SQUARES = 2      -- a bend's corner cut at most this many squares from it
+local NEAR_SQUARE = 0.8    -- squares: how far a line's points can be from a walked square's center (~20 yards)
+local function nearWalked(adj, sx, sy)   -- (a point in squares)
+	local cx, cy = math.floor(sx), math.floor(sy)
+	if cx >= 0 and cy >= 0 and cx < GRID and cy < GRID and adj[cx * GRID + cy] then return true end
+	local r2 = NEAR_SQUARE * NEAR_SQUARE
+	for dx = -1, 1 do
+		for dy = -1, 1 do
+			local x, y = cx + dx, cy + dy
+			if (dx ~= 0 or dy ~= 0) and x >= 0 and y >= 0 and x < GRID and y < GRID and adj[x * GRID + y]
+				and (x + 0.5 - sx) ^ 2 + (y + 0.5 - sy) ^ 2 <= r2 then return true end
 		end
 	end
-	if gs[t] > limit then return keep(nil) end   -- a long way round: maybe not the only way, so not this
-	local cells = { t }
-	while from[cells[1]] do table.insert(cells, 1, from[cells[1]]) end
+	return false
+end
+walkedLine = function(map, g, pts, pause)
+	local X, Y = {}, {}
+	for i, p in ipairs(pts) do X[i], Y[i] = p.x * GRID / 100, p.y * GRID / 100 end
+	local adj = g.adj
+	-- (the walking map, where there's one for this map: a line in map percent is a line in world yards, Common.lua)
+	local cont = ns.WorldOf and ns.WalkLineClear and ns.WorldOf(map, 0.5, 0.5)
+	if cont and not (ns.WalkHasMap and ns.WalkHasMap(cont)) then cont = nil end
+	local function open(x0, y0, x1, y1)
+		local len = math.sqrt((x1 - x0) ^ 2 + (y1 - y0) ^ 2)
+		local n = math.max(1, math.ceil(len * 8))   -- (a look each eighth of a square)
+		for k = 0, n do
+			if not nearWalked(adj, x0 + (x1 - x0) * k / n, y0 + (y1 - y0) * k / n) then return false end
+		end
+		if cont then
+			local _, an, aw = ns.WorldOf(map, x0 / GRID, y0 / GRID)
+			local _, bn, bw = ns.WorldOf(map, x1 / GRID, y1 / GRID)
+			if an and bn and not ns.WalkLineClear(cont, an, aw, bn, bw) then return false end
+		end
+		return true
+	end
+	local rx, ry = ns.PullLine(X, Y, open, CUT_SQUARES, pause)
 	local out = {}
-	for _, c in ipairs(cells) do local x, y = cellPct(c); out[#out + 1] = { x = x, y = y } end
-	return keep(out)
-end
-
--- how far a point is off the line a-b (map percent)
-local function off(ax, ay, bx, by, cx, cy)
-	local len = math.sqrt((bx - ax) ^ 2 + (by - ay) ^ 2)
-	if len == 0 then return math.sqrt((cx - ax) ^ 2 + (cy - ay) ^ 2) end
-	return math.abs((bx - ax) * (ay - cy) - (ax - cx) * (by - ay)) / len
-end
-
--- the fewest points that keep a walked line within half a square (Douglas-Peucker)
-local function simplify(pts, i, j, out)
-	local worst, wd = nil, 100 / GRID / 2
-	for k = i + 1, j - 1 do
-		local d = off(pts[i].x, pts[i].y, pts[j].x, pts[j].y, pts[k].x, pts[k].y)
-		if d > wd then worst, wd = k, d end
-	end
-	if worst then
-		simplify(pts, i, worst, out)
-		simplify(pts, worst, j, out)
-	else
-		out[#out + 1] = pts[j]
-	end
+	for i = 1, #rx do out[i] = { x = rx[i] * 100 / GRID, y = ry[i] * 100 / GRID } end
+	out[1], out[#out] = pts[1], pts[#pts]   -- (the ends exactly)
+	return out
 end
 
 -- the map's line for one leg (2026-11-22, the owner: "yes draw the learned path on the map too"): the points from a
 -- point to a point on one map (percent), along the route you've walked where there is one, the ends included:
 -- { {x, y}, ... } (2 points: straight), and whether it follows a walked route
-function ns.PathLine(map, fx, fy, tx, ty)
-	local r = on() and ns.PathRoute(map, fx, fy, tx, ty)
+function ns.PathLine(map, fx, fy, tx, ty, later)
+	local r, pending
+	if on() then r, pending = ns.PathRoute(map, fx, fy, tx, ty, later) end
+	if pending then return { { x = fx, y = fy }, { x = tx, y = ty } }, false, true end   -- (a third value only then)
 	if not r or #r < 3 then return { { x = fx, y = fy }, { x = tx, y = ty } }, false end
+	-- (the route's own line worked out once and kept with it: the map's leg from you is asked for again each few yards
+	-- you go, the same route; 2026-12-06, the speed check: worked out each time, the minimap's walk did 60% more)
+	local line = smoothed[r]
+	if not line then
+		local g = graph(map)
+		line = (g and ns.PullLine) and walkedLine(map, g, r) or r
+		smoothed[r] = line
+	end
+	-- (its ends are the squares nearest the two points, the points' own when they're walked: the points instead)
 	local pts = { { x = fx, y = fy } }
-	for i = 1, #r do pts[#pts + 1] = r[i] end
+	for i = 2, #line - 1 do pts[#pts + 1] = line[i] end
 	pts[#pts + 1] = { x = tx, y = ty }
-	local out = { pts[1] }
-	simplify(pts, 1, #pts, out)
-	return out, true
+	return pts, true
 end
 
 -- two points (map percent) in the same building or cave, when both are indoors: this close
@@ -522,9 +630,10 @@ local function sameInside(ax, ay, bx, by) return math.sqrt((ax - bx) ^ 2 + (ay -
 -- the map's line for one leg, by the ways out and in (2026-11-22, the owner: quest givers inside buildings, the arrow
 -- should go to the door first): out of where a is by its learned way out (ain: a is indoors), along the walked route,
 -- then in by the way in nearest b (bin: b is indoors); straight between two points in the same building.
--- { {x, y}, ... }, the ends included
-function ns.PathLeg(map, ax, ay, ain, bx, by, bin)
+-- { {x, y}, ... }, the ends included; and true while its walked route is still being searched (later: ns.PathRoute's)
+function ns.PathLeg(map, ax, ay, ain, bx, by, bin, later)
 	if ain and bin and sameInside(ax, ay, bx, by) then return { { x = ax, y = ay }, { x = bx, y = by } } end
+	local pending
 	local out = ain and ns.PathDoor(map, ax, ay, bx, by) or nil
 	local into = bin and ns.PathDoor(map, bx, by, ax, ay) or nil
 	local pts = { { x = ax, y = ay } }
@@ -532,10 +641,12 @@ function ns.PathLeg(map, ax, ay, ain, bx, by, bin)
 	local from = out or pts[1]
 	local to = into or { x = bx, y = by }
 	if not (from.x == to.x and from.y == to.y) then
-		local line = ns.PathLine(map, from.x, from.y, to.x, to.y)
+		local line, _, wait = ns.PathLine(map, from.x, from.y, to.x, to.y, later)
 		for i = 2, #line do pts[#pts + 1] = line[i] end
+		pending = wait
 	end
 	if into then pts[#pts + 1] = { x = bx, y = by } end
+	if pending then return pts, true end   -- (a second value only then)
 	return pts
 end
 
@@ -552,6 +663,7 @@ function ns.PathVia(t)
 	-- learning: it said "the way out" for up to 2 seconds after you'd stepped outside)
 	if cache and cache.t == t and now - cache.at < 2 and cache.map == map and cache.inside == youIn then return cache.via end
 	local via
+	local searching   -- (its walked route still being searched: below)
 	local pos = map and C_Map.GetPlayerMapPosition and C_Map.GetPlayerMapPosition(map, "player")
 	local tmap = t.map or (ns.qdb and ns.qdb.maps and ns.qdb.maps[t.area])
 	if pos and tmap == map then
@@ -577,7 +689,11 @@ function ns.PathVia(t)
 			if d then via = { map = map, x = d.x, y = d.y, kind = "door", into = true } end
 		end
 		if not via and learning then
-			local r = ns.PathRoute(map, px, py, t.x, t.y)
+			-- (a walked route not searched yet is searched a frame at a time, ns.PathRoute's later: straight at the step
+			-- till it's found, a few frames, and asked again at the next look. Searched at once, it was ~13 ms in the
+			-- frame a new step was shown, on top of the Next box's redraw; 2026-12-07, Details > Speed)
+			local r
+			r, searching = ns.PathRoute(map, px, py, t.x, t.y, true)
 			if r and #r >= 3 then
 				-- the route's points you've reached are behind you: the one nearest you and those before it, and any
 				-- within ROUTE_REACH of you (2026-12-02 in game, the owner: "the arrow doesn't swap soon enough ... I'm
@@ -623,6 +739,7 @@ function ns.PathVia(t)
 			if d then via = { map = map, x = d.x, y = d.y, kind = "danger", camp = d.camp } end
 		end
 	end
+	if searching then return via end   -- (not kept: asked again till the search is done)
 	cache = { t = t, at = now, via = via, map = map, inside = youIn }
 	return via
 end
@@ -656,26 +773,77 @@ function ns.SpawnAsideClear() aside = {} end   -- (tests)
 -- passing over groups set aside (area: your map's) unless every one is; nil if no group (the nearest point instead).
 -- For the objectives of a kill or collect step (2026-11-22 in game: Sting of the Scorpid pointed at one Scorpid Worker
 -- spawn on the rock above the Den, 29 yards through the cave roof; the quest log's own hint was out in the valley)
+-- (each spawn list's groups, where you are aside, worked out once: { cx, cy, n, ... } by the list. 2026-12-06, the
+-- owner's profiler at 23 in the Barrens, "getting stutters": every spawn against every other, each guide redraw, for
+-- each mob of the step, ~2 ms of each redraw with a few hundred spawns. Spawn lists aren't changed once made: QuestDB.lua's
+-- are shared and read-only, Learn.lua's LearnedSpawns kept while what you found is as it was)
+local groupsOf = setmetatable({}, { __mode = "k" })
+local function groups(pts)
+	local g = groupsOf[pts]
+	if g and g.len == #pts then return g end
+	g = { len = #pts }
+	-- (each spawn's neighbours from the squares round it, GROUP_R across, summed in the list's order as before: a list of
+	-- a few hundred was every spawn against every other)
+	local grid = {}
+	for i = 1, #pts - 1, 2 do
+		local key = math.floor(pts[i] / GROUP_R) * 1000 + math.floor(pts[i + 1] / GROUP_R)
+		local l = grid[key]
+		if not l then l = {}; grid[key] = l end
+		l[#l + 1] = i
+	end
+	local near = {}
+	for i = 1, #pts - 1, 2 do
+		local x, y = pts[i], pts[i + 1]
+		local gx, gy = math.floor(x / GROUP_R), math.floor(y / GROUP_R)
+		local m = 0
+		for cx = gx - 1, gx + 1 do
+			for cy = gy - 1, gy + 1 do
+				local l = grid[cx * 1000 + cy]
+				for t = 1, l and #l or 0 do
+					local j = l[t]
+					if (pts[j] - x) ^ 2 + (pts[j + 1] - y) ^ 2 <= GROUP_R ^ 2 then m = m + 1; near[m] = j end
+				end
+			end
+		end
+		if m >= GROUP_MIN then
+			for t = m + 1, #near do near[t] = nil end
+			table.sort(near)
+			local sx, sy = 0, 0
+			for t = 1, m do sx, sy = sx + pts[near[t]], sy + pts[near[t] + 1] end
+			local k = #g
+			g[k + 1], g[k + 2], g[k + 3] = sx / m, sy / m, m
+		end
+	end
+	-- (the groups biggest first, then in the list's order: a group can't score more than its spawns, so the look stops
+	-- at the first smaller than the best so far)
+	local order = {}
+	g.x0, g.x1, g.y0, g.y1 = math.huge, -math.huge, math.huge, -math.huge   -- (the box round the groups' middles)
+	for k = 1, #g, 3 do
+		order[#order + 1] = k
+		g.x0, g.x1, g.y0, g.y1 = math.min(g.x0, g[k]), math.max(g.x1, g[k]), math.min(g.y0, g[k + 1]), math.max(g.y1, g[k + 1])
+	end
+	table.sort(order, function(a, b) if g[a + 2] ~= g[b + 2] then return g[a + 2] > g[b + 2] end return a < b end)
+	g.order = order
+	groupsOf[pts] = g
+	return g
+end
 function ns.SpawnGroup(pts, px, py, area)
 	if not pts or #pts < 2 then return nil end
 	local now = GetTime and GetTime() or 0
 	local best, bs, any, as
-	for i = 1, #pts - 1, 2 do
-		local x, y = pts[i], pts[i + 1]
-		local sx, sy, n = 0, 0, 0
-		for j = 1, #pts - 1, 2 do
-			if (pts[j] - x) ^ 2 + (pts[j + 1] - y) ^ 2 <= GROUP_R ^ 2 then sx, sy, n = sx + pts[j], sy + pts[j + 1], n + 1 end
-		end
-		if n >= GROUP_MIN then
-			local cx, cy = sx / n, sy / n
-			local d = px and math.sqrt((cx - px) ^ 2 + (cy - py) ^ 2) or 0
-			local score = n / (1 + d / GROUP_D)
-			local g = { x = cx, y = cy, n = n }
-			if not as or score > as then any, as = g, score end
-			if not (area and isAside(area, cx, cy, now)) and (not bs or score > bs) then best, bs = g, score end
-		end
+	local g = groups(pts)
+	-- (no group is nearer you than the box round them: none scores more than its spawns over that)
+	local dbox = px and #g > 0 and math.sqrt(math.max(g.x0 - px, 0, px - g.x1) ^ 2 + math.max(g.y0 - py, 0, py - g.y1) ^ 2) or 0
+	for _, k in ipairs(g.order) do
+		local cx, cy, n = g[k], g[k + 1], g[k + 2]
+		if bs and n / (1 + dbox / GROUP_D) < bs then break end
+		local d = px and math.sqrt((cx - px) ^ 2 + (cy - py) ^ 2) or 0
+		local score = n / (1 + d / GROUP_D)
+		if not as or score > as or (score == as and k < any) then any, as = k, score end
+		if not (area and isAside(area, cx, cy, now)) and (not bs or score > bs or (score == bs and k < best)) then best, bs = k, score end
 	end
-	return best or any
+	local k = best or any
+	return k and { x = g[k], y = g[k + 1], n = g[k + 2] } or nil
 end
 
 -- the watch (Guide.lua's tick, every few seconds): at the step's group (where.group) with none of its mobs (ids) to
@@ -688,7 +856,7 @@ function ns.SpawnWatch(where, ids, px, py, now)
 	local key = where.area .. ":" .. where.x .. "," .. where.y
 	local here = (where.x - px) ^ 2 + (where.y - py) ^ 2 <= GROUP_R ^ 2
 	local plates = not GetCVar or GetCVar("nameplateShowEnemies") ~= "0"
-	local busy = (UnitAffectingCombat and UnitAffectingCombat("player")) or (ns.WantedInView and ns.WantedInView(ids) > 0)
+	local busy = known(UnitAffectingCombat and UnitAffectingCombat("player")) or (ns.WantedInView and ns.WantedInView(ids) > 0)
 	if not here or not plates or busy then quiet = nil; return false end
 	if not quiet or quiet.key ~= key then quiet = { key = key, since = now }; return false end
 	if now - quiet.since < ASIDE_QUIET then return false end

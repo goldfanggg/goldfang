@@ -55,7 +55,7 @@ def test_the_daily_bounty_counts_up_and_keeps_a_streak():
       GoldfangDB.bounty[ns.CharKey()].kind = 'earn'
       GoldfangDB.bounty[ns.CharKey()].target = 5000
       ns.session.fieldMoney = 2000""", ns)
-    assert ns.BountyText() == "Today's bounty: Earn 50s 00c in coin out in the world (20s 00c of 50s 00c)"
+    assert ns.BountyText() == "Today's bounty: Earn 50s 00c out in the world (20s 00c of 50s 00c)"
     L.execute("local ns = ...; ns.session.fieldMoney = 6000; MOCK.chat = {}", ns)
     ns.BountyCheck()
     assert any("bounty done: Earn 50s" in c for c in chat(L)) and any("trophy: Bounty hunter" in c for c in chat(L))

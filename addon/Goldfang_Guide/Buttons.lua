@@ -14,6 +14,12 @@ local pending = false
 local MACRO_MAX = 255   -- characters of a button's macro the game runs
 -- a name as it goes into a macro: one line, no conditional brackets or ';' (/targetexact reads those), 60 bytes at most
 -- (2026-12-02, the security review: a name with a line break in it would have added its own macro lines)
+-- the star on your target (Settings > Mark the guide's target): its mark cleared, then the star (marker 1), so it ends
+-- starred whether or not the game takes a mark off when it's set twice, and whatever you had targeted when the macro was
+-- made (2026-12-05; the "!1" the row and the bar macro had is gone with it)
+local STAR = "\n/tm [@target,exists] 0\n/tm [@target,exists,nodead] 1"
+ns.GUIDE_STAR = STAR   -- (tests)
+
 local function macroName(n)
 	n = tostring(n or ""):gsub("%c", " "):gsub("[%[%];]", "")
 	return n:sub(1, 60)
@@ -63,6 +69,32 @@ function ns.MakeTargetMacro()
 		ns.Print("Goldfang Target macro on your cursor: drop it on an action bar. It follows the guide's steps (it changes after a fight, not during one).")
 	end
 end
+
+-- "use it here" (2026-12-07, the owner approved; 2026-11-29 in game he'd missed the Symbol of Life on the button at
+-- Deathguard Falgan): at the spot of a step with an item to use, the item button pulses. One glow and one animation the
+-- game runs, played or stopped only when you arrive or leave (the arrow says so: ns.GuideItemCue) or the button's item
+-- changes; nothing each frame. The glow is a texture, so it changes in a fight too (the button itself can't then)
+local arrivedNow = false
+local function cue()
+	if not (item and item.glow) then return end
+	local want = arrivedNow and item.forStep == true and item:IsShown() == true
+	if want == (item.pulsing == true) then return end
+	item.pulsing = want or nil
+	if want then
+		item.glow:SetAlpha(1)
+		if item.pulse then item.pulse:Play() end
+	else
+		if item.pulse then item.pulse:Stop() end
+		item.glow:SetAlpha(0)
+	end
+	-- (the Next box fades in a fight, but not at a "use it here" spot: its card says what to use; UI step 2)
+	if ns.NextFadeUpdate then ns.NextFadeUpdate() end
+end
+function ns.GuideItemCue(on)
+	arrivedNow = on == true
+	cue()
+end
+ns.GuideItemPulsing = function() return item ~= nil and item.pulsing == true end   -- (tests)
 
 local function pos(key)
 	ns.db.settings.buttonPos = ns.db.settings.buttonPos or {}
@@ -130,7 +162,7 @@ function ns.GuideItemFor(q)
 	if starter and ns.QuestInLog and ns.QuestInLog(q) then starter = nil end
 	for _, id in pairs(cands) do
 		local have = (C_Item and C_Item.GetItemCount and C_Item.GetItemCount(id)) or (GetItemCount and GetItemCount(id)) or 0
-		if id and have > 0 and ((GetItemSpell and GetItemSpell(id)) or id == starter) then return id end
+		if id and have > 0 and (ns.ItemSpell(id) or id == starter) then return id end
 	end
 	if starter then
 		local have = (C_Item and C_Item.GetItemCount and C_Item.GetItemCount(starter)) or (GetItemCount and GetItemCount(starter)) or 0
@@ -157,8 +189,9 @@ local function usedOn(q, id)
 end
 
 -- the item button's item, and who to use it on: the step's (a travel step's hearthstone; the step's quests), else the
--- next steps' (2026-11-23, the owner: the Blackjack for Lazy Peons was a "then" step, so no button), else any quest
--- in your log that isn't done and has one to use. on: the guide is on (else only your log)
+-- next steps' (2026-11-23, the owner: the Blackjack for Lazy Peons was a "then" step, so no button); with the guide
+-- off, any quest in your log that isn't done and has one to use. on: the guide is on (else only your log). Third: true
+-- when it's for the step you're on, a quest's (its "use it here" pulse, ns.GuideItemCue)
 function ns.GuideButtonItem(cur, on)
 	if cur and cur.special and cur.special.item then return cur.special.item end
 	local function from(q)
@@ -166,14 +199,17 @@ function ns.GuideButtonItem(cur, on)
 		if id then return id, usedOn(q, id) end
 	end
 	local steps = on and ns.GuideSteps(3) or {}
-	for _, st in ipairs(steps) do
+	for i, st in ipairs(steps) do
 		if not (st.special and st.special.item) then
 			for _, q in ipairs(st.quests or { st.st and st.st.q }) do
 				local id, who = from(q)
-				if id then return id, who end
+				if id then return id, who, i == 1 end
 			end
 		end
 	end
+	-- (your log's only with the guide off: 2026-12-06 in game, the owner, on Lost in Battle with the Snufflenose Command
+	-- Stick on the button, a Razorfen Kraul quest's: "it's not relevant to my quest")
+	if on then return nil end
 	for _, e in ipairs(ns.QuestLogEntries and ns.QuestLogEntries() or {}) do
 		if not e.complete then
 			local id, who = from(e.id)
@@ -189,6 +225,21 @@ function ns.UpdateGuideButtons()
 	pending = false
 	if not item then
 		item = make("GoldfangItemButton", "item", 60, "Uses the guide's quest item", "use the guide's quest item")
+		local glow = item:CreateTexture(nil, "OVERLAY")
+		glow:SetTexture("Interface\\Buttons\\UI-ActionButton-Border")
+		glow:SetBlendMode("ADD")
+		glow:SetVertexColor(1, 0.82, 0.2)
+		glow:SetSize(66, 66)
+		glow:SetPoint("CENTER", item, "CENTER", 0, 0)
+		glow:SetAlpha(0)
+		item.glow = glow
+		if glow.CreateAnimationGroup then
+			local ag = glow:CreateAnimationGroup()
+			ag:SetLooping("BOUNCE")
+			local a = ag:CreateAnimation("Alpha")
+			if a then a:SetFromAlpha(1); a:SetToAlpha(0.25); a:SetDuration(0.6) end
+			item.pulse = ag
+		end
 		target = make("GoldfangTargetButton", "target", 100, "Targets the guide's mob or NPC, else another mob your quests need here, and puts a star on it",
 			"target the guide's mob or NPC")
 		target.icon:SetTexture("Interface\\Icons\\Ability_Hunter_SniperShot")
@@ -202,8 +253,9 @@ function ns.UpdateGuideButtons()
 	local enabled = ns.db.settings.guideButtons ~= false
 	local on = enabled and ns.GuideOn and ns.GuideOn()
 	local cur = on and ns.GuideSteps(1)[1] or nil
-	local id, onWho
-	if enabled then id, onWho = ns.GuideButtonItem(cur, on) end
+	local id, onWho, mine
+	if enabled then id, onWho, mine = ns.GuideButtonItem(cur, on) end
+	item.forStep = (id and on and mine) and true or nil
 	if id then
 		local name = ns.ItemName and ns.ItemName(id) or "the quest item"
 		if onWho then   -- out of combat, the nearest of them first (in combat, whoever you're fighting)
@@ -215,11 +267,12 @@ function ns.UpdateGuideButtons()
 			item:SetAttribute("item", "item:" .. id)
 			item.label = "Use " .. name
 		end
-		item.icon:SetTexture(GetItemIcon and GetItemIcon(id) or nil)
+		item.icon:SetTexture(ns.ItemIcon(id))
 		item:Show()
 	else
 		item:Hide()
 	end
+	cue()   -- (its item changed, or it's gone: the pulse goes with it)
 	-- 2026-11-22: only an NPC (where.npc, Guide.lua's GuideWhere): it showed for any who, "the zeppelin to Undercity",
 	-- "Ragefire Chasm entrance" or an object, where /targetexact finds nothing
 	-- (2026-11-27: then your other quests' mobs on this map, ns.GuideTargetNames)
@@ -228,12 +281,13 @@ function ns.UpdateGuideButtons()
 		target:SetAttribute("type", "macro")
 		-- ...and a gold star on it when it's a mob to fight (2026-11-24, the owner: "can it put a marker on the mob?
 		-- maybe a star for the gold theme?"; Settings > Mark the guide's target). The game's own /tm: on Forever SetRaidTarget
-		-- is protected, and a /run of Goldfang's was blocked (ADDON_ACTION_FORBIDDEN, 2026-11-24 in game). Left out while
-		-- your target already has the star: the game takes the mark off when it's set twice
-		local starred = GetRaidTargetIndex and UnitExists and UnitExists("target") and GetRaidTargetIndex("target") == 1
+		-- is protected, and a /run of Goldfang's was blocked (ADDON_ACTION_FORBIDDEN, 2026-11-24 in game)
 		-- (2026-11-25 in game, the owner: "it's also not marking the target when I click the target button": Devrak the
 		-- flight master, a friendly NPC, had none; the star was for mobs alone, [harm]. Now the NPC you're sent to as well)
-		local mark = ns.db and ns.db.settings.guideMark ~= false and not starred and "\n/tm [@target,exists,nodead] 1" or ""
+		-- (2026-12-05 in game, the owner: "targeting isnt adding the star anymore": the star's line was left out while the
+		-- target you had when the macro was made wore the star, and a macro can't change in a fight, so the next mob you
+		-- targeted got none. Now always the same line, STAR: the mark cleared, then the star)
+		local mark = ns.db and ns.db.settings.guideMark ~= false and STAR or ""
 		-- (a corpse isn't kept: the game's /targetexact takes the nearest of that name, dead or alive, and an addon can't
 		-- choose; 2026-11-24 in game, the owner: "can the target thing not target dead mobs?")
 		-- (each next name only while nothing's targeted: the step's first, then the rest in order)
@@ -247,8 +301,7 @@ function ns.UpdateGuideButtons()
 			text, used = text .. add, i
 		end
 		target:SetAttribute("macrotext", text .. mark)
-		-- (the macro's star: "!1" keeps it on a second press, so the line needn't come and go with your target)
-		local keep = ns.db and ns.db.settings.guideMark ~= false and "\n/tm [@target,exists,nodead] !1" or ""
+		local keep = mark
 		local mtext = "/cleartarget"
 		for i = 1, used do
 			mtext = mtext .. "\n" .. (i == 1 and "/targetexact " or "/targetexact [noexists] ") .. names[i] .. "\n/cleartarget [dead]"
@@ -329,7 +382,7 @@ function ns.UpdateTargetRow()
 		local k = (box:GetEffectiveScale() or 1) / ((UIParent.GetEffectiveScale and UIParent:GetEffectiveScale()) or 1)
 		left, bottom = box:GetLeft() * k, box:GetBottom() * k
 	end
-	local mark = s.guideMark ~= false and "\n/tm [@target,exists,nodead] !1" or ""
+	local mark = s.guideMark ~= false and STAR or ""
 	for i = 1, math.max(#row, #rowButtons) do
 		local r, b = row[i], (row[i] or rowButtons[i]) and rowButton(i)
 		if r and left then
@@ -359,10 +412,12 @@ f:SetScript("OnUpdate", function(_, dt)   -- (as you move: once a second, out of
 end)
 pcall(f.RegisterEvent, f, "PLAYER_REGEN_ENABLED")
 pcall(f.RegisterEvent, f, "BAG_UPDATE_DELAYED")
-pcall(f.RegisterEvent, f, "PLAYER_TARGET_CHANGED")   -- (the star: left out while your target has it)
-pcall(f.RegisterEvent, f, "RAID_TARGET_UPDATE")
+-- (the row's lit one. Not the buttons: their macros don't change with your target or its mark since the star's line is
+-- always the same, 2026-12-05. They were rebuilt on each target change and each mark, the guide's target names worked out
+-- again, the owner's profiler while questing in a camp: "the stutter seems to happen after I kill a mob or loot it")
+pcall(f.RegisterEvent, f, "PLAYER_TARGET_CHANGED")
 f:SetScript("OnEvent", function(_, event)
-	if event == "PLAYER_TARGET_CHANGED" then pcall(lightRow) end   -- (the row's lit one: in a fight too)
+	if event == "PLAYER_TARGET_CHANGED" then pcall(lightRow); return end   -- (the row's lit one: in a fight too)
 	if event == "PLAYER_REGEN_ENABLED" then   -- (a move combat caught: stopped now)
 		for _, b in ipairs({ item, target }) do if b and b.moving and b.stopMove then b.stopMove() end end
 		pcall(ns.UpdateTargetRow)

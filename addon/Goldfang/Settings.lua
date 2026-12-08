@@ -188,7 +188,7 @@ ns.SETTINGS = {
 	{ key = "guide", label = "Leveling guide" },
 	{ key = "quests", label = "Quests and party" },
 	{ key = "money", label = "Money and AH" },
-	{ key = "characters", label = "Characters" },
+	{ key = "characters", label = "Bank and alts" },   -- (the sidebar has a Characters page too: 2026-12-07)
 	{ key = "display", label = "Display" },
 	{ key = "help", label = "Help" },
 }
@@ -286,7 +286,7 @@ local function guideItems()
 			function() s.learn = s.learn == false end)
 		return items
 	end
-	items[#items + 1] = toggleRow("Leveling guide", s.guide ~= false, "Step by step at the top of the Next box: accept, " ..
+	items[#items + 1] = toggleRow("Leveling guide", s.guide ~= false, "Step by step at the top of the guide box: accept, " ..
 		"do the objectives, hand in, along Goldfang's route", function()
 			s.guide = s.guide == false
 			if ns.GuideInvalidate then ns.GuideInvalidate(); ns.GuideChanged() end
@@ -294,8 +294,8 @@ local function guideItems()
 	-- the route and Mount money (2026-11-25, the owner: "collapse the paths as you described": Levelling or
 	-- Completionist, and the gold a toggle on top of either; it was one Path, Fast · Balanced · Gold · Completionist)
 	local path = ns.GuidePath and ns.GuidePath() or "levelling"
-	items[#items + 1] = { title = "Route", sub = "Leveling: the quickest way to 60 · Completionist: every quest, zone " ..
-		"by zone (this character)",
+	items[#items + 1] = { title = "Route", sub = "Fastest: the best quests for your time, to 60 · Every quest: zone " ..
+		"by zone, and on after 60 (this character)",
 		pill = ns.GuidePathName and ns.GuidePathName(path) or path, pillStyle = "good",
 		click = "Click: the other route.", onClick = function()
 			local order, nxt = ns.GUIDE_PATHS or { "levelling", "all" }, nil
@@ -353,7 +353,7 @@ local function questItems()
 		"talk to them: the guide's own while it's on (gray and repeatable ones you pick yourself); hold Shift to stop it for one", function()
 			s.autoAccept = not s.autoAccept
 		end)
-	items[#items + 1] = toggleRow("Auto turn-in quests", s.autoTurnIn == true, "Hands in finished quests when you talk to " ..
+	items[#items + 1] = toggleRow("Auto hand-in quests", s.autoTurnIn == true, "Hands in finished quests when you talk to " ..
 		"their quest giver (a reward to choose waits for you; none that costs gold); hold Shift to stop it for one", function()
 			s.autoTurnIn = not s.autoTurnIn
 		end)
@@ -363,13 +363,13 @@ local function questItems()
 			s.guideMark = s.guideMark == false
 			if ns.UpdateGuideButtons then pcall(ns.UpdateGuideButtons) end
 		end)
-	items[#items + 1] = toggleRow("Target buttons", s.guideTargetRow ~= false, "Under the Next box, a button for each " ..
+	items[#items + 1] = toggleRow("Target buttons", s.guideTargetRow ~= false, "Under the guide box, a button for each " ..
 		"mob or NPC your quests need within 120 yards: a click targets it", function()
 			s.guideTargetRow = s.guideTargetRow == false
 			if ns.UpdateTargetRow then pcall(ns.UpdateTargetRow) end
 		end)
 	items[#items + 1] = toggleRow("Party sync", s.partySync ~= false, "In a group, your guide step and quests go to the " ..
-		"party's Goldfang (the game's addon messages) and theirs show in the Next box; with Learn from your play on, " ..
+		"party's Goldfang (the game's addon messages) and theirs show in the guide box; with Learn from your play on, " ..
 		"so do the routes you've walked, for the arrow and the map's line", function()
 			s.partySync = s.partySync == false
 			if ns.RefreshTracker then ns.RefreshTracker() end
@@ -404,6 +404,9 @@ local function moneyItems()
 		function() s.vendorPanel = s.vendorPanel == false end)
 	items[#items + 1] = toggleRow("Mail panel", s.mailPanel ~= false, "Opens beside the mailbox: collect and send, one mail per click",
 		function() s.mailPanel = s.mailPanel == false end)
+	-- (ProfCoach.lua, 2026-12-07)
+	items[#items + 1] = toggleRow("Profession panel", s.profCoach ~= false, "Opens beside a profession window: what to make next",
+		function() s.profCoach = s.profCoach == false; if ns.ProfCoachRefresh then ns.ProfCoachRefresh() end end)
 	items[#items + 1] = toggleRow("Tooltip lines", s.tooltip ~= false, "Market, post-at-least and your sales on item tooltips",
 		function() s.tooltip = not (s.tooltip ~= false) end)
 	-- (Gold.lua's chat lines, 2026-11-29)
@@ -415,7 +418,7 @@ local function moneyItems()
 	items[#items + 1] = toggleRow("Daily bounty", s.bounty ~= false, "A small gold challenge each day, with a streak",
 		function() s.bounty = s.bounty == false end)
 	items[#items + 1] = toggleRow("Gold race in a party", s.goldRace ~= false, "In a party, what each of you earns this " ..
-		"session goes to the others' Goldfang (the game's addon messages) and the Next box shows who's ahead",
+		"session goes to the others' Goldfang (the game's addon messages) and the guide box shows who's ahead",
 		function() s.goldRace = s.goldRace == false end)
 	-- (the leaderboard on goldfang.gg, Fun.lua: opt in, per character, 2026-11-30)
 	local board = ns.Board and ns.Board() or nil
@@ -449,7 +452,7 @@ end
 -- Characters: which of yours are banks
 local function characterItems()
 	local items = {}
-	items[#items + 1] = { header = "Characters", note = "a bank never levels: no leveling or training steps" }
+	items[#items + 1] = { header = "Bank and alts", note = "a bank never levels: no leveling or training steps" }
 	for _, name in ipairs(characters()) do
 		local bank = ns.IsBank(name)
 		items[#items + 1] = { title = name, sub = bank and "Bank" or "Plays and levels", pill = bank and "bank" or "player",
@@ -463,20 +466,23 @@ end
 local function displayItems()
 	local items, s = {}, ns.db.settings
 	items[#items + 1] = { header = "Display" }
-	items[#items + 1] = toggleRow("Next box", s.questTracker ~= false, "On screen: your goal, the next 3 steps, the grind line and your quests",
+	items[#items + 1] = toggleRow("Guide box", s.questTracker ~= false, "Your current step, what's next, and your level and quest log, always on screen",
 		function() s.questTracker = s.questTracker == false; if ns.RefreshTracker then ns.RefreshTracker() end end)
+	items[#items + 1] = toggleRow("Fade the guide box in combat", s.nextFade ~= false, "It fades while you fight and comes " ..
+		"back when the fight ends or you point at it. Never at a spot where the item button glows",
+		function() s.nextFade = s.nextFade == false; if ns.NextFadeUpdate then ns.NextFadeUpdate() end end)
 	-- (the arrow and the map's lines and pins are the guide's: Goldfang Guide)
 	local guided = ns.HasGuide
 	items[#items + 1] = guided and toggleRow("Arrow", s.arrow ~= false, "On screen, pointing at the guide's step, with how far it is",
 		function() s.arrow = s.arrow == false; if ns.GuideChanged then ns.GuideChanged() end end) or nil
-	items[#items + 1] = toggleRow("Bags row always", s.bagsRow == true, "The Next box's row for the least valuable thing in " ..
+	items[#items + 1] = toggleRow("Bags row always", s.bagsRow == true, "The guide box's row for the least valuable thing in " ..
 		"your bags (click sells it at a vendor): always, not only when your bags are nearly full",
 		function() s.bagsRow = not s.bagsRow or nil; if ns.RefreshTracker then ns.RefreshTracker() end end)
 	items[#items + 1] = toggleRow("Trophies and jackpots", s.fun ~= false, "A card at the top of the screen when you earn " ..
 		"a trophy, finish a bounty or loot something worth a lot (the chat line stays)",
 		function() s.fun = s.fun == false end)
 	local sc = s.scale or 1
-	items[#items + 1] = { title = "Size", sub = "The Next box, arrow, buttons and windows together (Ctrl + mouse wheel over a window for any size)",
+	items[#items + 1] = { title = "Size", sub = "The guide box, arrow, buttons and windows together (Ctrl + mouse wheel over a window for any size)",
 		pill = string.format("%d%%", math.floor(sc * 100 + 0.5)), pillStyle = "mute", click = "Click: the next size.",
 		onClick = function()
 			local nxt = ns.SCALES[1]
@@ -516,6 +522,10 @@ local function helpItems()
 		click = "Click: show them.", onClick = function() if ns.WhatsNewOpen then ns.WhatsNewOpen(true) end end }
 	items[#items + 1] = { title = "The tour", sub = "Where things are, in four steps", icon = "Interface\\Icons\\INV_Misc_Map_01",
 		click = "Click: show it again.", onClick = function() if ns.Tour then ns.Tour() end end }
+	-- (Speed.lua, 2026-12-06: Goldfang times its own work; anything over 5 ms at a time is listed)
+	items[#items + 1] = { title = "Speed: Goldfang's slow moments", sub = "Anything Goldfang took over 5 ms to do, and when",
+		icon = "Interface\\Icons\\INV_Misc_PocketWatch_02", click = "Click: show them.",
+		onClick = function() if ns.ShowDetails then ns.ShowDetails("speed") end end }
 	if ns.LearnReport then
 		items[#items + 1] = { title = "What Goldfang has learned", sub = "From your play: paths, mobs, quest times; the result is in chat",
 			icon = "Interface\\Icons\\INV_Misc_PocketWatch_01", click = "Click: show it.", onClick = function() ns.LearnReport() end }

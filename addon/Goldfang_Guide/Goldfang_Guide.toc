@@ -4,15 +4,26 @@
 ## Author: Vzi
 ## X-License: GPLv3
 ## X-Website: https://goldfang.gg
-## Version: 0.29.30
+## Version: 0.29.47
 ## Category-enUS: Auctions
 ## Group: Goldfang
 ## Dependencies: Goldfang
 ## IconTexture: Interface\AddOns\Goldfang\Assets\icon.png
 
 Link.lua
+SpeedMark.lua
 GuideData.lua
+# this version's own leveling route: steps aside when the companion's GuideData.lua is used (Formats.lua)
+GuideDataShipped.lua
+GuideRoute.lua
+GuideText.lua
+GuideOrder.lua
 Guide.lua
+GuideChoices.lua
+CatchUp.lua
+GuideFarm.lua
+GuideTrain.lua
+GuideWatch.lua
 Visit.lua
 Arrow.lua
 Danger.lua
@@ -27,3 +38,4 @@ Party.lua
 PathSync.lua
 Pins.lua
 Why.lua
+SpeedEnd.lua

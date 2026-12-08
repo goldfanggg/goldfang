@@ -57,7 +57,7 @@ _ALL = "z400 a800 a801 a802 c800 c801 c802 t800 t801 t802"
 def test_accepts_at_one_npc_are_one_step():
     L, ns = _boot(_ALL)
     g = _first(ns)
-    assert g.title == "Accept 3 quests from Cliffwatcher Longhorn"
+    assert g.title == "Accept 3 quests at Cliffwatcher Longhorn"
     assert g.sub == "Alpha, Beta, Gamma · Thousand Needles 45.7, 50.7"           # the names on the sub line
     assert sorted(g.quests.values()) == [800, 801, 802]
     assert _does(g) == [("a", 800), ("a", 801), ("a", 802)]
@@ -68,7 +68,7 @@ def test_each_finishes_on_its_own_and_the_step_stays_until_all_are_done():
     L, ns = _boot(_ALL)
     _log(L, (800, False))
     g = _first(ns)
-    assert g.title == "Accept 2 quests from Cliffwatcher Longhorn" and _does(g) == [("a", 801), ("a", 802)]
+    assert g.title == "Accept 2 quests at Cliffwatcher Longhorn" and _does(g) == [("a", 801), ("a", 802)]
     _log(L, (800, False), (801, False))
     g = _first(ns)
     assert g.title == "Accept Gamma" and g.does is None                           # one left: the step as it was
@@ -78,7 +78,7 @@ def test_hand_ins_at_one_npc_are_one_step():
     L, ns = _boot(_ALL)
     _log(L, (800, True), (801, True), (802, False))
     g = _first(ns)
-    assert g.title == "Hand in 2 quests to Cliffwatcher Longhorn"
+    assert g.title == "Hand in 2 quests at Cliffwatcher Longhorn"
     assert g.sub.startswith("Alpha, Beta · ")                                       # (the route's order)
     assert _does(g) == [("t", 800), ("t", 801)]
 
@@ -87,7 +87,7 @@ def test_hand_ins_and_accepts_together_hand_ins_first():
     L, ns = _boot(_ALL)
     _log(L, (800, True))
     g = _first(ns)
-    assert g.title == "Hand in 1 and accept 2 at Cliffwatcher Longhorn"
+    assert g.title == "Hand in and accept at Cliffwatcher Longhorn"
     assert g.sub.startswith("hand in Alpha · accept Beta, Gamma")
     assert _does(g) == [("t", 800), ("a", 801), ("a", 802)]
 
@@ -96,7 +96,7 @@ def test_a_hand_in_that_opens_the_next_part_there_takes_it_too():
     L, ns = _boot("z400 a810 c810 t810 a811 c811 t811")
     _log(L, (810, True))
     g = _first(ns)
-    assert g.title == "Hand in 1 and accept 1 at Cliffwatcher Longhorn"
+    assert g.title == "Hand in and accept at Cliffwatcher Longhorn"
     assert g.sub.startswith("hand in Chain (part 1) · accept Chain (part 2)")
     assert _does(g) == [("t", 810), ("a", 811)]                                   # the game's order
     # handed in: part 2's accept on its own
@@ -141,9 +141,9 @@ def test_the_next_box_and_today_show_the_stop():
     ns.GuideInvalidate()
     ns.RefreshTracker()
     rows = [plain(r.title) for r in L.execute(ROWS).values()]
-    assert "Accept 3 quests from Cliffwatcher Longhorn" in rows
+    assert any(r.startswith("Accept 3 quests at Cliffwatcher Longhorn\nAlpha · accept") for r in rows)   # (a line a quest)
     today = [r.title for r in ns.GuideTodayRows().values() if r.title]
-    assert "Accept 3 quests from Cliffwatcher Longhorn" in today
+    assert "Accept 3 quests at Cliffwatcher Longhorn" in today
 
 
 # ------------------------------------------------------------------------------------------------ first questions
@@ -158,15 +158,16 @@ def _ask(ns):
 def test_a_new_character_is_asked_the_route_then_mount_money_then_dungeons_then_group_quests():
     L, ns = _boot(_ALL)
     kind, title, answers = _ask(ns)
-    assert (kind, title) == ("path", "Leveling or Completionist?")
-    assert answers == [("Leveling", "the quickest way to 60: the quests that pay best for their time"),
-                       ("Completionist", "every quest, zone by zone, and on after 60")]
+    # (the names the player sees, 2026-12-07, the owner; the keys "levelling" and "all" as they were)
+    assert (kind, title) == ("path", "Which route?")
+    assert answers == [("Fastest", "the best quests for your time, to 60"),
+                       ("Every quest", "zone by zone, and it keeps going after 60")]
     assert ns.GuidePath() == "levelling" and not ns.MountMoney()                 # until then: Levelling, no farm stops
-    assert _first(ns).title.startswith("Accept")
+    assert _first(ns).title.startswith("Accept") and _first(ns).title.endswith(" at Cliffwatcher Longhorn")
     assert ns.GuideFirstAnswer("levelling") and ns.GuidePath() == "levelling"
     kind, title, answers = _ask(ns)
     assert (kind, title) == ("money", "Help with mount money?")
-    assert [a for a, _ in answers] == ["Yes", "No"] and "level 40 and 60 mounts" in answers[0][1]
+    assert [a for a, _ in answers] == ["Yes", "No"] and "behind for your mounts" in answers[0][1]
     assert ns.GuideFirstAnswer("yes") and ns.MountMoney()
     assert _ask(ns)[:2] == ("dungeons", "Dungeon quests?")
     assert ns.GuideFirstAnswer("yes") and L.eval("GoldfangDB.settings.dungeonQuests") is True
@@ -192,7 +193,7 @@ def test_the_question_says_so_in_chat_once():
     printed = []
     ns.Print = lambda s: printed.append(str(s))
     ns.GuideFirstAsk(); ns.GuideFirstAsk()
-    assert len([p for p in printed if "Leveling or Completionist" in p]) == 1
+    assert len([p for p in printed if "a few quick questions are waiting in the guide box" in p]) == 1
 
 
 def test_a_character_with_a_route_and_mount_money_saved_is_not_asked():
@@ -227,9 +228,9 @@ def test_the_next_box_and_today_ask_it_first_with_its_answers_as_buttons():
     # (the box's one question row, Tracker.lua's ns.NextQuestion, as for any of the guide's questions: 2026-11-25)
     L, ns = _boot(_ALL)
     q = ns.NextQuestion()
-    assert q.title == "Leveling or Completionist?"
-    assert [a.text for a in q.answers.values()] == ["Leveling", "Completionist"]
-    assert "Leveling: the quickest way to 60" in q.sub                              # what each means, on hover
+    assert q.title == "Which route?"
+    assert [a.text for a in q.answers.values()] == ["Fastest", "Every quest"]
+    assert "Fastest: the best quests for your time" in q.sub                         # what each means, on hover
     q.answers[2].onClick()
     assert ns.GuidePath() == "all"
     q = ns.NextQuestion()
@@ -339,7 +340,7 @@ def test_a_stop_with_many_quests_names_three_and_says_how_many_more():
     # 2026-11-27, every text of a play-through: "Accept 14 quests from Field Captain Arunnel" had all 14 names under it
     L, ns = _boot("z400 a800 a801 a802 a810 a100 c800 t800")
     g = ns.GuideSteps(1)[1]
-    assert g.title == "Accept 5 quests from Cliffwatcher Longhorn"
+    assert g.title == "Accept 5 quests at Cliffwatcher Longhorn"
     assert g.sub.startswith("Alpha, Beta, Gamma +2 more")
     # four or fewer: all of them
     L, ns = _boot("z400 a800 a801 a802 a810 c800 t800")

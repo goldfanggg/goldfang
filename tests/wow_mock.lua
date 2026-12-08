@@ -16,13 +16,13 @@ for name in ([[SetPoint SetText SetScript Hide CreateFontString SetTextColor Set
   GetHeight AddLine EnableMouse SetMovable SetClampedToScreen GetStringWidth StopMovingOrSizing SetVerticalScroll SetSpacing
   SetScale GetScale SetBackdropColor SetBackdrop HighlightText GetStringHeight GetPoint AddMessage UnregisterEvent StartSizing
   StartMoving SetTexture SetTexCoord SetScrollChild SetResizeBounds SetResizable SetPushedTexture SetOwner SetNormalTexture
-  SetItemByID SetHighlightTexture SetFocus SetEnabled SetDesaturated SetBackdropBorderColor SetAutoFocus RegisterForDrag SetShadowOffset SetVertexColor SetRotation
+  SetItemByID SetHighlightTexture SetFocus SetEnabled SetDesaturated SetBackdropBorderColor SetAutoFocus RegisterForDrag SetShadowOffset SetVertexColor SetRotation SetBlendMode
   GetVerticalScrollRange GetVerticalScroll GetText EnableMouseWheel AddDoubleLine SetFrameStrata GetScript GetParent
   SetNormalFontObject SetHighlightFontObject SetDisabledFontObject SetMultiLine SetFontObject ClearFocus SetCursorPosition
   SetFrameLevel GetFrameLevel IsMouseOver RegisterForClicks SetAlpha GetAlpha Disable Enable IsEnabled SetMaxLetters
   SetTextInsets SetHitRectInsets GetName SetParent GetLeft GetRight GetTop GetBottom GetCenter SetToplevel Raise Lower
   SetStartPoint SetEndPoint SetThickness GetEffectiveScale GetZoom SetMaxLines SetClampRectInsets SetOrientation
-  SetValueStep NumLines SetTradeSkillItem SetCraftItem SetCraftSpell]]):gmatch("%S+") do
+  SetValueStep NumLines SetTradeSkillItem SetCraftItem SetCraftSpell GetFrameStrata]]):gmatch("%S+") do
 	API[name] = true
 end
 FrameMT.__index = function(t, k)
@@ -57,6 +57,7 @@ function FrameMT:Hide() self._shown = false end
 function FrameMT:IsShown() return self._shown end
 function FrameMT:SetShown(v) if v then self:Show() else self:Hide() end end
 function FrameMT:GetParent() return self._parent end
+function FrameMT:GetName() return self._name end   -- (a frame's global name, nil without one: Speed.lua tells Goldfang's by it)
 function FrameMT:CreateTexture()
 	return setmetatable({ _events = {}, _scripts = {}, _parent = self }, FrameMT)
 end
@@ -65,6 +66,16 @@ function FrameMT:CreateLine()   -- a Line region (charts): SetStartPoint / SetEn
 	MOCK.lines = (MOCK.lines or 0) + 1
 	return ln
 end
+-- an animation group (the flight map's pulse): its animations take their settings and do nothing
+local ANIM = { SetLooping = 1, Play = 1, Stop = 1, SetFromAlpha = 1, SetToAlpha = 1, SetDuration = 1, SetStartDelay = 1,
+	SetSmoothing = 1, IsPlaying = 1 }
+local function animStub()
+	local a = {}
+	for k in pairs(ANIM) do a[k] = function() end end
+	a.CreateAnimation = function() return animStub() end
+	return a
+end
+function FrameMT:CreateAnimationGroup() return animStub() end
 function FrameMT:SetPoint(...) self._point = { ... } end
 function FrameMT:SetAttribute(k, v) self._attr = self._attr or {}; self._attr[k] = v end
 function FrameMT:GetAttribute(k) return self._attr and self._attr[k] end
@@ -104,16 +115,18 @@ function FrameMT:SetScale(v) self._scale = v end
 function FrameMT:GetScale() return self._scale or 1 end
 function FrameMT:CreateFontString()
 	local fs = setmetatable({ _events = {}, _scripts = {}, _parent = self, _text = "" }, FrameMT)
-	fs.SetText = function(s, txt) s._text = txt end
+	-- (MOCK.campDetail: counted as the game's widget calls, the dry run's camp)
+	fs.SetText = function(s, txt) s._text = txt; if MOCK.campDetail then MOCK.wc = MOCK.wc + 1 end end
 	fs.GetText = function(s) return s._text end
-	fs.GetStringHeight = function(s) return 12 end
+	fs.GetStringHeight = function(s) if MOCK.campDetail then MOCK.wc = MOCK.wc + 1 end return 12 end
 	return fs
 end
 
 function CreateFrame(kind, name, parent, template)
 	local f = setmetatable({ _events = {}, _scripts = {}, _parent = parent, _shown = true, _kind = kind, _template = template }, FrameMT)
 	table.insert(MOCK.frames, f)
-	if name then _G[name] = f end
+	f._at = #MOCK.frames
+	if name then _G[name] = f; f._name = name end
 	if kind == "EditBox" then   -- an edit box keeps its text, as in game
 		f.SetText = function(s, t) s._text = t end
 		f.GetText = function(s) return s._text or "" end
@@ -121,6 +134,20 @@ function CreateFrame(kind, name, parent, template)
 	return f
 end
 UIParent = CreateFrame("Frame", "UIParent")
+-- the frames in the order they were made, as the game hands them out (Speed.lua knows Goldfang's own by it)
+-- (each frame knows its place: the next one is found at once, so Speed.lua's look for new frames costs the same here
+-- whoever asked last)
+function EnumerateFrames(f)
+	local list = MOCK.frames
+	if not f then return list[1] end
+	local at = rawget(f, "_at")
+	if not at or list[at] ~= f then
+		at = nil
+		for i = 1, #list do if list[i] == f then at = i; break end end
+		if not at then return nil end
+	end
+	return list[at + 1]
+end
 
 function MOCK.fire(event, ...)
 	for _, f in ipairs(MOCK.frames) do
@@ -130,8 +157,7 @@ end
 
 function GetMoney() return MOCK.money end
 function InCombatLockdown() return MOCK.combat or false end
-function GetItemSpell(id) return MOCK.itemSpells and MOCK.itemSpells[tonumber(tostring(id):match("%d+"))] or nil end
-function GetItemIcon(id) return 134400 end
+-- (no GetItemSpell or GetItemIcon: Forever's client has only C_Item's, below; 2026-12-06 the item button never showed)
 function GetTime() return MOCK.gametime end
 time = function() return MOCK.now end
 date = os.date
@@ -152,6 +178,8 @@ SlashCmdList = {}
 MOCK.bound, MOCK.equipped = {}, {}
 -- like the real API, GetItemCount also counts what you're wearing
 C_Item = { GetItemCount = function(id, includeBank) return (MOCK.counts[id] or 0) + (MOCK.equipped[id] or 0) + (includeBank and (MOCK.bankcounts[id] or 0) or 0) end }
+C_Item.GetItemSpell = function(id) return MOCK.itemSpells and MOCK.itemSpells[tonumber(tostring(id):match("%d+"))] or nil end
+C_Item.GetItemIconByID = function(id) return MOCK.itemIcons and MOCK.itemIcons[id] or 134400 end
 local function bagIDs()
 	local ids = {}
 	for id, n in pairs(MOCK.counts) do if n > 0 then ids[#ids + 1] = id end end

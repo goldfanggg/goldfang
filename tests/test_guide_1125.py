@@ -53,13 +53,14 @@ def test_an_objective_is_worded_as_what_you_do_with_its_count_last():
     # 2026-11-25 review: "Vile Familiars: Vile Familiar Head: 0/6", "Thazz'ril's Pick: Thazz'ril's Pick: 0/1" (no verb,
     # the name twice); the data says what kind each objective is
     L, ns = _words_boot()
-    assert _title(L, ns, 700, "Vile Familiar Head: 2/6") == "Loot 6 Vile Familiar Head · 2/6"          # a drop
-    assert _title(L, ns, 701, "Thazz'ril's Pick: 0/1") == "Collect Thazz'ril's Pick · 0/1"            # from an object
-    assert _title(L, ns, 703, "Sacred Fire: 0/1") == "Use Sacred Fire · 0/1"                           # an object
+    # (2026-12-07, the text audit: "Verb Name · 2/6", no number in front, no count for one)
+    assert _title(L, ns, 700, "Vile Familiar Head: 2/6") == "Loot Vile Familiar Head · 2/6"            # a drop
+    assert _title(L, ns, 701, "Thazz'ril's Pick: 0/1") == "Collect Thazz'ril's Pick"                  # from an object
+    assert _title(L, ns, 703, "Sacred Fire: 0/1") == "Use Sacred Fire"                                 # an object
     # the quest's name only when it says something the objective doesn't
-    assert _title(L, ns, 702, "Razormane Quilboar slain: 1/4") == "Kill 4 Razormane Quilboar (Encroachment) · 1/4"
-    # nothing to go by: the quest itself
-    assert ns.GuideText(L.eval("{ k = 'c', q = 700 }"), None)[0] == "Do Vile Familiars"
+    assert _title(L, ns, 702, "Razormane Quilboar slain: 1/4") == "Kill Razormane Quilboar (Encroachment) · 1/4"
+    # nothing in your log to go by: the data's objective, as the Next box words it once it is (not "Do Vile Familiars")
+    assert ns.GuideText(L.eval("{ k = 'c', q = 700 }"), None)[0] == "Loot Vile Familiar Head"
 
 
 def test_objectives_in_one_spot_read_as_instructions_not_the_logs_words():
@@ -71,7 +72,7 @@ def test_objectives_in_one_spot_read_as_instructions_not_the_logs_words():
       MOCK.px, MOCK.py = 0.38, 0.44""")
     ns.GuideInvalidate()
     first = ns.GuideSteps(1)[1]
-    assert first.title == "Kill Lieutenant Benedict 0/1 · Collect Canvas Scraps 0/8"
+    assert first.title == "Kill Lieutenant Benedict, Collect Canvas Scraps · 0/8"
     assert first.sub.startswith("Vanquish the Betrayers, Thwarting Kolkar")
 
 
@@ -89,12 +90,12 @@ def test_a_step_of_several_objectives_is_one_a_line_on_the_next_box():
     first = ns.GuideSteps(1)[1]
     lines = list(first.lines.values())
     # the title stays one line for chat, the map, the hover and your group; the box has a line each, in the same order
-    assert first.title == " · ".join(lines)
-    assert len(lines) == 3 and lines[2] == "Collect Canvas Scraps 0/8"
+    assert first.title == ", ".join(lines)
+    assert len(lines) == 3 and lines[2] == "Collect Canvas Scraps · 0/8"
     ns.RefreshTracker()
     rs = [dict(r) for r in L.execute(LAYOUT).values()]
     card = rs[0]
-    assert card["card"] and card["title"].count("\n") == 2 and "Collect Canvas Scraps 0/8" in card["title"]
+    assert card["card"] and card["title"].count("\n") == 2 and "Collect Canvas Scraps · 0/8" in card["title"]
     for a, b in zip(rs, rs[1:]):
         assert b["top"] >= a["top"] + a["h"], (a, b)                            # the box grows: nothing under it overlaps
     assert card["h"] >= 7 + 3 * 16 + 7                                         # (three lines of the card's font, its pad)
@@ -140,7 +141,9 @@ def test_the_step_youre_on_wraps_to_two_lines_and_the_rest_stay_one():
       for _, fs in ipairs(MOCK.fonts) do if fs._lines then out[#out + 1] = fs._lines .. (fs._wrap and 'w' or '') .. ':' .. tostring(fs._text) end end
       return table.concat(out, '\\n')
     end)()""").split("\n")
-    two = [t for t in titles if t.startswith("2w:")]
+    # (2026-12-07, UI step 2: up to three, for the longest step's words, "Use Symbol of Life on Deathguard Falgan, then
+    # hand in A Lesson in Divinity"; the box's test of the 20 step kinds checks they fit, tests/test_next_box_step2.py)
+    two = [t for t in titles if t.startswith("3w:")]
     assert len(two) == 1 and "Accept Vile Familiars" in two[0]                 # the step you're on
     assert all(t.startswith("1:") for t in titles if t not in two)              # every other row: one line
 
@@ -215,7 +218,7 @@ def test_a_hand_in_right_here_comes_before_making_this_inn_your_home():
     ns.GuideInvalidate()
     titles = [s.title for s in ns.GuideSteps(3).values()]
     # (2026-11-27: a town visit, Visit.lua: the hand-in and Longhorn's accept are one stop there, then the inn)
-    assert titles[:2] == ["Hand in 1 and accept 1 at Cliffwatcher Longhorn", "Make this inn your home"]
+    assert titles[:2] == ["Hand in and accept at Cliffwatcher Longhorn", "Make this inn your home"]
 
 
 def test_a_hand_in_in_town_comes_first_up_to_150_yards():
@@ -281,21 +284,25 @@ def test_no_guide_pass_on_a_flight_or_in_a_fight_and_one_after():
     ns.GuideTick(101.5); ns.GuideTick(104)
     assert L.eval("MOCK.changes") == 0                                          # in combat: waits
     L.execute("MOCK.fight = false; MOCK.fire('PLAYER_REGEN_ENABLED')")
-    ns.GuideTick(105); ns.GuideTick(105.05)   # (the pass, a frame at a time)
-    assert L.eval("MOCK.changes") == 1                                          # out of it: one pass, at once
+    # out of it: one pass, a second on as after any event (2026-12-05, the owner's profiler: so the loot after a kill is
+    # in it, not a second pass), a frame at a time, its redraw on the frame after
+    ns.GuideTick(105); ns.GuideTick(105.5)
+    assert L.eval("MOCK.changes") == 0
+    ns.GuideTick(106); ns.GuideTick(106.05); ns.GuideTick(106.1)
+    assert L.eval("MOCK.changes") == 1
     L.execute("MOCK.taxi = true; MOCK.px = 0.9")
     ns.GuideTick(110); ns.GuideTick(114); ns.GuideTick(118)
     assert L.eval("MOCK.changes") == 1                                          # flying: none
     L.execute("MOCK.taxi = false")
-    ns.GuideTick(120); ns.GuideTick(120.05)
+    ns.GuideTick(120); ns.GuideTick(121); ns.GuideTick(121.05); ns.GuideTick(121.1)
     assert L.eval("MOCK.changes") == 2                                          # landed: one
 
 
 def test_while_youre_here_stays_in_the_box_and_isnt_said_in_chat():
     # 2026-11-25 review: each new "While you're here" was printed to chat on top of the box's row
     src = (__import__("pathlib").Path(__file__).parents[1] / "addon" / "Goldfang" / "Tracker.lua").read_text(encoding="utf-8")
-    assert 'ns.Print("While you\'re here' not in src
-    assert '"While you\'re here: "' in src                                     # the row is still there
+    assert 'ns.Print("Also here' not in src and 'ns.Print("While you\'re here' not in src
+    assert '"Also here: "' in src                                              # the row is still there (one name, 2026-12-07)
 
 
 def test_every_objective_in_the_camp_is_listed_with_forevers_count_first_words():
@@ -323,13 +330,13 @@ def test_every_objective_in_the_camp_is_listed_with_forevers_count_first_words()
     ns.GuideInvalidate()
     first = ns.GuideSteps(1)[1]
     # (the three in the camp, each with its count; the Seers, far off, wait for the arrow to get there)
-    assert first.title == ("Kill Razormane Water Seeker 1/8 · Kill Razormane Thornweaver 1/8 · Kill Razormane Hunter 0/3")
+    assert first.title == ("Kill Razormane Water Seeker · 1/8, Kill Razormane Thornweaver · 1/8, Kill Razormane Hunter · 0/3")
     assert first.sub.startswith("Disrupt the Attacks")
     # (one left: as before, the number to kill first)
     L.execute("for i = 1, 3 do MOCK.log[1].objs[i].finished = true end; MOCK.log[1].objs[1].text = '8/8 Razormane Water Seeker slain'")
     ns.GuideInvalidate()
-    assert ns.GuideSteps(1)[1].title == "Kill 2 Razormane Seer (Disrupt the Attacks) · 0/2"
-    assert ns.GuideObjectiveWords(None, "0/8 Razormane Water Seeker slain") == "Kill 8 Razormane Water Seeker · 0/8"
+    assert ns.GuideSteps(1)[1].title == "Kill Razormane Seer (Disrupt the Attacks) · 0/2"
+    assert ns.GuideObjectiveWords(None, "0/8 Razormane Water Seeker slain") == "Kill Razormane Water Seeker · 0/8"
 
 
 def test_a_quest_whose_mobs_are_all_over_the_zone_is_done_as_you_go_and_finished_last():
@@ -358,7 +365,7 @@ def test_a_quest_whose_mobs_are_all_over_the_zone_is_done_as_you_go_and_finished
     first = ns.GuideSteps(1)[1]
     assert first.st.q == 794                                                   # the camp, not the raptors
     go = list((ns.GuideAsYouGo() or {}).values())
-    assert [g.q for g in go] == [793] and go[0].text == "Loot Raptor Head 1/12"
+    assert [g.q for g in go] == [793] and go[0].text == "Loot Raptor Head · 1/12"
     L.execute("MOCK.px, MOCK.py = 0.20, 0.30"); ns.GuideInvalidate()           # (between their spots: still on)
     assert [g.q for g in (ns.GuideAsYouGo() or {}).values()] == [793]
     # the camp done and handed in: the raptors are what's left, as a step of their own

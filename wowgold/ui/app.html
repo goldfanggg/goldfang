@@ -110,6 +110,7 @@ label.chk.sub input:disabled + span { opacity: .45; }
     <div class="tile"><div class="k caps">Characters</div><div class="v" id="chars"></div></div>
   </div>
   <div class="line" id="shareline"></div>
+  <div class="line hide" id="slowline" title="Goldfang's own work in game that took over 5 ms at a time (a stutter). In game: Details > Settings > Help > Speed."></div>
   <div class="row"><button class="btn gold" id="runnow" title="New auction prices, your plans and route, and sharing, now instead of on the hour">Refresh now</button><button class="btn" id="review">Weekly review</button>
     <button class="btn hide" id="dashboard">My dashboard</button>
     <button class="btn" id="opensettings">Settings</button></div>
@@ -196,6 +197,10 @@ async function refresh() {
     ? `Sharing <b>on</b>: ${S.parts.filter(p => S.parts_on.includes(p.key)).map(p => p.short).join(", ") || "nothing ticked"}` +
       (S.reports_sent ? ` · ${S.reports_sent} report${S.reports_sent > 1 ? "s" : ""} sent` : "")
     : "Sharing <b>off</b>" + (S.reports_sent ? ` · ${S.reports_sent} report${S.reports_sent > 1 ? "s" : ""} sent` : "");
+  const slow = S.slow || [];
+  $("slowline").classList.toggle("hide", !slow.length);
+  $("slowline").textContent = slow.length ? "Slow moments in game: " +
+    slow.map(r => `${r.tag} ${r.worst.toFixed(1)} ms (${r.n === 1 ? "once" : r.n + " times"})`).join(" · ") : "";
   $("runnow").disabled = S.busy;
   $("review").disabled = !S.has_review;
   $("dashboard").classList.toggle("hide", !S.dashboard);

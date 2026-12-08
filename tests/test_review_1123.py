@@ -7,7 +7,7 @@ from wowgold import raidprep as RP
 from tests.test_addon_lua import load_addon
 from tests.test_opportunities import DATA, SETUP as OPP_SETUP
 from tests.test_quests import DB
-from tests.test_guide import SETUP, _q, _travel_boot
+from tests.test_guide import SETUP, _q, _travel_boot, settle
 from tests import test_events as EV
 from tests.test_raid_watch import _boot as raid_boot
 
@@ -31,6 +31,7 @@ def _trainer_boot():
 
 
 def _due(ns):
+    settle(ns)   # (a trainer's list seen: the steps worked out again a frame at a time, ns.GuideRedo)
     tr = next((s for s in ns.GuideSteps(3).values() if s.st.k == "train"), None)
     return tr.why if tr else ""
 
@@ -379,7 +380,7 @@ def test_a_quest_taken_for_later_says_where_its_done_and_if_it_may_be_too_hard()
     assert title == "Accept Elsewhere (for later)" and "do it in The Barrens" in sub
     L.execute("MOCK.lvl = 20")                                                 # Elsewhere is level 30
     ns.GuideInvalidate()
-    assert "level 30: may be too hard for now" in ns.GuideText(L.eval("{ k = 'a', q = 103 }"))[1]
+    assert "level 30, may be too hard" in ns.GuideText(L.eval("{ k = 'a', q = 103 }"))[1]
     title, sub = ns.GuideText(L.eval("{ k = 'a', q = 100 }"))[0:2]
     assert title == "Accept Pacify the Centaur"                                # an ordinary accept: as before
 

@@ -22,6 +22,10 @@ What goes up (from Goldfang's own logs; no character names, no Battle.net API da
   week    - "How you compare" (2026-11-30): per character with half an hour+ out in the world in the last 7 days, its
             5-level band, the gold earned out in the world (week_stats) and the hours; the server publishes each band's
             spread (compare) and Goldfang shows where you are in it
+  slow    - Goldfang's slow moments (2026-12-06, under error reports): its own work over 5 ms at a time, as the game
+            lists them: version, what it was, the worst ms, how many times, and at the worst the 5-level band, zone, in a
+            fight, the guide step's kind, quests in the log and quest items (wowgold.slowspots.share_rows; no times or
+            names). For the Goldfang team (the server's --slow), never published
 Apart from sharing, the opt-in leaderboards (send_board, 2026-11-30): only the characters you turned on in game, each as
 an id made from the install id and the character (no name or realm), the display name you chose, level, the week's
 gold earned out in the world and hours, and the bounty streak. Its own consent: sent whether sharing is on or not.
@@ -61,7 +65,7 @@ PARTS = {
                   ("quests", "rates", "pace", "paths", "doors", "mobs", "places", "questtimes")),
     "loot": ("Drops and gathering: what mobs dropped, what nodes gave, and what an hour out in the world earns",
              ("kills", "drops", "nodes", "week")),
-    "errors": ("Goldfang's error reports (names and folders taken out)", ("errors",)),
+    "errors": ("Goldfang's error reports and slow moments (names and folders taken out)", ("errors", "slow")),
 }
 
 
@@ -231,6 +235,9 @@ def bundle(con, last: dict | None = None, now: int | None = None, parts=None, se
     names = _names(con)
     b["errors"] = [[clean_error(m, names), v, n] for m, v, n in con.execute(
         "SELECT message, version, n FROM addon_errors WHERE t > ?", (since("errors"),))]
+    # Goldfang's slow moments: the game's list as it is each time (the server keeps each one's most times and worst)
+    from . import slowspots
+    b["slow"] = slowspots.share_rows(con, names)
     # what Goldfang learned from your play: the current state each time (the server keeps the latest per install)
     try:
         half = lambda v: round(v * 2) / 2
@@ -317,7 +324,7 @@ def _safe_server(server: str) -> str:
 
 def summary(b: dict) -> str:
     parts = ["scans", "sales", "quests", "kills", "drops", "nodes", "rates", "errors", "paths", "doors", "mobs", "places",
-             "questtimes", "pace", "week"]
+             "questtimes", "pace", "week", "slow"]
     return ", ".join(f"{len(b.get(p) or [])} {p}" for p in parts) + f" (house {b.get('house')}, region {b.get('region')})"
 
 

@@ -18,6 +18,8 @@ buildings, where you loot mobs, where NPCs and objects stand when you talk to th
 how long your quests take, and
 which guide steps you skip or stall on. It's kept in the same file and used by Goldfang on your PC.
 
+**Speed**: Goldfang times its own work and notes any moment it took over 5 ms (what it was, how long, and the zone, your level, whether you were in a fight, the guide step's kind and how many quests and quest items you had then); Details > Settings > Help > Speed lists them. At logout it also keeps a small picture of each character's quest log, bags, settings and spot, so Goldfang's speed check can play it. Both stay in the same file on your PC. The companion shows the slow moments, and sends them with error reports when you share those (below); the picture is never sent.
+
 **Party sync**: in a party, Goldfang tells your party members' Goldfang your leveling guide step, your level and the
 quest IDs in your log (done or not), over the game's own addon messages, so each of you sees where the other is. Only
 your party gets it, nothing is stored, and nothing leaves the game. Details > Settings > Quests and party > Party sync turns it off.
@@ -73,7 +75,7 @@ Every upload, whatever's ticked, also says which region it's from (US or EU), yo
 | How your auctions sold | how your auctions ended (day, item, price to 3 figures, sold / expired / canceled) |
 | Leveling | quests: id, gold, XP, your level band (5 levels); time out in the world per zone and level band, gold and XP; kill pace: per class and level band, how many kills and the typical seconds from one to the next; what Goldfang learned from your play: squares walked between (counts, no times or order), ways out of caves, where mobs were looted and NPCs stood (to half a percent of the map), quest minutes, skips and stalls |
 | Drops and gathering | mobs you looted: corpses and what dropped; gathering: zone, item, count; how you compare: for each character, its level band and the last 7 days' gold earned out in the world and hours |
-| Error reports | Goldfang's own error messages, with names and folder paths removed |
+| Error reports and slow moments | Goldfang's own error messages, with names and folder paths removed; Goldfang's slow moments: the version, what was slow, the worst time and how many times, and at the worst only your level band (5 levels), the zone, whether you were in a fight, the guide step's kind, and how many quests and quest items you had. No times, and any of your characters' names taken out. Kept for the Goldfang team, never published |
 
 What Goldfang learned from your play goes as a whole set, and only when it has changed since the last upload (after
 you've played). The server keeps only your latest set. Of it, only quest minutes are published: the typical time a quest
@@ -105,7 +107,7 @@ It only talks over an encrypted connection (https).
 The server publishes only combined numbers that **at least 3 players agree on**, never one player's data, and never
 install ids. Auction prices are published **per auction house**
 (the median cheapest price several players saw there), because prices differ between auction houses: that tells
-people what a realm's prices are, not who scanned them. The server keeps scans 30 days and its upload and error logs
+people what a realm's prices are, not who scanned them. The server keeps scans 30 days and its upload logs, error reports and slow moments
 90 days. The published data is free to reuse under **CC BY 4.0** (credit: Goldfang contributors).
 
 Sharing can also be chosen in game, in the welcome window or What's new: the answer is kept in Goldfang's saved file

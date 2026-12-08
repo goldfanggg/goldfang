@@ -78,12 +78,12 @@ def test_route_is_shown_with_its_rates():
     L, ns = load_addon(PLAN)
     L.execute("MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')")
     t = re.sub(r"\|c[0-9a-f]{8}|\|r", "", ns.SummaryText("Tarn Ember", 0))
-    assert "Route (~71 h): Quest ~53 h (+47g 11s), then Mine Iron ~18 h (+56g 39s)" in t
+    assert "Route (~71 h of play): Quest ~53 h (+47g 11s), then Mine Iron ~18 h (+56g 39s)" in t
     assert "Rates:" not in t                                    # sources and rates: Details
     # the unlock is the first step out in the world, then questing
     assert re.search(r"\d\. Get Mining 118 -> 125: mine ~9 Tin Veins \(unlocks Iron Deposits, ~2.6x the gold per node\)\n\d\. Then quest", t)
     t = re.sub(r"\|c[0-9a-f]{8}|\|r", "", ns.PlanText("Tarn Ember", 0))
-    assert "Route to 113g 40s 00c by level 40 (fewest hours from your data: ~71 h)" in t
+    assert "Route to 113g 40s 00c by level 40 (fewest hours from your data: ~71 h of play, not counting breaks)" in t
     assert "Quest ~53 h -> +47g 11s 27c, level 40 (measured over 2.1 h)" in t
     assert "then Mine Iron ~18 h -> +56g 38s 73c (estimate: ~25 Iron Deposits/h)" in t
     assert "Rates: Quest 88s 79c/h · Fish 59s 70c/h* · Mine Iron 3g 13s 47c/h*" in t
@@ -115,7 +115,7 @@ def test_route_names_the_zone_and_the_skill_for_later_tiers():
     L, ns = load_addon(plan)
     L.execute("MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')")
     t = re.sub(r"\|c[0-9a-f]{8}|\|r", "", ns.SummaryText("Tarn Ember", 0))
-    assert "Route (~71 h): Quest in Iron zones ~53 h (+47g 11s), then Mine Mithril in Badlands at Mining 175 ~18 h (+56g 39s)" in t
+    assert "Route (~71 h of play): Quest in Iron zones ~53 h (+47g 11s), then Mine Mithril in Badlands at Mining 175 ~18 h (+56g 39s)" in t
 
 
 

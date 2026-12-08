@@ -105,8 +105,8 @@ function ns.PartyReceive(prefix, msg, channel, sender)
 		refreshDue = true
 		local function redraw()
 			refreshDue = false
-			if ns.GuideInvalidate then ns.GuideInvalidate() end
-			if ns.RefreshTracker then ns.RefreshTracker() end
+			-- (a frame at a time, the steps on show meanwhile, the Next box redrawn at its end: Guide.lua's GuideRedo)
+			if ns.GuideRedo then ns.GuideRedo() elseif ns.RefreshTracker then ns.RefreshTracker() end
 		end
 		if C_Timer and C_Timer.After then C_Timer.After(1, redraw) else redraw() end
 	end

@@ -4,9 +4,10 @@ data it can ship and nothing of yours.
     python -m wowgold.release            # dist/Goldfang/ and dist/Goldfang-<version>.zip, then a fresh-player dry run
 
 What goes in:
-  * the addon source, with placeholder Data.lua, Prices.lua, Status.lua and Migrate.lua (the PC companion writes those);
-  * Quests.lua for both factions from Questie's Forever data (GPLv3), with Goldfang's own route order (the one the
-    route guard played through and kept: checked_route), and each quest's
+  * the addon source, with placeholder Data.lua, Prices.lua, Quests.lua, Status.lua and Migrate.lua, and the guide's
+    GuideData.lua (the PC companion writes those);
+  * QuestsShipped.lua (and the guide's GuideDataShipped.lua) for both factions from Questie's Forever data (GPLv3),
+    with Goldfang's own route order (the one the route guard played through and kept: checked_route), and each quest's
     gold valued at vendor and Classic rates only: Battle.net API prices can't be shipped (API terms), and your own
     turn-ins, quest times, characters and history never go in;
   * LICENSE (GPLv3) and CREDITS.md.
@@ -22,7 +23,11 @@ from pathlib import Path
 
 from .paths import project_root
 
-GENERATED_STUBS = ("Data.lua", "Prices.lua", "Status.lua", "Migrate.lua")
+GENERATED_STUBS = ("Data.lua", "Prices.lua", "Quests.lua", "Status.lua", "Migrate.lua")
+GUIDE_STUBS = ("GuideData.lua",)
+# (2026-12-07: the quest data ships under names no companion writes, QuestsShipped.lua and GuideDataShipped.lua, so an
+# older companion can't put its older route over this version's, and the game falls back on it when the companion's
+# Quests.lua is older or can't be read: wowgold.dataformat)
 AUTHORS = ("Vzi",)            # the name Goldfang is published under (2026-11-15, the owner's choice): allowed in the package
 DROP_CLASSES = (7, 9, 15)     # trade goods, recipes, reagents/misc: the items whose drop sources tooltips list
 
@@ -155,6 +160,8 @@ def build(root: Path | None = None, out: Path | None = None, addons: str | None 
     shutil.copytree(root / "addon" / "Goldfang_Guide", gpkg, ignore=shutil.ignore_patterns("*.tmp"))
     for name in GENERATED_STUBS:   # the source's own placeholders, whatever a local install has
         shutil.copy2(src / name, pkg / name)
+    for name in GUIDE_STUBS:
+        shutil.copy2(root / "addon" / "Goldfang_Guide" / name, gpkg / name)
     addons = addons or str(discover(cfg.get("install_dir"), cfg.get("account")).addons)
     con = connect(root / cfg["db_path"])
     from .questdb import split_text
@@ -163,13 +170,14 @@ def build(root: Path | None = None, out: Path | None = None, addons: str | None 
     # the route and the quests not in the game, for the companion to carry (route_file): a player whose companion
     # builds the quest data from their own QuestieDB follows this route too, not one planned on their PC unchecked
     route_file(out / ROUTE_FILE, route, addons)
-    (pkg / "Quests.lua").write_text(core, encoding="utf-8")
-    (gpkg / "GuideData.lua").write_text(guide_part, encoding="utf-8")   # (the guide's part: its own folder)
+    from .dataformat import SHIPPED, shipped_text
+    (pkg / SHIPPED["quests"]).write_text(shipped_text(core, "quests"), encoding="utf-8")
+    (gpkg / SHIPPED["guide"]).write_text(shipped_text(guide_part, "guide"), encoding="utf-8")   # (the guide's part)
     for f in ("LICENSE", "CREDITS.md", "PRIVACY.md", "CHANGELOG.md"):
         shutil.copy2(root / f, pkg / f)
     shutil.copy2(root / "docs" / "player-guide.md", pkg / "README.md")
     # a first name that's also an ordinary word ("Bank") isn't personal: skip any the public quest data has too
-    public = (pkg / "Quests.lua").read_text(encoding="utf-8")
+    public = (pkg / SHIPPED["quests"]).read_text(encoding="utf-8")
     names = {n for n in your_names(con) if " " in n or not re.search(r"\b" + re.escape(n) + r"\b", public)}
     names -= set(AUTHORS)   # the published author name is meant to be there
     bad = leaks(pkg, names) + leaks(gpkg, names)

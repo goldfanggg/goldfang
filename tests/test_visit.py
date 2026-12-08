@@ -77,7 +77,7 @@ def test_arriving_fixes_the_stops_and_walking_round_town_never_reorders_them():
     v = ns.VisitInfo()
     assert v.head == "In Thousand Needles: 1 of 3" and v.total == 3
     order = _stops(ns)
-    assert order == ["Gorn: accept 1", "Bartholomew: accept 1", "Mara: accept 1"]     # (the shortest walk from Gorn)
+    assert order == ["Accept quest at Gorn", "Accept quest at Bartholomew", "Accept quest at Mara"]     # (the shortest walk from Gorn)
     assert first.title == "Accept Alpha" and first.why == "In Thousand Needles: stop 1 of 3"
     # walking round: near Mara, then near Bartholomew, then between them; the order stays
     for x, y in ((50, 57), (55, 51), (53, 54), (48, 49)):
@@ -91,7 +91,7 @@ def test_the_visit_only_shrinks_as_you_tick_stops_off():
     _at(L, ns, 49, 51)
     _log(L, (900, False))                                  # Alpha taken
     g = _at(L, ns, 50, 57)[1]                              # (standing by Mara: Bartholomew is still next)
-    assert _stops(ns) == ["Bartholomew: accept 1", "Mara: accept 1"]
+    assert _stops(ns) == ["Accept quest at Bartholomew", "Accept quest at Mara"]
     assert ns.VisitInfo().head == "In Thousand Needles: 2 of 3"
     assert g.title == "Accept Beta" and g.why == "In Thousand Needles: stop 2 of 3"
     _log(L, (900, False), (901, False), (902, False))
@@ -121,14 +121,14 @@ def test_a_stop_that_turns_up_goes_where_it_adds_least_and_the_rest_keep_their_o
     _log(L, (903, False), (906, False))
     _at(L, ns, 49, 51)
     before = _stops(ns)
-    assert before == ["Gorn: accept 1", "Bartholomew: accept 1", "Mara: accept 1"]
+    assert before == ["Accept quest at Gorn", "Accept quest at Bartholomew", "Accept quest at Mara"]
     _log(L, (903, True), (906, False))                     # Delta's done: its hand-in is at Bartholomew, already a stop
     _at(L, ns, 50, 52)
-    assert _stops(ns) == ["Gorn: accept 1", "Bartholomew: hand in 1, accept 1", "Mara: accept 1"]
+    assert _stops(ns) == ["Accept quest at Gorn", "Hand in and accept at Bartholomew", "Accept quest at Mara"]
     assert ns.VisitInfo().total == 3
     _log(L, (903, True), (906, True))                      # Epsilon's too: Kel, between Gorn and Bartholomew
     _at(L, ns, 48, 58)                                     # (wherever you are when it turns up)
-    assert _stops(ns) == ["Gorn: accept 1", "Kel: hand in 1", "Bartholomew: hand in 1, accept 1", "Mara: accept 1"]
+    assert _stops(ns) == ["Accept quest at Gorn", "Hand in quest at Kel", "Hand in and accept at Bartholomew", "Accept quest at Mara"]
     assert ns.VisitInfo().total == 4
 
 
@@ -195,7 +195,7 @@ def test_leaving_town_ends_the_visit_and_coming_back_plans_afresh():
     v = ns.VisitInfo()
     assert v is None or "Gorn" not in " ".join(_stops(ns) or [])
     _at(L, ns, 57, 51)                                     # back, at Bartholomew's this time: his first
-    assert _stops(ns)[0] == "Bartholomew: accept 1"
+    assert _stops(ns)[0] == "Accept quest at Bartholomew"
 
 
 def test_the_next_box_shows_the_visit_and_its_stops():
@@ -204,7 +204,7 @@ def test_the_next_box_shows_the_visit_and_its_stops():
     ns.RefreshTracker()
     rows = [plain(r.title) for r in L.execute(ROWS).values()]
     assert rows[0] == "Accept Alpha"
-    assert "In Thousand Needles: 1 of 3 · then Bartholomew: accept 1 · Mara: accept 1" in rows
+    assert "In Thousand Needles: 1 of 3 · then Accept quest at Bartholomew · Accept quest at Mara" in rows
 
 
 _LATER = "z400 a900 a901 c903 c900 c901 t900 t901 t903 z17 a103 t103 z400 a906 a902 c906 c902 t906 t902"
@@ -216,9 +216,9 @@ def test_a_later_rounds_accept_at_a_stop_is_picked_up_and_its_objectives_keep_th
     L, ns = _boot(_LATER)
     _log(L, (903, False))
     _at(L, ns, 49, 51)
-    assert sorted(_stops(ns)) == ["Bartholomew: accept 1", "Gorn: accept 2"]
+    assert sorted(_stops(ns)) == ["Accept 2 quests at Gorn", "Accept quest at Bartholomew"]
     g = ns.GuideSteps(3)[1]
-    assert g.title == "Accept 2 quests from Gorn" and "Epsilon (for later)" in g.sub
+    assert g.title == "Accept 2 quests at Gorn" and "Epsilon (for later)" in g.sub
     # ...but not Mara's for the same round: she isn't a stop, a walk of her own (measured slower, Visit.lua)
     assert not any("Mara" in x for x in _stops(ns))
     # taken: its scouts wait for the route's second round here; the first round's come first
@@ -237,11 +237,11 @@ def test_no_later_round_pickups_without_room_in_the_log():
     filler = [(9000 + i, False) for i in range(11)]
     _log(L, (903, False), *filler)
     _at(L, ns, 49, 51)
-    assert "Gorn: accept 2" in _stops(ns)
+    assert "Accept 2 quests at Gorn" in _stops(ns)
     ns.VisitReset()
     _log(L, (903, False), *filler, (9100, False))
     _at(L, ns, 49, 51)
-    assert "Gorn: accept 1" in _stops(ns)
+    assert "Accept quest at Gorn" in _stops(ns)
 
 
 def test_later_round_pickups_only_for_quests_on_the_route():
@@ -343,6 +343,10 @@ C_Container.GetContainerItemQuestInfo = function(bag, slot)
   local info = C_Container.GetContainerItemInfo(bag, slot)
   return { isQuestItem = info and info.itemID == 50006 }
 end""")
+    # (the Gnoll Ear: a quest in your log needs it; one no quest needs any more is suggested: test_bags_leftover.py)
+    ns.Quest = L.eval("""(function(real) return function(id)
+      if id == 905 then return { id = 905, name = 'Ears', obj = { {}, {}, { 50006 } } } end return real(id) end end)""")(ns.Quest)
+    L.execute("MOCK.log = { { id = 905, title = 'Ears', complete = false, objs = {} } }")
     keep = [50005, 50006, 50007, 2901, 6948, 50009, 50010, 50011, 50012]
     _bags(L, {i: 1 for i in keep} | {50004: 1}, {i: 1 for i in keep} | {50005: 2, 50004: 1}, bound=[50005])
     # the Dented Buckler (ilvl 10 under the worn shield's 15, unbound) is the only one
@@ -370,8 +374,14 @@ def test_the_bags_row_shows_when_nearly_full_and_a_shift_click_deletes():
     L.execute("MOCK.free = 4")
     _at(L, ns, 49, 51)
     ns.RefreshTracker()
+    # (2026-12-07, UI step 2: the bags row is one of the context rows, in their order; here the town visit and "Sell 1
+    # gray at Duokna" come first, and it's on the status line's hover)
+    from tests.test_next_box import rows
+    assert L.eval("GoldfangTracker.bagsRow") is None and "Bags full: Linen Cloth x1" in plain(rows(L, ns)[-1].tip)
+    ns.RestockLine = L.eval("function() return nil end")                    # (the grays sold)
+    ns.RefreshTracker()
     row = L.eval("GoldfangTracker.bagsRow")
-    assert plain(row.title.GetText(row.title)) == "Bags full: Linen Cloth x1 · 13c · shift-click twice to delete"
+    assert plain(row.title.GetText(row.title)) == "Bags full: Linen Cloth x1 · 13c · Shift-click twice deletes"
     assert "Shift-click: delete it" in "\n".join(row.tip.values())
     # a plain click away from a vendor does nothing
     L.execute("MOCK.calls = {}")
@@ -419,6 +429,6 @@ def test_gf_bags_shows_the_row_always():
     L, ns = _boot(_TOWN, setup=_ITEMS)
     _bags(L, {50001: 1}, {50001: 1})
     L.execute("SlashCmdList.GOLDFANG('bags')")
-    assert any("least worth now Linen Cloth x1" in str(m) for m in L.eval("MOCK.chat").values())
+    assert any("cheapest now Linen Cloth x1" in str(m) for m in L.eval("MOCK.chat").values())
     text = ns.BagsRow()[0]
-    assert plain(text).startswith("Least worth: Linen Cloth x1")
+    assert plain(text).startswith("Cheapest in your bags: Linen Cloth x1")

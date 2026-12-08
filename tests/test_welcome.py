@@ -70,3 +70,14 @@ def test_the_newest_whats_new_is_short_lines_for_players():
     if m:
         for line in re.findall(r'"((?:[^"\\]|\\.)*)"', m.group(1)):
             assert len(line) <= 90, line
+
+
+def test_whats_new_title_says_the_version():
+    """2026-12-05, the owner: the version on the What's new window, so it's clear (a top-right label was hidden under
+    the title bar)"""
+    L, ns = _boot()
+    L.execute("C_AddOns = { GetAddOnMetadata = function() return '9.8.7' end }")
+    L.execute("local ns = ...; ns.WHATS_NEW['9.8.7'] = { 'a line' }", ns)
+    ns.WhatsNewOpen(True)
+    assert L.eval("GoldfangWhatsNewFrame.bar.title:GetText()") == "What's new in 9.8.7"
+    L.execute("C_AddOns = nil")

@@ -137,4 +137,4 @@ def test_auto_turn_in_hands_in_finished_quests_but_waits_on_a_reward_choice_or_a
     ns.AutoAcceptEvent("GOSSIP_SHOW")
     assert did() == ["reward 1", "gossip in 8"]                          # one reward: taken; hand-ins before new quests
     L.execute("SlashCmdList.GOLDFANG('settings quests')")
-    assert next(r for r in L.execute("return GoldfangCurrentItems()").values() if r["title"] == "Auto turn-in quests")["pill"] == "on"
+    assert next(r for r in L.execute("return GoldfangCurrentItems()").values() if r["title"] == "Auto hand-in quests")["pill"] == "on"

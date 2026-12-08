@@ -23,6 +23,11 @@ local function wholeGold(c)   -- "30g" from 1g up, else as plain (the status lin
 	c = c or 0
 	return c >= 10000 and (math.floor(c / 10000) .. "g") or plain(c)
 end
+-- a goal's size in gold, to the nearest: "144g" (2026-12-07, the text audit: "29g 68s of 143g 70s" for a mount)
+local function roundGold(c)
+	c = c or 0
+	return c >= 10000 and (math.floor(c / 10000 + 0.5) .. "g") or plain(c)
+end
 local function secret(v) return issecretvalue and issecretvalue(v) end
 
 -- ---------------------------------------------------------------- nodes
@@ -289,16 +294,17 @@ function ns.MountLine()
 	if not (ns.MountMoney and ns.MountMoney()) then return nil end
 	local m = ns.MountProgress()
 	if not m then return nil end
-	local tip = { string.format("Mount money for level %d: %s of %s", m.level, plain(m.have), plain(m.target)),
-		m.measured and string.format("At what you earn now, about %s more before then (training on the way counted in)", plain(m.toCome))
-			or string.format("The route's quests pay about %s more before then", plain(m.toCome)) }
+	local tip = { string.format("Mount money: %s of %s by level %d", roundGold(m.have), roundGold(m.target), m.level),
+		m.measured and string.format("You'll earn ~%s more on the way, after training", roundGold(m.toCome))
+			or string.format("The route's quests pay ~%s more on the way", roundGold(m.toCome)) }
 	if m.short > 0 then
 		local w = shortWords(m)
-		tip[#tip + 1] = string.format("Short about %s", plain(m.short)) .. (w and (": " .. w) or "")
+		tip[#tip + 1] = string.format("~%s short", roundGold(m.short)) .. (w and (": " .. w) or "")
 	else
 		tip[#tip + 1] = "On track: the quests to come cover the rest"
 	end
-	return string.format("%s/%s", wholeGold(m.have), wholeGold(m.target)), tip
+	-- (and the figures: the Next box's spine draws them as a bar without working them out again, UI step 2)
+	return string.format("%s/%s", wholeGold(m.have), wholeGold(m.target)), tip, m
 end
 
 -- ---------------------------------------------------------------- which gathering professions pay
@@ -644,12 +650,15 @@ function ns.GoldItems()
 		items[#items + 1] = { header = "How you compare", note = "this week, out in the world" }
 		items[#items + 1] = { title = cmp, icon = "Interface\\Icons\\INV_Misc_Spyglass_02" }
 	end
-	items[#items + 1] = { header = "Got an hour?", note = "a session of gold-making that fits your time" }
+	items[#items + 1] = { header = "Got some time?", note = "a session of gold-making that fits your time" }
 	local pick = {}
 	for _, m in ipairs(HOUR_CHOICES) do
 		pick[#pick + 1] = (m == p.mins and WHITE or GREY) .. (m < 60 and (m .. " min") or ((m / 60) .. " h")) .. "|r"
 	end
-	items[#items + 1] = { title = string.format("%d minutes: about %s", p.mins, plain(p.total)), sub = table.concat(pick, "  ·  "),
+	-- (in hours once it's past one: 2026-12-07, the text audit, "Got an hour? ... 120 minutes")
+	local long = p.mins >= 60 and p.mins % 60 == 0 and (p.mins / 60) or nil
+	items[#items + 1] = { title = string.format("%s: about %s", long and (long .. (long == 1 and " hour" or " hours")) or (p.mins .. " minutes"),
+		plain(p.total)), sub = table.concat(pick, "  ·  "),
 		click = "Click: change the time", onClick = function()
 			local nxt = HOUR_CHOICES[1]
 			for i, m in ipairs(HOUR_CHOICES) do if m == p.mins then nxt = HOUR_CHOICES[i % #HOUR_CHOICES + 1] end end
@@ -672,13 +681,13 @@ function ns.GoldItems()
 	local m = not bank and ns.MountProgress() or nil
 	if m then
 		items[#items + 1] = { header = "Mount money", note = "level " .. m.level }
-		items[#items + 1] = { title = string.format("%s of %s", plain(m.have), plain(m.target)),
-			sub = m.measured and string.format("At what you earn now, about %s more before then (training counted in)", plain(m.toCome))
-				or string.format("The route's quests pay about %s more before then", plain(m.toCome)),
+		items[#items + 1] = { title = string.format("%s of %s by level %d", roundGold(m.have), roundGold(m.target), m.level),
+			sub = m.measured and string.format("You'll earn ~%s more on the way, after training", roundGold(m.toCome))
+				or string.format("The route's quests pay ~%s more on the way", roundGold(m.toCome)),
 			pill = m.short > 0 and "short" or "on track", pillStyle = m.short > 0 and "warn" or "good" }
 		local w = m.short > 0 and shortWords(m) or nil
 		if w then
-			items[#items + 1] = { title = string.format("Short about %s", plain(m.short)),
+			items[#items + 1] = { title = string.format("~%s short", roundGold(m.short)),
 				sub = w .. (((ns.MountMoney and ns.MountMoney()) or not ns.HasGuide) and "" or " · Mount money adds farm stops"),
 				value = ns.UI.Coin(m.short, true) }
 		end

@@ -70,12 +70,20 @@ end
 
 -- Your posting rule for an item (Prices.lua's ns.postRules, evaluated by the pipeline from your AH addon's groups and
 -- operations; 2026-11-15): {mn = min, nm = normal, mx = max, uc = undercut, g = group, op = operation}, or nil.
+-- 2026-12-05 (memory): the group and operation are written once each in ns.postRuleNames, a row giving their number
+-- (5 fields); an older Prices.lua has them in every row (6)
 function ns.PostRule(itemID)
 	local r = ns.postRules and ns.postRules[itemID]
 	if type(r) ~= "string" then return nil end
 	local f, i = {}, 0
 	for v in (r .. "\t"):gmatch("([^\t]*)\t") do i = i + 1; f[i] = v end
-	return { mn = tonumber(f[1]), nm = tonumber(f[2]), mx = tonumber(f[3]), uc = tonumber(f[4]), g = f[5], op = f[6] }
+	local g, op = f[5], f[6]
+	local names = ns.postRuleNames
+	if i == 5 and names then
+		local n = names[tonumber(g)]
+		g, op = n and n[1], n and n[2]
+	end
+	return { mn = tonumber(f[1]), nm = tonumber(f[2]), mx = tonumber(f[3]), uc = tonumber(f[4]), g = g, op = op }
 end
 
 function ns.Floor(itemID)

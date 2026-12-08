@@ -43,10 +43,12 @@ local SECTIONS = {
 	{ key = "characters", label = "Characters" },
 	{ key = "review", label = "Review" },
 	{ key = "trophies", label = "Trophies" },
+	-- (Speed.lua: Goldfang's own slow moments, 2026-12-06; opened from Settings > Help, a button less at login)
+	{ key = "speed", label = "Speed", hidden = true },
 }
 
 -- (guide: Goldfang Guide's, shown only when it's loaded. 2026-11-29, the split)
-local function shown(sec) return not sec.guide or ns.HasGuide end
+local function shown(sec) return not sec.hidden and (not sec.guide or ns.HasGuide) end
 local GUIDE_ONLY = {}
 for _, s in ipairs(SECTIONS) do if s.guide then GUIDE_ONLY[s.key] = true end end
 
@@ -89,6 +91,7 @@ local function sectionItems(key, me, money)
 	if key == "professions" then return ns.ProfessionItems and ns.ProfessionItems() or {} end
 	if key == "gold" then return ns.GoldItems and ns.GoldItems() or {} end
 	if key == "trophies" then return ns.TrophyItems and ns.TrophyItems() or {} end   -- (Fun.lua, 2026-11-30)   -- (Gold.lua; works without the companion)
+	if key == "speed" then return ns.SpeedPart and ns.SpeedPart("show").items() or {} end   -- (Speed.lua, 2026-12-06)
 	if not (ns.data and ns.data.plan) then   -- Goldfang on its own: the quest database works; the rest says what it needs
 		if key == "quests" then return ns.QuestItems and ns.QuestItems(me) or {} end
 		return ns.NeedsCompanion(key)

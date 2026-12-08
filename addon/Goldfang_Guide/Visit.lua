@@ -342,7 +342,7 @@ local function ahStep(a, head)
 	local bank = a.kind == "mail" and ns.BankCharacter and ns.BankCharacter()
 	return { st = { k = "ah", q = 0 }, key = "ah", visit = true, special = {
 		title = bank and string.format("Mail your AH goods to %s: about %s", bank, worth) or ("Post on the AH: about " .. worth),
-		where = a, sub = string.format("%s · %s %.0f, %.0f", a.who or "", (ns.ZoneName and ns.ZoneName(a.area)) or "", a.x or 0, a.y or 0),
+		where = a, sub = string.format("%s · %s %.1f, %.1f", a.who or "", (ns.ZoneName and ns.ZoneName(a.area)) or "", a.x or 0, a.y or 0),
 		why = head .. " · Mount money: " .. what .. (bank and (". Open the mailbox: Goldfang's Mail panel sends them to "
 			.. bank .. ", who sells them") or ". Open the auction house: Goldfang's Post tab has them") } }
 end
@@ -365,7 +365,8 @@ local function profWanted()
 	local mine = ns.MyProfessions and ns.MyProfessions() or {}
 	for _, pr in ipairs(mine) do
 		local due = ns.ProfessionRankDue and ns.ProfessionRankDue(pr)
-		if due and due.ready and not profAsked()["rank:" .. pr.name .. ":" .. pr.max] then
+		-- (a trainer's rank only: Cooking's, First Aid's and Fishing's Expert is a book, their Artisan a quest)
+		if due and due.ready and (due.how or "trainer") == "trainer" and not profAsked()["rank:" .. pr.name .. ":" .. pr.max] then
 			return { prof = pr.name, key = "rank:" .. pr.name .. ":" .. pr.max, title = string.format("Train %s %s", due.name, pr.name),
 				why = string.format("%s %d/%d: the next rank lets it climb again", pr.name, pr.rank, pr.max) }
 		end
@@ -389,7 +390,7 @@ local function profStep(a, head)
 	local w = a.want
 	return { st = { k = "proftrain", q = 0 }, key = "proftrain", visit = true, special = {
 		title = w.title .. " at " .. (a.who or "the trainer"), where = a,
-		sub = string.format("%s · %s %.0f, %.0f", a.who or "", (ns.ZoneName and ns.ZoneName(a.area)) or "", a.x or 0, a.y or 0),
+		sub = string.format("%s · %s %.1f, %.1f", a.who or "", (ns.ZoneName and ns.ZoneName(a.area)) or "", a.x or 0, a.y or 0),
 		why = head .. " · " .. w.why } }
 end
 
@@ -406,7 +407,7 @@ local function vendorStep(v, head)
 	local keep = sell and ns.BagsForAHText and ns.BagsForAHText()
 	return { st = { k = "vendor", q = 0 }, key = "vendor", visit = true, special = {
 		title = title .. (v.who or "the vendor"), where = v, repair = fix or nil,
-		sub = string.format("%s · %s %.0f, %.0f", v.who or "", (ns.ZoneName and ns.ZoneName(v.area)) or "", v.x or 0, v.y or 0),
+		sub = string.format("%s · %s %.1f, %.1f", v.who or "", (ns.ZoneName and ns.ZoneName(v.area)) or "", v.x or 0, v.y or 0),
 		why = head .. (#bits > 0 and (" · " .. table.concat(bits, ", ")) or "")
 			.. (keep and (" · keep for the AH: " .. keep) or "") } }
 end
@@ -750,13 +751,16 @@ end
 function ns.VisitReset() visit, info = nil, nil end   -- (tests)
 ns.VisitShortest = shortest   -- (tests)
 
--- a stop's words for the Next box's list: "Gorn: hand in 2, accept 1"
+-- a stop's words for the Next box's list: "Hand in and accept at Gorn", "Accept 2 quests at Gorn", as the guide's own
+-- stops say it (GuideTalkText; 2026-12-07, the owner: the action first, then who)
 function ns.VisitStopText(s)
 	if s.what then return s.what end
-	local parts = {}
-	if s.t > 0 then parts[#parts + 1] = "hand in " .. s.t end
-	if s.a > 0 then parts[#parts + 1] = "accept " .. s.a end
-	return (s.who or "?") .. (#parts > 0 and (": " .. table.concat(parts, ", ")) or "")
+	local who = s.who or "?"
+	local function n(k, c) return c == 1 and (k .. " quest") or string.format("%s %d quests", k, c) end
+	if s.t > 0 and s.a > 0 then return "Hand in and accept at " .. who end
+	if s.t > 0 then return n("Hand in", s.t) .. " at " .. who end
+	if s.a > 0 then return n("Accept", s.a) .. " at " .. who end
+	return who
 end
 
 -- the merchant window closed during a visit: its vendor stop is done (you sold what you meant to)
@@ -781,8 +785,7 @@ f:SetScript("OnEvent", function(_, event, kind)
 		local worn = ns.RepairDue and ns.RepairDue() or false
 		if worn ~= wasWorn then
 			wasWorn = worn
-			if ns.db and ns.GuideInvalidate then ns.GuideInvalidate() end
-			if ns.db and ns.GuideChanged then ns.GuideChanged() end
+			if ns.db and ns.GuideRedo then ns.GuideRedo() end   -- (a frame at a time, the steps on show meanwhile: Guide.lua)
 		end
 		return
 	end
@@ -811,16 +814,14 @@ f:SetScript("OnEvent", function(_, event, kind)
 			visit.profDone = true
 			local w = visit.proftrain.want
 			if w then profAsked()[w.key] = true end
-			if ns.GuideInvalidate then ns.GuideInvalidate() end
-			if ns.GuideChanged then ns.GuideChanged() end
+			if ns.GuideRedo then ns.GuideRedo() end
 		end
 		return
 	end
 	if auction or mail then   -- (the auction house or mailbox closed during a visit: its stop, if that's the one, is done)
 		if visit and visit.ah and not visit.ahDone and (visit.ah.kind == "mail") == (mail and true or false) then
 			visit.ahDone = true
-			if ns.GuideInvalidate then ns.GuideInvalidate() end
-			if ns.GuideChanged then ns.GuideChanged() end
+			if ns.GuideRedo then ns.GuideRedo() end
 		end
 		return
 	end
@@ -829,8 +830,7 @@ f:SetScript("OnEvent", function(_, event, kind)
 	end
 	if visit and visit.vendor and not visit.vendorDone then
 		visit.vendorDone = true
-		if ns.GuideInvalidate then ns.GuideInvalidate() end
-		if ns.GuideChanged then ns.GuideChanged() end
+		if ns.GuideRedo then ns.GuideRedo() end
 	end
 end)
 

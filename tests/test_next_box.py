@@ -1,4 +1,4 @@
-"""The Next box. 2026-11-23, the owner: "I dont like that this is like a block of text" (an icon per line, the step you're
+"""The guide box. 2026-11-23, the owner: "I dont like that this is like a block of text" (an icon per line, the step you're
 on a lit card, the detail on hover). 2026-11-25, the trimmed default and a Skip button (the owner: "1/2/3/4/6 are good
 to go"; work/night/guide_screen_proposal.html): four rows with the guide on, the step with where it is (place, yards,
 coordinates), one row of context, "then X · then Y", a status line with Skip and Open; everything else on hover or in
@@ -10,7 +10,8 @@ from tests.test_guide import boot_with_steps
 ROWS = """local t = {}
   for _, f in ipairs(MOCK.frames) do
     if f._parent == GoldfangTracker.body and f._shown and f.title then
-      t[#t + 1] = { title = f.title:GetText() or '', body = (f.body._shown and f.body:GetText()) or '',
+      t[#t + 1] = { title = f.cardText or f.title:GetText() or '', body = (f.body._shown and f.body:GetText()) or '',
+        dist = (f.dist and f.dist._shown and f.dist:GetText()) or '',
         icon = f.icon._shown == true, lit = f.hl._shown == true, tip = f.tip and table.concat(f.tip, '\\n') or '',
         click = f.onClick ~= nil or f.questID ~= nil, right = f.onRightClick ~= nil, frame = f, top = f.top }
     end
@@ -27,6 +28,32 @@ BUTTONS = """local t = {}
 
 def plain(s):
     return re.sub(r"\|c[0-9a-fA-F]{8}|\|r", "", s or "")
+
+
+def place(r):
+    """the card's place line as one line: who, then the distance and time at its right (UI step 2: two font strings)"""
+    left, right = plain(r.body), plain(r.dist)
+    return left + (" · " + right if right and not right.startswith(" |T") else right)
+
+
+STRIP = """local t = {}
+  local s = GoldfangTracker.strip
+  if not (s and s._shown) then return t end
+  for _, c in ipairs(s.chips) do
+    if c._shown then t[#t + 1] = { label = c.label:GetText(), now = c.line._shown == true, tip = table.concat(c.tipFor(c), '\\n'),
+      frame = c, x = c.x, w = c.w } end
+  end
+  return t"""
+
+
+def strip(L, ns):
+    """the loop strip's parts on show, left to right: [{label, now, tip, frame, x, w}]"""
+    ns.RefreshTracker()
+    return [c for c in L.execute(STRIP).values()]
+
+
+# the card's how-sure icon at the end of its place line (2026-12-07): the quest data's
+MAP_ICON = " |TInterface\\Icons\\INV_Misc_Map_01:12:12:0:0:64:64:5:59:5:59|t"
 
 
 def rows(L, ns):
@@ -63,18 +90,21 @@ def quiet(L, ns):
 
 # ------------------------------------------------------------------------------------------------ the four rows
 
-def test_the_guides_box_is_four_rows_the_step_context_then_and_status():
+def test_the_guides_box_is_the_step_context_the_loop_strip_and_status():
+    # (2026-12-07, UI step 2: the "then X · then Y" line became the loop strip, its parts on hover)
     L, ns = boot(log=False)
     quiet(L, ns)
     ns.GuideNearby = L.eval("function() return { title = 'Accept Grimtotem Spying', yards = 30.2, sub = 'from Longhorn', st = { q = 101 } } end")
     L.execute("UnitXPMax = function() return 1000 end; MOCK.xp = 420")
     r = rows(L, ns)
     t = [plain(x.title) for x in r]
-    assert len(r) == 4, t
+    assert len(r) == 3, t
     assert t[0] == "Accept Pacify the Centaur" and r[0].lit and r[0].icon
     assert t[1] == "Also here: Accept Grimtotem Spying · 30 yd" and r[1].icon
-    assert t[2] == "then Accept Elsewhere" and not r[2].icon                        # muted, one line
-    assert t[3] == "L26 · 42% · Quests 0/20"
+    assert t[2] == "L26 · 42% · 0/20"
+    chips = strip(L, ns)
+    assert [plain(c.label) for c in chips] == ["Accept 2"] and chips[0].now     # (the two accepts, the phase you're in)
+    assert "Accept Pacify the Centaur" in chips[0].tip and "Accept Elsewhere" in chips[0].tip
     # no gold, pace, crowd, goal row or quest list on the box itself
     assert not any(x.startswith(("Gold:", "Quests  ", "[", "XP ", "Right now")) for x in t)
     assert not L.eval("GoldfangTracker.goalRow and GoldfangTracker.goalRow:IsShown()")
@@ -88,15 +118,23 @@ def test_the_step_says_where_place_yards_and_coordinates_and_follows_you():
     L.execute("MOCK.yd = 120")
     ns.ArrowBearing = L.eval("function() return MOCK.yd, 0 end")
     first = rows(L, ns)[0]
-    assert plain(first.body) == "Cliffwatcher Longhorn · 120 yd · 46, 51"
+    # (2026-12-07: place · yards · time and the how-sure icon, nothing else; the coordinates on the hover. UI step 2:
+    # who on the left, the yards and time on the right, where they're never cut off)
+    assert place(first) == "Cliffwatcher Longhorn · 120 yd · ~15 s" + MAP_ICON
+    assert plain(first.body) == "Cliffwatcher Longhorn" and plain(first.dist) == "120 yd · ~15 s" + MAP_ICON
     assert "Why: " in first.tip and "Click: the quest's details" in first.tip and "Right-click" in first.tip
+    assert "Where it is: from the quest data." in first.tip
     L.execute("MOCK.yd = 35")
     upd = L.eval("GoldfangTracker").GetScript(L.eval("GoldfangTracker"), "OnUpdate")
     upd(None, 0.6)
-    assert plain(first.frame.body.GetText(first.frame.body)) == "Cliffwatcher Longhorn · 35 yd · 46, 51"
-    # no distance (another continent): the zone and its coordinates
+    live = lambda: plain(first.frame.body.GetText(first.frame.body)) + " · " + plain(first.frame.dist.GetText(first.frame.dist))  # noqa: E731
+    assert live() == "Cliffwatcher Longhorn · 35 yd · ~5 s" + MAP_ICON
+    L.execute("MOCK.yd = 4")                                                       # there: "here", as the arrow's tick
+    upd(None, 0.6)
+    assert live() == "Cliffwatcher Longhorn · here" + MAP_ICON
+    # no distance (another continent): the zone and its coordinates, one decimal as everywhere
     ns.ArrowBearing = L.eval("function() return nil end")
-    assert plain(rows(L, ns)[0].body) == "Cliffwatcher Longhorn · Thousand Needles 46, 51"
+    assert place(rows(L, ns)[0]) == "Cliffwatcher Longhorn · Thousand Needles 45.7, 50.7" + MAP_ICON
 
 
 def test_the_context_row_is_the_first_of_question_here_restock_and_the_rest_are_on_hover():
@@ -104,7 +142,7 @@ def test_the_context_row_is_the_first_of_question_here_restock_and_the_rest_are_
     quiet(L, ns)
     ns.GuideNearby = L.eval("function() return { title = 'Accept Grimtotem Spying', yards = 30, st = { q = 101 } } end")
     ns.GuideAsYouGo = L.eval("function() return { { q = 1, text = 'Scorpid Worker slain: 0/10' } } end")
-    ns.RestockLine = L.eval("function() return 'Restock: food and drink (2 left) at Innkeeper, 40 yd' end")
+    ns.RestockLine = L.eval("function() return 'Food low (2) · Innkeeper, 40 yd' end")
     ns.GuideQuestion = L.eval("""function() return { title = 'Levelling or Completionist?', sub = 'Asked once, on your first login.',
       answers = { { text = 'Levelling', onClick = function() MOCK.answer = 'levelling' end },
                   { text = 'Completionist', onClick = function() MOCK.answer = 'all' end } } } end""")
@@ -115,17 +153,23 @@ def test_the_context_row_is_the_first_of_question_here_restock_and_the_rest_are_
     click(L, b["Completionist"].frame)
     assert L.eval("MOCK.answer") == "all"
     status = r[-1]
-    for x in ("While you're here: Accept Grimtotem Spying", "As you go: Scorpid Worker slain: 0/10", "Restock: food and drink"):
+    for x in ("Also here: Accept Grimtotem Spying", "As you go: Scorpid Worker slain: 0/10", "Food low (2)"):
         assert x in status.tip, x                                                 # not on the box: on the status hover
-    # no question: the step right here; then the objectives as you go; then restocking
+    # no question: the step right here; then the objectives as you go; then restocking. (UI step 2: a one-line step
+    # leaves room for two of them; the rest still on the hover)
     ns.GuideQuestion = None
-    assert titles(L, ns)[1] == "Also here: Accept Grimtotem Spying · 30 yd"
+    ns.ArrowBearing = L.eval("function() return 30, 0 end")                     # (the place line one line: 30 yd off)
+    t = titles(L, ns)
+    assert t[1] == "Also here: Accept Grimtotem Spying · 30 yd"
+    assert t[2] == "As you go: Scorpid Worker slain: 0/10"               # (stubbed: the words are GuideAsYouGo's)
+    assert "Food low (2)" in rows(L, ns)[-1].tip and not any(x.startswith("Food low") for x in t)
     ns.GuideNearby = L.eval("function() return nil end")
-    assert titles(L, ns)[1] == "As you go: Scorpid Worker slain: 0/10"   # (stubbed: the words are GuideAsYouGo's)
+    t = titles(L, ns)
+    assert t[1] == "As you go: Scorpid Worker slain: 0/10" and t[2].startswith("Food low (2) · Innkeeper")
     ns.GuideAsYouGo = L.eval("function() return nil end")
-    assert titles(L, ns)[1].startswith("Restock: food and drink (2 left)")
+    assert titles(L, ns)[1].startswith("Food low (2) · Innkeeper")
     ns.RestockLine = L.eval("function() return nil end")
-    assert len(titles(L, ns)) == 3                                               # nothing: no row for it
+    assert len(titles(L, ns)) == 2                                               # nothing: no row for it
 
 
 def test_the_guides_own_questions_ask_on_the_box_with_their_answers():
@@ -245,7 +289,7 @@ def test_party_shows_only_in_a_group_and_drop_only_when_the_log_is_nearly_full()
     assert "Not needed in your log: Pacify the Centaur (not on Goldfang's route)" in rows(L, ns)[-1].tip
     ns.QuestLogMax = L.eval("function() return 3 end")                             # 1 of 3: nearly full
     t = titles(L, ns)
-    assert "Drop Pacify the Centaur" in t and t[-1] == "L26 · 0% · Quests 1/3"
+    assert "Drop Pacify the Centaur" in t and t[-1] == "L26 · 0% · 1/3"
 
 
 def test_with_the_guide_off_the_box_is_the_gold_plan_as_before():
@@ -270,7 +314,7 @@ def test_each_kind_of_step_has_its_icon():
     assert icon("{ st = { k = 'c', q = 1 }, where = { } }") == I.collect
     assert icon("{ st = { k = 'train', q = 0 } }") == I.train
     assert icon("{ st = { k = 'fly', q = 0 }, special = { title = 'Fly' } }") == I.fly
-    L.execute("GetItemIcon = function(id) return id == 6948 and 'hearthstone.blp' or nil end")
+    L.execute("C_Item.GetItemIconByID = function(id) return id == 6948 and 'hearthstone.blp' or nil end")
     assert icon("{ st = { k = 'hearth', q = 0 }, special = { item = 6948 } }") == "hearthstone.blp"
     assert icon("{ st = { k = 'zzz', q = 0 } }") == I.map
 
@@ -281,7 +325,7 @@ LAYOUT = """local t = {}
   for _, f in ipairs(MOCK.frames) do
     if f._parent == GoldfangTracker.body and f._shown and f.top then
       t[#t + 1] = { top = f.top, h = f.h, card = f.hl and f.hl._shown == true or false, icon = f.iconSize or 0,
-        pad = f.pad or 0, title = f.title and f.title:GetText() or 'goal row' }
+        pad = f.pad or 0, title = f.cardText or (f.title and f.title:GetText()) or 'goal row' }
     end
   end
   table.sort(t, function(a, b) return a.top < b.top end)
@@ -299,30 +343,31 @@ def test_folded_the_title_bar_says_the_goal():
     ns.data["plan"]["advice"] = L.eval("{}")
     ns.data["plan"]["advice"][ns.PlayerName()] = L.eval("{ goal = { name = 'Mount at 40' } }")
     ns.RefreshTracker()
-    assert plain(L.eval("GoldfangTracker.head:GetText()")) == "Next"               # open: the goal is on the status hover
+    assert plain(L.eval("GoldfangTracker.head:GetText()")) == "Guide"              # open: the goal is on the status hover
     L.execute("GoldfangDB.settings.trackerCollapsed = true")
     ns.RefreshTracker()
-    assert plain(L.eval("GoldfangTracker.head:GetText()")) == "Next  Mount at 40 · 12%"
+    assert plain(L.eval("GoldfangTracker.head:GetText()")) == "Guide  Mount at 40 · 12%"
     assert titles(L, ns) == [] and buttons(L) == {} and L.eval("GoldfangTracker.openTop:IsShown()")
 
 
 def test_the_step_youre_on_is_a_card_and_the_rest_sit_tight_under_it():
     L, ns = boot_with_steps("z400 a100 a102 c100 t102 t100 a101 c101 t101 z17 a103 t103")
     quiet(L, ns)
-    ns.RestockLine = L.eval("function() return 'Restock: food and drink (2 left) at Innkeeper, 40 yd' end")
+    ns.RestockLine = L.eval("function() return 'Food low (2) · Innkeeper, 40 yd' end")
     rs = layout(L, ns)
-    card, ctx, then = rs[0], rs[1], rs[2]
-    assert plain(card["title"]) == "Accept Pacify the Centaur" and plain(then["title"]).startswith("then Accept Elsewhere")
+    card, ctx, loop = rs[0], rs[1], rs[2]
+    assert plain(card["title"]) == "Accept Pacify the Centaur" and loop["title"] == "goal row"   # (the strip: no title)
     assert card["card"] and card["icon"] == 18 and card["pad"] == 7
     assert not ctx["card"] and ctx["icon"] == 16 and ctx["h"] == 16              # one line, no line's gap under it
     assert ctx["top"] == card["top"] + card["h"] + 7                           # a little space under the card
-    assert then["top"] - (ctx["top"] + ctx["h"]) == 2                          # one section: two tight lines
+    assert loop["top"] - (ctx["top"] + ctx["h"]) == 2                          # one section: tight under it
     edges = L.execute("local n = 0 for _, f in ipairs(MOCK.frames) do if f._parent == GoldfangTracker.body and f.hl and f.hl._shown "
                       "then for _, e in ipairs(f.edges) do if e._shown then n = n + 1 end end end end return n")
     assert edges == 4                                                          # its edge, all round
 
 
-def test_the_status_line_has_a_divider_and_nothing_overlaps_at_any_size():
+def test_the_status_line_has_the_spine_over_it_and_nothing_overlaps_at_any_size():
+    # (UI step 2: the spine, this level's XP as a bar, is the line between the steps and the status line; it was a divider)
     L, ns = boot()
     L.execute("ns_divs = function() return GoldfangTracker._dividers or {} end")
     L.execute("GoldfangDB.settings.nextQuestsShown = true")                    # (the quest list open too)
@@ -333,8 +378,10 @@ def test_the_status_line_has_a_divider_and_nothing_overlaps_at_any_size():
         return rs
     base = check()
     divs = sorted(L.execute("local t = {} for k, d in ipairs(ns_divs()) do if d._shown then t[#t + 1] = d.top end end return t").values())
-    assert len(divs) == 1                                                     # the steps | the status line
-    assert all(not any(r["top"] < d < r["top"] + r["h"] for r in base) for d in divs)   # between rows, not through one
+    assert divs == []
+    spine = L.eval("GoldfangTracker.spine")
+    status = next(r for r in base if plain(r["title"]).startswith("L26 · "))
+    assert spine._shown and spine.top + spine.h <= status["top"]               # the spine just over the status line
     for size in (0.6, 1.6):                                                    # Settings > Size: the box scales whole
         L.execute(f"GoldfangDB.settings.scale = {size}")
         ns.ApplyScale()
@@ -356,7 +403,7 @@ def test_a_plan_leading_the_guide_stops_with_two_clicks_and_a_kept_zone_with_one
     assert not any("click to stop" in t for t in titles(L, ns))
     ns.ClassCommand("on")
     r = rows(L, ns)
-    assert plain(r[1].title) == "Class quests first · click to stop" and r[1].click and not r[1].right
+    assert plain(r[1].title) == "Following: Class quests first · click to stop" and r[1].click and not r[1].right
     assert "/gf" not in r[0].tip                                                   # (the step's why: no command)
     click(L, r[1].frame)
     assert plain(rows(L, ns)[1].title) == "Click again to turn off class quests first" and ns.ClassFirst()
@@ -487,6 +534,24 @@ def test_the_route_shows_on_the_minimap_as_lines_cut_at_its_circle_and_a_dot_at_
     assert tuple(ns.DrawMiniRoute(M, 1441, 0.40, 0.45, size, 150, 70, False, 0, 1)) == (0, 0)
 
 
+def test_the_minimap_draws_only_your_leg_and_a_dot_at_the_step_after():
+    # 2026-12-06 in game, the owner: the later legs, cut at the minimap's edge, looked like stray lines ("do we need to
+    # show them?"): the minimap draws the leg from you to the step and a dot at the next one; the world map keeps them all
+    L, ns = boot(log=False)
+    L.execute("GoldfangDB.settings.learn = false")
+    ns.WalkLater = L.eval("function() return false end")
+    L.eval("""function(ns) ns.GuideSteps = function() return {
+        { title = 'Just east', where = { area = 400, x = 50, y = 45 } },
+        { title = 'Then south', where = { area = 400, x = 45, y = 52 } },
+        { title = 'Then west', where = { area = 400, x = 40, y = 55 } } } end end""")(ns)
+    L.execute("""C_Map.GetPlayerMapPosition = function(map) return { GetXY = function() return 0.40, 0.45 end } end""")
+    M = L.eval("CreateFrame('Frame')")
+    size = L.eval("{ w = 1000, h = 1000 }")
+    nl, nd = ns.DrawMiniRoute(M, 1441, 0.40, 0.45, size, 150, 70, False, 0, 1)
+    assert (nl, nd) == (1, 2)               # (your leg; the step's dot and the next step's, 86 yd off: no line to it)
+    assert len(ns.GuideWay(1441)) == 3      # (the world map: all three legs)
+
+
 def test_the_map_line_goes_the_way_on_foot_the_arrow_does():
     # 2026-12-03, the owner: "they are also point to point but the arrow is pointing to a path, shouldn't these lines
     # follow that path?"
@@ -556,6 +621,79 @@ def test_the_map_the_minimap_and_the_arrow_share_one_way():
     assert [(round(p.x), round(p.y)) for p in way[1].values()] == [(40, 45), (50, 40), (60, 45)]
 
 
+MAP_LINES = """
+UIParent.GetEffectiveScale = function() return 1 end
+local canvas = CreateFrame('Frame'); canvas:SetSize(1000, 1000); canvas.GetEffectiveScale = function() return 1 end
+MOCK.segs = {}
+local function keepEnds(parent)   -- a line that keeps its ends (and its parent: what it's anchored to is checked)
+  local ln = CreateFrame('Frame')
+  ln._parent_host = parent
+  ln.SetStartPoint = function(s, _, rel, x, y) s.sx, s.sy, s.srel = x, y, rel end
+  ln.SetEndPoint = function(s, _, rel, x, y) s.ex, s.ey, s.erel = x, y, rel end
+  MOCK.segs[#MOCK.segs + 1] = ln
+  return ln
+end
+canvas.CreateLine = keepEnds
+-- (the lines are drawn on Goldfang's own frame on the canvas, over the map's layers: its frames' lines kept too)
+local make = CreateFrame
+CreateFrame = function(kind, name, parent, ...)
+  local f = make(kind, name, parent, ...)
+  if parent == canvas then
+    f.CreateLine = keepEnds
+    f.SetFrameLevel = function(s, n) s._level = n end
+    f.GetFrameLevel = function(s) return s._level end
+  end
+  return f
+end
+WorldMapFrame = CreateFrame('Frame'); WorldMapFrame.ScrollContainer = { Child = canvas }
+WorldMapFrame.GetMapID = function() return 1441 end
+"""
+
+
+def _drawn(L):
+    """the world map's line pieces on show: ((x, y), (x, y)) in map percent"""
+    segs = L.execute("local t = {} for _, s in ipairs(MOCK.segs) do if s._shown and s.sx then "
+                     "t[#t + 1] = { s.sx / 10, -s.sy / 10, s.ex / 10, -s.ey / 10 } end end return t").values()
+    return {((round(s[1], 1), round(s[2], 1)), (round(s[3], 1), round(s[4], 1))) for s in segs}
+
+
+def test_the_world_maps_first_leg_runs_from_you_to_the_step_you_are_on_when_the_steps_change():
+    # 2026-12-06 in game, the owner at Camp Taurajo with the world map open beside the quest log: "theres no line on the
+    # big map to my current mini map location but there's a later line". A quest event redrew the map at once, with the
+    # steps on show; the guide's new steps came a moment later (its pass, a frame at a time) and the map wasn't drawn
+    # again till you walked on, so it kept the old way while the minimap had the new one
+    L, ns = boot(log=False)
+    L.execute("GoldfangDB.settings.learn = false")
+    ns.WalkLater = L.eval("function() return false end")              # (straight legs here)
+    L.execute(MAP_LINES)
+    L.execute("""C_Map.GetBestMapForUnit = function() return 1441 end
+      C_Map.GetPlayerMapPosition = function(map) return { GetXY = function() return 0.40, 0.45 end } end""")
+    old = """function(ns) ns.GuideSteps = function() return {
+        { title = 'Hand in here', where = { area = 400, x = 41, y = 45 } },
+        { title = 'Far west', where = { area = 400, x = 10, y = 45 } } } end end"""
+    new = """function(ns) ns.GuideSteps = function() return {
+        { title = 'Then east', where = { area = 400, x = 60, y = 45 } },
+        { title = 'Far west', where = { area = 400, x = 10, y = 45 } } } end end"""
+    L.eval(old)(ns)
+    tick = L.eval("function(ns, dt) MOCK.gametime = MOCK.gametime + dt; ns.PinsTicker:GetScript('OnUpdate')(ns.PinsTicker, dt) end")
+    for _ in range(3):
+        tick(ns, 1.0)                                                 # the map open: the way drawn
+    you = (40.0, 45.0)
+    assert (you, (41.0, 45.0)) in _drawn(L) and ((41.0, 45.0), (10.0, 45.0)) in _drawn(L)
+    # the hand-in done: the guide's new steps (its pass ended: GuideChanged), you standing where you were
+    L.eval(new)(ns)
+    ns.GuideChanged()
+    tick(ns, 0.3)
+    drawn = _drawn(L)
+    assert (you, (60.0, 45.0)) in drawn                                # from you to the step you're on now
+    assert ((60.0, 45.0), (10.0, 45.0)) in drawn and not any(b == (41.0, 45.0) for _, b in drawn)
+    # and it's the minimap's leg too
+    M, size = L.eval("CreateFrame('Frame')"), L.eval("{ w = 1000, h = 1000 }")
+    ns.DrawMiniRoute(M, 1441, 0.40, 0.45, size, 300, 70, False, 0, 1)
+    way = ns.GuideWay(1441)
+    assert [(round(p.x), round(p.y)) for p in way.fromYou.values()] == [(40, 45), (60, 45)]
+
+
 def test_the_minimap_button_opens_details_and_settings_and_can_be_hidden():
     # 2026-12-04, the owner: "Minimap icon?" (every other addon's in a button bag)
     L, ns = boot(log=False)
@@ -571,3 +709,32 @@ def test_the_minimap_button_opens_details_and_settings_and_can_be_hidden():
     assert not L.eval("GoldfangMinimapButton:IsShown()") and L.eval("GoldfangDB.settings.minimapButton.hide")
     ns.SetMinimapButton(True)
     assert L.eval("GoldfangMinimapButton:IsShown()")
+
+
+
+def test_the_world_maps_lines_are_on_a_frame_of_their_own_over_the_maps_layers():
+    # 2026-12-07 in game, the owner: "big map still not working": the step marks on the Barrens map and no line. The
+    # lines were the canvas's own textures, under the map's tiles and layers (frames on that canvas); now a frame of
+    # Goldfang's on the canvas holds them, over the map's layers and under its marks and pins, and the game's canvas
+    # table isn't written to
+    L, ns = boot(log=False)
+    L.execute("GoldfangDB.settings.learn = false")
+    ns.WalkLater = L.eval("function() return false end")
+    L.execute(MAP_LINES)
+    L.execute("""C_Map.GetBestMapForUnit = function() return 1441 end
+      C_Map.GetPlayerMapPosition = function(map) return { GetXY = function() return 0.40, 0.45 end } end""")
+    L.eval("""function(ns) ns.GuideSteps = function() return {
+        { title = 'Here', where = { area = 400, x = 60, y = 45 } } } end end""")(ns)
+    canvas = L.eval("WorldMapFrame.ScrollContainer.Child")
+    keys = set(L.eval("function(t) local k = {} for key in pairs(t) do k[#k + 1] = tostring(key) end return k end")(canvas).values())
+    ns.DrawGuideMap(canvas, 1441, 1000, 1000, 1)
+    host = ns.GuideLineHost(canvas)
+    assert L.eval("function(h, c) return h:GetParent() == c end")(host, canvas)
+    assert L.eval("function(h) return h:GetFrameLevel() end")(host) == 1990    # (marks 2020, pins 2000-2010)
+    assert ((40.0, 45.0), (60.0, 45.0)) in _drawn(L)
+    # (each line anchored to its own parent, the lines' frame: anchored to the canvas, the game drew none on the big
+    # map; 2026-12-07 in game, 0.29.44: "lines dont show on big map")
+    assert L.execute("for _, s in ipairs(MOCK.segs) do if s._shown and s.sx and (s.srel ~= s._parent_host or s.erel ~= s._parent_host) "
+                     "then return false end end return true") is True
+    after = set(L.eval("function(t) local k = {} for key in pairs(t) do k[#k + 1] = tostring(key) end return k end")(canvas).values())
+    assert after == keys                                                  # (nothing of ours written into the canvas)

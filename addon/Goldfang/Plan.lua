@@ -254,7 +254,7 @@ function ns.SellFromBags(plan)
 		local it = items[item]
 		local spare = math.min(bags, plan.left and plan.left(item) or bags)
 		if reserved[item] then spare = math.min(spare, math.max(0, have(item) - reserved[item])) end   -- your crafting needs it
-		if it and spare > 0 and it.p and not it.ns and spare * it.p >= 50 then
+		if it and spare > 0 and it.p and not it.ns and spare * it.p >= 50 and not (ns.QuestNeedsItem and ns.QuestNeedsItem(item)) then
 			out[#out + 1] = { item = item, qty = spare, value = spare * it.p }
 		end
 	end
@@ -647,7 +647,7 @@ local function goalLines(me, add)
 		math.floor((g.pct or 0) * 100 + 0.5)))
 	add(string.format("%s  gold %s + sellable goods %s, %s|r", GREY, ns.Money(g.gold), ns.Money(g.liquid), ns.CharactersLabel()))
 	if g.hours and g.hours > 0 then
-		add(string.format("%s  %s: level %d -> %d in ~%d h of play (%s)|r", GREY, me, g.level or 0, g.goalLevel or 0,
+		add(string.format("%s  %s: level %d -> %d in ~%d h of play, not counting breaks (%s)|r", GREY, me, g.level or 0, g.goalLevel or 0,
 			math.floor(g.hours + 0.5), g.xpSource or "estimate"))
 		if g.needGph then
 			add(string.format("  To arrive with the gold: aim for %s~%s per hour played|r", WHITE, ns.Money(g.needGph)))
@@ -660,7 +660,7 @@ local function goalLines(me, add)
 	end
 	-- the route behind the summary's one line: each leg's source, and every rate it chose from
 	if g.route and g.route.segments and #g.route.segments > 0 and not (g.owner and g.owner ~= me) then
-		add(string.format("  %sRoute to %s by level %d|r %s(fewest hours from your data: ~%d h)|r", WHITE, ns.Money(g.target),
+		add(string.format("  %sRoute to %s by level %d|r %s(fewest hours from your data: ~%d h of play, not counting breaks)|r", WHITE, ns.Money(g.target),
 			g.goalLevel or 40, GREY, math.floor((g.route.hours or 0) + 0.5)))
 		local lastXP = 0   -- you reach the goal level at the end of the last leg that earns XP
 		for i, sgm in ipairs(g.route.segments) do if (sgm.xp or 0) > 0 then lastXP = i end end

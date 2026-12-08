@@ -36,7 +36,7 @@ def test_without_the_guide_the_gold_side_works_and_says_where_the_guide_is():
     quests = [r.title for r in ns.SettingsItems("quests").values()]
     assert "Auto-accept quests" in quests and "Party sync" not in quests
     display = [r.title for r in ns.SettingsItems("display").values()]
-    assert "Next box" in display and "Arrow" not in display and "Map pins" not in display
+    assert "Guide box" in display and "Arrow" not in display and "Map pins" not in display
     # the guide's commands say where it is
     L.execute("MOCK.chat = {}")
     L.execute("SlashCmdList.GOLDFANG('path all')")

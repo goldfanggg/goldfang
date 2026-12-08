@@ -418,7 +418,7 @@ f:SetScript("OnEvent", function(_, event, ...)
 			local ok, err = pcall(ns.SampleCrowd)
 			if not ok and ns.NoteError then ns.NoteError(err) end
 		end)
-		C_Timer.NewTicker(60, Tick)
+		C_Timer.NewTicker(60, ns.Timed and ns.Timed("Every minute: activity", Tick) or Tick)
 	elseif not ns.db then
 		return
 	elseif event == "QUEST_TURNED_IN" then

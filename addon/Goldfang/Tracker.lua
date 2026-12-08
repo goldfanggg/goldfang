@@ -4,32 +4,102 @@
 -- Quests tab. Read-only: it reads the quest log and never changes it. Settings: Quest tracker.
 local _, ns = ...
 
-local GREY, WHITE, GREEN, YELLOW, RED = "|cff8d8b85", "|cffffffff", "|cff5fbf5f", "|cffffd200", "|cffe06060"
-local AMBER = "|cffe8c070"   -- the step you're on: its who and how far
+-- one palette for the box (2026-12-07, UI step 2): six roles, one color each, for every part of it (the card, the
+-- context rows, the loop strip, the spine, the status line). No color by the kind of thing named (the step's icon says
+-- that): in 250 px, more colors read as noise
+local PAL = {
+	now = { "ffd200", 1, 0.82, 0 },            -- the step you're on: what to do
+	where = { "e8c070", 0.91, 0.75, 0.44 },    -- where it is, the loop's phase you're in, mount money; the card's amber
+	text = { "ffffff", 1, 1, 1 },              -- the context rows' words
+	muted = { "8d8b85", 0.55, 0.55, 0.52 },    -- later, labels, the status line
+	done = { "5fbf5f", 0.37, 0.75, 0.37 },     -- done: objectives, the finished quests' XP waiting for its hand-ins
+	warn = { "e06060", 0.88, 0.38, 0.38 },     -- needs you: the log nearly full, "click again"
+	card = { "ffb326", 1, 0.70, 0.15 },        -- behind the step you're on (at 24%); its edge (at 55%) below
+	edge = { "ffcc4d", 1, 0.80, 0.30 },
+}
+ns.NextPalette = PAL   -- (tests)
+local function hex(k) return "|cff" .. PAL[k][1] end
+local GREY, WHITE, GREEN, YELLOW, RED = hex("muted"), hex("text"), hex("done"), hex("now"), hex("warn")
+local AMBER = hex("where")   -- the step you're on: its who and how far
 local W, LINE, ICON = 250, 13, 16
 local ICON_BIG, PAD, ROW_GAP, BAR = 18, 7, 2, 3             -- the step you're on: its icon and inner padding; one-line rows' gap
-local CARD, EDGE = { 1, 0.70, 0.15, 0.24 }, { 1, 0.80, 0.30, 0.55 }   -- warm amber: the card and its edge
+local CARD, EDGE = { PAL.card[2], PAL.card[3], PAL.card[4], 0.24 }, { PAL.edge[2], PAL.edge[3], PAL.edge[4], 0.55 }
 
 local function secret(v) return issecretvalue and issecretvalue(v) end
+
+-- a font string's text, or a texture's file, set only when it changes (the box is redrawn after every guide pass; the
+-- arrow does the same since 0.29.43)
+local function setText(fs, s)
+	s = s or ""
+	if fs.gfText ~= s then fs.gfText = s; fs:SetText(s) end
+end
+local function setTexture(t, file)
+	if t.gfFile ~= file then t.gfFile = file; t:SetTexture(file) end
+end
+-- how wide a font string's text is: the game's measure, else (a client that gives none) a rough one by its length
+local function textWidth(fs, s, size)
+	local w = fs and fs.GetStringWidth and fs:GetStringWidth()
+	if type(w) == "number" and w > 0 then return w end
+	local _, chars = ns.UI.Plain(s or ""):gsub("[^\128-\191]", "")   -- (letters, not bytes: "·" is two)
+	local _, icons = (s or ""):gsub("|T", "")   -- (an icon in the text: its 12 px and a gap)
+	return chars * (size or 10) * 0.46 + icons * 13
+end
 
 -- your quest log: {id, title, level, complete, objectives = {{text, done, type, have, need}}}, either API style the
 -- client has (type, "monster", "item", "object" or another, and the counts: how an objective is matched to the quest's
 -- mobs and items on a client in another language, ns.ObjectiveTargets; 2026-11-30)
+-- (read again only when it may have changed: ns.KeptKey, Core.lua. 2026-12-05, the owner's profiler running round the
+-- Barrens with 35 quests: the guide, the minimap's pins, the Next box and the buttons each read the whole log, ~3 times
+-- a second, 105 calls to the game a time. Each caller gets its own list, the entries shared)
+local logKept, logKey
+local logSig, logVersion = nil, 0
+-- the log's version: the same number while what's in it is the same (its quests, which are done, their objectives), for
+-- what's worked out from your log and kept till it changes (2026-12-06, the owner's profiler at 23 in the Barrens: the
+-- target row and button looked through every quest's mobs each second). Read after ns.QuestLogEntries
+function ns.QuestLogVersion() return logVersion end
 function ns.QuestLogEntries()
+	local key = ns.KeptKey and ns.KeptKey()
+	if key and key == logKey and logKept then
+		local out = {}
+		for i, e in ipairs(logKept) do out[i] = e end
+		return out
+	end
+	local out = ns.QuestLogRead()
+	-- (what it holds: a new version only when a quest, its being done or an objective changed, ns.QuestLogVersion)
+	local sig = {}
+	for _, e in ipairs(out) do
+		sig[#sig + 1] = e.id .. (e.complete and "+" or "-")
+		for _, o in ipairs(e.objectives) do
+			local t = (type(o.have) == "number" and not secret(o.have) and o.have) or (type(o.text) == "string" and not secret(o.text) and o.text) or ""
+			sig[#sig + 1] = (o.done and "1" or "0") .. t
+		end
+	end
+	sig = table.concat(sig, "|")
+	if sig ~= logSig then logSig, logVersion = sig, logVersion + 1 end
+	logKept, logKey = nil, nil
+	if key then
+		logKept, logKey = {}, key
+		for i, e in ipairs(out) do logKept[i] = e end
+	end
+	return out
+end
+function ns.QuestLogRead()
 	local out = {}
 	local Q = C_QuestLog
 	local n = (Q and Q.GetNumQuestLogEntries and Q.GetNumQuestLogEntries()) or (GetNumQuestLogEntries and GetNumQuestLogEntries()) or 0
 	for i = 1, n do
-		local id, title, level, header, complete
+		local id, title, level, header, complete, failed
 		if Q and Q.GetInfo then
 			local info = Q.GetInfo(i)
 			if info then
 				id, title, level, header = info.questID, info.title, info.level, info.isHeader
 				complete = Q.IsComplete and id and Q.IsComplete(id) or false
+				failed = Q.IsFailed and id and Q.IsFailed(id) or false
 			end
 		elseif GetQuestLogTitle then
 			local t, lvl, _, isHeader, _, isComplete, _, qid = GetQuestLogTitle(i)
 			id, title, level, header, complete = qid, t, lvl, isHeader, isComplete == 1 or isComplete == true
+			failed = isComplete == -1
 		end
 		if id and not header and not secret(id) then
 			local objs = {}
@@ -45,7 +115,8 @@ function ns.QuestLogEntries()
 					objs[#objs + 1] = { text = text, done = done and true or false, type = type(kind) == "string" and kind or nil }
 				end
 			end
-			out[#out + 1] = { id = id, title = title, level = level, complete = complete and true or false, objectives = objs }
+			out[#out + 1] = { id = id, title = title, level = level, complete = complete and true or false, objectives = objs,
+				failed = (failed == true) or nil }
 		end
 	end
 	return out
@@ -91,6 +162,7 @@ function ns.QuestNext(entry)
 end
 
 local frame, blocks = nil, {}
+local stale = false   -- (something changed since the box was last drawn: later(), below)
 
 local function block(i)
 	local b = blocks[i]
@@ -128,6 +200,7 @@ local function block(i)
 	body:SetSpacing(1)
 	b.title, b.body, b.icon, b.hl = title, body, icon, hl
 	b:SetScript("OnEnter", function(self)
+		ns.NextHover(true)   -- (faded in a fight: full again while you look)
 		if not (self.tip and GameTooltip) then return end
 		GameTooltip:SetOwner(self, "ANCHOR_LEFT")
 		for k, l in ipairs(self.tip) do
@@ -135,7 +208,7 @@ local function block(i)
 		end
 		GameTooltip:Show()
 	end)
-	b:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+	b:SetScript("OnLeave", function() ns.NextHover(false); if GameTooltip then GameTooltip:Hide() end end)
 	-- right-click: the step you're on skips it (2026-11-25, the owner on a Skip button and right-click to skip: "1/2/3/4/6
 	-- are good to go"); any other row ignores it, as before (a button took left clicks only)
 	b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
@@ -164,7 +237,7 @@ local function Build()
 	UI.Flat(frame, { 0.05, 0.05, 0.06, 0.6 }, { 0.2, 0.2, 0.22, 0.6 })
 	-- (the big "g" over its corner like the main and Details windows: 2026-11-27, the owner, "next doesn't follow the
 	-- overlay like the other windows")
-	local bar = UI.TitleBar(frame, "Next", function()
+	local bar = UI.TitleBar(frame, "Guide", function()
 		local p, _, rel, x, y = frame:GetPoint(1)
 		ns.db.settings.tracker = { point = p, rel = rel, x = x, y = y }
 		-- (the target buttons under it come along at once: 2026-12-01 in game, the owner: "when I move the window it
@@ -176,7 +249,7 @@ local function Build()
 	local close = UI.TextButton(bar, "x", function()
 		ns.db.settings.questTracker = false
 		frame:Hide()
-		if ns.Print then ns.Print("Next box off: /gf next (or " .. ns.SettingPath("display", "Next box") .. ") brings it back.") end
+		if ns.Print then ns.Print("Guide box hidden. Bring it back: " .. ns.SettingPath("display", "Guide box") .. " (or /gf next).") end
 	end)
 	close:SetPoint("RIGHT", -2, 0)
 	local mini = UI.TextButton(bar, ns.db.settings.trackerCollapsed and "+" or "-", function()
@@ -218,9 +291,12 @@ local function Build()
 		acc = 0
 		local b, g = frame.distBlock, frame.distStep
 		if not (b and g and b:IsShown()) then return end
-		local ok, where = pcall(ns.NextWhere, g, true)
-		if ok and where then b.body:SetText(AMBER .. where .. "|r") end
+		local ok, left, right = pcall(ns.NextPlaceTexts, g)
+		-- (set only when it changed: rounded yards and time change a few times a walk, 2026-12-07)
+		if ok and left then setText(b.body, left); setText(b.dist, right) end
 	end)
+	frame:SetScript("OnEnter", function() ns.NextHover(true) end)
+	frame:SetScript("OnLeave", function() ns.NextHover(false) end)
 	local t = ns.db.settings.tracker
 	-- default: left of where Blizzard's quest tracker sits (2026-11-15 review: it covered it); drag to move
 	frame:SetPoint(t and t.point or "TOPRIGHT", UIParent, t and t.rel or "TOPRIGHT", t and t.x or -330, t and t.y or -240)
@@ -280,10 +356,20 @@ local function placeBlock(i, y, titleText, lines, opts)
 	local isz = card and ICON_BIG or ICON
 	local pad = card and PAD or 0
 	if card then y = y + 3 end
+	if b.bodyWrap ~= true then b.body:SetWordWrap(true); b.bodyWrap = true end   -- (the card turns it off: placeCard)
 	b.icon:SetShown(opts.icon ~= nil)
 	b.icon:SetSize(isz, isz)
 	b.icon:ClearAllPoints()
-	if opts.icon then b.icon:SetTexture(opts.icon) end
+	if opts.icon then setTexture(b.icon, opts.icon) end
+	-- (a block that was the card: its checklist, done line and distance go)
+	for _, r in ipairs(b.checks or {}) do
+		if r.name then r.name:Hide() end
+		r.count:Hide()
+	end
+	if b.doneLine then b.doneLine:Hide() end
+	if b.dist then b.dist:Hide() end
+	b.cardText, b.lines = nil, nil
+	b.title:Show()
 	b.hl:SetShown(card)
 	for _, e in ipairs(b.edges) do e:SetShown(card) end
 	b.title:SetFontObject(card and "GameFontNormal" or "GameFontNormalSmall")
@@ -307,8 +393,8 @@ local function placeBlock(i, y, titleText, lines, opts)
 	b.body:ClearAllPoints()
 	b.body:SetPoint("TOPLEFT", b.title, "BOTTOMLEFT", (opts.icon or card) and 0 or 8, -2)
 	b.body:SetPoint("RIGHT", -pad, 0)
-	b.title:SetText(titleText or "")
-	b.body:SetText(table.concat(lines or {}, "\n"))
+	setText(b.title, titleText or "")
+	setText(b.body, table.concat(lines or {}, "\n"))
 	local hasBody = lines ~= nil and #lines > 0
 	b.body:SetShown(hasBody)
 	local bodyH = hasBody and (b.body.GetStringHeight and b.body:GetStringHeight() or 0) or 0
@@ -424,7 +510,9 @@ local ICONS = {
 	bags = "Interface\\Icons\\INV_Misc_Bag_08", visit = "Interface\\Icons\\INV_Misc_Map_02",
 	ah = "Interface\\Icons\\INV_Misc_Coin_01", node = "Interface\\Icons\\INV_Ore_Copper_01",
 	proftrain = "Interface\\Icons\\Trade_Mining",
-	held = "Interface\\Icons\\INV_Misc_PocketWatch_01",   -- (a quest held for a camp over you: later)
+	catchup = "Interface\\Icons\\INV_Scroll_03",   -- (starting from here: the catch-up card)
+	held = "Interface\\Icons\\INV_Misc_PocketWatch_01",
+	drop = "Interface\\Buttons\\UI-GroupLoot-Pass-Up",   -- (a quest to drop: the loop roll's pass)   -- (a quest held for a camp over you: later)
 	open = "Interface\\Buttons\\UI-MinusButton-Up", closed = "Interface\\Buttons\\UI-PlusButton-Up",
 }
 ns.NextIcons = ICONS   -- (tests)
@@ -434,7 +522,7 @@ function ns.NextStepIcon(g)
 	local k = g and g.st and g.st.k
 	local sp = g and g.special
 	if sp then
-		if sp.item and GetItemIcon and GetItemIcon(sp.item) then return GetItemIcon(sp.item) end
+		if sp.item and ns.ItemIcon(sp.item) then return ns.ItemIcon(sp.item) end
 		return ICONS[k] or ICONS.map
 	end
 	if k == "c" then
@@ -444,27 +532,67 @@ function ns.NextStepIcon(g)
 	return ICONS[k] or ICONS.map
 end
 
--- where the step is, for its second line: "who · 35 yd" (by the arrow), else "who · zone", else its sub. coords: its
--- coordinates too, "Kolkar Crag · 120 yd · 52, 41" (2026-11-25, the trimmed box: place, yards, coordinates; the arrow
--- has only the yards and who now)
-function ns.NextWhere(g, coords)
+-- where the step is, for its second line: "who · 320 yd · ~40 s" (by the arrow; 2026-12-07, the owner approved time
+-- next to distance), "who · here" once you're there, else "who · zone 62.4, 37.7" (coords: with its coordinates, one
+-- decimal as everywhere), else its sub. The card's place line is the place, the yards and the time, and nothing else
+-- (2026-12-07): the coordinates are on its hover
+local HERE_YD = 10   -- yards: you're there (the arrow's tick)
+-- (UI step 2: in two halves, who and the rest, ns.NextWhereParts; the card shows the rest at its right, never cut off)
+function ns.NextWhereParts(g, coords)
 	local w = g and (g.where or (g.special and g.special.where))
-	if not w then return (g and g.sub ~= "" and g.sub) or nil end
+	if not w then return nil, (g and g.sub ~= "" and g.sub) or nil end
 	local who = w.who and w.who ~= "" and w.who or nil
 	-- (downstairs or upstairs, one that walks a path: Guide.lua's pt.floor and pt.walks, QuestDB.lua's words)
 	if who and ns.WhoWords then who = ns.WhoWords(w, who) elseif who and w.walks then who = who .. " (walks a path)" end
-	local at = coords and type(w.x) == "number" and type(w.y) == "number" and string.format("%.0f, %.0f", w.x, w.y) or nil
-	local parts = { who }
+	local parts = {}
 	local yards = ns.ArrowBearing and ns.ArrowBearing(w)
 	if type(yards) == "number" then
-		parts[#parts + 1] = ns.YardsText(yards)
+		if yards <= HERE_YD then
+			parts[#parts + 1] = "here"
+		else
+			parts[#parts + 1] = ns.YardsText(yards)
+			local t = ns.WalkTimeText and ns.WalkTimeText(yards)
+			if t then parts[#parts + 1] = t end
+		end
 	else
 		local zone = w.area and ns.ZoneName and ns.ZoneName(w.area)
-		if zone then parts[#parts + 1] = zone .. (at and (" " .. at) or ""); at = nil end
+		local at = coords and type(w.x) == "number" and type(w.y) == "number" and string.format("%.1f, %.1f", w.x, w.y) or nil
+		if zone then parts[#parts + 1] = zone .. (at and (" " .. at) or "") elseif at then parts[#parts + 1] = at end
 	end
-	if #parts == 0 then return (g.sub ~= "" and g.sub) or nil end
-	if at then parts[#parts + 1] = at end
-	return table.concat(parts, " · ")
+	if not who and #parts == 0 then return nil, (g.sub ~= "" and g.sub) or nil end
+	return who, #parts > 0 and table.concat(parts, " · ") or nil
+end
+function ns.NextWhere(g, coords)
+	local who, rest = ns.NextWhereParts(g, coords)
+	if who and rest then return who .. " · " .. rest end
+	return who or rest
+end
+
+-- how sure the guide is of a step's spot (2026-12-07, the owner approved, as a small icon): "data" the quest data's,
+-- "learned" found by players (Learn.lua's spawns; GuideText.lua's pt.learned), "unknown" no known spot, so near its
+-- giver (pt.unknown), "dungeon" inside a dungeon, the arrow at its entrance (pt.floor "i"). nil for a step that isn't
+-- a quest's (travel, a trainer). Its icon (game art Classic has) and the one plain line its hover says
+local SURE = {
+	data = { "Interface\\Icons\\INV_Misc_Map_01", "Where it is: from the quest data." },
+	learned = { "Interface\\Icons\\INV_Misc_GroupNeedMore", "Where it is: found by players, where it's been seen in play." },
+	unknown = { "Interface\\Icons\\INV_Misc_QuestionMark", "No exact spot in our data yet: look around here. Your play helps fill this in." },
+	dungeon = { "Interface\\Icons\\INV_Misc_Key_03", "Inside a dungeon: the arrow goes to its entrance." },
+}
+ns.NextSureIcons = SURE   -- (tests)
+function ns.WhereSure(g)
+	local w = g and not g.special and g.where
+	if not w then return nil end
+	if w.floor == "i" or w.dungeon then return "dungeon" end
+	if w.unknown then return "unknown" end
+	if w.learned then return "learned" end
+	return "data"
+end
+-- the card's place line, as shown: ns.NextWhere's words in amber and the how-sure icon at its end
+function ns.NextPlaceLine(g)
+	local where = ns.NextWhere(g, true)
+	if not where then return nil end
+	local s = SURE[ns.WhereSure(g) or ""]
+	return AMBER .. where .. "|r" .. (s and (" |T" .. s[1] .. ":12:12:0:0:64:64:5:59:5:59|t") or "")
 end
 
 -- a gold step in a few words: "Mail 2s 00c from Bank Ember to Tarn Ember", "post 22 items"
@@ -502,12 +630,12 @@ local function placeButton(label, x, y, onClick, tip, right)
 			if leave then leave(self) end
 			if GameTooltip then GameTooltip:Hide() end
 		end)
+		b:SetScript("OnClick", function(self) if self.onClick then self.onClick() end end)   -- (once: it reads its onClick)
 		btns[nBtn] = b
 		frame._buttons = btns   -- (tests)
 	end
-	b:SetLabel(label)
+	if b.text ~= label then b:SetLabel(label) end   -- (its text and width: only when it changes)
 	b.text, b.tip, b.onClick = label, tip, onClick
-	b:SetScript("OnClick", function(self) if self.onClick then self.onClick() end end)
 	b:ClearAllPoints()
 	if right then b:SetPoint("TOPRIGHT", frame.body, "TOPRIGHT", -x, -y) else b:SetPoint("TOPLEFT", x, -y) end
 	-- above the rows: a clickable row under it (the status line folds your quests open) was made after it and took the
@@ -526,6 +654,11 @@ function ns.NextQuestion()
 	if not (ns.GuideOn and ns.GuideOn()) then return nil end
 	if ns.GuideQuestion then
 		local ok, q = pcall(ns.GuideQuestion)
+		if ok and type(q) == "table" and q.title and type(q.answers) == "table" and #q.answers > 0 then return q end
+	end
+	-- "Starting from here" (Goldfang Guide's CatchUp.lua, 2026-12-07): a character new to the guide with a full log, once
+	if ns.CatchUpQuestion then
+		local ok, q = pcall(ns.CatchUpQuestion)
 		if ok and type(q) == "table" and q.title and type(q.answers) == "table" and #q.answers > 0 then return q end
 	end
 	local ask = ns.GuideLeaveAsk and ns.GuideLeaveAsk()   -- skipped twice (2026-11-22, the owner: "Ask me in game")
@@ -571,6 +704,37 @@ local function placeQuestion(n, y, q)
 	return n, y + BTN_H + ROW_GAP
 end
 
+-- "Starting from here" (Goldfang Guide's CatchUp.lua): at the box's top while you catch up, the part you're on and a
+-- line for each of the four, its buttons under it (as a question's); once you're caught up, a line for a moment.
+-- Returns n and the y under it
+local function placeCatchUp(n, y, c)
+	n = n + 1
+	if c.done then
+		y = placeBlock(n, y, GREEN .. c.title .. "|r", nil, { icon = ICONS.catchup, row = true, tip = c.tip, onClick = c.onClick })
+		frame.catchUpRow = blocks[n]   -- (tests)
+		return n, y
+	end
+	y = placeBlock(n, y, YELLOW .. c.title .. "|r", c.lines, { icon = ICONS.catchup, wrap = true, tip = c.tip })
+	frame.catchUpRow = blocks[n]   -- (tests)
+	local x = 0
+	for _, a in ipairs(c.buttons or {}) do
+		local b, w = placeButton(a.text, x, y, a.onClick, a.tip)
+		if x > 0 and x + w > W - 16 then   -- (no room left on this line: the next)
+			x, y = 0, y + BTN_H
+			b:ClearAllPoints()
+			b:SetPoint("TOPLEFT", 0, -y)
+		end
+		x = x + w + 4
+	end
+	if c.buttons and #c.buttons > 0 then y = y + BTN_H + ROW_GAP end
+	return n, y
+end
+local function catchUpCard()
+	if not (ns.CatchUpCard and ns.GuideOn and ns.GuideOn()) then return nil end
+	local ok, c = pcall(ns.CatchUpCard)
+	return ok and type(c) == "table" and c.title and c or nil
+end
+
 -- your quest log for the box: each with what it pays and whether it's here, in the order to show them (here first,
 -- then done, then the guide's route order); and what they pay in all
 local function sortedLog()
@@ -583,11 +747,14 @@ local function sortedLog()
 		e.here = q and ns.ZoneName and ns.ZoneName(q.zone) == zone or false
 		gold = gold + e.money
 	end
+	-- (each quest's place on the route once, not in each comparison of the sort: ~400 lookups a redraw with 35 quests)
+	local order = {}
+	for _, e in ipairs(log) do order[e] = ns.GuideOrder and ns.GuideOrder(e.id) or math.huge end
 	table.sort(log, function(a, b)
 		if a.here ~= b.here then return a.here end
 		if a.complete ~= b.complete then return a.complete end
 		-- then the way the guide's route takes them (Quests.lua), quests the guide skips after
-		local oa, ob = ns.GuideOrder and ns.GuideOrder(a.id) or math.huge, ns.GuideOrder and ns.GuideOrder(b.id) or math.huge
+		local oa, ob = order[a], order[b]
 		if oa ~= ob then return oa < ob end
 		return (a.level or 0) < (b.level or 0)
 	end)
@@ -605,6 +772,22 @@ local function questDetail(q)
 	end
 end
 
+-- a dungeon at its best now, an event on now: worked out once a redraw (the context rows and the status line's hover
+-- both ask; UI step 2). adviceNow is emptied at each redraw
+local adviceNow = {}
+local function dungeonAdvice()
+	if adviceNow.dg == nil then adviceNow.dg = (ns.DungeonAdvice and ns.DungeonAdvice()) or false end
+	return adviceNow.dg or nil
+end
+local function eventAdvice()
+	if adviceNow.ev == nil then
+		local ev, now = nil, nil
+		if ns.EventAdvice then ev, now = ns.EventAdvice() end
+		adviceNow.ev = { ev, now }
+	end
+	return adviceNow.ev[1], adviceNow.ev[2]
+end
+
 -- the lines "Right now" had: grinding, the crowd, a dungeon or event on now, a profession rank to train, your pace
 local function liveLines(me)
 	local live = {}
@@ -612,14 +795,14 @@ local function liveLines(me)
 	if grind then live[#live + 1] = grind end
 	local crowd = ns.CrowdLine and ns.CrowdLine()
 	if crowd then live[#live + 1] = crowd end
-	local dg = ns.DungeonAdvice and ns.GuideOn and ns.GuideOn() and ns.DungeonAdvice()   -- a dungeon at its best now
+	local dg = ns.DungeonAdvice and ns.GuideOn and ns.GuideOn() and dungeonAdvice()   -- a dungeon at its best now
 	if dg then
 		live[#live + 1] = string.format("%sDungeon now: %s (%d-%d), %d quests (Details > Dungeons)|r", GREY, dg.name, dg.lo, dg.hi, dg.n)
 	end
 	-- a world event on now by the game's calendar, with quests left (Events.lua; not on its usual dates alone: Forever
 	-- may not run it then)
 	local ev, evNow = nil, nil
-	if ns.EventAdvice then ev, evNow = ns.EventAdvice() end
+	ev, evNow = eventAdvice()
 	if ev and evNow == "on" then
 		live[#live + 1] = string.format("%s%s is on (Details > Events)|r", GREY, ev.name)
 	end
@@ -715,7 +898,7 @@ local function planRows(ctx, g)
 		local asked = stopPending(p.kind)
 		ctx[#ctx + 1] = {
 			text = asked and (RED .. "Click again|r " .. WHITE .. "to " .. (p.stop or ("stop " .. p.name)) .. "|r")
-				or (WHITE .. p.name .. "|r" .. GREY .. " · click to stop|r"),
+				or (GREY .. "Following: |r" .. WHITE .. p.name .. "|r" .. GREY .. " · click to stop|r"),
 			icon = p.kind == "class" and ICONS.train or ICONS.map,
 			tip = { p.name, "You turned this on: its steps come before the route's.",
 				asked and "Click again to stop it; leave it to keep it." or "Click, then click again: stop it and go back to the route." },
@@ -756,7 +939,7 @@ end
 
 local function suggestRows(ctx)
 	local refresh = function() if ns.RefreshTracker then ns.RefreshTracker() end end
-	local dg = ns.db.settings.dungeonQuests ~= false and ns.DungeonAdvice and ns.DungeonAdvice()
+	local dg = ns.db.settings.dungeonQuests ~= false and dungeonAdvice()
 	if dg then
 		ctx[#ctx + 1] = { text = WHITE .. dg.name .. "|r" .. GREY .. " is at its best now · click to plan the run|r", icon = ICONS.map,
 			tip = { string.format("%s, levels %d-%d", dg.name, dg.lo, dg.hi),
@@ -766,7 +949,7 @@ local function suggestRows(ctx)
 			plain = string.format("Dungeon now: %s (%d-%d), %d quests (Details > Dungeons)", dg.name, dg.lo, dg.hi, dg.n) }
 	end
 	local ev, evNow = nil, nil
-	if ns.EventAdvice then ev, evNow = ns.EventAdvice() end
+	ev, evNow = eventAdvice()
 	if ev and evNow == "on" then
 		ctx[#ctx + 1] = { text = WHITE .. ev.name .. "|r" .. GREY .. " is on · click to follow its guide|r", icon = ICONS.map,
 			tip = { ev.name .. " is on", "Click: its quests come first while it's on. Details > Events lists them all." },
@@ -775,40 +958,676 @@ local function suggestRows(ctx)
 	end
 end
 
-local function guideBox(me, guide, log, gold, model, head)
-	local n, y, div = 0, 0, 0
-	frame.ctxRow = nil
-	local more = {}   -- what didn't make the box: on the status line's hover
-	-- the step you're on (right-click: skip it)
-	local g = guide[1]
-	local where = ns.NextWhere(g, true)
-	local tip = { g.title or "" }
-	if g.sub and g.sub ~= "" then tip[#tip + 1] = g.sub end
-	if g.why then tip[#tip + 1] = "Why: " .. g.why end
-	-- what the quest needs that its objectives don't say (wowgold.questnotes, from the Classic server's own scripts;
-	-- 2026-12-01, the play session: Verog only comes when you kill Kolkar). Not on a hand-in: it's done by then
-	local note = g.st and g.st.k ~= "t" and g.st.q and ns.qdb and ns.qdb.notes and ns.qdb.notes[g.st.q] or nil
-	if note then tip[#tip + 1] = "Note: " .. note end
-	if g.st and g.st.q and g.st.q > 0 then tip[#tip + 1] = "Click: the quest's details" end
-	tip[#tip + 1] = "Right-click (or Skip): skip this step. Details > Guide > Undo the last skip brings it back"
+-- a step's title after "then": its verb in lower case, "then hand in Betrayal from Within" (2026-12-07, the text audit:
+-- a capital letter mid-line); a title that starts with a name ("Gadrin: accept 3") as it is
+local THEN_VERBS = {}
+for w in ("Accept Hand Kill Loot Collect Use Get Buy Find Do Fly Take Make Learn Train Go Walk Hearth Ride Sell Repair " ..
+	"Mail Grind Gather Run Leave Enter Head Wait Set Pick Speak Talk Bring Escort Explore Investigate Locate Search " ..
+	"Protect Defend Return Deliver Place Burn Destroy Slay Retrieve Obtain Free Rescue Open Visit Farm Post Bind " ..
+	"Board Catch Skin Mine Fish Cook Craft"):gmatch("%a+") do THEN_VERBS[w] = true end
+local function thenWords(title)
+	title = title or ""
+	local first = title:match("^(%a+)")
+	if first and THEN_VERBS[first] then return first:lower() .. title:sub(#first + 1) end
+	return title
+end
+ns.NextThenWords = thenWords   -- (tests)
+
+-- ---------------------------------------------------------------- UI step 2 (2026-12-07): the Next box as one design
+-- The owner approved the UI plan (work/ui-ideas, "Go ahead with your suggestions"); step 2 is the box's layout:
+--   the card      the step you're on: its objectives as a checklist ("Name · 2/6" with the count on the right, none for
+--                 one), the finished ones folded into one "2 done" line, and its place line: who on the left, the
+--                 distance and walk time on the right (they never get cut off), the how-sure icon at its end
+--   context       the rows that matter now, in one priority order (CTX_ORDER); the card and the context rows share
+--                 CARD_LINES lines, so a tall card leaves one row and a short one two: the box stays about one height
+--   loop strip    where you are in the hub loop: Accept, Loop, Hand in, Next (the route is hub loops, 2026-12-06),
+--                 the phase you're in lit; each part's steps on its hover. In place of the "then X · then Y" line
+--   spine         this level's XP as a bar, the finished quests' XP waiting for their hand-ins after it, and the mount
+--                 money (with Mount money on) under it, its figure in words; in place of the divider
+--   status line   level, how far into it (+ what the hand-ins add), your quest log; Skip and Details
+-- Time on the box comes from one place each: the card's place line says the WALK time (the yards the arrow measures,
+-- at your pace: the same number as the arrow, live as you walk); the loop strip's hover says the STEP time (the
+-- minutes the loop's quests take, learned from your play, else the route's estimate). Never both on one line: a walk
+-- to the spot and the time the doing takes are different questions.
+-- Combat: the box fades to FADE while you fight (Settings > Display > Fade the Next box in combat), back at full when
+-- you hover it or when you're at a spot where the item button pulses ("use it here"): then the card is what you need.
+-- The item and target buttons are their own frames and never fade.
+
+local CARD_LINES = 4   -- lines the card and the context rows share
+local CHECK = "|TInterface\\RaidFrame\\ReadyCheck-Ready:12:12|t"
+local PLACE_SLACK = 12  -- px kept spare beside the place line's numbers (a digit more as you walk)
+
+-- a line of the checklist: its words, its count ("2/6") and whether it's done; a line with no count, nil
+local function checkParts(s)
+	local name, have, need, rest = (s or ""):match("^(.-) · (%d+)/(%d+)(.*)$")
+	if name then return name .. rest, have .. "/" .. need, tonumber(have) >= tonumber(need) end
+	-- (a stop's quest, "Isha Awak · hand in": its name, what you do with it on the right; GuideTalkText)
+	local q, what = (s or ""):match("^(.-) · (hand in)$")
+	if not q then q, what = (s or ""):match("^(.-) · (accept)$") end
+	if q then return q, what, false, true end
+	return s or "", nil, false
+end
+ns.NextCheckParts = checkParts   -- (tests)
+
+-- the step's quests' objectives: how many are done and how many in all (an objectives step only)
+local function doneCount(g, byId)
+	if g.special or not (g.st and g.st.k == "c") then return 0, 0 end
+	local done, all, seen = 0, 0, {}
+	for _, q in ipairs(g.quests or { g.st.q }) do
+		local e = not seen[q] and byId[q]
+		seen[q] = true
+		for _, o in ipairs(e and e.objectives or {}) do
+			all = all + 1
+			if o.done then done = done + 1 end
+		end
+	end
+	return done, all
+end
+
+-- the place line's two halves: who (left, may be cut short) and the distance with its walk time or the zone (right,
+-- never cut), the how-sure icon at its end
+-- does the step's title name who it's at? (kept by title and who: the box asks each redraw)
+local namedKept = {}
+local function titleNames(title, who)
+	if not title then return false end
+	local k = title .. " " .. who
+	local v = namedKept[k]
+	if v == nil then
+		local plain = ns.UI and ns.UI.Plain and ns.UI.Plain(title) or title
+		v = plain:find(who, 1, true) ~= nil
+		if next(namedKept) and #title > 0 then
+			local n = 0
+			for _ in pairs(namedKept) do n = n + 1; if n > 64 then namedKept = {}; break end end
+		end
+		namedKept[k] = v
+	end
+	return v
+end
+
+local function placeTexts(g)
+	local who, rest = ns.NextWhereParts(g, true)
+	if not (who or rest) then return nil end
+	local s = SURE[ns.WhereSure(g) or ""]
+	local icon = s and (" |T" .. s[1] .. ":12:12:0:0:64:64:5:59:5:59|t") or ""
+	local right = who and rest or nil
+	-- (a step that starts with who it's at, "Mahren Skyseer: hand in 1, accept 1", doesn't say it again under itself:
+	-- the zone there when it's another, else only the distance; 2026-12-07, the owner's screenshot)
+	if who and right and titleNames(g.title, who) then
+		local w = g.where or (g.special and g.special.where)
+		local zone = w and w.area and ns.ZoneName and ns.ZoneName(w.area)
+		local here = GetZoneText and GetZoneText()
+		return (zone and zone ~= here) and (AMBER .. zone .. "|r") or "", AMBER .. right .. "|r" .. icon
+	end
+	local left = who or rest
+	return AMBER .. left .. "|r", (right and (AMBER .. right .. "|r") or "") .. icon
+end
+ns.NextPlaceTexts = placeTexts   -- (tests)
+
+local function cardRow(b, i)
+	b.checks = b.checks or {}
+	local r = b.checks[i]
+	if r then return r end
+	r = {}
+	if i > 1 then
+		r.name = b:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+		r.name:SetJustifyH("LEFT")
+		r.name:SetJustifyV("TOP")
+	end
+	r.count = b:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+	r.count:SetJustifyH("RIGHT")
+	r.count:SetWordWrap(false)
+	b.checks[i] = r
+	return r
+end
+
+-- the step you're on as a lit card (right-click: skip it). Returns n, the y under it, and the lines it took
+local function placeCard(n, y, g, byId, opts)
 	n = n + 1
-	-- (several objectives: one a line, the one it goes for first, Guide.lua's stepLines; a spare line in case one
-	-- wraps. 2026-11-27, the owner, from a screenshot: the third of "Loot ... · Kill ... · K..." was cut off)
+	local b = block(n)
+	b.questID, b.onClick, b.tip, b.onRightClick = nil, opts.onClick, opts.tip, opts.onRightClick
+	y = y + 3
+	local pad, isz, lineH = PAD, ICON_BIG, LINE + 3
+	b.icon:Show()
+	b.icon:SetSize(isz, isz)
+	b.icon:ClearAllPoints()
+	b.icon:SetPoint("TOPLEFT", pad, -pad)
+	setTexture(b.icon, ns.NextStepIcon(g))
+	b.hl:Show()
+	for _, e in ipairs(b.edges) do e:Show() end
+	local indent = pad + isz + 5
+	local tw = W - 16 - indent - pad
+	-- the checklist: each objective a line (the one it goes for first), else the step's words
 	local many = type(g.lines) == "table" and #g.lines > 1
-	y = placeBlock(n, y, YELLOW .. (many and table.concat(g.lines, "\n") or g.title or "") .. "|r", where and { AMBER .. where .. "|r" } or nil,
-		{ icon = ns.NextStepIcon(g), card = true, tip = tip, onClick = questDetail(g.st and g.st.q),
-			maxLines = many and (#g.lines + 1) or nil,
-			onRightClick = function() if ns.GuideSkip then ns.GuideSkip() end end })
-	if where then frame.distBlock, frame.distStep = blocks[n], g end
-	-- one row of context: the first of these there is
+	local items = many and g.lines or { g.title or "" }
+	local top, lines, plain = pad + math.floor((isz - lineH) / 2), 0, {}
+	b.checks = b.checks or {}
+	for i, s in ipairs(items) do
+		local r = cardRow(b, i)
+		local fs = i == 1 and b.title or r.name
+		local name, count, done, talk = checkParts(s)
+		local more = many and i == #items and name:match("^%+%d+ more$") ~= nil
+		local color = (more and GREY) or (done and GREEN) or (talk and WHITE) or YELLOW
+		fs:SetFontObject("GameFontNormal")
+		local maxL = many and 2 or 3   -- (one step's words: up to three lines, "Use X on Y, then hand in Z")
+		fs:SetWordWrap(true)
+		if fs.SetMaxLines then fs:SetMaxLines(maxL) end
+		setText(fs, color .. name .. "|r")
+		local cw = 0
+		if count then
+			setText(r.count, (talk and GREY or color) .. count .. "|r")
+			cw = textWidth(r.count, count, 12) + 6
+			r.count:ClearAllPoints()
+			r.count:SetPoint("TOPRIGHT", -pad, -top)
+			r.count:Show()
+		else
+			r.count:Hide()
+		end
+		fs:SetWidth(tw - cw)
+		fs:ClearAllPoints()
+		fs:SetPoint("TOPLEFT", indent, -top)
+		fs:Show()
+		local sh = fs.GetStringHeight and fs:GetStringHeight()
+		local h = lineH
+		if type(sh) == "number" then h = math.max(lineH, math.min(maxL * lineH, sh + 3)) end
+		r.h, r.w, r.lines = h, tw - cw, math.floor(h / lineH + 0.5)
+		top, lines = top + h, lines + r.lines
+		plain[#plain + 1] = name .. (count and (" · " .. count) or "")
+	end
+	for i = #items + 1, #b.checks do
+		local r = b.checks[i]
+		if r.name then r.name:Hide() end
+		r.count:Hide()
+	end
+	b.nChecks = #items
+	-- the finished objectives, folded into one line
+	local done, all = doneCount(g, byId)
+	if not b.doneLine then
+		b.doneLine = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+		b.doneLine:SetJustifyH("LEFT")
+	end
+	if done > 0 and all > 1 then
+		setText(b.doneLine, CHECK .. " " .. GREEN .. done .. " done|r")
+		b.doneLine:ClearAllPoints()
+		b.doneLine:SetPoint("TOPLEFT", indent, -top)
+		b.doneLine:Show()
+		top, lines = top + LINE, lines + 1
+		plain[#plain + 1] = done .. " done"
+	else
+		b.doneLine:Hide()
+	end
+	-- the place line: who on the left, the distance and walk time on the right; on two lines when they don't fit
+	if not b.dist then
+		b.dist = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		b.dist:SetJustifyH("RIGHT")
+		b.dist:SetWordWrap(false)
+	end
+	local left, right = placeTexts(g)
+	b.body:SetWordWrap(false); b.bodyWrap = false
+	if left then
+		-- (measured with one anchor each: a width from the last layout would cap what the game measures)
+		b.body:ClearAllPoints()
+		b.dist:ClearAllPoints()
+		b.body:SetPoint("TOPLEFT", indent, -(top + 1))
+		setText(b.body, left)
+		setText(b.dist, right)
+		local lw = textWidth(b.body, left, 10)
+		local rw = textWidth(b.dist, right, 10)
+		local two = right ~= "" and lw + 6 + rw + PLACE_SLACK > tw
+		if two then
+			b.body:SetPoint("RIGHT", -pad, 0)
+			b.dist:SetPoint("TOPRIGHT", -pad, -(top + 1 + LINE))
+		else
+			b.dist:SetPoint("TOPRIGHT", -pad, -(top + 1))
+			b.body:SetPoint("RIGHT", b.dist, "LEFT", -6, 0)
+		end
+		b.body:Show()
+		b.dist:Show()
+		b.placeTwo = two
+		top, lines = top + 1 + (two and 2 or 1) * LINE, lines + (two and 2 or 1)
+		plain[#plain + 1] = ns.UI.Plain(left) .. ((right ~= "") and (" · " .. ns.UI.Plain(right)) or "")
+	else
+		b.body:Hide()
+		b.dist:Hide()
+	end
+	b.cardText = table.concat(plain, "\n", 1, #items)   -- (tests: the checklist as words, "Name · 2/6" a line)
+	local h = math.max(top, pad + isz) + pad
+	b:SetHeight(h)
+	b.top, b.h, b.iconSize, b.pad, b.lines = y, h, isz, pad, lines
+	b:ClearAllPoints()
+	b:SetPoint("TOPLEFT", 0, -y)
+	b:SetPoint("RIGHT", frame.body, "RIGHT", -4, 0)
+	b:Show()
+	return n, y + h + 7, lines
+end
+
+-- ---------------------------------------------------------------- the loop strip
+-- the phase of a step in its hub loop: accept (at the hub), loop (out doing objectives), hand (back at a hub), travel
+-- (fly, a boat, the hearth), town (a trainer, vendor, flight path, inn), grind
+local PHASE = { a = "accept", t = "hand", c = "loop", use = "loop", redo = "loop", fly = "travel", boat = "travel",
+	hearth = "travel", getfp = "town", home = "town", train = "town", proftrain = "town", vendor = "town", ah = "town",
+	grind = "grind", farm = "grind" }
+local PHASE_WORDS = { accept = "Accept", loop = "Loop", hand = "Hand in", town = "Town", grind = "Grind",
+	fly = "Fly", boat = "Boat", hearth = "Hearth" }
+local function phaseOf(g)
+	if type(g.does) == "table" then   -- (a stop at one NPC: its hand-ins first)
+		for _, st in ipairs(g.does) do if st.k == "t" then return "hand" end end
+		return "accept"
+	end
+	return PHASE[g.st and g.st.k] or "loop"
+end
+-- how many a step counts for in its phase: quests accepted or handed in, else one
+local function phaseCount(g, ph)
+	if (ph == "accept" or ph == "hand") and type(g.does) == "table" then
+		local k, c = ph == "accept" and "a" or "t", 0
+		for _, st in ipairs(g.does) do if st.k == k then c = c + 1 end end
+		return math.max(1, c)
+	end
+	if (ph == "accept" or ph == "hand") and type(g.quests) == "table" and #g.quests > 0 then return #g.quests end
+	return 1
+end
+-- the next hub's name: its zone when it's another, else who's there
+local function hubName(g, cur)
+	if g.special then return thenWords(g.title or "") end
+	local w, c = g.where, cur and cur.where
+	local zone = w and w.area and ns.ZoneName and ns.ZoneName(w.area)
+	if zone and zone ~= "" and not (c and c.area == w.area) then return zone end
+	return (w and w.who and w.who ~= "") and w.who or thenWords(g.title or "")
+end
+
+-- the loop strip's parts from the steps on show (the step you're on first): { { phase, label, n, steps, icon } ... },
+-- at most 4: the phase you're in and those after it, and once a hand-in's passed the next hub's first step, "Next: X"
+function ns.NextLoop(steps)
+	local segs = {}
+	for _, g in ipairs(steps or {}) do
+		local ph = phaseOf(g)
+		local last = segs[#segs]
+		if last and last.phase == ph and ph ~= "travel" then
+			last.steps[#last.steps + 1] = g
+			last.n = last.n + phaseCount(g, ph)
+		elseif last and last.phase == "hand" then   -- (the loop's handed in: what comes next is the next hub)
+			if #segs >= 4 then table.remove(segs, #segs - 1) end   -- (still 4: the one before the hand-in makes room)
+			segs[#segs + 1] = { phase = "next", steps = { g }, n = 0, name = hubName(g, steps[1]), icon = ns.NextStepIcon(g) }
+			break
+		elseif #segs >= 4 then
+			break
+		else
+			segs[#segs + 1] = { phase = ph, steps = { g }, n = phaseCount(g, ph), kind = g.st and g.st.k,
+				icon = ns.NextStepIcon(g) }
+		end
+	end
+	for _, s in ipairs(segs) do
+		if s.phase == "next" then
+			s.label = "Next: " .. s.name
+		elseif s.phase == "travel" then
+			s.label = PHASE_WORDS[s.kind] or "Travel"
+		else
+			s.label = PHASE_WORDS[s.phase] .. (s.n > 1 and (" " .. s.n) or "")
+		end
+	end
+	return segs
+end
+
+-- ns.NextLoop's parts, kept while the steps are the same ones (a guide pass makes new ones): the box is redrawn on
+-- money, XP and bag changes with the steps as they were
+local loopKept, loopFor = nil, {}
+function ns.NextLoopKept(steps)
+	local same = loopKept ~= nil and #steps == #loopFor
+	if same then
+		for i = 1, #steps do if steps[i] ~= loopFor[i] then same = false; break end end
+	end
+	if not same then
+		loopKept, loopFor = ns.NextLoop(steps), {}
+		for i = 1, #steps do loopFor[i] = steps[i] end
+	end
+	return loopKept
+end
+
+-- the minutes this loop's quests take (its accepts, objectives and hand-ins up to the next hub): the step time, from
+-- your play where Goldfang has it (Learn.lua), else the route's estimate (Q.mins)
+local function loopMinutes(segs)
+	local mins, seen = 0, {}
+	for _, s in ipairs(segs) do
+		if s.phase == "next" then break end
+		for _, g in ipairs(s.steps) do
+			for _, q in ipairs(g.quests or { g.st and g.st.q }) do
+				if q and q > 0 and not seen[q] then
+					seen[q] = true
+					local Q = ns.Quest and ns.Quest(q)
+					local m = Q and Q.mins
+					if type(m) == "number" and m > 0 then mins = mins + m end
+				end
+			end
+		end
+	end
+	return mins
+end
+
+local STRIP_H, CHIP_ICON, CHIP_GAP = 14, 12, 8
+-- a part's hover, worked out when you point at it (the loop's minutes ask Learn.lua for each quest: not on every redraw)
+local function chipTip(c)
+	local s = c.seg
+	if not s then return {} end
+	local tip = { c.first and (s.label .. ": you're here") or s.label }
+	for _, g in ipairs(s.steps) do
+		tip[#tip + 1] = (g.title or "") .. ((g.sub and g.sub ~= "") and (": " .. g.sub) or "")
+	end
+	if c.first then
+		local mins = loopMinutes(c.segs or {})
+		if mins > 0 then
+			tip[#tip + 1] = string.format("This loop: about %d min of play, not counting breaks (from your play where Goldfang has it)", math.floor(mins + 0.5))
+		end
+	end
+	if c.onClick then tip[#tip + 1] = "Click: its quest's details" end
+	if c.hidden then tip[#tip + 1] = "After that: " .. c.hidden end
+	return tip
+end
+local function chip(i)
+	local strip = frame.strip
+	local c = strip.chips[i]
+	if c then return c end
+	c = CreateFrame("Button", nil, strip)
+	c:SetHeight(STRIP_H)
+	c.icon = c:CreateTexture(nil, "ARTWORK")
+	c.icon:SetSize(CHIP_ICON, CHIP_ICON)
+	c.icon:SetPoint("LEFT", 0, 0)
+	c.label = c:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+	c.label:SetJustifyH("LEFT")
+	c.label:SetWordWrap(false)
+	c.label:SetPoint("LEFT", CHIP_ICON + 3, 0)
+	c.line = c:CreateTexture(nil, "BORDER")
+	c.line:SetHeight(2)
+	c.line:SetPoint("BOTTOMLEFT", 0, -2)
+	c.line:SetPoint("BOTTOMRIGHT", 0, -2)
+	c.line:SetColorTexture(PAL.where[2], PAL.where[3], PAL.where[4], 0.8)
+	c.tipFor = chipTip
+	c:SetScript("OnEnter", function(self)
+		ns.NextHover(true)
+		if not GameTooltip then return end
+		GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+		for k, l in ipairs(chipTip(self)) do
+			if k == 1 then GameTooltip:AddLine(l, 1, 0.82, 0, true) else GameTooltip:AddLine(l, 0.85, 0.85, 0.85, true) end
+		end
+		GameTooltip:Show()
+	end)
+	c:SetScript("OnLeave", function() ns.NextHover(false); if GameTooltip then GameTooltip:Hide() end end)
+	c:SetScript("OnClick", function(self) if self.onClick then self.onClick() end end)
+	strip.chips[i] = c
+	return c
+end
+
+-- the strip at y: its parts left to right, each whole or not at all (the next hub's name may be cut short, its hover
+-- says it). Returns the y under it
+local function placeStrip(y, segs)
+	local strip = frame.strip
+	if not strip then
+		strip = CreateFrame("Frame", nil, frame.body)
+		strip.chips = {}
+		frame.strip = strip
+	end
+	-- (the same parts as at the last redraw, ns.NextLoopKept: laid out as they are)
+	if strip.segs ~= segs then
+		strip.segs = segs
+		local avail = W - 16
+		local x, shown, hidden = 0, 0, {}
+		for i, s in ipairs(segs) do
+			local first = s.steps[1]
+			local q = first and first.st and first.st.q
+			local c = chip(i)
+			setTexture(c.icon, s.icon)
+			local now = i == 1
+			local text = (now and AMBER or GREY) .. s.label .. "|r"
+			setText(c.label, text)
+			c.label:SetWidth(0)
+			local lw = textWidth(c.label, s.label, 10)
+			local cw = CHIP_ICON + 3 + lw
+			local room = avail - x
+			if cw > room and s.phase == "next" and room >= 50 then   -- (the next hub's name, cut to fit)
+				lw = room - CHIP_ICON - 3
+				c.label:SetWidth(lw)
+				cw = room
+			end
+			if cw > room or #hidden > 0 then   -- (after one that didn't fit, none: the parts stay in order)
+				c:Hide()
+				hidden[#hidden + 1] = s.label
+			else
+				c.seg, c.segs, c.first, c.hidden = s, segs, i == 1, nil   -- (its hover: chipTip, when you point at it)
+				c.onClick = (q and q > 0) and questDetail(q) or nil
+				c.line:SetShown(now)
+				c.icon:SetDesaturated(not now)
+				c:SetWidth(cw)
+				c:ClearAllPoints()
+				c:SetPoint("TOPLEFT", x, 0)
+				c:Show()
+				c.x, c.w = x, cw
+				x = x + cw + CHIP_GAP
+				shown = shown + 1
+			end
+		end
+		for i = #segs + 1, #strip.chips do strip.chips[i]:Hide() end
+		if #hidden > 0 and shown > 0 then   -- (what didn't fit, on the last one's hover)
+			local last = strip.chips[shown]
+			last.hidden = table.concat(hidden, ", ")
+		end
+		strip.shown = shown
+	end
+	if strip.top ~= y then
+		strip:ClearAllPoints()
+		strip:SetPoint("TOPLEFT", 0, -y)
+		strip:SetPoint("RIGHT", frame.body, "RIGHT", -4, 0)
+		strip:SetHeight(STRIP_H)
+		strip.top, strip.h = y, STRIP_H
+	end
+	strip:Show()
+	return y + STRIP_H + 4
+end
+
+-- ---------------------------------------------------------------- the spine
+-- a quest's XP share at your level (the game's rule: full up to 5 levels over it, then 80, 60, 40, 20%, then 10%)
+local function questXPShare(level, qlvl)
+	local d = level - (qlvl or level)
+	if d <= 5 then return 1 elseif d == 6 then return 0.8 elseif d == 7 then return 0.6 elseif d == 8 then return 0.4
+	elseif d == 9 then return 0.2 end
+	return 0.1
+end
+-- the spine's figures: { level, pct (0-1 of this level), ghost (the finished quests' XP as a share of this level),
+-- quests (how many), ding (their hand-ins level you) }. From the log the box already read; nothing per frame
+function ns.NextSpine(log)
+	local level = UnitLevel and UnitLevel("player") or 1
+	local xp, max = UnitXP and UnitXP("player") or 0, UnitXPMax and UnitXPMax("player") or 0
+	local ok = type(xp) == "number" and type(max) == "number" and max > 0 and not secret(xp)
+	local pct = ok and math.min(1, xp / max) or 0
+	local ghost, nq = 0, 0
+	if ok and level < 60 then
+		for _, e in ipairs(log or {}) do
+			local Q = e.complete and ns.Quest and ns.Quest(e.id)
+			if Q and type(Q.xp) == "number" and Q.xp > 0 then
+				ghost, nq = ghost + Q.xp * questXPShare(level, Q.lvl), nq + 1
+			end
+		end
+		ghost = ghost / max
+	end
+	return { level = level, pct = pct, ghost = ghost, quests = nq, ding = nq > 0 and pct + ghost >= 1, ok = ok }
+end
+
+local SPINE_BAR, MOUNT_BAR = 4, 3
+local COIN = "Interface\\Icons\\INV_Misc_Coin_01"
+local function setWidth(t, w)
+	w = math.max(1, math.floor(w + 0.5))
+	if t.gfW ~= w then t.gfW = w; t:SetWidth(w) end
+end
+local function bar(parent, layer, rgb, a)
+	local t = parent:CreateTexture(nil, layer)
+	t:SetColorTexture(rgb[2], rgb[3], rgb[4], a)
+	return t
+end
+
+-- the spine at y: returns the y under it
+local function placeSpine(y, sp, mline, tip, mount)
+	local s = frame.spine
+	local width = W - 16
+	if not s then
+		s = CreateFrame("Frame", nil, frame.body)
+		s:EnableMouse(true)
+		s.track = bar(s, "BACKGROUND", { "", 1, 1, 1 }, 0.10)
+		s.track:SetHeight(SPINE_BAR)
+		s.track:SetPoint("TOPLEFT", 0, 0)
+		s.track:SetPoint("TOPRIGHT", 0, 0)
+		s.fill = bar(s, "ARTWORK", PAL.now, 0.9)
+		s.fill:SetHeight(SPINE_BAR)
+		s.fill:SetPoint("TOPLEFT", 0, 0)
+		s.ghost = bar(s, "ARTWORK", PAL.done, 0.55)
+		s.ghost:SetHeight(SPINE_BAR)
+		s.ghost:SetPoint("TOPLEFT", s.fill, "TOPRIGHT", 0, 0)
+		s.coin = s:CreateTexture(nil, "ARTWORK")
+		s.coin:SetSize(10, 10)
+		s.coin:SetTexture(COIN)
+		s.mtext = s:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+		s.mtext:SetJustifyH("LEFT")
+		s.mtext:SetWordWrap(false)
+		s.mtrack = bar(s, "BACKGROUND", { "", 1, 1, 1 }, 0.10)
+		s.mtrack:SetHeight(MOUNT_BAR)
+		s.mfill = bar(s, "ARTWORK", PAL.where, 0.9)
+		s.mfill:SetHeight(MOUNT_BAR)
+		s.mghost = bar(s, "ARTWORK", PAL.where, 0.35)
+		s.mghost:SetHeight(MOUNT_BAR)
+		s:SetScript("OnEnter", function(self)
+			ns.NextHover(true)
+			if not (self.tip and GameTooltip) then return end
+			GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+			for k, l in ipairs(self.tip) do
+				if k == 1 then GameTooltip:AddLine(l, 1, 0.82, 0, true) else GameTooltip:AddLine(l, 0.85, 0.85, 0.85, true) end
+			end
+			GameTooltip:Show()
+		end)
+		s:SetScript("OnLeave", function() ns.NextHover(false); if GameTooltip then GameTooltip:Hide() end end)
+		frame.spine = s
+	end
+	s.tip = tip
+	local ghost = math.min(1 - sp.pct, sp.ghost)
+	setWidth(s.fill, width * sp.pct)
+	s.ghost:SetShown(ghost > 0.005)
+	if ghost > 0.005 then setWidth(s.ghost, width * ghost) end
+	local h = SPINE_BAR
+	local m = mline and mount or nil   -- (MountLine's figures: worked out once a redraw)
+	s.coin:SetShown(m ~= nil)
+	s.mtext:SetShown(m ~= nil)
+	s.mtrack:SetShown(m ~= nil)
+	s.mfill:SetShown(m ~= nil)
+	s.mghost:SetShown(false)
+	if m then
+		local top = SPINE_BAR + 3
+		s.coin:ClearAllPoints()
+		s.coin:SetPoint("TOPLEFT", 0, -(top + 1))
+		setText(s.mtext, AMBER .. mline .. "|r")
+		s.mtext:ClearAllPoints()
+		s.mtext:SetPoint("TOPLEFT", 13, -top)
+		local tx = 13 + textWidth(s.mtext, mline, 10) + 6
+		local bw = math.max(20, width - tx)
+		s.mtrack:ClearAllPoints()
+		s.mtrack:SetPoint("TOPLEFT", tx, -(top + 4))
+		s.mtrack:SetWidth(bw)
+		local have = (m.target or 0) > 0 and math.min(1, (m.have or 0) / m.target) or 0
+		local come = (m.target or 0) > 0 and math.min(1 - have, (m.toCome or 0) / m.target) or 0
+		s.mfill:ClearAllPoints()
+		s.mfill:SetPoint("TOPLEFT", s.mtrack, "TOPLEFT", 0, 0)
+		setWidth(s.mfill, bw * have)
+		if come > 0.005 then
+			s.mghost:ClearAllPoints()
+			s.mghost:SetPoint("TOPLEFT", s.mfill, "TOPRIGHT", 0, 0)
+			setWidth(s.mghost, bw * come)
+			s.mghost:Show()
+		end
+		h = top + LINE - 1
+	end
+	s:ClearAllPoints()
+	s:SetPoint("TOPLEFT", 0, -(y + 3))
+	s:SetPoint("RIGHT", frame.body, "RIGHT", -4, 0)
+	s:SetHeight(h)
+	s.top, s.h, s.mount = y + 3, h, m ~= nil
+	s:Show()
+	return y + 3 + h + 4
+end
+
+-- ---------------------------------------------------------------- the context rows, in one priority order
+-- (2026-12-07, UI step 2): the first ones there are show; the rest are on the status line's hover
+--   question  the guide asks you something: it can't go on the right way till you answer (alone: it has buttons)
+--   note      how this step gets done (the quest's own script)
+--   plan      something you turned on leads the guide, or the arrow's sent elsewhere: click to stop
+--   drop      your log is nearly full: the next accept would fail
+--   visit     a town visit: the stops here in order
+--   near      a later step right beside you: now, not on a walk back
+--   asyougo   other quests' mobs around you
+--   held      quests held for a camp over you
+--   restock   low on food or ammo with a vendor close by: click, the arrow points there
+--   proftrain a profession rank you can train, its trainer right here ("Cooking: train Journeyman here")
+--   bags      bags nearly full (always, with Settings > Display > Bags row always)
+--   over      a quest you've over-leveled the route no longer needs
+--   repair    gear low and no repairer here
+--   gather    mount money: nodes worth gathering here
+--   keep      a profession's drop the mobs here have ("As you go: keep Lean Wolf Flank (Cooking)")
+--   goal      goal reached: pick the next
+--   dungeon, event   a dungeon at its best, an event on: click to plan
+--   versions  the companion and this addon at different versions (Formats.lua): always shown, click for Today
+local CTX_ORDER = { "question", "note", "plan", "versions", "drop", "visit", "near", "asyougo", "held", "restock", "proftrain", "bags",
+	"over", "repair", "gather", "keep", "goal", "dungeon", "event" }
+local CTX_RANK = {}
+for i, k in ipairs(CTX_ORDER) do CTX_RANK[k] = i end
+ns.NextContextOrder = CTX_ORDER   -- (tests)
+
+-- a quest to drop as a context row: "Drop X", a click asks, a second drops it
+local function dropRow(drop, key)
+	local u = drop[1]
+	local asked = ns.DropPending and ns.DropPending(u.e.id)
+	local why = u.why .. (#drop > 1 and string.format(" (%d more after it)", #drop - 1) or "")
+	return { key = key,
+		text = asked and string.format("%sYes, drop|r %s%s|r", RED, WHITE, u.e.title or "?")
+			or string.format("%sDrop|r %s%s|r", YELLOW, WHITE, u.e.title or "?"),
+		icon = ICONS.drop,
+		tip = { "Drop " .. (u.e.title or "?"), asked and "Click again to drop it from your quest log; leave it to keep it." or why },
+		onClick = function() if ns.AbandonAsk then ns.AbandonAsk(u.e.id) end end,
+		plain = string.format("Not needed in your log: %s (%s)%s", u.e.title or "?", u.why, #drop > 1 and string.format(", %d more", #drop - 1) or "") }
+end
+
+-- the companion and this addon at different versions (Formats.lua's ns.DataMismatch, 2026-12-07: the addon also comes
+-- from CurseForge): one line, its why on hover, a click opens Details > Today, where it stays until they match
+local function versionsRow()
+	local mm, mtip = nil, nil
+	if ns.DataMismatch then mm, mtip = ns.DataMismatch() end
+	if not mm then return nil end
+	local tip = { mm }
+	for _, l in ipairs(mtip or {}) do tip[#tip + 1] = l end
+	tip[#tip + 1] = "Click: Details > Today"
+	return { key = "versions", text = YELLOW .. mm .. "|r", icon = ICONS.note, tip = tip, wrap = true, pinned = true,
+		onClick = function() if ns.ShowDetails then ns.ShowDetails("today") end end, plain = mm }
+end
+
+local function contextRows(me, g, log, note, full)
 	local ctx = {}
 	local q = ns.NextQuestion()
-	if q then ctx[#ctx + 1] = { question = q, plain = "The guide asks: " .. q.title } end
-	if note then   -- (the step's quest note, before anything else: it's how the step gets done)
-		ctx[#ctx + 1] = { text = WHITE .. "Note: |r" .. GREY .. note .. "|r", icon = ICONS.note, wrap = true,
+	if q then ctx[#ctx + 1] = { key = "question", question = q, plain = "The guide asks: " .. q.title } end
+	local vr = versionsRow()
+	if vr then ctx[#ctx + 1] = vr end
+	if note then   -- (the step's quest note: it's how the step gets done)
+		ctx[#ctx + 1] = { key = "note", text = WHITE .. "Note: |r" .. GREY .. note .. "|r", icon = ICONS.note, wrap = true,
 			tip = { "Note", note, "From the Classic server's own data: Forever may differ." }, plain = "Note: " .. note }
 	end
-	planRows(ctx, g)   -- (a plan leading the guide, a zone you're kept in: click to stop)
+	local plans = {}
+	planRows(plans, g)   -- (a plan leading the guide, the arrow sent elsewhere, a zone you're kept in: click to stop)
+	for _, p in ipairs(plans) do p.key = "plan"; ctx[#ctx + 1] = p end
+	-- a quest to drop: only when your log is nearly full (else on hover), or one you've over-leveled
+	local drop = (ns.GuideOn and ns.GuideOn() and ns.GuideUnneeded) and ns.GuideUnneeded(log) or {}
+	if ns.CatchUpPart and ns.CatchUpPart() == "drop" then drop = {} end   -- (the catch-up card drops them: CatchUp.lua)
+	local over = {}
+	for _, u in ipairs(drop) do if u.over then over[#over + 1] = u end end
+	if #drop > 0 and full then
+		ctx[#ctx + 1] = dropRow(drop, "drop")
+	elseif #over > 0 then
+		ctx[#ctx + 1] = dropRow(over, "over")
+	elseif #drop > 0 then
+		local r = dropRow(drop, "over")
+		r.hoverOnly = true
+		ctx[#ctx + 1] = r
+	end
 	-- a town visit (Visit.lua): where you are in it, the stops after this one
 	local vi = ns.VisitInfo and ns.VisitInfo()
 	if vi and vi.stops then
@@ -820,95 +1639,157 @@ local function guideBox(me, guide, log, gold, model, head)
 		end
 		if vi.noRepair then vtip[#vtip + 1] = "No vendor here repairs: repair in the next town that has one." end
 		local text = WHITE .. vi.head .. "|r" .. (#later > 0 and (GREY .. " · then " .. table.concat(later, " · ") .. "|r") or "")
-		ctx[#ctx + 1] = { text = text, icon = ICONS.visit, tip = vtip, plain = ns.UI.Plain(text) }
+		ctx[#ctx + 1] = { key = "visit", text = text, icon = ICONS.visit, tip = vtip, plain = ns.UI.Plain(text) }
 	end
 	if vi and vi.noRepair and ns.RepairDue and ns.RepairDue() then
 		local _, share = ns.RepairDue()
 		local t = string.format("Gear at %d%%: no repairer here, repair in the next town", math.floor((share or 0) * 100 + 0.5))
-		ctx[#ctx + 1] = { text = GREY .. t .. "|r", icon = ICONS.vendor, tip = { t }, plain = t }
+		ctx[#ctx + 1] = { key = "repair", text = GREY .. t .. "|r", icon = ICONS.vendor, tip = { t }, plain = t }
 	end
 	local near = ns.GuideNearby and ns.GuideNearby()
 	if near then   -- a later step right beside you: do it now, not on a walk back
-		ctx[#ctx + 1] = { text = WHITE .. "Also here: " .. (near.title or "") .. "|r" .. GREY
+		ctx[#ctx + 1] = { key = "near", text = WHITE .. "Also here: " .. (near.title or "") .. "|r" .. GREY
 			.. " · " .. ns.YardsText(near.yards) .. "|r", icon = ICONS.near,
-			tip = { "While you're here: " .. (near.title or ""), near.sub or nil }, onClick = questDetail(near.st and near.st.q),
-			plain = string.format("While you're here: %s · %s", near.title or "", ns.YardsText(near.yards)) }
-		-- (not said in chat as well: 2026-11-25 review, each new one was printed on top of this row)
+			tip = { "Also here: " .. (near.title or ""), near.sub or nil }, onClick = questDetail(near.st and near.st.q),
+			plain = string.format("Also here: %s · %s", near.title or "", ns.YardsText(near.yards)) }
 	end
 	local go = ns.GuideAsYouGo and ns.GuideAsYouGo()
 	if go then   -- kill objectives of other quests right around you: as you meet them (Guide.lua)
 		local t = {}
 		for _, x in ipairs(go) do t[#t + 1] = x.text end
-		ctx[#ctx + 1] = { text = GREY .. "As you go: |r" .. WHITE .. table.concat(t, " · ") .. "|r", icon = ICONS.kill,
+		ctx[#ctx + 1] = { key = "asyougo", text = GREY .. "As you go: |r" .. WHITE .. table.concat(t, ", ") .. "|r", icon = ICONS.kill,
 			tip = { "As you go", "Other quests' mobs are right around you: kill them as you meet them.", table.concat(t, "\n") },
-			plain = "As you go: " .. table.concat(t, " · ") }
+			plain = "As you go: " .. table.concat(t, ", ") }
 	end
-	-- quests here held for a camp of mobs well over you, back when you're clear of it (Guide.lua's GuideHeld, 2026-11-27)
 	local held = ns.GuideHeld and ns.GuideHeld()
-	if held then
+	if held then   -- quests here held for a camp of mobs well over you (Guide.lua's GuideHeld, 2026-11-27)
 		local htip = { "Held for now", "Their giver or objectives are in a camp of mobs well over your level: the guide moves on and brings them back then." }
 		for _, h in ipairs(held) do htip[#htip + 1] = ns.GuideHeldWords(h) end
 		local first = ns.GuideHeldWords(held[1], true) .. (#held > 1 and string.format(" +%d more", #held - 1) or "")
-		ctx[#ctx + 1] = { text = GREY .. "Held: |r" .. WHITE .. first .. "|r", icon = ICONS.held, tip = htip,
+		ctx[#ctx + 1] = { key = "held", text = GREY .. "Held: |r" .. WHITE .. first .. "|r", icon = ICONS.held, tip = htip,
 			onClick = questDetail(held[1].st and held[1].st.q), plain = "Held: " .. first }
 	end
-	local restock = ns.RestockLine and ns.RestockLine()   -- low on ammo or food with a vendor close by (Services.lua)
+	-- low on ammo or food with a vendor close by, gear to repair, grays to sell (Services.lua): a click points the arrow
+	-- at the nearest one, then back to the guide once you're there (2026-12-07)
+	local restock, _, rkind = nil, nil, nil
+	if ns.RestockLine then restock, _, rkind = ns.RestockLine() end
 	if restock then
-		ctx[#ctx + 1] = { text = restock, icon = ICONS.restock, tip = { ns.UI.Plain(restock) }, plain = ns.UI.Plain(restock) }
+		local rtip = { ns.UI.Plain(restock) }
+		if rkind and ns.Near then rtip[#rtip + 1] = "Click: the arrow points there, then back to the guide." end
+		ctx[#ctx + 1] = { key = "restock", text = restock, icon = ICONS.restock, tip = rtip, plain = ns.UI.Plain(restock),
+			onClick = (rkind and ns.Near) and function() ns.Near(rkind) end or nil }
 	end
-	-- Mount money: the nodes you can gather that are worth most here (Gold.lua), when nothing else needs the row
+	-- a profession rank you can train, its trainer right here (Professions.lua's ns.ProfTrainHere, 2026-12-07)
+	local pt = ns.ProfTrainHere and ns.ProfTrainHere()
+	if pt then
+		ctx[#ctx + 1] = { key = "proftrain", text = WHITE .. pt.text .. "|r", icon = ns.ProfIcon and ns.ProfIcon(pt.prof) or ICONS.proftrain,
+			tip = pt.tip, onClick = pt.onClick, plain = pt.text }
+	end
+	-- your bags nearly full (or Bags row always): the least valuable stack, a click sells it at a vendor, shift-click
+	-- deletes it (Bags.lua)
+	local brow, btip, bx = nil, nil, nil
+	if ns.BagsRow then brow, btip, bx = ns.BagsRow() end
+	if brow then
+		ctx[#ctx + 1] = { key = "bags", text = WHITE .. brow .. "|r", icon = ICONS.bags, tip = btip,
+			onClick = function() if ns.BagsClick then ns.BagsClick(bx) end end, plain = brow,
+			pinned = ns.db.settings.bagsRow == true }
+	end
+	-- Mount money: the nodes you can gather that are worth most here (Gold.lua)
 	local gather, gl = nil, nil
 	if ns.GatherHereLine then gather, gl = ns.GatherHereLine() end
 	if gather then
 		local gtip = { "Worth gathering here", "Each node's worth at today's prices. Your tracking shows which are up; " ..
 			"their tooltips say if one's worth the stop." }
 		for _, x in ipairs(gl or {}) do gtip[#gtip + 1] = ns.NodeWords(x.name) end
-		ctx[#ctx + 1] = { text = GREY .. gather .. "|r", icon = ICONS.node, tip = gtip, plain = gather }
+		ctx[#ctx + 1] = { key = "gather", text = GREY .. gather .. "|r", icon = ICONS.node, tip = gtip, plain = gather }
+	end
+	-- a profession's drop the mobs here have, still short for its climb (ProfCoach.lua's ns.ProfKeepHere: by zone)
+	local kp = ns.ProfKeepHere and ns.ProfKeepHere()
+	if kp then
+		ctx[#ctx + 1] = { key = "keep", text = GREY .. kp.text .. "|r", icon = ns.ProfIcon and ns.ProfIcon(kp.prof) or ICONS.restock,
+			tip = kp.tip, onClick = kp.onClick, plain = kp.text }
 	end
 	if ns.GoalReached and ns.GoalReached(me) then   -- done: what's next (Settings: Next goal ideas)
-		ctx[#ctx + 1] = { text = GREEN .. "Goal reached!|r " .. WHITE .. "Pick the next one|r", icon = ICONS.gold,
+		ctx[#ctx + 1] = { key = "goal", text = GREEN .. "Goal reached!|r " .. WHITE .. "Pick the next one|r", icon = ICONS.gold,
 			tip = { "Goal reached: pick the next one", "Level 60, a crafting milestone, the epic mount... Click: " ..
 				ns.SettingPath("goal") },
 			onClick = function() if ns.ShowSettings then ns.ShowSettings("goal") end end,
 			plain = "Goal reached: pick the next one (" .. ns.SettingPath("goal") .. ")" }
 	end
-	suggestRows(ctx)   -- (last: a dungeon at its best, an event on, when nothing else needs the row)
-	for i, c in ipairs(ctx) do
-		if i > 1 then
+	local sug = {}
+	suggestRows(sug)   -- (a dungeon at its best, an event on)
+	for i, s in ipairs(sug) do s.key = s.key or (i == 1 and "dungeon" or "event"); ctx[#ctx + 1] = s end
+	-- in CTX_ORDER (stable: rows of one kind keep their order)
+	local ordered = true
+	for i = 2, #ctx do
+		if (CTX_RANK[ctx[i].key] or 99) < (CTX_RANK[ctx[i - 1].key] or 99) then ordered = false; break end
+	end
+	if ordered then return ctx end
+	for i, c in ipairs(ctx) do c.at = i end
+	table.sort(ctx, function(a, b)
+		local ra, rb = CTX_RANK[a.key] or 99, CTX_RANK[b.key] or 99
+		if ra ~= rb then return ra < rb end
+		return a.at < b.at
+	end)
+	return ctx
+end
+
+local function guideBox(me, guide, log, gold, model, head, steps)
+	local n, y = 0, 0
+	frame.ctxRow, frame.bagsRow, frame.versionsRow, frame.catchUpRow = nil, nil, nil, nil
+	local more = {}   -- what didn't make the box: on the status line's hover
+	local byId = {}
+	for _, e in ipairs(log) do byId[e.id] = e end
+	-- catching up: its card first, the guide's step under it (CatchUp.lua)
+	local cu = catchUpCard()
+	if cu then n, y = placeCatchUp(n, y, cu) end
+	-- the step you're on (right-click: skip it)
+	local g = guide[1]
+	local tip = { g.title or "" }
+	if g.sub and g.sub ~= "" then tip[#tip + 1] = g.sub end
+	local sure = SURE[ns.WhereSure(g) or ""]   -- (the place line's icon, said on the hover)
+	if sure then tip[#tip + 1] = sure[2] end
+	if g.why then tip[#tip + 1] = "Why: " .. g.why end
+	-- what the quest needs that its objectives don't say (wowgold.questnotes, from the Classic server's own scripts;
+	-- 2026-12-01, the play session: Verog only comes when you kill Kolkar). Not on a hand-in: it's done by then
+	local note = g.st and g.st.k ~= "t" and g.st.q and ns.qdb and ns.qdb.notes and ns.qdb.notes[g.st.q] or nil
+	if note then tip[#tip + 1] = "Note: " .. note end
+	if g.st and g.st.q and g.st.q > 0 then tip[#tip + 1] = "Click: the quest's details" end
+	tip[#tip + 1] = "Right-click (or Skip): skip this step. Details > Guide > Undo last skip brings it back"
+	local cardLines
+	n, y, cardLines = placeCard(n, y, g, byId, { tip = tip, onClick = questDetail(g.st and g.st.q),
+		onRightClick = function() if ns.GuideSkip then ns.GuideSkip() end end })
+	local card = blocks[n]
+	if card.body:IsShown() then frame.distBlock, frame.distStep = card, g else frame.distBlock = nil end
+	-- the context rows: the first ones there are, in CTX_ORDER, as many as the card leaves room for
+	local max = ns.QuestLogMax and ns.QuestLogMax() or 20
+	local full = #log >= max - NEARLY_FULL
+	local ctx = contextRows(me, g, log, note, full)
+	local budget = math.max(1, math.min(2, CARD_LINES - cardLines))
+	local shown = 0
+	for _, c in ipairs(ctx) do
+		local fits = not c.hoverOnly and ((shown < budget and not (c.question and shown > 0)) or c.pinned)
+		if fits and shown > 0 and ctx[1].question then fits = c.pinned == true end   -- (a question stands alone)
+		if not fits then
 			more[#more + 1] = c.plain
 		elseif c.question then
 			n, y = placeQuestion(n, y, c.question)
+			shown = shown + 1
 		else
 			n = n + 1
 			y = placeBlock(n, y, c.text, nil, { icon = c.icon, row = true, tip = c.tip, onClick = c.onClick,
 				wrap = c.wrap, maxLines = c.wrap and 3 or nil })
-			frame.ctxRow = blocks[n]   -- (tests)
+			if shown == 0 then frame.ctxRow = blocks[n] end   -- (tests)
+			if c.key == "bags" then frame.bagsRow = blocks[n] end   -- (tests)
+			if c.key == "versions" then frame.versionsRow = blocks[n] end   -- (tests)
+			shown = shown + 1
 		end
 	end
-	-- your bags nearly full (or /gf bags): the least valuable stack, a click sells it at a vendor, shift-click deletes it
-	-- (Bags.lua)
-	local brow, btip, bx = nil, nil, nil
-	if ns.BagsRow then brow, btip, bx = ns.BagsRow() end
-	if brow then
-		n = n + 1
-		y = placeBlock(n, y, WHITE .. brow .. "|r", nil, { icon = ICONS.bags, row = true, tip = btip,
-			onClick = function() if ns.BagsClick then ns.BagsClick(bx) end end })
-		frame.bagsRow = blocks[n]   -- (tests)
-	else
-		frame.bagsRow = nil
-	end
-	-- then, then: muted, one line (each with its detail on hover)
+	-- the loop strip: where you are in the hub loop (in place of "then X · then Y")
 	if guide[2] then
-		local t, ttip = {}, { "Then" }
-		for gi = 2, #guide do
-			local s = guide[gi]
-			t[#t + 1] = "then " .. (s.title or "")
-			ttip[#ttip + 1] = (s.title or "") .. ((s.sub and s.sub ~= "") and (": " .. s.sub) or "")
-		end
-		ttip[#ttip + 1] = "Click: the next one's quest details"
-		n = n + 1
-		y = placeBlock(n, y, GREY .. table.concat(t, " · ") .. "|r", nil,
-			{ row = true, tip = ttip, onClick = questDetail(guide[2].st and guide[2].st.q) })
+		y = placeStrip(y, ns.NextLoopKept(steps))
+	elseif frame.strip then
+		frame.strip:Hide()
 	end
 	-- your group's steps (Party.lua: only in a group)
 	local party = ns.PartyLines and ns.PartyLines()
@@ -925,34 +1806,28 @@ local function guideBox(me, guide, log, gold, model, head)
 		n = n + 1
 		y = placeBlock(n, y, race, nil, { row = true, tip = rtip })
 	end
-	-- a quest to drop: only when your log is nearly full (else on hover)
-	local max = ns.QuestLogMax and ns.QuestLogMax() or 20
-	local full = #log >= max - NEARLY_FULL
-	local drop = (ns.GuideOn and ns.GuideOn() and ns.GuideUnneeded) and ns.GuideUnneeded(log) or {}
-	-- (or one you've over-levelled that the levelling route no longer sends you to: 2026-11-27, the owner, "If we
-	-- over-level an area and the quests are no longer optimal we can drop them")
-	local over = {}
-	for _, u in ipairs(drop) do if u.over then over[#over + 1] = u end end
-	if #drop > 0 and full then
-		n, y = placeDrop(n, y, drop)
-	elseif #over > 0 then
-		n, y = placeDrop(n, y, over)
-	elseif #drop > 0 then
-		more[#more + 1] = string.format("Not needed in your log: %s (%s)%s", drop[1].e.title or "?", drop[1].why,
-			#drop > 1 and string.format(", %d more", #drop - 1) or "")
-	end
-	-- the status line: level, how far into it, your quest log; Skip and Open at its right
-	div = div + 1
-	y = placeDivider(div, y)
-	local level = UnitLevel and UnitLevel("player") or 1
-	local xp, xpMax = UnitXP and UnitXP("player") or 0, UnitXPMax and UnitXPMax("player") or 0
-	local pct = (type(xp) == "number" and type(xpMax) == "number" and xpMax > 0) and math.floor(xp / xpMax * 100) or 0
+	-- the spine and the status line: level, how far into it (and what your finished quests' hand-ins add), your log;
+	-- Skip and Details at its right
+	local sp = ns.NextSpine(log)
+	local level, pct = sp.level, math.floor(sp.pct * 100)
+	local ghostPct = math.floor(sp.ghost * 100 + 0.5)
 	local listOpen = ns.db.settings.nextQuestsShown == true
 	local stip = { string.format("Level %d · %d%% of the way to %d", level, pct, level + 1) }
+	if sp.quests > 0 and ghostPct > 0 then
+		stip[#stip + 1] = sp.ding and string.format("Hand in your %d finished %s: that's level %d", sp.quests,
+			sp.quests == 1 and "quest" or "quests", level + 1)
+			or string.format("Your %d finished %s add %d%% when you hand %s in", sp.quests, sp.quests == 1 and "quest" or "quests",
+				ghostPct, sp.quests == 1 and "it" or "them")
+	end
 	if head then stip[#stip + 1] = "Goal: " .. head end
-	local mline, mtip = nil, nil   -- Mount money: "38g/100g" (Gold.lua)
-	if ns.MountLine then mline, mtip = ns.MountLine() end
+	local mline, mtip, mount = nil, nil, nil   -- Mount money: "38g/100g" and its figures (Gold.lua)
+	if ns.MountLine then mline, mtip, mount = ns.MountLine() end
 	for _, l in ipairs(mtip or {}) do stip[#stip + 1] = l end
+	local spineTip = { stip[1] }
+	for k = 2, #stip do spineTip[#spineTip + 1] = stip[k] end
+	local pace = ns.PaceLine and ns.PaceLine()
+	if pace then spineTip[#spineTip + 1] = pace end
+	y = placeSpine(y, sp, mline, spineTip, mount)
 	local gl = goldLines(model)
 	if #gl > 0 then
 		stip[#stip + 1] = "Gold steps (Details > Today):"
@@ -969,10 +1844,12 @@ local function guideBox(me, guide, log, gold, model, head)
 	local _, wOpen = placeButton("Details", 0, y - 3, function() if ns.ShowDetails then ns.ShowDetails("today") end end,
 		{ "Details", "Today, Plan and the rest: your goal, the gold steps, the guide's pages and your Settings" }, true)
 	local _, wSkip = placeButton("Skip", wOpen + 2, y - 3, function() if ns.GuideSkip then ns.GuideSkip() end end,
-		{ "Skip " .. (g.title or "this step"), "Also: right-click the step. Details > Guide > Undo the last skip brings it back" }, true)
+		{ "Skip " .. (g.title or "this step"), "Also: right-click the step. Details > Guide > Undo last skip brings it back" }, true)
 	n = n + 1
-	y = placeBlock(n, y, string.format("%sL%d · %d%% · Quests %s%d/%d|r%s", GREY, level, pct, full and RED or GREY, #log, max,
-		mline and (GREY .. " · |cffd9aa45" .. mline .. "|r") or ""), nil,
+	-- (2026-12-07, UI step 2: the mount figure moved to the spine, where it has a coin and room; "+12%" is what the
+	-- finished quests' hand-ins add, green as done things are)
+	y = placeBlock(n, y, string.format("%sL%d · %d%%%s%s · %s%d/%d|r", GREY, level, pct,
+		ghostPct > 0 and (" " .. GREEN .. "+" .. ghostPct .. "%|r") or "", GREY, full and RED or GREY, #log, max), nil,
 		{ row = true, tip = stip, inset = wOpen + wSkip + 8, minH = BTN_H - 4,
 			onClick = function()
 				ns.db.settings.nextQuestsShown = not (ns.db.settings.nextQuestsShown == true) or nil
@@ -980,7 +1857,7 @@ local function guideBox(me, guide, log, gold, model, head)
 			end })
 	frame.status = blocks[n]   -- (tests)
 	if listOpen then n, y = placeQuests(n, y, log) end
-	return n, y, div
+	return n, y, 0
 end
 
 -- ---------------------------------------------------------------- the gold plan's box (the guide off)
@@ -988,6 +1865,13 @@ end
 -- top 3 steps (as on Today), your group, "Right now" while you're killing things, then your quests.
 local function goldBox(me, log, gold, model)
 	local n, y = 0, 0
+	frame.versionsRow = nil
+	local vr = versionsRow()   -- (the companion and this addon at different versions: first)
+	if vr then
+		n = n + 1
+		y = placeBlock(n, y, vr.text, nil, { icon = vr.icon, row = true, tip = vr.tip, onClick = vr.onClick, wrap = true, maxLines = 3 })
+		frame.versionsRow = blocks[n]   -- (tests)
+	end
 	if ns.GoalReached and ns.GoalReached(me) then   -- done: what's next (Settings: Next goal ideas)
 		n = n + 1
 		y = placeBlock(n, y, GREEN .. "Goal reached!|r " .. WHITE .. "Pick the next one|r", { GREY .. "Level 60, a crafting milestone, the epic mount...|r" },
@@ -995,12 +1879,15 @@ local function goldBox(me, log, gold, model)
 	end
 	local q = ns.NextQuestion()   -- (the guide on with no steps: still asked)
 	if q then n, y = placeQuestion(n, y, q) end
+	frame.catchUpRow = nil
+	local cu = catchUpCard()   -- (catching up with no steps: its card still, CatchUp.lua)
+	if cu then n, y = placeCatchUp(n, y, cu) end
 	local near = ns.GuideNearby and ns.GuideNearby()
 	if near then
 		n = n + 1
-		y = placeBlock(n, y, WHITE .. "While you're here: " .. (near.title or "") .. "|r" .. GREY
+		y = placeBlock(n, y, WHITE .. "Also here: " .. (near.title or "") .. "|r" .. GREY
 			.. " · " .. ns.YardsText(near.yards) .. "|r", nil,
-			{ icon = ICONS.near, row = true, tip = { "While you're here: " .. (near.title or ""), near.sub or nil },
+			{ icon = ICONS.near, row = true, tip = { "Also here: " .. (near.title or ""), near.sub or nil },
 				onClick = questDetail(near.st and near.st.q) })
 	end
 	local go = ns.GuideAsYouGo and ns.GuideAsYouGo()
@@ -1008,7 +1895,7 @@ local function goldBox(me, log, gold, model)
 		local t = {}
 		for _, x in ipairs(go) do t[#t + 1] = x.text end
 		n = n + 1
-		y = placeBlock(n, y, GREY .. "As you go: |r" .. WHITE .. table.concat(t, " · ") .. "|r", nil,
+		y = placeBlock(n, y, GREY .. "As you go: |r" .. WHITE .. table.concat(t, ", ") .. "|r", nil,
 			{ icon = ICONS.kill, row = true, tip = { "As you go", "Other quests' mobs are right around you: kill them as you meet them." } })
 	end
 	for i, st in ipairs(model.steps or {}) do
@@ -1056,8 +1943,23 @@ local function goldBox(me, log, gold, model)
 	return n, y, 0
 end
 
-function ns.RefreshTracker()
+local refresh
+local PLAN_AGAIN = 30   -- seconds
+local planKey, bagGen = nil, 0
+-- the gold plan's key: worked out again when it moves (refresh below)
+local function planKeyNow(me)
+	local now = GetTime and GetTime() or 0
+	return table.concat({ tostring(me), GetMoney(), bagGen, tostring(ns.data), tostring(ns.prices), tostring(ns.db.settings.reserve), tostring(ns.SummaryText),
+		math.floor(now / PLAN_AGAIN) }, "|")
+end
+function ns.RefreshTracker()   -- (each NPC decoded once for the whole redraw: ns.QBatch)
+	if ns.QBatch then return ns.QBatch(refresh) end
+	return refresh()
+end
+refresh = function()
 	if not ns.db then return end
+	stale = false   -- (what changed before now is drawn: later()'s wait needn't draw it again)
+	adviceNow = {}
 	if ns.db.settings.questTracker == false or ns.NextExpanded() then   -- off, or open as the full window
 		if frame then frame:Hide() end
 		return
@@ -1066,7 +1968,13 @@ function ns.RefreshTracker()
 	local me = ns.PlayerName()
 	-- the goal and the next steps (the Today model)
 	local companion = ns.data and ns.data.plan   -- without it (Goldfang on its own): just your quests
-	if companion and ns.SummaryText then pcall(ns.SummaryText, me, GetMoney()) end
+	-- (the gold plan worked out again when your money or bags change, new data comes, or every PLAN_AGAIN seconds: it was
+	-- worked out at every redraw, ~1.4 ms, and the guide redraws the box after each of its passes, every few seconds on
+	-- the move. 2026-12-06, the owner's profiler at 23 in the Barrens, "getting stutters")
+	if companion and ns.SummaryText then
+		local key = planKeyNow(me)
+		if key ~= planKey or not ns.summaryModel then pcall(ns.SummaryText, me, GetMoney()); planKey = key end
+	end
 	-- "Mount at 40 · 21%": the goal you're working toward and how far along
 	local adv = companion and ns.data.plan.advice and ns.data.plan.advice[me]
 	local goal = adv and adv.goal
@@ -1075,7 +1983,9 @@ function ns.RefreshTracker()
 	local model = (companion and ns.summaryModel) or { steps = {} }
 	-- the levelling guide (Guide.lua): the step you're on (the arrow points at it), then the two after it. With it, the
 	-- guide's box; without, the gold plan's
-	local guide = ns.GuideSteps and ns.GuideSteps(3) or {}
+	local steps = ns.GuideSteps and ns.GuideSteps(8) or {}   -- (8: the loop strip's; a pass always has 8)
+	local guide = {}
+	for i = 1, math.min(3, #steps) do guide[i] = steps[i] end
 	local compact = #guide > 0
 	local log, gold = sortedLog()
 	local max = ns.QuestLogMax and ns.QuestLogMax() or 20
@@ -1085,8 +1995,9 @@ function ns.RefreshTracker()
 	ns.db.settings.nextQuestsOpen = nil
 	local folded = ns.db.settings.trackerCollapsed
 	-- (the guide's box has your goal on its status line's hover; folded, the title bar says it)
-	frame.head:SetText((head and not (compact and not folded)) and ("Next  " .. GREY .. head .. "|r") or "Next")
-	frame.mini:SetLabel(folded and "+" or "-")
+	setText(frame.head, (head and not (compact and not folded)) and ("Guide  " .. GREY .. head .. "|r") or "Guide")
+	local miniLabel = folded and "+" or "-"
+	if frame.mini.gfLabel ~= miniLabel then frame.mini.gfLabel = miniLabel; frame.mini:SetLabel(miniLabel) end
 	frame.openTop:SetShown(folded or not compact)   -- (the guide's box has Open on its status line)
 	ns.NextHeader(false)   -- (2026-11-25: the goal row went with the trimmed box; the goal is on the status line's hover)
 	frame.distBlock, frame.distStep = nil, nil
@@ -1094,13 +2005,17 @@ function ns.RefreshTracker()
 	local n, y, div = 0, 0, 0
 	if not folded then
 		if compact then
-			n, y, div = guideBox(me, guide, log, gold, model, head)
+			n, y, div = guideBox(me, guide, log, gold, model, head, steps)
 		else
 			n, y, div = goldBox(me, log, gold, model)
 		end
 	end
 	for i = n + 1, #blocks do blocks[i]:Hide() end
 	for k = div + 1, #dividers do dividers[k]:Hide() end
+	if folded or not compact then   -- (the loop strip and the spine are the guide's box's)
+		if frame.strip then frame.strip:Hide() end
+		if frame.spine then frame.spine:Hide() end
+	end
 	for k = nBtn + 1, #btns do btns[k]:Hide() end
 	if folded then   -- minimised: the title bar only (your goal and how far along)
 		frame.body:SetHeight(10)
@@ -1113,21 +2028,77 @@ function ns.RefreshTracker()
 	frame:Show()
 end
 
-local pending = false
+local pending, waits = false, 0
+-- at most every 2 s (money, bags, XP); not again if the box was drawn since the last of them, and up to 2 s more while
+-- the guide is about to draw it (its pass a second after a kill or a loot ends with the box redrawn: two redraws a kill
+-- for one change. 2026-12-05, the owner's profiler while questing in a camp)
+local function due()
+	if stale and waits < 2 and ns.GuideRedrawSoon and ns.GuideRedrawSoon() then
+		waits = waits + 1
+		C_Timer.After(1, due)
+		return
+	end
+	pending, waits = false, 0
+	if not stale then return end
+	-- (the gold plan due: worked out in this frame, the box drawn in the next, each with its time noted: Common.lua)
+	local timed = ns.FrameTimed or function(f) return f() end
+	local shown = ns.db and ns.db.settings.questTracker ~= false and not (ns.NextExpanded and ns.NextExpanded())
+	local me = shown and ns.data and ns.data.plan and ns.SummaryText and ns.PlayerName and ns.PlayerName()
+	if me and C_Timer and C_Timer.After and planKeyNow(me) ~= planKey then
+		local key = planKeyNow(me)
+		pcall(timed, ns.SummaryText, me, GetMoney())
+		planKey = key
+		C_Timer.After(0, function() pcall(timed, ns.RefreshTracker) end)
+		return
+	end
+	pcall(timed, ns.RefreshTracker)
+end
 local function later()
+	stale = true
 	if pending then return end
 	pending = true
-	C_Timer.After(2, function() pending = false; pcall(ns.RefreshTracker) end)   -- at most every 2 s (money, bags, XP)
+	C_Timer.After(2, due)
+end
+
+-- in a fight the box fades to FADE (Settings > Display > Fade the Next box in combat, on unless you turn it off): full
+-- again while you hover it, and while the item button pulses at a "use it here" spot, where the card is what you need.
+-- Only the box: the item and target buttons are frames of their own and never fade (2026-12-07, UI step 2). An alpha,
+-- set when one of those changes; no redraw
+local FADE = 0.4
+local inCombat, hovering = false, false
+function ns.NextFadeUpdate()
+	if not frame then return end
+	local s = ns.db and ns.db.settings
+	local fade = inCombat and not hovering and s ~= nil and s.nextFade ~= false
+		and not (ns.GuideItemPulsing and ns.GuideItemPulsing())
+	local a = fade and FADE or 1
+	if frame.fadeAlpha ~= a then frame.fadeAlpha = a; frame:SetAlpha(a) end
+end
+function ns.NextHover(on)
+	if on then hovering = true else hovering = (frame and frame.IsMouseOver and frame:IsMouseOver()) == true end
+	if inCombat or frame and frame.fadeAlpha and frame.fadeAlpha < 1 then ns.NextFadeUpdate() end
 end
 
 local f = CreateFrame("Frame")
 for _, e in ipairs({ "PLAYER_LOGIN", "QUEST_LOG_UPDATE", "QUEST_ACCEPTED", "QUEST_REMOVED", "QUEST_TURNED_IN",
-	"UNIT_QUEST_LOG_CHANGED", "ZONE_CHANGED_NEW_AREA", "PLAYER_MONEY", "BAG_UPDATE_DELAYED", "PLAYER_XP_UPDATE" }) do
+	"UNIT_QUEST_LOG_CHANGED", "ZONE_CHANGED_NEW_AREA", "PLAYER_MONEY", "BAG_UPDATE_DELAYED", "PLAYER_XP_UPDATE",
+	"PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED" }) do
 	pcall(f.RegisterEvent, f, e)
 end
 f:SetScript("OnEvent", function(_, event)
+	if event == "PLAYER_REGEN_DISABLED" or event == "PLAYER_REGEN_ENABLED" then
+		inCombat = event == "PLAYER_REGEN_DISABLED"
+		ns.NextFadeUpdate()
+		return
+	end
+	if event == "BAG_UPDATE_DELAYED" then bagGen = bagGen + 1 end
 	if not ns.db then return end
-	if event == "PLAYER_LOGIN" then pcall(ns.RefreshTracker) else later() end
+	if event == "PLAYER_LOGIN" then
+		-- (a login or /reload in a fight: no REGEN event till it ends; 2026-12-07, the review)
+		inCombat = (InCombatLockdown and InCombatLockdown()) == true
+		pcall(ns.RefreshTracker)
+		ns.NextFadeUpdate()
+	else later() end
 end)
 
 -- the crowd meter samples every 10 s: the "Right now" lines follow it

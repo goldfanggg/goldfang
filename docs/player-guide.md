@@ -5,7 +5,7 @@ have, puts your next steps on screen, and keeps track of what paid. It comes wit
 and panels for the auction house, the mailbox and vendors. GPLv3.
 
 > **New here?** Install it, answer the welcome window's few questions, then open the auction house once and click
-> **Scan prices**. Your next steps are always in the Next box.
+> **Scan prices**. Your next steps are always in the guide box.
 
 ## Install
 
@@ -62,7 +62,7 @@ and whether to share data) and you can change any of them later in Settings. The
 
 | Where | What it's for |
 |---|---|
-| **Next box** (on screen) | Your next step and the two after it, then your level, quest log and gold. Hover a line for more. **Skip** skips a step; **Open** opens the full window. |
+| **Guide box** (on screen) | Your next step and the two after it, then your level, quest log and gold. Hover a line for more. **Skip** skips a step; **Open** opens the full window. |
 | **Arrow** (on screen) | Points at the current step, with how far it is. Hover it for the step and why. Drag it to move it. |
 | **Today** (`/gf`) | Your gold this session, your mount money and the next quick win, then your other characters' errands. |
 | **Details** (top right of the window) | The big window: Gold, Guide, Dungeons, Class quests, Market, Flips, Review and more, with Settings at the bottom. |
@@ -72,7 +72,7 @@ and whether to share data) and you can change any of them later in Settings. The
 | **Tooltips** | What an item sells for, how fast, what you've seen it at and who drops it. |
 | **Map and minimap** | Quest givers, objectives and turn-ins (with Goldfang Guide). |
 
-![The Next box: your next step and the two after it, on screen while you play](site/shots/next-box.png)
+![The guide box: your next step and the two after it, on screen while you play](site/shots/next-box.png)
 
 ## Making gold
 
@@ -102,7 +102,7 @@ Each of these can be turned off in Details > Settings > Money and AH.
 
 **For fun**:
 
-- **Gold race**: in a party where others have Goldfang, the Next box shows who's earned most this session, and chat says
+- **Gold race**: in a party where others have Goldfang, the guide box shows who's earned most this session, and chat says
   who won when the party breaks up.
 - **Trophies**: gold milestones, your first sales, a good day out and more, in Details > Trophies.
 - **Jackpot**: coins rain down when you loot something worth a lot.
@@ -140,7 +140,7 @@ features keep working, and what you play is still learned (and shared, if you sh
 ### How it works
 
 The guide takes you step by step: accept these quests, do their objectives, hand them in. The current step is at the
-top of the Next box and the arrow points at it. It reads your quest log, so it picks up wherever you are and skips what
+top of the guide box and the arrow points at it. It reads your quest log, so it picks up wherever you are and skips what
 you've done, quests too low for you, and quests for other classes or races.
 
 The route is one journey from your starting zone to 60. It finishes a zone's quests for your level before moving on,
@@ -154,8 +154,12 @@ There are two routes, set per character (Details > Settings > Leveling guide > R
 
 | Route | What it is |
 |---|---|
-| **Leveling** | The quickest way to 60, judged by each quest's kills, drops and walking. It stops at 60. |
-| **Completionist** | Every quest, zone by zone, dungeon and group quests included. It carries on at 60. |
+| **Fastest** | The quickest way to 60, judged by each quest's kills, drops and walking. It stops at 60. |
+| **Every quest** | Every quest, zone by zone, dungeon and group quests included. It carries on at 60. |
+
+Times Goldfang gives for the route, a loop or a level ("about 25 min", "~70 h") are **hours of play, not counting
+breaks**: questing, fighting and travel. Time logged in but away, in town chatting or at the AH comes on top, so your
+/played will read higher.
 
 ### Towns and travel
 
@@ -166,7 +170,7 @@ shortest walk round, and the list only shrinks as you go ("In Brill: 2 of 5").
 Between quests it adds the travel a guide would: the boat or zeppelin to another continent, flight paths to learn and
 fly, your hearthstone, and an inn to make home before a long stretch somewhere.
 
-When your bags are nearly full, the Next box shows the least valuable thing in them. At a vendor, a click sells it and
+When your bags are nearly full, the guide box shows the least valuable thing in them. At a vendor, a click sells it and
 **shift-click deletes it**. It never suggests quest items, things your quests need, tools, reagents, food, bags or gear
 you might wear.
 
@@ -190,14 +194,33 @@ It aims for your goal's gold at 40 and 1,000g at 60. **Gold at 60**, under it in
 - **Group and elite quests**: asked one at a time, when the guide reaches each.
 - **Skipped twice**: skip the same quest twice and it asks whether to leave it out for good.
 
-If you leave dungeon or group quests out, the Leveling route makes up their XP with spare quests in the zones you're
+If you leave dungeon or group quests out, the Fastest route makes up their XP with spare quests in the zones you're
 already in.
+
+### Starting from here
+
+Installed Goldfang on a character that's been questing on its own? The first time the guide runs for a character
+above level 10 with 10 or more quests in its log (or 5 or more it won't use), the guide box asks **Starting from here:
+sort out your quests first?** Start, or Not now (it won't ask again). **Details > Guide > Catch up from here** starts it
+any time, on any character.
+
+It's a short checklist at the top of the guide box, one part at a time. Skip any part with its button:
+
+1. **Drop** the quests the guide won't use, each with why (hover the card). Click **Drop these N**, then again to
+   confirm. To keep one, click it in Details > Guide.
+2. **Finish** what's done or nearly done and only a few minutes away. The guide takes those first, nearest first.
+3. **Bag space**, if your bags are nearly full: **Nearest vendor** points the arrow there; the bags row sells with a
+   click.
+4. **Flight paths** on your way that you don't have yet. The guide stops for each one as you pass it, no extra trips.
+   Already have some? Open any flight map once and Goldfang notices.
+
+Then "You're caught up" and the normal guide.
 
 ### Dungeons, events, reputation and professions
 
 - **Details > Dungeons** shows each dungeon's quests and the levels it's best at. Pick one (or `/gf dungeon wc`) and the
-  guide takes you through the run. The Next box also suggests the dungeon at its best for your level: click it to plan
-  the run. While a run (or an event's guide, a reputation plan or class quests first) leads the guide, the Next box
+  guide takes you through the run. The guide box also suggests the dungeon at its best for your level: click it to plan
+  the run. While a run (or an event's guide, a reputation plan or class quests first) leads the guide, the guide box
   has a row for it: click it twice to stop. With Dungeon quests on, quests whose mobs outside are elite wait for the run.
 - **Details > Events** lists the world events and their quests. Follow one (`/gf event winter veil`) and the guide does
   its quests first.
@@ -205,6 +228,27 @@ already in.
   first" (or `/gf class`) puts every one you can do now before the route, say before a dungeon you want to tank.
 - **Details > Reputation** lists each faction's quests. Plan one (`/gf rep timbermaw`) and its quests come first.
 - **Details > Professions** shows when each rank can be trained, and for mining and herbalism where to level.
+
+### Leveling a profession
+
+- **Click a profession** in Details > Professions (or its "Your climb" row) to open its own page: that profession on
+  top, your others folded below. It shows your rank ("Cooking 75/150"), the next steps in order and the next rank:
+  "Expert at 125: <trainer>, <zone>". Click that line and the arrow points at the trainer. Cooking's, First Aid's and
+  Fishing's Expert rank is a book from a vendor, and their Artisan rank is a quest. The page says which.
+- **Cooking and First Aid** get a plan like the crafting professions: the cheapest recipe for each point.
+- **What you own comes first.** Mats in your bags and bank are used before buying, and so is what you can make
+  them from: copper ore you can smelt becomes "Take from the bank: Copper Ore x30", then "Smelt: Copper Bar x30".
+  Your alts' mats come next ("Mail from your alts"). Goldfang only says to buy instead when it saves a clear amount
+  (more than a quarter of what your own mats would sell for).
+- **Meat from mobs on your way** is kept, not bought: "Keep as you go: Stringy Wolf Meat x5". When the mobs that
+  drop it are around you, the guide box says "As you go: keep Stringy Wolf Meat (Cooking)".
+- **Beside the profession window**, a small Goldfang panel says what to make next and how many your bags have mats
+  for: "Next: Spiced Wolf Meat x5 (75 -> 80)", "mats for 3, need 2 Stringy Wolf Meat". Click it to pick that recipe
+  in the window. When a rank is due, the panel's last line says where to train it. With no plan yet, it picks the
+  orange (or yellow) recipe you can make now. Its "x" hides it until you next open the window; Settings >
+  Money and AH > Profession panel turns it off.
+- **Near your trainer** with a rank due, the guide box says "Cooking: train Journeyman here". Click it for the arrow.
+- **Fishing**: Details > Professions says where you land most casts at your skill, and where to go next.
 
 ### Other things it does
 
@@ -214,14 +258,14 @@ already in.
 - **When you die**, the arrow points back to your corpse, then returns to the guide.
 - **Find the nearest** (Details > Guide) points the arrow at the nearest repair, inn, flight master, bank, auction
   house, mailbox, stable master, food, ammo, reagents, poisons or trainer (or `/gf near repair`).
-- **Out-leveled quests** on the Leveling route are offered for dropping, one at a time, unless they're right where
+- **Out-leveled quests** on the Fastest route are offered for dropping, one at a time, unless they're right where
   you are or a later quest needs them.
 
 Bank characters don't get the guide.
 
 ## Commands
 
-> Everything Goldfang does can be reached with clicks: the Next box, Details and its Settings. Commands are only
+> Everything Goldfang does can be reached with clicks: the guide box, Details and its Settings. Commands are only
 > shortcuts for those who like typing.
 
 `/gf` and `/goldfang` both work. Text in angle brackets is yours to fill in.
@@ -230,11 +274,11 @@ Bank characters don't get the guide.
 
 | Command | What it does |
 |---|---|
-| `/gf` | Opens the full window, or folds it back into the Next box |
+| `/gf` | Opens the full window, or folds it back into the guide box |
 | `/gf today`, `/gf plan` | Today or Plan |
 | `/gf gold`, `/gf route`, `/gf quests`, `/gf crafting`, `/gf market`, `/gf flips`, `/gf characters`, `/gf review` | That page of Details |
 | `/gf settings`, `/gf settings <category>` | Settings, or one category of it (goal, guide, quests, money, characters, display) |
-| `/gf next` | Next box on or off |
+| `/gf next` | Guide box on or off |
 | `/gf arrow` | Arrow on or off |
 | `/gf scale <0.6-1.6>` | The size of Goldfang's frames |
 | `/gf welcome`, `/gf new` | The welcome window, or What's new |
@@ -269,13 +313,14 @@ Bank characters don't get the guide.
 | `/gf guide reset` | Brings back every skipped step |
 | `/gf steps` | The full step list |
 | `/gf stay` | Keeps the guide in the zone you're in |
-| `/gf path levelling`, `/gf path completionist` | The route |
+| `/gf path fastest`, `/gf path every` | The route |
 | `/gf dungeons`, `/gf group` | Dungeon quests, or group and elite quests, in or out |
 | `/gf dungeon <name>`, `/gf dungeon stop` | Plan a dungeon run, or stop |
 | `/gf event <name>`, `/gf event stop` | Follow a world event's guide, or stop (`/gf event` says what's on) |
 | `/gf class`, `/gf class stop` | Your class quests first, or back to the route |
 | `/gf rep <faction>`, `/gf rep stop` | Plan a faction's quests, or stop |
 | `/gf cleanup` | The quests in your log the guide won't use |
+| `/gf catchup` | Starting from here: drop, finish, bag space, flight paths, then the route |
 | `/gf near <what>` | The arrow to the nearest repair, inn, trainer, mailbox and so on (`/gf near` again stops) |
 
 **Quests**

@@ -21,7 +21,9 @@ def test_the_arrow_goes_round_a_camp_three_levels_over_you_the_shorter_way():
     # past the camp's side (its 30 yards, the 20 a mob notices you from, and room), the side it's less in the way of
     assert abs(via.x - 50.0) < 1 and via.y < 51 - 5
     ns.ArrowTarget(t, "Kill Razormane", "here")
-    assert "round the level 16-18 Sunscale Scytheclaw" in L.eval("GoldfangArrow.dist:GetText()")
+    # (2026-12-07, the text audit: the warning line's words; the mob on the arrow's hover)
+    assert "around a level 16-18 camp" in L.eval("GoldfangArrow.text:GetText()")   # (the way: its own line)
+    assert any("Sunscale Scytheclaw" in t for t in ns.ArrowTip().values())
 
 
 def test_camps_you_can_handle_friendly_ones_and_the_one_the_step_is_in_arent_gone_round():
@@ -43,7 +45,7 @@ def test_camps_you_can_handle_friendly_ones_and_the_one_the_step_is_in_arent_gon
     ns.ArrowTarget(tgt(), "Kill Scytheclaw", "here")
     # (on its own line under the distance, 2026-11-27: one line was "a lot of text")
     assert "camp" not in L.eval("GoldfangArrow.dist:GetText()")
-    assert L.eval("GoldfangArrow.text:GetText()") == "|cffff7f50camp, level 16-18 (Sunscale Scytheclaw)|r"
+    assert L.eval("GoldfangArrow.text:GetText()") == "|cffff7f50Camp · level 16-18|r"
 
 
 def test_the_camp_warning_is_its_own_line_under_the_distance_and_name():
@@ -55,8 +57,9 @@ def test_the_camp_warning_is_its_own_line_under_the_distance_and_name():
     at(L, ns, 13, "70,50,3,18,19,1,,Razormane Berserker")
     ns.ArrowTarget(L.table_from({"area": 400, "x": 70.0, "y": 50.0, "who": "Tarn Ember"}), "Kill Tarn Ember", "here")
     plain = lambda s: re.sub(r"\|c[0-9a-fA-F]{8}|\|r", "", s or "")
-    assert re.fullmatch(r"[\d,]+ yd · Tarn Ember", plain(L.eval("GoldfangArrow.dist:GetText()")))
-    assert L.eval("GoldfangArrow.text:GetText()") == "|cffff7f50elite camp, level 18-19 (Razormane Berserker)|r"
+    assert re.fullmatch(r"[\d,]+ yd · ~[\d a-z]+\nTarn Ember", plain(L.eval("GoldfangArrow.dist:GetText()")))
+    assert L.eval("GoldfangArrow.text:GetText()") == "|cffff7f50Elite camp · level 18-19|r"
+    assert "Elite camp: level 18-19 Razormane Berserker" in list(ns.ArrowTip().values())
     # the line sits under the distance, the distance under the arrow
     assert L.eval("GoldfangArrow.text._point[2] == GoldfangArrow.dist and GoldfangArrow.text._point[1] == 'TOP'")
     assert L.eval("GoldfangArrow.dist._point[2] == GoldfangArrow.arrow and GoldfangArrow.dist._point[3] == 'BOTTOM'")

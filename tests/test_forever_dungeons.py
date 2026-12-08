@@ -59,7 +59,7 @@ def test_the_guide_says_which_dungeon_they_are_inside():
     from tests.test_floors_walks import _arrow, _boot
     L, ns = _boot({"fl": "in", "zone": 17})          # (the test data's zone 17: "The Barrens")
     dist, _ = _arrow(L, ns, 0.40, 0.45)
-    assert dist.endswith("· Cliffwatcher Longhorn (inside The Barrens)")
+    assert dist.endswith("\nCliffwatcher Longhorn (inside The Barrens)")
     step = ns.GuideSteps(1)[1]
     assert step.where.floor == "i" and "Cliffwatcher Longhorn (inside The Barrens)" in ns.NextWhere(step)
     assert "Inside the dungeon: the arrow goes to its entrance" in list(ns.ArrowTip().values())

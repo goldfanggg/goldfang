@@ -7,8 +7,8 @@ local GREEN, GREY = "|cff5fbf5f", "|cff8d8b85"
 
 -- what a reward is worth to sell: copper, and where ("vendor", "AH"); nil if the game hasn't the item's details yet
 function ns.RewardValue(link)
-	if not (link and GetItemInfo) then return nil end
-	local _, _, _, _, _, _, _, _, _, _, sell, _, _, bind = GetItemInfo(link)
+	if not link then return nil end
+	local _, _, _, _, _, _, _, _, _, _, sell, _, _, bind = ns.ItemInfo(link)
 	if sell == nil then return nil end
 	local id = tonumber(link:match("item:(%d+)"))
 	local ah = (bind ~= 1 and id and ns.Price) and ns.Price(id) or nil   -- (1: bound when picked up, no auction)

@@ -150,13 +150,15 @@ def test_a_quest_giver_without_a_route_in_the_quest_data_gets_classics_on_the_ma
     QD._classic_places(con, npcs, {}, {}, {}, set())
     assert npcs[10]["path"] == {400: [(50.0, 50.0), (54.0, 50.0), (54.0, 55.0), (50.0, 55.0)]}
     assert "path" not in npcs[11]
-    # one the quest data has a route for keeps its own; a mob to kill gets none
+    # one the quest data has a route for keeps its own
     npcs[10] = {"name": "Cliffwatcher Longhorn", "spawns": {400: [(50.0, 50.0)]}, "path": {400: [(1.0, 1.0), (9.0, 9.0)]}}
     QD._classic_places(con, npcs, {}, {}, {}, set())
     assert npcs[10]["path"] == {400: [(1.0, 1.0), (9.0, 9.0)]}
-    npcs[10] = {"name": "Cliffwatcher Longhorn", "spawns": {400: [(50.0, 50.0)]}}
+    # a mob to kill with one spawn gets its route too (2026-12-06 in game, the owner waiting at Hezrul Bloodmark's spot:
+    # "does this guy actually spawn here? I've been here a while"; he walks a loop round the Lushwater Oasis)
+    npcs[10] = {"name": "Hezrul Bloodmark", "spawns": {400: [(50.0, 50.0)]}}
     QD._classic_places(con, npcs, {}, {}, {}, {10})
-    assert "path" not in npcs[10]
+    assert npcs[10]["path"] == {400: [(50.0, 50.0), (54.0, 50.0), (54.0, 55.0), (50.0, 55.0)]}
 
 
 def test_quests_lua_carries_the_floors():
@@ -219,10 +221,10 @@ def _arrow(L, ns, px, py):
 def test_a_quest_giver_downstairs_is_said_to_be_on_the_arrow_the_next_box_and_the_hover():
     L, ns = _boot({"fl": -1})
     dist, _ = _arrow(L, ns, 0.40, 0.45)
-    assert dist.endswith("· Cliffwatcher Longhorn (downstairs)")
+    assert dist.endswith("\nCliffwatcher Longhorn (downstairs)")
     step = ns.GuideSteps(1)[1]
     assert step.where.floor == "d" and "Cliffwatcher Longhorn (downstairs)" in ns.NextWhere(step)
-    assert "Downstairs: in a cellar or on a floor below the ground round it" in list(ns.ArrowTip().values())
+    assert "Downstairs: in a cellar or a lower floor" in list(ns.ArrowTip().values())
     # over the spot (the bar over the cellar): you're here, and the stairs
     dist, text = _arrow(L, ns, 0.457, 0.507)
     assert dist.startswith("You're here") and text == "downstairs: take the stairs down"
@@ -232,7 +234,7 @@ def test_a_quest_giver_downstairs_is_said_to_be_on_the_arrow_the_next_box_and_th
     assert "(upstairs)" in ns2.NextWhere(ns2.GuideSteps(1)[1])
     # on the ground: nothing said
     L3, ns3 = _boot({})
-    assert _arrow(L3, ns3, 0.457, 0.507) == ("You're here · Cliffwatcher Longhorn", "")
+    assert _arrow(L3, ns3, 0.457, 0.507) == ("You're here\nCliffwatcher Longhorn", "")
 
 
 SQUARE = {400: [(45.0, 40.0), (55.0, 40.0), (55.0, 50.0), (45.0, 50.0)]}   # (the test map: 10 yards a percent)
@@ -247,7 +249,7 @@ def test_round_a_loop_the_arrow_points_at_the_route_then_along_it_against_their_
     p, on, d = ns.RouteAim(w)
     assert not on and (p.x, p.y) == (50.0, 40.0) and abs(d - 200) < 1e-6
     dist, _ = _arrow(L, ns, 0.50, 0.20)
-    assert dist == "200 yd · Cliffwatcher Longhorn (walks a loop)"
+    assert dist == "200 yd · ~30 s\nCliffwatcher Longhorn (walks a loop)"
     # 10 yards from it: 25 yards along it against the way it's walked (45,40 -> 55,40 -> ...: back towards 45, 40)
     L.execute("MOCK.px, MOCK.py = 0.50, 0.39")
     p, on, _ = ns.RouteAim(w)
@@ -257,8 +259,8 @@ def test_round_a_loop_the_arrow_points_at_the_route_then_along_it_against_their_
     p, on, _ = ns.RouteAim(w)
     assert on and abs(p.x - 45.0) < 1e-6 and abs(p.y - 41.5) < 1e-6
     dist, text = _arrow(L, ns, 0.50, 0.39)
-    assert dist == "On the path · Cliffwatcher Longhorn (walks a loop)" and text == "you're on the path they walk: follow it the way the arrow points"
-    assert any("Walks a loop here" in t for t in ns.ArrowTip().values())
+    assert dist == "On their path\nCliffwatcher Longhorn (walks a loop)" and text == "follow the arrow to meet them"
+    assert any("Walks a loop: the arrow takes you against their direction" in t for t in ns.ArrowTip().values())
 
 
 def test_up_and_down_a_path_the_arrow_goes_to_its_far_end_and_back():
@@ -275,7 +277,7 @@ def test_up_and_down_a_path_the_arrow_goes_to_its_far_end_and_back():
     L.execute("MOCK.px, MOCK.py = 0.46, 0.50")                              # halfway back: still back
     p, on, _ = ns.RouteAim(w)
     assert abs(p.y - 47.5) < 1e-6
-    assert _arrow(L, ns, 0.46, 0.50)[1] == "you're on the path they walk: follow it the way the arrow points"
+    assert _arrow(L, ns, 0.46, 0.50)[1] == "follow the arrow to meet them"
 
 
 def test_the_map_draws_the_route_the_step_npc_walks():
@@ -289,3 +291,26 @@ def test_the_map_draws_the_route_the_step_npc_walks():
     L2.execute("MOCK.px, MOCK.py = 0.50, 0.20")
     ns2.GuideInvalidate()
     assert ns2.DrawGuideMap(L2.eval("CreateFrame('Frame')"), 1441, 1000, 1000, 1)[0] == steps
+
+
+def test_a_named_mob_that_walks_a_loop_is_looked_for_along_it():
+    # Hezrul Bloodmark walks a loop round the oasis; the arrow went to the one spot he starts at
+    from tests.test_addon_lua import load_addon
+    from tests.test_opportunities import DATA, SETUP as OPP_SETUP
+    from tests.test_guide import SETUP, asked, _q
+    npcs = {**DB["npcs"], 21: {"name": "Hezrul Bloodmark", "min": 19, "max": 19, "zone": 400, "f": None,
+                               "spawns": {400: [(45.0, 40.0)]}, "path": SQUARE}}
+    quests = {**DB["quests"], 100: _q("Hezrul Bloodmark", 25, 10, obj={"n": [21]}, counts={21: 1})}
+    db = dict(DB, npcs=npcs, quests=quests, maps={400: 1441, 17: 1413}, steps={"H": "z400 a100 c100 t100"})
+    L, ns = load_addon(DATA, setup=OPP_SETUP + SETUP)
+    L.eval("loadstring")(QD.render(db, 0), "@Quests.lua")("Goldfang", ns)
+    L.execute("MOCK.fire('ADDON_LOADED', 'Goldfang')")
+    asked(L, ns)
+    L.execute("MOCK.fire('PLAYER_LOGIN')")
+    L.execute("MOCK.log = { { id = 100, title = 'Hezrul Bloodmark', complete = false, "
+              "objs = { { text = 'Hezrul Bloodmark slain: 0/1', finished = false } } } }")
+    L.execute("MOCK.px, MOCK.py = 0.50, 0.20")
+    ns.GuideInvalidate()
+    st = ns.GuideSteps(1)[1]
+    assert st.st.k == "c" and st.where.walks and st.where.route.loops
+    assert (st.where.x, st.where.y) == (50.0, 40.0)                          # (the nearest point of his loop)

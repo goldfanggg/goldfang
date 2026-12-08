@@ -38,6 +38,7 @@ function ns.VendorReason(info)
 	if not vendor or vendor <= 0 then return nil end
 	if info.quality == 0 then return "junk" end
 	if info.isBound then return nil end
+	if ns.QuestNeedsItem and ns.QuestNeedsItem(id) then return nil end   -- (a quest in your log or soon on your route wants it)
 	local it = ns.data and ns.data.items and ns.data.items[id]
 	if not it or it.ns or planReagents()[id] then return nil end
 	local verdict, rate = ns.PostVerdict(id)

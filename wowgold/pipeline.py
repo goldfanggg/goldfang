@@ -402,7 +402,16 @@ def main(argv=None) -> int:
                         dryrun = None
                     out = export(root, cfg)
                     log(f"addon: {out or 'Goldfang not installed in the game yet: Setup in the companion installs it'}")
-                    if out and dryrun and adir:
+                    from .addon import load_match
+                    from .dataformat import ADDON_NEWER, words
+                    match = load_match(root)
+                    if words(match):   # (the addon there isn't this companion's version: what was kept)
+                        log(f"addon: {words(match)}")
+                    if out and dryrun and adir and match.get("mismatch") == ADDON_NEWER:
+                        # (a newer addon's code against this companion's older test client could fail on what the
+                        # client lacks, not on the data, and put back files for nothing: 2026-12-07)
+                        log("addon: dry run skipped (the addon in the game is newer than this companion)")
+                    elif out and dryrun and adir:
                         try:
                             ok, msg = dryrun.check(adir, sv, before)
                         except Exception as e:  # noqa: BLE001  (the check must never cost the export)
@@ -425,7 +434,7 @@ def main(argv=None) -> int:
                 problems = [ln.strip() for ln in lines if "FAILED" in ln and "will retry" not in ln]
                 if status != "ok":
                     problems.append(status)
-                write_status(cfg, problems)
+                write_status(cfg, problems, root)
             except Exception as e:  # noqa: BLE001  (status is best effort)
                 print(f"status: FAILED ({type(e).__name__}: {e})", flush=True)
     # 2: the run finished but a step failed (the tray says "failed", --run-once exits non-zero)

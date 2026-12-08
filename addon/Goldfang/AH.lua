@@ -1116,6 +1116,12 @@ local function Build()
 	status:SetPoint("TOPRIGHT", action, "BOTTOMRIGHT", 0, -6)
 	status:SetJustifyH("LEFT")
 	status:SetSpacing(2)
+	-- (a fixed three lines: "Checking..." and the price lines came and went, and the buttons and list under them moved
+	-- with each; 2026-12-07 in game, the owner: "can that space always be there ... so it's not constantly resizing?")
+	status:SetJustifyV("TOP")
+	status:SetHeight(3 * 12 + 2 * 2 + 2)
+	if status.SetMaxLines then status:SetMaxLines(3) end
+	status:SetWordWrap(true)
 	panel.status = status
 
 	local skip = UI.TextButton(panel, "Skip", function() ns.AHSkip() end)

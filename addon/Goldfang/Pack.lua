@@ -65,6 +65,8 @@ function ns.CharactersLabel()
 end
 
 function ns.RulesetSet(kind, rs, build)
+	-- (a file made for another version of the addon, one this version can't read: left out, Formats.lua)
+	if ns.DataRejected and ns.DataRejected(kind) then return end
 	local now = ns.Ruleset()
 	if now then
 		if rs == now then apply(kind, rs, build) end

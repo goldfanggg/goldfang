@@ -99,7 +99,7 @@ def test_indoors_a_kill_step_is_not_you_are_here_through_the_roof():
       CreateVector2D = CreateVector2D or function(x, y) return { x = x, y = y } end""")
     ns.ArrowTarget(L.table_from({"area": 400, "x": 41.25, "y": 68.15, "objective": True}), "Sting of the Scorpid", "right here")
     text = L.eval("GoldfangArrow and GoldfangArrow.dist and GoldfangArrow.dist:GetText() or ''") or ""
-    assert text == "|cff8d8b85outside: find the way out|r"                 # not "You're here"
+    assert text == "|cff8d8b85It's outside: head out the door|r"           # not "You're here"
 
 
 def test_where_you_loot_talk_and_hand_in_is_learned_and_used():
@@ -256,11 +256,23 @@ MAP_OPEN = """
 UIParent.GetEffectiveScale = function() return 1 end
 local canvas = CreateFrame('Frame'); canvas:SetSize(1000, 1000); canvas.GetEffectiveScale = function() return 1 end
 MOCK.starts = {}
-canvas.CreateLine = function()   -- a line that keeps where it starts
+local function keepStart()   -- a line that keeps where it starts
   local ln = CreateFrame('Frame')
   ln.SetStartPoint = function(s, _, _, x, y) s.sx, s.sy = x, y end
   MOCK.starts[#MOCK.starts + 1] = ln
   return ln
+end
+canvas.CreateLine = keepStart
+-- (the lines are drawn on Goldfang's own frame on the canvas, Pins.lua's lineHost: its frames' lines kept too)
+local make = CreateFrame
+CreateFrame = function(kind, name, parent, ...)
+  local f = make(kind, name, parent, ...)
+  if parent == canvas then
+    f.CreateLine = keepStart
+    f.SetFrameLevel = function(s, n) s._level = n end
+    f.GetFrameLevel = function(s) return s._level end
+  end
+  return f
 end
 WorldMapFrame = CreateFrame('Frame'); WorldMapFrame.ScrollContainer = { Child = canvas }
 WorldMapFrame.GetMapID = function() return 1441 end
@@ -324,7 +336,7 @@ def test_a_quest_giver_found_indoors_is_reached_by_its_way_in():
     assert via.kind == "door" and via.into and abs(via.x - 42.75) < 0.3 and abs(via.y - 69.25) < 0.3
     L.execute("CreateVector2D = CreateVector2D or function(x, y) return { x = x, y = y } end")
     ns.ArrowTarget(step.where, step.title, "here")
-    assert "the way in" in L.eval("GoldfangArrow.dist:GetText()")
+    assert "to the door" in L.eval("GoldfangArrow.text:GetText()")   # (the way: its own line)
     # the map line: you -> the way in -> the step
     pts = list(ns.GuideMapPoints(1441).values())
     assert pts[0].inside
@@ -355,28 +367,28 @@ def test_the_way_in_is_left_once_reached_and_only_taken_when_it_is_on_the_way():
       UnitGUID = function(u) return u == 'npc' and 'Creature-0-1-2-3-10-000AB' or nil end
       MOCK.fire('GOSSIP_SHOW')""")   # (Cliffwatcher Longhorn, Pacify the Centaur's giver, found inside)
     L.execute("CreateVector2D = CreateVector2D or function(x, y) return { x = x, y = y } end")
-    text = lambda: L.eval("GoldfangArrow.dist:GetText()")
+    text = lambda: L.eval("GoldfangArrow.text:GetText()")   # (the way: its own line)
     # a door farther from the step than you are: not its way in, straight at it
     L.execute("MOCK.inside = false; MOCK.px, MOCK.py = 0.412, 0.672")
     ns.GuideInvalidate()
     step = ns.GuideSteps(1)[1]
     assert step.where.inside
     ns.ArrowTarget(step.where, step.title, "here")
-    assert "the way in" not in text()
+    assert "to the door" not in text()
     # from afar, by the way in...
     L.execute("MOCK.gametime = MOCK.gametime + 5; MOCK.px, MOCK.py = 0.50, 0.80")
     ns.ArrowUpdate()
-    assert "the way in" in text()
+    assert "to the door" in text()
     # ...at it and still outside: done with it, straight at the step, and still after stepping back out
     L.execute("MOCK.gametime = MOCK.gametime + 5; MOCK.px, MOCK.py = 0.4275, 0.6925")
     ns.ArrowUpdate()
-    assert "the way in" not in text()
+    assert "to the door" not in text()
     L.execute("MOCK.gametime = MOCK.gametime + 5; MOCK.px, MOCK.py = 0.45, 0.72")
     ns.ArrowUpdate()
-    assert "the way in" not in text()
+    assert "to the door" not in text()
     # another step: its own way in again
     ns.ArrowTarget(L.eval("{ area = %d, x = 41.3, y = 68.2, inside = true }" % step.where.area), "Another", "here")
-    assert "the way in" in text()
+    assert "to the door" in text()
 
 
 def test_gf_learned_says_what_goldfang_has_learned_so_far():
@@ -464,6 +476,14 @@ def test_who_gives_and_takes_a_quest_is_learned_where_you_see_it():
     assert L.eval("GoldfangDB.learn.qs[777]") == "n10@400:50.0,55.0"
 
 
+def searched(ns, target):
+    """the arrow's way to a target once its walked route is found: searched a frame at a time (ns.WalkPump), straight at
+    it meanwhile (2026-12-07, Details > Speed: searched at once it was ~13 ms in the frame a new step was shown)"""
+    if ns.PathVia(target) is None:
+        ns.WalkPump(1e9)
+    return ns.PathVia(target)
+
+
 def test_the_arrow_aims_past_route_points_you_have_reached_and_walks_on_beside_a_route():
     # 2026-12-02 in game, the owner: "the arrow doesn't swap soon enough ... I'm close to it and kinda past it, I think
     # the radius for me getting there needs to be bigger": walking beside the road to the zeppelin, it held "42 yd along
@@ -474,7 +494,7 @@ def test_the_arrow_aims_past_route_points_you_have_reached_and_walks_on_beside_a
     walk(L, ns, road)
     target = L.table_from({"area": 400, "x": 50.0, "y": 20.0})
     L.execute("MOCK.px, MOCK.py = 0.492, 0.60")                              # 40 yd west of it, going north
-    via = ns.PathVia(target)
+    via = searched(ns, target)
     assert via is None or (via.kind == "route" and via.y < 50)               # on north, not across to the road
     # an L round a cliff: the bend is still followed, and once you're within reach of it, the arrow aims past it
     L, ns = boot()
@@ -482,9 +502,56 @@ def test_the_arrow_aims_past_route_points_you_have_reached_and_walks_on_beside_a
     walk(L, ns, [(40 + i * 0.5, 50.0) for i in range(41)] + [(60.0, 50 - i * 0.5) for i in range(1, 21)])
     target = L.table_from({"area": 400, "x": 60.0, "y": 40.0})
     L.execute("MOCK.px, MOCK.py = 0.45, 0.50")
-    via = ns.PathVia(target)
+    via = searched(ns, target)
     assert via.kind == "route" and abs(via.y - 50.0) <= 0.6 and via.x > 58   # the bend
     L.execute("MOCK.px, MOCK.py = 0.595, 0.50; MOCK.t = (MOCK.t or 0) + 5")  # 25 yd short of it
     L.execute("GetTime = function() return 99999 end")
-    via = ns.PathVia(target)
+    via = searched(ns, target)
     assert via is None or via.y < 49.5                                       # past it, up the north leg
+
+
+def test_the_walked_line_bends_where_you_walked_not_at_every_square():
+    """2026-12-06, the owner: the learned-path lines showed square corners, stair-steps from the ~25-yard squares. A
+    road walked at a slant and round a bend: the line is the fewest points it bends at, every point of it near a square
+    you walked (Paths.lua's NEAR_SQUARE), not the squares' staircase (Douglas-Peucker kept 32 points, 30 corners)"""
+    import math
+    L, ns = boot()
+    route, x, y, ang = [], 30.0, 30.0, math.radians(17)
+    for i in range(400):                                   # (a sample each 3.5 yards, a little wobble)
+        if i == 220:
+            ang = math.radians(70)
+        x += 0.07 * math.cos(ang)
+        y += 0.07 * math.sin(ang) + 0.01 * math.sin(i / 9)
+        route.append((x, y))
+    walk(L, ns, route)
+    a, b = route[0], route[-1]
+    squares = list(ns.PathRoute(1441, *a, *b).values())
+    line, walked = ns.PathLine(1441, *a, *b)
+    pts = [(p.x, p.y) for p in line.values()]
+    assert walked and pts[0] == a and pts[-1] == b
+    assert len(pts) <= 10 < len(squares)
+    turns = 0
+    for p, q, r in zip(pts, pts[1:], pts[2:]):
+        v1, v2 = (q[0] - p[0], q[1] - p[1]), (r[0] - q[0], r[1] - q[1])
+        cos = (v1[0] * v2[0] + v1[1] * v2[1]) / (math.hypot(*v1) * math.hypot(*v2))
+        turns += math.degrees(math.acos(max(-1, min(1, cos)))) > 20
+    assert turns <= 2                                      # (the bend, its corner cut; not a step each few squares)
+    walked_sq = {(math.floor(x * 2), math.floor(y * 2)) for x, y in route}
+    for p, q in zip(pts[1:-2], pts[2:-1]):                 # (every point of it within ~20 yards of where you walked;
+                                                           # the ends: where you are and the step, joined to the line)
+        n = max(1, int(math.dist(p, q) / 0.05))
+        for k in range(n + 1):
+            sx, sy = (p[0] + (q[0] - p[0]) * k / n) * 2, (p[1] + (q[1] - p[1]) * k / n) * 2
+            assert any((cx + 0.5 - sx) ** 2 + (cy + 0.5 - sy) ** 2 <= 0.85 ** 2 or (cx, cy) == (math.floor(sx), math.floor(sy))
+                       for cx, cy in walked_sq if abs(cx - sx) < 2 and abs(cy - sy) < 2)
+    # where the walking map says a line crosses ground you can't walk (a cliff, a wall: Walk.lua), it isn't drawn: the
+    # line keeps to the walked squares' own steps there (the ends: where you are and the step)
+    L, ns = boot()
+    walk(L, ns, route)
+    L.eval("""function(ns)
+      ns.WalkHasMap = function() return true end
+      ns.WorldOf = function(map, x, y) return 1, -y * 5000, -x * 5000 end
+      ns.WalkLineClear = function() return false end
+    end""")(ns)
+    kept, _ = ns.PathLine(1441, *a, *b)
+    assert len(list(kept.values())) == len(squares)

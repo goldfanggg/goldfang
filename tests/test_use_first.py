@@ -25,7 +25,7 @@ def _boot(have=True):
     L.execute("MOCK.fire('PLAYER_LOGIN')")
     L.execute("MOCK.lvl = 26; MOCK.px, MOCK.py = 0.40, 0.44")
     L.execute("MOCK.log = { { id = 180, title = 'A Lesson in Divinity', complete = true, objs = {} } }")
-    L.execute(f"MOCK.counts[6866] = {1 if have else 0}; GetItemSpell = function(id) if id == 6866 then return 'Resurrect', 1 end end;"
+    L.execute(f"MOCK.counts[6866] = {1 if have else 0}; C_Item.GetItemSpell = function(id) if id == 6866 then return 'Resurrect', 1 end end;"
               " local gii = GetItemInfo; GetItemInfo = function(id, ...) if id == 6866 then return 'Symbol of Life' end"
               " if gii then return gii(id, ...) end end")
     ns.GuideInvalidate()
@@ -37,7 +37,7 @@ def test_the_hand_in_says_to_use_the_item_on_them_first():
     st = ns.GuideSteps(2)[1]
     assert st.title.startswith("Use Symbol of Life on Deathguard Falgan, then hand in A Lesson in Divinity")
     assert ns.GuideItemFor(180) == 6866
-    item, who = ns.GuideButtonItem(st, True)
+    item, who, _ = ns.GuideButtonItem(st, True)
     assert item == 6866 and who == "Deathguard Falgan"
 
 

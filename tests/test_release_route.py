@@ -101,16 +101,24 @@ def test_each_version_puts_its_quest_data_in(tmp_path, monkeypatch):
     from wowgold import paths as P
     res = tmp_path / "res"
     (res / "release").mkdir(parents=True)
-    (res / "release" / "Quests.lua").write_text("-- 0.29.13's quests", encoding="utf-8")
-    (res / "release" / "GuideData.lua").write_text("-- 0.29.13's route", encoding="utf-8")
+    (res / "release" / "Quests.lua").write_text("-- 0.29.13's quests\n-- written by Goldfang 0.29.13\n", encoding="utf-8")
+    (res / "release" / "GuideData.lua").write_text("-- 0.29.13's route\n", encoding="utf-8")
     dst = tmp_path / "AddOns" / "Goldfang"
     dst.mkdir(parents=True)
     (dst / "Quests.lua").write_text("-- 0.29.5's quests " + "x" * 5000, encoding="utf-8")   # (a full one: was kept)
     monkeypatch.setattr(AD, "addon_dir", lambda cfg: dst)
     monkeypatch.setattr(P, "resource_root", lambda: res)
     AD.install(Path(__file__).resolve().parents[1], {})
-    assert (dst / "Quests.lua").read_text(encoding="utf-8") == "-- 0.29.13's quests"
-    assert (dst.parent / "Goldfang_Guide" / "GuideData.lua").read_text(encoding="utf-8") == "-- 0.29.13's route"
+    # (since 2026-12-07 in the addon's shipped names, as the CurseForge zip has them; the companion's own Quests.lua is
+    # the hourly run's and stays: the game uses the shipped one while it's older, wowgold.dataformat)
+    shipped = (dst / "QuestsShipped.lua").read_text(encoding="utf-8")
+    assert "-- 0.29.13's quests" in shipped and "-- written by Goldfang 0.29.13" in shipped and "UseCompanionQuests(\"0.29.13\")" in shipped
+    assert "-- 0.29.13's route" in (dst.parent / "Goldfang_Guide" / "GuideDataShipped.lua").read_text(encoding="utf-8")
+    assert (dst / "Quests.lua").read_text(encoding="utf-8").startswith("-- 0.29.5's quests")
+    # a release build's, already in that form (the companion carries those since 2026-12-07): as it is
+    (res / "release" / "Quests.lua").write_text(shipped, encoding="utf-8")
+    AD.install(Path(__file__).resolve().parents[1], {})
+    assert (dst / "QuestsShipped.lua").read_text(encoding="utf-8") == shipped
 
 
 def test_a_route_quest_this_questiedb_hasnt_is_left_out():

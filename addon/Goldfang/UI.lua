@@ -47,7 +47,7 @@ end
 function UI.ItemIcon(itemID)
 	if not itemID then return QUESTION end
 	local icon = C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(itemID)
-	if not icon and GetItemIcon then icon = GetItemIcon(itemID) end
+	if not icon then icon = ns.ItemIcon(itemID) end
 	return (icon and not secret(icon)) and icon or QUESTION
 end
 

@@ -125,7 +125,7 @@ def test_the_crafting_tab_is_named_for_any_profession_and_uses_its_icon():
     L.execute("MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN'); SlashCmdList.GOLDFANG('crafting')")
     assert strip(L.execute("return GoldfangDetailsFrame.buttons.crafting.label:GetText()")) == "Crafting"   # a Details section now
     rows = list(L.execute("return GoldfangCurrentItems()").values())
-    assert rows[0]["header"] == "Leatherworking"
+    assert rows[0]["header"] == "Leatherworking 55/75"   # (its rank in the header since the coach, 2026-12-07)
     assert next(r for r in rows if r["title"] == "To 125")["icon"].endswith("Trade_LeatherWorking")
 
 

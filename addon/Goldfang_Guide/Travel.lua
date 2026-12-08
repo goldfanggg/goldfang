@@ -1,30 +1,54 @@
 -- Travel (release plan 8c, 2026-11-17): the steps a guide puts between quests to get you there. All of them are advice
 -- and a place for the arrow; nothing is taken or clicked for you.
---   boat / zeppelin   the next step is on another continent: the dock that goes there
+--   boat / zeppelin   the next step is on another continent: the dock that goes there (or one on this continent that
+--                     gets you there sooner)
 --   get a flight path a flight master of your side close by that you haven't talked to
---   fly               the next step is far and a flight path you know is near it
---   hearth            your hearthstone is ready and home is near the next step (the item button is your hearthstone)
---   home              you're about to quest here a while: make this inn your home
+--   fly               flying gets you to the next step a minute or more sooner than walking (the travel clock, below)
+--   hearth            your hearthstone is ready and gets you there a minute or more sooner (the item button is your
+--                     hearthstone)
+--   home              the route will come back here from afar and the hearth will save time then: make this inn home
 -- What you know is what the game showed Goldfang: the flight map each time you open it, your inn when you set it.
 local _, ns = ...
 
 local HEARTHSTONE = 6948
-local FAR = 1500            -- yards: a step this far away is worth flying or hearthing to
+-- the travel clock (2026-12-05, the owner, after a day of travel complaints: "I think we should be calculating the travel
+-- time, and going off that"; at Camp Taurajo's flight master, sent to walk round the mesa and up the lift to Thunder
+-- Bluff's trainer: "is walking to this trainer from camp taurajo genuinely faster than flying"): every way to the next
+-- step timed, and the quickest taken
+--   walk     on the ground (Walk.lua: round mountains, up lifts), at your pace (riding once you can: canRide)
+--   fly      to a flight master you know, the flight (as you've flown it, Learn.lua; else its straight line at FLY and
+--            FLY_OVER for the takeoff and landing), on from where it lands; taken when it saves FLY_SAVES
+--   hearth   the cast and the load, on from your inn (a flight on from there too); when it saves HEARTH_SAVES
+--   boat     a zeppelin or boat with both docks on this continent: to its dock, the crossing, on from where it lands
+-- No yards decide it: a step under TRIVIAL is walked, and a way is only worked out on the ground when its best case
+-- (straight lines) could beat the walk's worst (MAX_RATIO times the straight line), so nothing is searched for a step
+-- no flight, hearth or boat could help with (a new character's login). The rules stay on top: no travel while you
+-- escort someone, flight paths you've shown you know, the inn's (homeForUse)
+local TRIVIAL = 300         -- yards: a step this close is walked
+local MAX_RATIO = 4         -- the most a walk is over its straight line (wowgold.walkratio's MAX_FACTOR)
+local FLY_SAVES, FLY_OVER = 60, 20   -- seconds: a flight saves this much over walking to be taken; a takeoff and landing
+local MOUNT_LEVEL, MOUNT_SPEED = 40, 1.6   -- (wowgold.routetime's: riding from 40 on Forever, bought, 60% faster)
+local FAR = 1500            -- yards: a long trip, GuideOrder's (ns.HEARTH_FAR: a hand-in by you before one)
 local FP_NEAR, INN_NEAR = 450, 300   -- yards: a flight master or innkeeper this close is "here"
 local HOME_SAME = 4   -- map percent: your home within this of an inn is that inn
 local RUN, FLY = 7, 30      -- yards a second on foot, on a flight
 local HEARTH_SECS = 30      -- the hearthstone's cast and the load
 local SWITCH_SECS = 60      -- seconds: how much quicker another way must be before a step's travel choice changes
+local BOAT_SECS = 240       -- a zeppelin or boat: the wait and the crossing
 -- the inn as a way to travel (2026-12-04, the owner: "if I'm questing in an area and the handins are at the inn there
 -- lets set the hearth and use the stone when it would reasonably save me time and I have no expected use for it within
--- the next hour"): home where HUB_MIN or more of the area's next hand-ins are within HUB_NEAR of an inn; the hearth
--- when it saves HEARTH_SAVES or more and the route has no better use for it before the stone is back
--- Played to 60 (2026-12-04, the play-through's homes and hearths counted, GF_TRAVEL_TUNE): the hand-in town for home
--- cost 0.9 h (Orc) and 0.2 h (Human), binding half as often; a 2-minute least saving and the hour's look-ahead 0.2 h
--- each. So home stays where 12+ of the route's steps are left in the area and the hearth whenever it's quicker (the
--- defaults below); the others stay for comparing (TravelTune hub = true, saves = n, ahead = true)
-local HUB_NEAR, HUB_MIN, HEARTH_SAVES, UPCOMING_STEPS = 250, 2, 0, 40
+-- the next hour"): the hearth when it saves HEARTH_SAVES or more (TravelTune saves = n) and, with TravelTune ahead =
+-- true, the route has no better use for it before the stone is back (HearthBetterLater, HUB_NEAR of home). Played to
+-- 60 on 2026-12-04 those two were 0.2 h slower each; 2026-12-05 (homes saved under their zone's own area) neither
+-- changed a thing for five races: every hearth taken saved over a minute. Home: homeForUse, below. HEARTH_SAVES 60 since
+-- the travel clock (2026-12-05): the hearth is weighed for any step, not only one 1,500 yd off, so a minute, as a
+-- flight's (FLY_SAVES) and a switch's (SWITCH_SECS)
+local HUB_NEAR, HEARTH_SAVES, UPCOMING_STEPS = 250, 60, 40
 local chosen                -- the travel choice last shown: { key = the step's place, kind = "hearth", "fly" or "walk" }
+local leaving, leavingN, LEAVE_FOR = {}, 0, 600   -- places a flight or the hearth was shown for -> when (ns.TravelLeaves)
+local function placeKey(w)   -- (a step's place, to the map percent: what a travel choice is remembered by)
+	return string.format("%s:%d:%d", tostring(w.map or w.area), math.floor(w.x or 0), math.floor(w.y or 0))
+end
 
 -- the docks (public facts: the zone and where on its map), both ways; side H, A or B (anyone)
 local TRANSPORT = {
@@ -43,7 +67,21 @@ local TRANSPORT = {
 }
 
 local function side() return (UnitFactionGroup and UnitFactionGroup("player") == "Alliance") and "A" or "H" end
+local NONE = {}   -- (an empty list, never written to)
 local function pt(t) return { area = t[1], x = t[2], y = t[3] } end
+-- a crossing's two docks as places and their continents, worked out once (the clock looks at the crossings on your
+-- continent for every step): { from, to, fc, tc }, nil until the game can place them. Not to be changed by its callers
+local docksAt = {}
+local function dockOf(tr)
+	local d = docksAt[tr]
+	if d then return d end
+	local from, to = pt(tr.from), pt(tr.to)
+	local fc, tc = ns.WorldPos and ns.WorldPos(from), ns.WorldPos and ns.WorldPos(to)
+	if not (fc and tc) then return nil end
+	d = { from = from, to = to, fc = fc, tc = tc }
+	docksAt[tr] = d
+	return d
+end
 local function me() return ns.PlayerName and ns.PlayerName() or "?" end
 
 local function store()
@@ -54,6 +92,37 @@ local function store()
 end
 
 local between = ns.YardsBetween   -- (Common.lua)
+
+-- whether you can ride (2026-12-06: riding at 40 costs 100 g with the first mount, so not every 40 rides; the
+-- play-through and the route builder ride once the money covers it): from MOUNT_LEVEL, once you've been seen mounted
+-- or the game says you know a riding spell (Apprentice Riding and up, where the client has them), kept per character
+-- in the travel store. Can't tell: on foot
+local RIDING_SPELLS = { 33388, 33391, 34090, 34091 }
+local function canRide()
+	local lvl = UnitLevel and UnitLevel("player")
+	if type(lvl) ~= "number" or lvl < MOUNT_LEVEL then return false end
+	local t = ns.db and store() or {}
+	if t.rides then return true end
+	local up = IsMounted and IsMounted()
+	if up == true then
+		t.rides = true
+		return true
+	end
+	for _, id in ipairs(RIDING_SPELLS) do
+		if (IsPlayerSpell and IsPlayerSpell(id) == true) or (IsSpellKnown and IsSpellKnown(id) == true) then
+			t.rides = true
+			return true
+		end
+	end
+	return false
+end
+ns.TravelCanRide = canRide   -- (tests)
+
+-- yards a second you go on foot: running, riding once you can (the play-through's and the route builder's pace)
+local function pace()
+	return canRide() and RUN * MOUNT_SPEED or RUN
+end
+ns.TravelPace = pace   -- (tests)
 
 -- your home (the inn you're bound to, as the game showed it), and whether your hearthstone is in your bags and ready
 -- (Guide.lua's hearthFirst: the far stop first, then home)
@@ -76,24 +145,42 @@ local function hearthLeft()
 end
 ns.HearthLeft = hearthLeft
 
-function ns.HearthHome()
+-- your home's area, the guide's own for its map (ns.AreaOfMap, as "here" is): 2026-12-05 in game, the owner, bound at
+-- Camp Taurajo, was told to bind at the Crossroads: the home was kept with the first area of several on the Barrens
+-- map (1717, not 17), so "your home is in this zone" never held. Put right on every read, for homes kept that way
+local function homeOf()
 	local home = store().home
+	if home and home.map and ns.AreaOfMap then
+		local a = ns.AreaOfMap(home.map)
+		if a then home.area = a end
+	end
+	return home
+end
+ns.HomeOf = homeOf   -- (tests)
+
+function ns.HearthHome()
+	local home = homeOf()
 	if not (home and home.area) then return nil, false end
 	local have = (C_Item and C_Item.GetItemCount and C_Item.GetItemCount(HEARTHSTONE) or 0) > 0
 	return home, have and hearthLeft() == 0
 end
-ns.HEARTH_FAR = FAR   -- (a step this far from you is what the hearth is offered for: TravelSteps below)
+ns.HEARTH_FAR = FAR   -- (a long trip, as GuideOrder's hand-ins before one take it)
 
--- the flight masters of your side ({id, name, area, x, y}), from the services table
+-- the flight masters of your side ({id, name, area, x, y}), from the services table (worked out once: the list is the
+-- same all session, and the guide asks on every pass; not to be changed by its callers)
+local fmList, fmFrom, fmSide
 local function flightMasters()
-	local out, s = {}, side()
-	for _, n in ipairs(ns.ServiceList and ns.ServiceList("flight") or {}) do
+	local list, s = ns.ServiceList and ns.ServiceList("flight") or {}, side()
+	if fmList and fmFrom == list and fmSide == s then return fmList end
+	local out = {}
+	for _, n in ipairs(list) do
 		if not n.f or n.f:find(s, 1, true) then
 			for area, pts in pairs(n.spawns) do
 				if #pts >= 2 then out[#out + 1] = { id = n.id, name = n.name, area = area, x = pts[1], y = pts[2] } end
 			end
 		end
 	end
+	fmList, fmFrom, fmSide = out, list, s
 	return out
 end
 
@@ -191,17 +278,25 @@ end
 local UNWALKED = 2
 local walkCache, walkN = {}, 0
 local lastTo, lastN = {}, 0   -- (the places -> the walks there last worked out, from wherever)
+-- (one of these searches waiting at a time: a guide pass a frame at a time is begun again as you move on, and each began
+-- one from where you were then, so they queued up behind each other, tens of ms of searching for places you'd left,
+-- ahead of the arrow's and the map's; 2026-12-07, the speed check. The next pass asks from where you are by then)
+local trvWaiting
 local WALK_AGAIN, WALK_FOR = 100, 30
 -- (both had one more each time you'd gone 100 yards or the places changed, kept for the session: 2026-12-04, the owner:
 -- "trim and optimize". Past WALK_KEEP, the walks older than WALK_FOR go, and lastTo starts again)
 local WALK_KEEP = 128
 local LAST_NEAR = 400   -- yards: last walks from within this of you stand in while yours are worked out
-local function walksFrom(p, points)
+-- cap (yards, optional): no walk past it is worked out, one past it counts cap or UNWALKED times its line, whichever is
+-- more. The clock passes the walk to the step itself: a leg longer than that can't make another way quicker, and a
+-- search to the flight masters 8,000 yd round was kept after the session (2026-12-05, the speed check: +1.3 MB of the
+-- walking map's kept searches)
+local function walksFrom(p, points, cap)
 	local out = {}
 	for k, q in ipairs(points) do out[k] = between(p, q) end
 	local pc, px, py
 	if ns.WorldPos then pc, px, py = ns.WorldPos(p) end
-	if not (pc and ns.WalkFrom) then return out end
+	if not (pc and ns.WalkFrom) then return out, true end   -- (no walking map: the straight lines are the answer)
 	local targets, idx, parts = {}, {}, { pc }
 	for k, q in ipairs(points) do
 		local qc, qx, qy = ns.WorldPos(q)
@@ -216,6 +311,7 @@ local function walksFrom(p, points)
 	-- often; 25 yards and 15 seconds before, 2026-12-02: a search each time, the stutter)
 	local to = table.concat(parts, ":")
 	local key = math.floor(px / WALK_AGAIN) .. ":" .. math.floor(py / WALK_AGAIN) .. ":" .. to
+		.. (cap and (":" .. math.floor(cap / 100)) or "")
 	-- (the last walks there from about here, LAST_NEAR: from the dock, not from you; 2026-12-05, the review: keyed by the
 	-- places alone, a zeppelin's dock-to-step walk could stand in for yours to the same step)
 	local near = math.floor(px / LAST_NEAR) .. ":" .. math.floor(py / LAST_NEAR) .. ":" .. to
@@ -227,11 +323,12 @@ local function walksFrom(p, points)
 	for _, v in pairs(out) do if v and v > far then far = v end end
 	-- (8,000 yards at most: a walk longer than that is a flight anyway, and a search that far is slow)
 	local limit = math.min(8000, math.max(4000, far * 3))
+	if cap then limit = math.min(limit, cap) end
 	local function settle(walked)
 		local got = {}
 		for k, v in pairs(out) do got[k] = v end
 		if walked then
-			for j, k in pairs(idx) do got[k] = walked[j] or (got[k] * UNWALKED) end
+			for j, k in pairs(idx) do got[k] = walked[j] or math.max(got[k] * UNWALKED, cap or 0) end
 		end
 		if not walkCache[key] then
 			walkN = walkN + 1
@@ -249,18 +346,82 @@ local function walksFrom(p, points)
 	end
 	if not ns.WalkLater then return settle(ns.WalkFrom(pc, px, py, targets, limit)), true end
 	-- (a frame at a time, Walk.lua: the last walks to the same places meanwhile, or the straight lines)
-	ns.WalkLater("trv:" .. key, function() return ns.WalkFrom(pc, px, py, targets, limit) end, function(walked)
-		settle(walked)   -- (the guide's next look has it: not worked out again for it, that's the dear part)
-	end)
+	if not (trvWaiting and ns.WalkBusy and ns.WalkBusy(trvWaiting)) then
+		trvWaiting = "trv:" .. key
+		ns.WalkLater(trvWaiting, function() return ns.WalkFrom(pc, px, py, targets, limit) end, function(walked)
+			settle(walked)   -- (the guide's next look has it: not worked out again for it, that's the dear part)
+		end)
+	end
 	return lastTo[near] or out, false   -- (false: still being worked out; quickest says so)
 end
 
+-- the walk on the ground from p to one place q, yards, and whether it's in (false: being worked out). One directed
+-- search to it (Walk.lua's WalkPath, the same cells and costs as WalkFrom's), nothing of it kept but the number
+-- (2026-12-05, the speed check: the clock's first look at each step, a WalkFrom from you each time, kept a search's
+-- field of up to 60,000 cells after the session, +1.3 MB). Past the same limit as walksFrom's, UNWALKED times the line
+local oneY, oneAt, oneN = {}, {}, 0
+local CAP_SLACK = 50   -- yards over the walk to the step a leg's search goes (the two searches add the same steps in another order)
+local function walkTo(p, q)
+	local straight = between(p, q)
+	if not straight then return nil, true end
+	local pc, px, py = ns.WorldPos(p)
+	local qc, qx, qy = ns.WorldPos(q)
+	-- (no walking map there: the straight line, as walksFrom)
+	if not (pc and qc == pc and ns.WalkPath and ns.WalkHasMap and ns.WalkHasMap(pc)) then return straight, true end
+	local f = math.floor
+	local key = f(px / WALK_AGAIN) .. ":" .. f(py / WALK_AGAIN) .. ":" .. pc .. ":" .. f(qx / 25) .. "," .. f(qy / 25)
+	local now = GetTime and GetTime() or 0
+	if oneY[key] and now - oneAt[key] < WALK_FOR then return oneY[key], true end
+	local limit = math.min(8000, math.max(4000, straight * 3))
+	local function settle(_, len)
+		local y = (len and len <= limit) and len or straight * UNWALKED
+		if not oneY[key] then
+			oneN = oneN + 1
+			if oneN > WALK_KEEP then oneY, oneAt, oneN = {}, {}, 1 end
+		end
+		oneY[key], oneAt[key] = y, now
+		return y
+	end
+	if not ns.WalkLater then return settle(ns.WalkPath(pc, px, py, qx, qy)), true end
+	ns.WalkLater("trv1", function() return ns.WalkPath(pc, px, py, qx, qy) end, settle)   -- (one at a time)
+	return nil, false
+end
+
+-- seconds the flight from one flight master to another takes: as you've flown it (Learn.lua: takeoff to landing, the
+-- middle of your last few), else its straight line at FLY and FLY_OVER. The game gives no flight times (2026-12-05: on
+-- Forever's client the flight map lists its points, their hops (TaxiGetNodeSlot) and costs, no times; the "Est. flight
+-- time" some players see on its tooltip is another addon's own table), so a flight you've taken is timed (below)
+-- (each pair's seconds kept, by the flight masters' own tables (flightMasters' list is the session's): the straight
+-- line doesn't change, and your times only when Learn.lua's version of them does)
+local pairSecs, pairV = setmetatable({}, { __mode = "k" }), nil
+local function flightSecs(f, t)
+	local v = ns.LearnFlyVersion and ns.LearnFlyVersion() or 0
+	if v ~= pairV then pairSecs, pairV = setmetatable({}, { __mode = "k" }), v end
+	local row = pairSecs[f]
+	if not row then row = {}; pairSecs[f] = row end
+	local s = row[t]
+	if s == nil then
+		s = ns.LearnedFlightTime and ns.LearnedFlightTime(f.id, t.id)
+		if not s then
+			local d = between(f, t)
+			s = d and (d / FLY + FLY_OVER) or false
+		end
+		row[t] = s
+	end
+	return s or nil
+end
+ns.TravelFlightSecs = flightSecs   -- (tests)
+
 -- the quickest way from a to b on foot and by the flights you know: seconds, the first and last flight master (or
--- nil: on foot), and whether the walks were all worked out (false: some still straight lines, being worked out).
+-- nil: on foot), whether the walks were all worked out (false: some still straight lines, being worked out), the walk
+-- (seconds, on foot all the way), and the quickest flight's seconds and flight masters, quicker than the walk or not
+-- (the step's why says both: 2026-12-05, "is walking ... genuinely faster than flying").
 -- straight: straight lines only (2026-12-04, the owner: "these screenshots are about 3 seconds apart, why isn't it a
 -- clear decision?": fly or hearth was decided with one side's walks in and the other's not, and flipped when they came)
-local function quickest(a, b, known, straight)
+-- spd: yards a second on foot (pace())
+local function quickest(a, b, known, straight, spd, cap)
 	if not between(a, b) then return nil end
+	spd = spd or pace()
 	-- (the walks: from a to b and to each flight master, from b to each: both ways the same)
 	local pts = { b }
 	for _, f in ipairs(known) do pts[#pts + 1] = f end
@@ -270,27 +431,66 @@ local function quickest(a, b, known, straight)
 		for k, q in ipairs(pts) do fromA[k] = between(a, q) end
 		for k, q in ipairs(known) do fromB[k] = between(b, q) end
 	else
-		fromA, okA = walksFrom(a, pts)
-		fromB, okB = walksFrom(b, known)
+		fromA, okA = walksFrom(a, pts, cap)
+		fromB, okB = walksFrom(b, known, cap)
 	end
 	local walk = fromA[1]
 	if not walk then return nil end
-	local best, bf, bt = walk / RUN, nil, nil
+	local walkS = walk / spd
+	local fly, ff, ft
 	for i, f in ipairs(known) do
 		local fa = fromA[i + 1]
-		if fa and fa / RUN < best then
+		if fa and (not fly or fa / spd < fly) then
 			for j, t in ipairs(known) do
 				if t ~= f then
-					local tb, ft = fromB[j], between(f, t)
-					if tb and ft then
-						local s = fa / RUN + ft / FLY + 20 + tb / RUN
-						if s < best then best, bf, bt = s, f, t end
+					local tb, fs = fromB[j], flightSecs(f, t)
+					if tb and fs then
+						local s = fa / spd + fs + tb / spd
+						if not fly or s < fly then fly, ff, ft = s, f, t end
 					end
 				end
 			end
 		end
 	end
-	return best, bf, bt, okA and okB
+	if fly and fly < walkS then return fly, ff, ft, okA and okB, walkS, fly, ff, ft end
+	return walkS, nil, nil, okA and okB, walkS, fly, ff, ft
+end
+-- the quickest a flight from a to b could be: straight walks to the first flight master and from the last (a walk on
+-- the ground is never shorter), the flight as flightSecs has it; nil with no two flight paths
+-- (a flight master's place in the world, worked out once: fmPos; the distances from a and b to each, a's and b's place
+-- worked out once a call)
+local function fmPos(f)
+	if f.wc == nil then
+		local c, n, w = ns.WorldPos(f)
+		f.wc, f.wn, f.ww = c or false, n, w
+	end
+	return f.wc, f.wn, f.ww
+end
+local floorFrom, floorTo = {}, {}   -- (flyFloor's, used again each call)
+local function flyFloor(a, b, known, spd)
+	local from, to = floorFrom, floorTo
+	for k in pairs(from) do from[k] = nil end
+	for k in pairs(to) do to[k] = nil end
+	local ca, na, wa = ns.WorldPos(a)
+	local cb, nb, wb = ns.WorldPos(b)
+	for k, f in ipairs(known) do
+		local c, n, w = fmPos(f)
+		if c and c == ca then from[k] = math.sqrt((n - na) ^ 2 + (w - wa) ^ 2) end
+		if c and c == cb then to[k] = math.sqrt((n - nb) ^ 2 + (w - wb) ^ 2) end
+	end
+	local best
+	for i, f in ipairs(known) do
+		if from[i] and (not best or from[i] / spd < best) then
+			for j, t in ipairs(known) do
+				local fs = t ~= f and to[j] and flightSecs(f, t)
+				if fs then
+					local s = from[i] / spd + fs + to[j] / spd
+					if not best or s < best then best = s end
+				end
+			end
+		end
+	end
+	return best
 end
 -- where you are, as a point between() takes
 local function myPoint()
@@ -300,9 +500,53 @@ local function myPoint()
 	local x, y = pos:GetXY()
 	return { map = mapID, x = x * 100, y = y * 100 }
 end
+-- the flight masters whose flight paths you've shown you know (KnowsFlight, strict). One answer while nothing it reads has
+-- changed: the flight paths you've learned, the game's flight points as last read (nodeCache) and the half minute
+-- (2026-12-05: asked on every pass, and for steps nearer than 1,500 yd since the travel clock; each flight master's
+-- flight path looked up each time)
+-- (compared piece by piece, no string made: the guide asks on every pass)
+local knownList, kFms, kNodes, kTaxi, kStore, kN, kAt
 local function knownMasters()
+	local t = store()
+	local n = 0
+	for _ in pairs(t.fp) do n = n + 1 end
+	for _ in pairs(t.nodes) do n = n + 1 end
+	local fms, at = flightMasters(), math.floor((GetTime and GetTime() or 0) / NODE_TTL)
+	if knownList and kFms == fms and kNodes == nodeCache and kTaxi == C_TaxiMap and kStore == t and kN == n and kAt == at then
+		return knownList
+	end
 	local out = {}
-	for _, fm in ipairs(flightMasters()) do if ns.KnowsFlight(fm, true) then out[#out + 1] = fm end end
+	for _, fm in ipairs(fms) do if ns.KnowsFlight(fm, true) then out[#out + 1] = fm end end
+	knownList, kFms, kNodes, kTaxi, kStore, kN, kAt = out, fms, nodeCache, C_TaxiMap, t, n, at
+	return out
+end
+ns.TravelKnown = knownMasters   -- (tests)
+
+-- seconds from where you are to w by the travel clock: on foot or by a flight you know, straight lines (quickest's cheap
+-- answer: no walk searched); nil on another continent or with no position. The catch-up card's finish part (CatchUp.lua)
+function ns.TravelSecsTo(w)
+	local p = w and myPoint()
+	if not p then return nil end
+	return (quickest(p, w, knownMasters(), true, pace()))
+end
+
+-- the flight masters of your side in the route's next zones (the guide's steps still to do, in the route's order) whose
+-- flight path you haven't shown you know: { {id, name, area, x, y}, ... }. The guide stops for each as you pass it (Get
+-- the flight path, TravelSteps); the catch-up card lists them (CatchUp.lua)
+function ns.TravelFlightsAhead(zones)
+	local seen, n = {}, 0
+	for _, t in ipairs(ns.GuideTodo and ns.GuideTodo() or NONE) do
+		local a = type(t.key) == "number" and t.key or nil
+		if a and not seen[a] then
+			if n >= (zones or 3) then break end
+			seen[a], n = true, n + 1
+		end
+	end
+	local out = {}
+	if n == 0 then return out end
+	for _, fm in ipairs(flightMasters()) do
+		if seen[fm.area] and not ns.KnowsFlight(fm, true) then out[#out + 1] = fm end
+	end
 	return out
 end
 
@@ -317,17 +561,25 @@ end
 
 local function special(kind, key, title, where, why, item)
 	if skipped(key) then return nil end
-	local sub = where and string.format("%s%s %.0f, %.0f", where.who and (where.who .. " · ") or "", ns.ZoneName(where.area) or "",
+	local sub = where and string.format("%s%s %.1f, %.1f", where.who and (where.who .. " · ") or "", ns.ZoneName(where.area) or "",
 		where.x, where.y) or ""
 	return { st = { k = kind, q = 0 }, key = "travel", special = { title = title, sub = sub, where = where, why = why,
 		item = item, skipKey = key } }
 end
 
 -- a flight from one flight master to another (nil when it's skipped)
+-- (named by its flight point, as your flight map lists it: 2026-12-05 in game, the owner at Tal in Thunder Bluff: "This
+-- says fly to the barrens but there are multiple paths": the Crossroads, Camp Taurajo and Ratchet. "Crossroads, The
+-- Barrens" says "Fly to Crossroads"; without the game's name, the zone and the flight master who lands you)
 local function flyStep(from, to, why)
-	local s = special("fly", "fly" .. to.id, "Fly to " .. (ns.ZoneName(to.area) or to.name),
+	local _, node = gameKnows(to)
+	node = type(node) == "string" and node ~= "" and node or nil
+	local place = node and node:match("^(.-),") or node
+	local title = place and ("Fly to " .. place)
+		or ("Fly to " .. (ns.ZoneName(to.area) or "?") .. (to.name and (" (" .. to.name .. ")") or ""))
+	local s = special("fly", "fly" .. to.id, title,
 		{ area = from.area, x = from.x, y = from.y, who = from.name, npc = true, whoId = from.id }, why)
-	if s then s.special.to = { area = to.area, x = to.x, y = to.y, who = to.name } end   -- (where it lands)
+	if s then s.special.to = { area = to.area, x = to.x, y = to.y, who = to.name, node = node } end   -- (where it lands)
 	return s
 end
 
@@ -353,9 +605,97 @@ local function riding(target)
 end
 
 -- the travel steps to put before the guide's next step (target: where it is), first one first; {} if none
-function ns.TravelSteps(target, here)
+-- an escort under way: an escort quest in your log, not done and not failed (2026-12-05 in game, the owner, walking
+-- Gilthares Firebough to Ratchet: "im on a patrol quest and it's asking me to hearth"; a hearth or a flight leaves them
+-- and fails it)
+-- (only one taken in the last ESCORT_SECS: an escort sat in the log unstarted, or from another day, isn't one you're
+-- walking. Its start kept in the character's travel store, so a /reload mid-escort keeps it. The guide passes the log
+-- it has read, so the log isn't read twice a pass)
+local ESCORT_SECS = 15 * 60
+function ns.EscortUnderWay(log)
+	local es = store().escort
+	if not (es and es.q and es.at and (time and time() or 0) - es.at <= ESCORT_SECS) then return nil end
+	local e
+	if log then e = log[es.q] else
+		for _, x in ipairs(ns.QuestLogEntries and ns.QuestLogEntries() or {}) do if x.id == es.q then e = x end end
+	end
+	if e and not e.complete and not e.failed then return es.q end
+	return nil
+end
+function ns.EscortStarted(q)
+	local Q = q and ns.Quest and ns.Quest(q)
+	if Q and Q.escort then store().escort = { q = q, at = time and time() or 0 } end
+end
+do
+	local ef = CreateFrame("Frame")
+	pcall(ef.RegisterEvent, ef, "QUEST_ACCEPTED")
+	ef:SetScript("OnEvent", function(_, _, a1, a2)
+		if not ns.db then return end
+		local q = type(a2) == "number" and a2 or a1   -- (Classic: log index, quest id; later: quest id)
+		if type(q) == "number" and not (issecretvalue and issecretvalue(q)) then ns.EscortStarted(q) end
+	end)
+end
+
+-- the step's why: each way's time, the one taken first (2026-12-05, the owner: "is walking to this trainer from camp
+-- taurajo genuinely faster than flying"), e.g. "Fly ~2 min (Omusa Thunderhorn → Thunder Bluff) · walk ~6 min · hearth
+-- on cooldown". c: { walk, fly, ff, ft, hearth (seconds), hearthNote (words in place of the hearth's time) }
+local function mins(secs) return "~" .. math.max(1, math.floor(secs / 60 + 0.5)) .. " min" end
+local function landing(fm)   -- (where a flight master's flight lands you, as your flight map names it: "Thunder Bluff")
+	local _, node = gameKnows(fm)
+	local place = type(node) == "string" and node ~= "" and (node:match("^(.-),") or node) or nil
+	return place or ns.ZoneName(fm.area) or fm.name or "?"
+end
+local function whyLine(pick, c)
+	local parts = {}
+	local function add(kind)
+		if kind == "fly" and c.fly then
+			parts[#parts + 1] = "fly " .. mins(c.fly) .. ((c.ff and c.ft) and (" (" .. (c.ff.name or "?") .. " → " .. landing(c.ft) .. ")") or "")
+		elseif kind == "walk" and c.walk then
+			parts[#parts + 1] = "walk " .. mins(c.walk)
+		elseif kind == "hearth" and (c.hearth or c.hearthNote) then
+			parts[#parts + 1] = c.hearth and ("hearth " .. mins(c.hearth)) or c.hearthNote
+		elseif kind == "boat" and c.boat then   -- ("the zeppelin to Grom'gol": "zeppelin ~4 min (to Grom'gol)")
+			local what, to = c.boatWhat:match("^the (%a+) to (.+)$")
+			parts[#parts + 1] = (what or "boat") .. " " .. mins(c.boat) .. (to and (" (to " .. to .. ")") or "")
+		end
+	end
+	add(pick)
+	-- (a slower one only when the pick saves a minute or more on it: a near tie read as the guide being unsure; a quicker
+	-- one not taken stays, it says why;
+	-- 2026-12-07, the text audit. A reason one can't be used, "hearth on cooldown", stays)
+	local won = c[pick]
+	for _, k in ipairs({ "fly", "walk", "hearth", "boat" }) do
+		if k ~= pick then
+			local secs = c[k]
+			if not (won and secs and secs >= won and secs - won < 60) then add(k) end
+		end
+	end
+	local line = table.concat(parts, " · ")
+	return (line:gsub("^%l", string.upper))
+end
+ns.TravelWhyLine = whyLine   -- (tests)
+local walkWhy   -- the last step's comparison when walking won it (ns.TravelWalkWhy: the step's own why says it)
+local WHY_NEAR = 120
+function ns.TravelWalkWhy() return walkWhy end
+
+-- a flight toward p (a dock) when one you know gets you there FLY_SAVES sooner than walking: its step, or nil
+local function flyToward(p, why)
+	local y = p and ns.ArrowBearing and ns.ArrowBearing(p)
+	local known = knownMasters()
+	if not (y and y >= TRIVIAL and #known >= 2) then return nil end
+	local spd, me = pace(), myPoint()
+	local floor = me and flyFloor(me, p, known, spd)
+	if not (floor and floor + FLY_SAVES < MAX_RATIO * y / spd) then return nil end
+	local secs, f1, f2, _, walkS = quickest(me, p, known, nil, spd)
+	if not (f1 and f2 and walkS - secs > FLY_SAVES) then return nil end
+	return flyStep(f1, f2, whyLine("fly", { fly = secs, ff = f1, ft = f2, walk = walkS }) .. ", on the way to " .. why)
+end
+
+function ns.TravelSteps(target, here, log)
 	local out = {}
+	walkWhy = nil
 	if not (ns.db and ns.db.settings.guideTravel ~= false) then return out end
+	if ns.EscortUnderWay(log) then return out end   -- (no hearth, flight or boat while you're escorting someone)
 	local yards = target and ns.ArrowBearing and ns.ArrowBearing(target)
 	-- a flight master close by you haven't talked to (strict: the game's own say isn't trusted, 2026-11-24 in game, the
 	-- owner: "make sure if i go to a camp with a flight path that we pick it up as a prio": the Crossroads was never
@@ -364,8 +704,7 @@ function ns.TravelSteps(target, here)
 	if fm and fy and fy <= FP_NEAR then
 		local s = special("getfp", "fp" .. fm.id, "Get the flight path", { area = fm.area, x = fm.x, y = fm.y, who = fm.name, npc = true, whoId = fm.id },
 			-- (2026-11-27: one you may have learned before Goldfang watched; any flight map lists the ones you know)
-			"talk to " .. fm.name .. ", or open any flight map: Goldfang hasn't seen this flight path on "
-				.. (ns.PlayerName and ns.PlayerName() or "this character") .. " yet")
+			"Talk to " .. fm.name .. ". Already have it? Open any flight map and Goldfang will notice.")
 		if s then out[#out + 1] = s end
 	end
 	if not target then return out end
@@ -393,9 +732,7 @@ function ns.TravelSteps(target, here)
 			-- a flight to the dock first when one you know gets you there sooner than walking (2026-11-26: the play-through,
 			-- crossings landing at their docks, 1.2-3.9 h quicker to 60 for every race); skipped, the crossing itself
 			-- (2026-11-26 review: a skipped flight hid the dock step too)
-			local fy = ns.ArrowBearing and ns.ArrowBearing(from)
-			local _, f1, f2 = quickest(myPoint(), from, knownMasters())
-			local s = f1 and f2 and fy and fy >= FAR and flyStep(f1, f2, "on the way to " .. best.what) or nil
+			local s = flyToward(from, best.what)
 			if not s then
 				s = special("boat", "boat" .. best.what, "Take " .. best.what, from, "your next step is on another continent")
 				if s then s.special.to = pt(best.to) end
@@ -416,62 +753,102 @@ function ns.TravelSteps(target, here)
 			return out
 		end
 	end
-	if not yards or yards < FAR then return out end
+	if not yards or yards < TRIVIAL then return out end
+	local spd = pace()
 	local known = knownMasters()
-	local me = myPoint()
-	local secs, mine, theirs, ready = quickest(me, target, known)
-	-- hearth: ready, and home is much nearer the step than you are (below: when it's quicker than the flight, or than
-	-- the crossing within this continent; from home, a flight on if it's quicker: 2026-11-25, the play-through: a hearth
-	-- to Goldshire, then 3,000 yd on foot to Lakeshire)
 	local t = store()
 	local home = t.home
 	local have = (C_Item and C_Item.GetItemCount and C_Item.GetItemCount(HEARTHSTONE) or 0) > 0
+	local left = have and hearthLeft() or nil
 	local hy = home and between(home, target)
-	local fromHome, _, _, homeReady
-	if hy then fromHome, _, _, homeReady = quickest(home, target, known) end
-	-- (both sides the same way, walks or straight lines: one worked out and the other not tipped it either way)
-	if not ready or (hy and homeReady == false) then
-		secs, mine, theirs = quickest(me, target, known, true)
-		if hy then fromHome = quickest(home, target, known, true) end
+	local me = myPoint()
+	if not me then return out end
+	-- (the cheap filters: a way is worked out on the ground only when its best case beats the walk at its longest)
+	local worst = MAX_RATIO * yards / spd
+	local T = ns.TravelTune or {}   -- (the play-through's comparisons: GF_TRAVEL_TUNE)
+	local minSaves = T.saves or HEARTH_SAVES
+	local hearthMay = left == 0 and hy and HEARTH_SECS + hy / spd + minSaves < worst
+	local floor = me and #known >= 2 and flyFloor(me, target, known, spd)
+	local flyMay = floor and floor + FLY_SAVES < worst
+	local docks
+	for _, tr in ipairs(TRANSPORT) do
+		local d = (tr.side == "B" or tr.side == side()) and dockOf(tr)
+		if d and d.fc == pc and d.tc == pc then
+			local a, b = ns.ArrowBearing(d.from), between(d.to, target)
+			if a and b and a / spd + BOAT_SECS + b / spd + 120 < worst then docks = docks or {}; docks[#docks + 1] = tr end
+		end
 	end
-	local hs = hy and (HEARTH_SECS + (fromHome or hy / RUN))
-	local hearth = have and hearthLeft() == 0 and hy and hy < yards * 0.4 and hs or nil
-	-- (only when it saves a real amount, and nothing in the next hour of the route is a better use of the stone)
+	docks = docks or NONE
+	if not (hearthMay or flyMay or docks[1]) then return out end   -- (on foot: nothing else could be quicker)
+	-- the walk itself on the ground first, one search to the step (the flight masters' only when a way could still beat
+	-- it: 2026-12-05, the speed check, a level 60's every step 300+ yd off searched to every flight path known). While
+	-- it's worked out, straight lines all round, and no other search started
+	local w1, ok1 = walkTo(me, target)
+	local plain = not ok1 or nil
+	local walkG = ok1 and w1 and w1 / spd
+	if walkG then
+		hearthMay = hearthMay and HEARTH_SECS + hy / spd + minSaves < walkG
+		flyMay = flyMay and floor + FLY_SAVES < walkG
+		for k = #docks, 1, -1 do
+			local d = dockOf(docks[k])
+			local a, b = ns.ArrowBearing(d.from), between(d.to, target)
+			if not (a and b and a / spd + BOAT_SECS + b / spd + 120 < walkG) then table.remove(docks, k) end
+		end
+		if not (hearthMay or flyMay or docks[1]) then return out end
+	end
+	local legs = flyMay and known or NONE
+	local homeLegs = #known >= 2 and known or NONE
+	-- (no leg past the walk to the step itself is worked out: walksFrom's cap)
+	local cap = w1 and (w1 + CAP_SLACK) or nil
+	local secs, mine, theirs, ready, walkS, flyS, ff, ft = quickest(me, target, legs, plain, spd, cap)
+	local fromHome, homeReady, _
+	if hearthMay then fromHome, _, _, homeReady = quickest(home, target, homeLegs, plain, spd, cap) end
+	-- (both sides the same way, walks or straight lines: one worked out and the other not tipped it either way)
+	if not ready or (hearthMay and homeReady == false) then
+		secs, mine, theirs, _, walkS, flyS, ff, ft = quickest(me, target, legs, true, spd)
+		if hearthMay then fromHome = quickest(home, target, homeLegs, true, spd) end
+	end
+	local walkT = walkS or yards / spd
+	secs = secs or walkT
+	local hearth = hearthMay and fromHome and (HEARTH_SECS + fromHome) or nil
+	local c = { walk = walkT, fly = flyS, ff = ff, ft = ft }
+	if have and home and left and left > 0 then c.hearthNote = "hearth on cooldown (" .. mins(left) .. ")" end
+	-- (the hearth only when it saves a real amount, and nothing in the next hour of the route is a better use of it)
 	if hearth then
-		local T = ns.TravelTune or {}   -- (the play-through's comparisons: GF_TRAVEL_TUNE)
-		local saves = math.min(secs or yards / RUN, yards / RUN) - hearth
-		if saves < (T.saves or HEARTH_SAVES) or (T.ahead == true and ns.HearthBetterLater(home, known, saves)) then hearth = nil end
+		c.hearth = hearth
+		local saves = secs - hearth
+		if saves < minSaves then
+			hearth = nil
+		elseif T.ahead == true and ns.HearthBetterLater(home, known, saves) then
+			hearth, c.hearth, c.hearthNote = nil, nil, "hearth kept: a better use within the hour"
+		end
 	end
 	-- a zeppelin or boat with both docks on this continent (the Horde's Undercity and Grom'gol): when it's quicker than
 	-- walking or flying, the way to its dock first (a flight if that's quicker), then the crossing (2026-11-26: the
 	-- play-through, an Orc, Troll or Tauren 0.8 h quicker to 60: Hillsbrad to Stranglethorn was 53 min on foot)
-	do
+	if docks[1] then
 		-- (against the hearth too: 2026-11-26 review, home at Grom'gol and the hearth ready, it said the zeppelin)
-		local direct = math.min(secs or yards / RUN, hearth or math.huge)
+		local direct = math.min(secs, hearth or math.huge)
 		local bestT, bestS
-		for _, tr in ipairs(TRANSPORT) do
-			if tr.side == "B" or tr.side == side() then
-				local from, to = pt(tr.from), pt(tr.to)
-				if ns.WorldPos(from) == pc and ns.WorldPos(to) == pc then
-					local fromS = quickest(myPoint(), from, known)
-					local toS = quickest(to, target, known)
-					if fromS and toS then
-						local s = fromS + 240 + toS
-						if s < direct - 120 and (not bestS or s < bestS) then bestT, bestS = tr, s end
-					end
-				end
+		for _, tr in ipairs(docks) do
+			local d = dockOf(tr)
+			local fromS = quickest(me, d.from, known, plain, spd, cap)
+			local toS = quickest(d.to, target, known, plain, spd, cap)
+			if fromS and toS then
+				local s = fromS + BOAT_SECS + toS
+				if s < direct - 120 and (not bestS or s < bestS) then bestT, bestS = tr, s end
 			end
 		end
 		if bestT then
 			local from = pt(bestT.from)
 			from.who = bestT.what
-			local fy = ns.ArrowBearing and ns.ArrowBearing(from)
-			local _, f1, f2 = quickest(myPoint(), from, known)
-			local s = f1 and f2 and fy and fy >= FAR and flyStep(f1, f2, "on the way to " .. bestT.what) or nil
+			c.boat, c.boatWhat = bestS, bestT.what
+			local s = flyToward(from, bestT.what)
 			if not s then
-				s = special("boat", "boatc" .. bestT.what, "Take " .. bestT.what, from, "quicker than going overland")
+				s = special("boat", "boatc" .. bestT.what, "Take " .. bestT.what, from, whyLine("boat", c))
 				if s then
 					s.special.to = pt(bestT.to)
+					local fy = ns.ArrowBearing and ns.ArrowBearing(from)
 					if fy and fy <= DOCK_NEAR then
 						crossing = { tr = bestT, at = GetTime and GetTime() or 0, target = { area = target.area, x = target.x, y = target.y } }
 					end
@@ -482,28 +859,26 @@ function ns.TravelSteps(target, here)
 	end
 	-- fly: the flight paths you know that get you there soonest, walk to the first and from the last included
 	-- (your flight master needn't be near you: 2026-11-25, the play-through: a Human in the east of Loch Modan walked
-	-- 10,400 yd to Westfall, Thelsamar's flight master being 2,200 yd off; quickest, above)
-	local walkT = yards / RUN
-	local flyT = mine and theirs and (walkT - secs > 60) and secs or nil
-	local pick = (hearth and hearth < (secs or walkT)) and "hearth" or flyT and "fly" or "walk"
+	-- 10,400 yd to Westfall, Thelsamar's flight master being 2,200 yd off; quickest, above). The walk on the ground, not
+	-- the straight line (2026-12-05, Camp Taurajo to Thunder Bluff: round the mesa and up the lift)
+	local flyT = mine and theirs and (walkT - secs > FLY_SAVES) and secs or nil
+	local pick = (hearth and hearth < (flyT or walkT)) and "hearth" or flyT and "fly" or "walk"
 	-- the choice shown sticks for this step: the other way only once it's SWITCH_SECS quicker, or this one can't be done
 	-- (2026-12-04: "Fly to The Barrens" and "Hearth to The Crossroads" three seconds apart at the flight master)
-	local tkey = string.format("%s:%d:%d", tostring(target.map or target.area), math.floor(target.x or 0), math.floor(target.y or 0))
-	pick = ns.TravelPick(tkey, pick, { hearth = hearth, fly = flyT, walk = walkT })
+	pick = ns.TravelPick(placeKey(target), pick, { hearth = hearth, fly = flyT, walk = walkT })
 	if pick == "hearth" then
-		local s = special("hearth", "hearth", "Hearth to " .. (home.name or "your inn"), nil,
-			string.format("your next step is %s away; home is %s from it", ns.YardsText(yards), ns.YardsText(hy)), HEARTHSTONE)
+		local s = special("hearth", "hearth", "Hearth to " .. (home.name or "your inn"), nil, whyLine("hearth", c), HEARTHSTONE)
 		if s then out[#out + 1] = s end
 		return out
 	end
 	if pick == "fly" then
-		local saves = walkT - secs
-		do
-			local s = flyStep(mine, theirs,
-				string.format("your next step is %s away: flying saves about %d min", ns.YardsText(yards), math.floor(saves / 60 + 0.5)))
-			if s then out[#out + 1] = s end
-		end
+		local s = flyStep(mine, theirs, whyLine("fly", c))
+		if s then out[#out + 1] = s end
+		return out
 	end
+	-- (said when another way came close: within WHY_NEAR seconds or half the walk; a hearth three times the walk isn't news)
+	local alt = math.min(c.fly or math.huge, c.hearth or math.huge, c.boat or math.huge)
+	if alt < walkT + math.max(WHY_NEAR, walkT / 2) then walkWhy = whyLine("walk", c) end
 	return out
 end
 
@@ -513,22 +888,41 @@ function ns.TravelPick(key, pick, cost)
 	local was = chosen and chosen.key == key and chosen.kind or nil
 	if was and was ~= pick and cost[was] and cost[pick] and cost[pick] > cost[was] - SWITCH_SECS then pick = was end
 	chosen = { key = key, kind = pick }
+	if pick ~= "walk" then
+		if not leaving[key] then
+			leavingN = leavingN + 1
+			if leavingN > 32 then leaving, leavingN = {}, 1 end
+		end
+		leaving[key] = GetTime and GetTime() or 0
+	end
 	return pick
+end
+-- were you sent off to w by a flight or your hearth lately (LEAVE_FOR seconds)? GuideOrder's hand-ins close by come first
+-- before such a trip (2026-12-05 in game, the owner: the hearth offered with a hand-in 200 yd off: "would make more
+-- sense to hand it in ... and then hearth"); with the travel clock a flight or the hearth can be for a step nearer
+-- than its 1,500 yd (HEARTH_FAR), so it asks this too. Remembered by the step's place: with the hand-in first, travel
+-- is worked out for the hand-in, and the trip after it is still the one you're leaving on
+function ns.TravelLeaves(w)
+	local at = w and leaving[placeKey(w)]
+	return at ~= nil and (GetTime and GetTime() or 0) - at <= LEAVE_FOR
 end
 
 -- the route ahead as places and when you'd reach them (seconds from now): Guide.lua leaves its order in ns.guideOrder
--- before it asks for travel. Walking at RUN between them, a quest's objectives its own minutes (or 5), a talk 10 s
-local function upcoming(maxSecs)
+-- before it asks for travel. Walking at your pace between them, a quest's objectives its own minutes (or 5), a talk 10 s
+local function upcoming(maxSecs, maxSteps)
 	local out, secs, prev = {}, 0, myPoint()
+	local spd = pace()
 	for _, t in ipairs(ns.guideOrder or {}) do
-		if #out >= UPCOMING_STEPS or secs > maxSecs then break end
+		if #out >= (maxSteps or UPCOMING_STEPS) or secs > maxSecs then break end
 		if not t.special and t.st and t.st.q and (t.st.k == "a" or t.st.k == "c" or t.st.k == "t") then
 			local w = t.where
-			if not w and ns.GuideText then local _, _, ww = ns.GuideText(t.st, nil); w = ww end
+			-- (where the giver or the hand-in is, without the step's words: GuideText gives an objective step none, and
+			-- its words were all the work; 2026-12-05, the inn's look ahead, the speed check)
+			if not w and t.st.k ~= "c" and ns.GuideWhere then w = ns.GuideWhere(t.st, nil) end
 			if w and w.x then
 				local d = prev and between(prev, w)
 				local Q = t.st.k == "c" and ns.Quest and ns.Quest(t.st.q)
-				secs = secs + (d and d / RUN or 0) + (t.st.k == "c" and ((Q and Q.mins or 5) * 60) or 10)
+				secs = secs + (d and d / spd or 0) + (t.st.k == "c" and ((Q and Q.mins or 5) * 60) or 10)
 				out[#out + 1] = { k = t.st.k, w = w, at = secs }
 				prev = w
 			end
@@ -538,99 +932,226 @@ local function upcoming(maxSecs)
 end
 ns.GuideUpcoming = upcoming   -- (tests)
 
--- the inn where this area's next hand-ins are: the one with the most of them within HUB_NEAR (HUB_MIN at least)
-local function hubInn(here)
-	if not (here and ns.ServiceList) then return nil end
-	local hands = {}
-	for _, u in ipairs(upcoming(HEARTH_CD)) do
-		if u.w.area ~= here then break end   -- (this area's stretch of the route)
-		if u.k == "t" then hands[#hands + 1] = u.w end
-	end
-	if #hands < HUB_MIN then return nil end
-	local best, bn
-	for _, inn in ipairs(ns.ServiceList("inn")) do
-		local pts = inn.spawns and inn.spawns[here]
-		if pts and pts[1] then
-			local p = { area = here, x = pts[1], y = pts[2], who = inn.name, npc = true, whoId = inn.id }
-			local n = 0
-			for _, h in ipairs(hands) do
-				local y = between(p, h)
-				if y and y <= HUB_NEAR then n = n + 1 end
-			end
-			if n >= HUB_MIN and (not bn or n > bn) then best, bn = p, n end
-		end
-	end
-	return best, bn
-end
-ns.GuideHubInn = hubInn   -- (tests)
-
 -- a better use for the hearth within the hour (its cooldown): a later step by home, come to from farther away, that it
 -- would save more than SAVES_NOW plus HEARTH_SAVES on (the step after the next one on: the next is the one it's for now)
 function ns.HearthBetterLater(home, known, savesNow)
 	local ups = upcoming(HEARTH_CD)
+	local spd = pace()
 	for i = 2, #ups do
 		local w, p = ups[i].w, ups[i - 1].w
 		local hy = between(home, w)
 		if hy and hy <= HUB_NEAR then
-			local alt = quickest(p, w, known, true) or ((between(p, w) or 0) / RUN)
-			if alt - (HEARTH_SECS + hy / RUN) > savesNow + HEARTH_SAVES then return true end
+			local alt = quickest(p, w, known, true, spd) or ((between(p, w) or 0) / spd)
+			if alt - (HEARTH_SECS + hy / spd) > savesNow + HEARTH_SAVES then return true end
 		end
 	end
 	return false
 end
 
--- the rule before 2026-12-04: an inn by you with 12 or more of the route's steps left in this area (the play-through's
--- comparison, GF_TRAVEL_TUNE hub=0)
-local function homeByStepsLeft(stepsLeftHere, here)
-	if stepsLeftHere < 12 then return nil end
-	local home = store().home
-	if home and home.area == here then return nil end
-	-- (not "never another inn on your home's map": played to 60 that bound half as often and was 0.4 h slower for an
-	-- Orc, the hearths those binds gave being used; 2026-12-04. The walk back to an inn is what the step hold stops)
+-- an inn as a way back (2026-12-05 in game, the owner, bound at Camp Taurajo, then told the Crossroads, then flown to
+-- Taurajo for one hand-in and told to bind there: "it needs to be a tactical usage"): the hearth's first use from a
+-- place, along the route ahead (ups): a quest to take or hand in by it (BIND_NEAR), come to from TRIVIAL or more away,
+-- that the hearth gets you to BIND_SAVES or more sooner than walking or flying would (and HEARTH_SAVES, as the hearth
+-- step itself is offered: TravelSteps' clock), the stone ready by then (readyIn: seconds).
+-- Seconds saved, and when (seconds from now: the step you'd hearth from)
+-- Played to 60 (2026-12-05, warriors, the play-through): BIND_NEAR 250 missed the inns whose quest givers stand a little
+-- off (Booty Bay, Hyjal); a trip's farthest step instead of the step before (the order changes as you go) bound more
+-- and was hearthed from less; 2 h or 6 h ahead, a least saving of 0 or 2 min, all the same
+local BIND_NEAR, BIND_SAVES, BIND_AHEAD, BIND_STEPS, BIND_LEFT = 600, 120, 2 * HEARTH_CD, 80, 8
+local function hearthUse(p0, ups, known, readyIn, minSaves)
+	local near = (ns.TravelTune or {}).bindNear or BIND_NEAR
+	local spd = pace()
+	local need = math.max(minSaves, HEARTH_SAVES)
+	for i = 2, #ups do
+		local u, w, p = ups[i], ups[i].w, ups[i - 1].w
+		local hy = (u.k == "a" or u.k == "t") and ups[i - 1].at >= readyIn and between(p0, w)
+		if hy and hy <= near then
+			local far = between(p, w)
+			local hearthT = HEARTH_SECS + hy / spd
+			-- (the walk in a straight line is the most the other ways take here: under it by less than need, no hearth)
+			if far and far >= TRIVIAL and far / spd - hearthT >= need then
+				local saves = (quickest(p, w, known, true, spd) or far / spd) - hearthT
+				if saves >= need then return saves, ups[i - 1].at end
+			end
+		end
+	end
+	return nil
+end
+ns.GuideHearthUse = hearthUse   -- (tests)
+
+-- is the inn your home already (by where the game put you when you bound)
+local function isHome(home, inn)
+	local imap = ns.qdb and ns.qdb.maps and ns.qdb.maps[inn.area]
+	return home and home.map and home.map == imap and home.x and ((home.x - inn.x) ^ 2 + (home.y - inn.y) ^ 2) <= HOME_SAME ^ 2
+end
+
+-- make this inn your home only when the hearth back to it will be used (the default since 2026-12-05):
+--   - you're at it (INN_NEAR): never a walk to another town's inn to bind
+--   - the route ahead (BIND_AHEAD, BIND_STEPS) leaves it and comes back to quests by it from far off, and the hearth
+--     then saves BIND_SAVES or more (hearthUse): the inn where your hand-ins are, not whichever one you pass
+--   - your home's hearth comes first: not while the route has a use for it sooner, nor while it's never been used and
+--     the route still has steps by it (HUB_NEAR); once you've left its area for good, it's free
+-- (the play-through's comparisons, GF_TRAVEL_TUNE: bindNear, bindSaves, bindAhead, bindSteps; keep=use holds your home
+-- only for a use the route has for it. The rule before, 12+ of the route's steps left here: the commit before this one)
+local useMemo   -- { sig, step }
+local function homeForUse(here, stepsLeftHere)
+	-- (a trip out and back takes a few of the route's steps here, BIND_LEFT; and in the town you're bound to, nothing
+	-- to look up: the inns' places are worked out once asked for, 27 KB, the memory test at a new character's login)
+	if stepsLeftHere < BIND_LEFT then return nil end
 	local bound = GetBindLocation and GetBindLocation()
 	if bound and GetSubZoneText and bound == GetSubZoneText() then return nil end
 	local inn, y
 	if ns.NearestService then inn, y = ns.NearestService("inn") end
-	local imap = inn and ns.qdb and ns.qdb.maps and ns.qdb.maps[inn.area]
-	if home and inn and home.map and home.map == imap and home.x and ((home.x - inn.x) ^ 2 + (home.y - inn.y) ^ 2) <= HOME_SAME ^ 2 then
-		return nil
-	end
 	if not (inn and y and y <= INN_NEAR and inn.area == here) then return nil end
-	return special("home", "home" .. here, "Make this inn your home", inn,
-		string.format("%d steps left here: hearth back after a trip", stepsLeftHere))
+	local home = homeOf()
+	if isHome(home, inn) then return nil end
+	-- (one answer while the route's next steps, the inn, your home and the stone are as they were: the guide asks on
+	-- every pass; 2026-12-05, the speed check)
+	local order = ns.guideOrder or {}
+	local ready = hearthLeft()
+	local sig = { tostring(inn.id), tostring(home), tostring(home and home.used), #order, math.floor(ready / 300) }
+	for k = 1, math.min(#order, 6) do
+		local t = order[k]
+		local w = t.where
+		sig[#sig + 1] = (t.st and ((t.st.k or "") .. (t.st.q or "")) or "-")
+			.. (w and w.x and ("@" .. math.floor(w.x) .. "," .. math.floor(w.y or 0)) or "")
+	end
+	sig = table.concat(sig, ":")
+	-- (a remembered step you've skipped since isn't given again: 2026-12-05 in game, the owner at Innkeeper Wiley: "Skipped
+	-- making this inn my home... and it wont skip")
+	if useMemo and useMemo.sig == sig then
+		local s = useMemo.step
+		if s and s.special and skipped(s.special.skipKey) then return nil end
+		return s
+	end
+	local T = ns.TravelTune or {}
+	local ups = upcoming(T.bindAhead or BIND_AHEAD, T.bindSteps or BIND_STEPS)
+	local known = knownMasters()
+	local minSaves = T.bindSaves or BIND_SAVES
+	local step
+	local saves, at = hearthUse(inn, ups, known, ready, minSaves)
+	if saves then
+		local hold = false
+		if home and home.x then
+			local hs, hat = hearthUse(home, ups, known, ready, minSaves)
+			if hs and hat <= at then hold = true end   -- (home's use comes first)
+			if not hold and not home.used and T.keep ~= "use" then
+				for _, u in ipairs(ups) do
+					local hy = between(home, u.w)
+					if hy and hy <= HUB_NEAR then hold = true; break end   -- (not used yet, and the route's back by it)
+				end
+			end
+		end
+		if not hold then
+			step = special("home", "home" .. here, "Make this inn your home", inn,
+				string.format("You'll come back here later: hearthing saves ~%d min", math.floor(saves / 60 + 0.5)))
+		end
+	end
+	useMemo = { sig = sig, step = step }
+	return step
 end
 
--- make this inn your home: the area's next hand-ins are here (hubInn), and you're here (never a walk back to it)
+-- make this inn your home, when the hearth back to it will be used (homeForUse)
 function ns.HomeStep(stepsLeftHere, here)
 	if not (ns.db and ns.db.settings.guideTravel ~= false) or not here then return nil end
-	if (ns.TravelTune or {}).hub ~= true then return homeByStepsLeft(stepsLeftHere, here) end
-	local inn, n = hubInn(here)
-	if not inn then return nil end
-	local y = ns.ArrowBearing and ns.ArrowBearing(inn)
-	if not (y and y <= INN_NEAR) then return nil end
-	local home = store().home
-	local imap = ns.qdb and ns.qdb.maps and ns.qdb.maps[inn.area]
-	if home and home.map and home.map == imap and home.x and ((home.x - inn.x) ^ 2 + (home.y - inn.y) ^ 2) <= HOME_SAME ^ 2 then
-		return nil
-	end
-	-- (your home's name from the game: the inn you're at is in the town you're bound to)
-	local bound = GetBindLocation and GetBindLocation()
-	if bound and GetSubZoneText and bound == GetSubZoneText() then return nil end
-	return special("home", "home" .. here, "Make this inn your home", inn,
-		string.format("%d of your next hand-ins are here: your hearth brings you back to them", n))
+	return homeForUse(here, stepsLeftHere)
 end
+
+-- the guide's flight on your flight map, marked (2026-12-05 in game, the owner: "I know other addons highlight or point to
+-- the right point on the map"): a gold ring round the flight point the step's flight lands at, while the map is open.
+-- Both flight maps: the newer one's pins (FlightMapFrame, its node's name) and the older one's buttons (TaxiButtonN,
+-- TaxiNodeName). Its own frame over the pin; nothing of the game's is changed
+local flyMark
+local function flyTarget()
+	local st = ns.GuideSteps and ns.GuideSteps(1)[1]
+	local sp = st and st.special
+	return sp and st.st and st.st.k == "fly" and sp.to and sp.to.node or nil
+end
+local function markOn(pin)
+	if not flyMark then
+		flyMark = CreateFrame("Frame", "GoldfangFlyMark", UIParent)
+		flyMark:SetSize(34, 34)
+		flyMark:EnableMouse(false)
+		local ring = flyMark:CreateTexture(nil, "OVERLAY")
+		ring:SetAllPoints()
+		ring:SetTexture("Interface\\CHARACTERFRAME\\TempPortraitAlphaMask")
+		ring:SetVertexColor(1, 0.82, 0, 0.45)
+		flyMark.ring = ring
+		local label = flyMark:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+		label:SetPoint("TOP", flyMark, "BOTTOM", 0, -1)
+		label:SetText("Goldfang")
+		flyMark.label = label
+		if flyMark.CreateAnimationGroup then   -- (a slow pulse, to catch the eye)
+			local ag = flyMark:CreateAnimationGroup()
+			ag:SetLooping("BOUNCE")
+			local a = ag:CreateAnimation("Alpha")
+			if a then a:SetFromAlpha(1); a:SetToAlpha(0.35); a:SetDuration(0.7) end
+			flyMark.pulse = ag
+		end
+	end
+	flyMark:SetParent(pin:GetParent() or UIParent)
+	flyMark:SetFrameStrata(pin.GetFrameStrata and pin:GetFrameStrata() or "HIGH")
+	flyMark:SetFrameLevel((pin.GetFrameLevel and pin:GetFrameLevel() or 1) + 5)
+	flyMark:ClearAllPoints()
+	flyMark:SetPoint("CENTER", pin, "CENTER", 0, 0)
+	flyMark:Show()
+	if flyMark.pulse then flyMark.pulse:Play() end
+	return true
+end
+function ns.MarkFlight()
+	if flyMark then flyMark:Hide() end
+	local node = flyTarget()
+	if not node then return false end
+	local fmf = _G.FlightMapFrame
+	if fmf and fmf.EnumeratePinsByTemplate and fmf.IsShown and fmf:IsShown() then
+		for pin in fmf:EnumeratePinsByTemplate("FlightMap_FlightPointPinTemplate") do
+			local d = pin.taxiNodeData
+			if d and d.name == node then return markOn(pin) end
+		end
+	end
+	for i = 1, (NumTaxiNodes and NumTaxiNodes() or 0) do
+		local b = _G["TaxiButton" .. i]
+		if b and TaxiNodeName and TaxiNodeName(i) == node then return markOn(b) end
+	end
+	return false
+end
+
+-- a flight timed, takeoff to landing (2026-12-05: the game gives no flight times; Learn.lua keeps yours): where you took
+-- off (the flight master whose flight map you opened), when (TakeTaxiNode: your click on the map), and where you landed
+-- (the flight master by you when the game gives you control back)
+local taxiFrom, flight
+local function tookOff()
+	if taxiFrom then flight = { from = taxiFrom, at = GetTime and GetTime() or 0 } end
+end
+if hooksecurefunc and TakeTaxiNode then pcall(hooksecurefunc, "TakeTaxiNode", tookOff) end
+local function landed()
+	if not flight or (UnitOnTaxi and UnitOnTaxi("player")) then return end
+	local secs = (GetTime and GetTime() or 0) - flight.at
+	local fm, y = nearestFM(myPoint(), nil)
+	if fm and y and y <= FP_NEAR and fm.id ~= flight.from and ns.LearnFlightTime then ns.LearnFlightTime(flight.from, fm.id, secs) end
+	flight = nil
+end
+ns.TravelTookOff, ns.TravelLanded = tookOff, landed   -- (tests)
 
 -- what the game shows Goldfang: the flight map (known flight paths), your inn (where you set it)
 local f = CreateFrame("Frame")
-for _, e in ipairs({ "TAXIMAP_OPENED", "GOSSIP_SHOW", "HEARTHSTONE_BOUND" }) do pcall(f.RegisterEvent, f, e) end
+for _, e in ipairs({ "TAXIMAP_OPENED", "TAXIMAP_CLOSED", "GOSSIP_SHOW", "HEARTHSTONE_BOUND", "PLAYER_CONTROL_GAINED" }) do
+	pcall(f.RegisterEvent, f, e)
+end
 pcall(f.RegisterUnitEvent or f.RegisterEvent, f, "UNIT_SPELLCAST_SUCCEEDED", "player")
 f:SetScript("OnEvent", function(_, event, unit, _, spellID)
 	if not ns.db then return end
+	if event == "PLAYER_CONTROL_GAINED" then landed(); return end
 	local t = store()
+	if event == "TAXIMAP_CLOSED" then
+		if flyMark then flyMark:Hide() end
+		return
+	end
 	if event == "UNIT_SPELLCAST_SUCCEEDED" then   -- (your hearth: when, for hearthLeft above)
 		if unit == "player" and spellID == HEARTH_SPELL then
 			t.hearthAt = time and time() or nil
-			if ns.GuideInvalidate then ns.GuideInvalidate(); ns.GuideChanged() end
+			if t.home then t.home.used = (t.home.used or 0) + 1 end   -- (its hearth has had its use: homeForUse)
+			if ns.GuideRedo then ns.GuideRedo() end   -- (a frame at a time, the steps on show meanwhile: Guide.lua)
 		end
 		return
 	end
@@ -638,8 +1159,8 @@ f:SetScript("OnEvent", function(_, event, unit, _, spellID)
 	-- the flight map only opens if you ask (2026-11-25 in game, the owner, at Devrak in the Crossroads: "I picked up the
 	-- flight path, but the addon still says I need to pick it up")
 	if event == "GOSSIP_SHOW" then
-		local guid = UnitGUID and UnitGUID("npc")
-		local id = guid and tonumber(guid:match("^Creature%-%d+%-%d+%-%d+%-%d+%-(%d+)"))
+		local id, kind = ns.UnitNpcID("npc")
+		if kind ~= "Creature" then id = nil end
 		local fm = false
 		for _, o in ipairs(id and flightMasters() or {}) do if o.id == id then fm = true; break end end
 		if not fm or t.fp[id] then return end
@@ -647,14 +1168,25 @@ f:SetScript("OnEvent", function(_, event, unit, _, spellID)
 		ns.LearnFlight(id)
 	elseif event == "TAXIMAP_OPENED" then
 		nodeCache = {}   -- (talking to one teaches you it: ask the game again)
-		local guid = UnitGUID and UnitGUID("npc")
-		local id = guid and tonumber(guid:match("^%a+%-%d+%-%d+%-%d+%-%d+%-(%d+)"))
+		local id = ns.UnitNpcID("npc")
+		local new = id and not t.fp[id]
 		ns.LearnFlight(id)
+		taxiFrom = id
 		for i = 1, (NumTaxiNodes and NumTaxiNodes() or 0) do
 			local kind = TaxiNodeGetType and TaxiNodeGetType(i)
 			local name = TaxiNodeName and TaxiNodeName(i)
-			if name and (kind == "REACHABLE" or kind == "CURRENT") then t.nodes[name] = true end
+			if name and (kind == "REACHABLE" or kind == "CURRENT") and not t.nodes[name] then
+				t.nodes[name] = true
+				new = true
+			end
 		end
+		-- (the newer map lays its pins out after it opens: marked now, and again a moment later)
+		pcall(ns.MarkFlight)
+		if C_Timer and C_Timer.After then C_Timer.After(0.2, function() pcall(ns.MarkFlight) end) end
+		-- the steps worked out again only when the flight map taught Goldfang something (2026-12-07 in game, the owner
+		-- at Devrak: "stutter when talking to flightmaster", Details > Speed's "Guide: TAXIMAP_OPENED" 48.1 ms: every
+		-- open threw the steps away and worked them all out again at once, with nothing new)
+		if not new then return end
 	else
 		local mapID = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
 		local pos = mapID and C_Map.GetPlayerMapPosition and C_Map.GetPlayerMapPosition(mapID, "player")
@@ -662,8 +1194,11 @@ f:SetScript("OnEvent", function(_, event, unit, _, spellID)
 			local x, y = pos:GetXY()
 			t.home = { map = mapID, x = x * 100, y = y * 100, name = GetBindLocation and GetBindLocation() or nil }
 			-- the area too (for "home is here"): the guide's own map lookup
-			for a, m in pairs(ns.qdb and ns.qdb.maps or {}) do if m == mapID then t.home.area = t.home.area or a end end
+			t.home.area = ns.AreaOfMap and ns.AreaOfMap(mapID) or nil
+			if not t.home.area then
+				for a, m in pairs(ns.qdb and ns.qdb.maps or {}) do if m == mapID then t.home.area = t.home.area or a end end
+			end
 		end
 	end
-	if ns.GuideInvalidate then ns.GuideInvalidate(); ns.GuideChanged() end
+	if ns.GuideRedo then ns.GuideRedo() end   -- (a frame at a time, the steps on show meanwhile: Guide.lua)
 end)

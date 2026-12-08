@@ -9,6 +9,7 @@ from __future__ import annotations
 import math
 
 from . import guide as G
+from . import killtime as KT
 from . import walkratio as WR
 
 RACE_BITS = {"Human": 1, "Orc": 2, "Dwarf": 4, "NightElf": 8, "Scourge": 16, "Tauren": 32, "Gnome": 64, "Troll": 128,
@@ -160,25 +161,50 @@ MOUNT_LEVEL, MOUNT_SPEED = 40, 1.6
 # 42 at 40, 55 at 50, 62 at 60. Warriors rest the most of any melee class (no self-heal), Forever's solo fights run
 # 10-15 s, and the research puts a warrior's whole kill in the 40s and 50s at 35-50 s; the curve is steeper because it
 # stands in for what isn't modelled (deaths, mobs taken by other players, longer stops). With the mount, the
-# play-through's warrior does 40-60 at ~45k XP an hour (Alliance; ~49k Horde) and 1-60 in 111-117 h: an expert's pace
+# play-through's warrior does 40-60 at ~45k XP an hour (Alliance; ~49k Horde) and 1-60 in 111-117 h: an expert's pace.
+# 2026-12-05: no longer the default; kept for comparison (the play-through's GF_KILL_PACE=curve). The default is now
+# wowgold.killtime's, built from the game's numbers (the mob's health, your class's damage, the rest after) and by class:
+# a warrior's comes out close to this curve from 40 (49 s at 40, 56 at 50, 63 at 60) and slower at 15-40 (38-46 s against
+# 33), a hunter's and a caster's quicker from the 30s
 KILL_PACE = ((1, 25.0), (5, 25.0), (10, 33.0), (30, 33.0), (40, 42.0), (50, 55.0), (60, 62.0))
+# The mount is bought, not given (2026-12-06, the clock made honest): Forever's riding at 40 comes with the first mount
+# but the training costs MOUNT_COST (Apprentice Riding, 100 g with the mount: wowgold.advisor's facts, Goldfang's own
+# goal; 90 g at Honored, not counted: not every player is), so you ride from the first moment at MOUNT_LEVEL or after
+# that your money covers it (the play-through's: quest money, your kills' coin and loot at a vendor's price
+# (killtime.loot), less your training; the builder's: the quests' money and the kills' loot). MOUNT_TRIP_SECS: the trip
+# to your riding trainer, judgement (a capital's flight master, a walk to the trainer and back; about 5 minutes)
+MOUNT_COST = 1_000_000          # copper
+MOUNT_TRIP_SECS = 300.0
 
 
-def run_yps(level=None) -> float:
-    """yards a second on foot at a level: RUN_YPS, mounted from MOUNT_LEVEL (MOUNT_SPEED times it); no level, on foot"""
-    return RUN_YPS * MOUNT_SPEED if level is not None and level >= MOUNT_LEVEL else RUN_YPS
+def run_yps(level=None, mounted=None) -> float:
+    """yards a second on foot at a level: RUN_YPS, riding (MOUNT_SPEED times it) when mounted, or with mounted None from
+    MOUNT_LEVEL (as it was to 2026-12-06); no level, on foot"""
+    if mounted is None:
+        mounted = level is not None and level >= MOUNT_LEVEL
+    return RUN_YPS * MOUNT_SPEED if mounted else RUN_YPS
 
 
-def kill_time(level=None, pace=KILL_PACE) -> float:
-    """a kill's whole time at a level along pace's points (KILL_PACE: by default an expert's); no level, KILL_SECS"""
-    if level is None or not pace:
+def kill_time(level=None, pace=None, cls=None, elite=False, group=1) -> float:
+    """a kill's whole time at a level: wowgold.killtime's model for the class (cls None: the average over the classes,
+    the builder's, whose route is every class's; measured pace first where it's been published), or along pace's points
+    (level, seconds) when given (KILL_PACE, the curve to 2026-12-05; an elite or a group scaled from it as the model
+    scales them); no level, KILL_SECS"""
+    if level is None:
         return KILL_SECS
+    if not pace:
+        return KT.kill_time(level, cls, elite, group)
     if level <= pace[0][0]:
-        return pace[0][1]
-    for (l0, s0), (l1, s1) in zip(pace, pace[1:]):
-        if level <= l1:
-            return s0 + (s1 - s0) * (level - l0) / (l1 - l0)
-    return pace[-1][1]
+        s = pace[0][1]
+    else:
+        s = pace[-1][1]
+        for (l0, s0), (l1, s1) in zip(pace, pace[1:]):
+            if level <= l1:
+                s = s0 + (s1 - s0) * (level - l0) / (l1 - l0)
+                break
+    if elite or group != 1:
+        s *= KT.kill_time(level, cls, elite, group) / KT.kill_time(level, cls)
+    return s
 RED_GAP = 5          # (Guide.lua's)
 CONTINENT_YARDS = 36000.0   # (a continent map's span, about: the play-through's)
 
@@ -264,6 +290,11 @@ class Travel:
         self.fms = [at(z, x, y) for _, side, z, x, y in db.get("flights") or () if not side or f in side]
         self.docks = [(at(*a), at(*b)) for side, a, b in DOCKS if side in (f, "B")]
         self.known = []   # (the flight masters you've learnt)
+        self.mounted = None   # (riding: True or False as hours() has it; None, from MOUNT_LEVEL)
+
+    def pace(self, level=None):
+        """yards a second on the ground at your level, riding or not (run_yps)"""
+        return run_yps(level, self.mounted)
 
     @staticmethod
     def yards(a, b):
@@ -281,7 +312,7 @@ class Travel:
         if best is None or by > FP_NEAR:
             return 0.0, here
         self.known.append(best)
-        return by / run_yps(level) + TALK_SECS, best
+        return by / self.pace(level) + TALK_SECS, best
 
     def quickest(self, a, b, level=None):
         """(seconds, from, to) a to b on one continent: walking (or riding, at your level), or the flight that gets you
@@ -289,7 +320,7 @@ class Travel:
         walk = self.yards(a, b)
         if walk is None:
             return None, None, None
-        yps = run_yps(level)
+        yps = self.pace(level)
         best, bf, bt = walk / yps, None, None
         to_b = [self.yards(t, b) for t in self.known]
         for f in self.known:
@@ -307,7 +338,7 @@ class Travel:
 
     def fly(self, a, f1, f2, level=None):
         """seconds: to flight master f1 on foot (or riding), the flight to f2"""
-        return self.yards(a, f1) / run_yps(level) + TALK_SECS + self.yards(f1, f2) / FLY_YPS + FLY_SECS
+        return self.yards(a, f1) / self.pace(level) + TALK_SECS + self.yards(f1, f2) / FLY_YPS + FLY_SECS
 
     def to_dock(self, a, dock, level=None):
         """seconds to a dock: a flight on the way when it's quicker and the dock is FAR, else on foot"""
@@ -315,8 +346,8 @@ class Travel:
         if d >= FAR:
             _, f1, f2 = self.quickest(a, dock, level)
             if f1 is not None:
-                return self.fly(a, f1, f2, level) + (self.yards(f2, dock) or 0.0) / run_yps(level)
-        return d / run_yps(level)
+                return self.fly(a, f1, f2, level) + (self.yards(f2, dock) or 0.0) / self.pace(level)
+        return d / self.pace(level)
 
     def go(self, a, b, hops=3, level=None):
         """seconds from a to b (at your level: riding from MOUNT_LEVEL)"""
@@ -332,7 +363,7 @@ class Travel:
             _, fr, to = best
             return self.to_dock(a, fr, level) + TALK_SECS + BOAT_SECS + (self.go(to, b, hops - 1, level) if hops > 0 else 0.0)
         d = self.yards(a, b)
-        yps = run_yps(level)
+        yps = self.pace(level)
         if d < FAR or hops <= 0:
             return d / yps
         secs, f1, f2 = self.quickest(a, b, level)
@@ -350,11 +381,107 @@ class Travel:
         return d / yps
 
 
-def objective_kills(x: dict) -> int:
-    """the kills a quest's objectives take as the play-through counts them: each mob, two for each item or object"""
+# A quest the data knows nothing of but its objectives (2026-12-06: Forever's own, about half the quests the route hands
+# in at 50-60; the data has no XP for them, Questie's objectives carry no counts and Classic's tables don't have them):
+# it's taken as its level's usual quest in both, the usual XP (guide.estimate_xp, the play-through's xp_of) and now the
+# usual count of each objective, the mean count of that kind (a mob, an object, an item) on the quests of its level
+# that have counts (USUAL_NEAR levels either way; the mean, not the middle: the work adds up, and the middle of a kind
+# where most ask for one, a named mob or its head, and many for ten is one). It had been 1 each: such a quest paid a
+# level 60's 6,600 XP for a kill or two, and 50-60 ran at 50-60k XP an hour, past every human benchmark
+# (reports/Levelling time to 60 on Forever.md)
+USUAL_NEAR = 3
+
+
+def usual_counts(rows) -> dict:
+    """{level: {"n": count, "o": count, "i": count}}: the mean count (rounded) of each kind of objective on the quests
+    of each level that have counts. rows: (level, {"n": [counts], "o": [...], "i": [...]}) a quest"""
+    by: dict = {}
+    for lvl, kinds in rows:
+        if not lvl:
+            continue
+        for k, cs in kinds.items():
+            by.setdefault(int(lvl), {}).setdefault(k, []).extend(int(c) for c in cs if c)
+    out = {}
+    for lv in by:
+        out[lv] = {}
+        for k in ("n", "o", "i"):
+            near = [c for d in range(USUAL_NEAR + 1) for l in {lv - d, lv + d} for c in (by.get(l) or {}).get(k, [])]
+            if near:
+                out[lv][k] = max(1, round(sum(near) / len(near)))
+    return out
+
+
+def usual_of(usual: dict | None, lvl, kind: str) -> int:
+    """the usual count of an objective of kind at quest level lvl (usual_counts'; the nearest level that has one; 1)"""
+    if not usual or not lvl:
+        return 1
+    lvl = int(lvl)
+    for d in range(0, 61):
+        for l in (lvl - d, lvl + d):
+            v = (usual.get(l) or {}).get(kind)
+            if v:
+                return v
+    return 1
+
+
+def db_usual_counts(quests: dict) -> dict:
+    """usual_counts over the builder's quests (their "counts" against their objectives), kept for that dict"""
+    key = id(quests)
+    got = _USUAL.get(key)
+    if got is None or got[0] is not quests:
+        rows = []
+        for x in quests.values():
+            obj, counts = x.get("obj") or {}, x.get("counts") or {}
+            if counts and x.get("xp"):
+                rows.append((x.get("lvl"), {k: [counts.get(i) or 1 for i in obj.get(k) or []] for k in ("n", "o", "i")}))
+        got = _USUAL[key] = (quests, usual_counts(rows))
+    return got[1]
+_USUAL: dict = {}
+
+
+UNIQUE_SPAWNS = 3   # spawn points: a named mob, one of it (the play-through's FIELD_UNIQUE)
+
+
+def objective_kills(x: dict, usual: dict | None = None, npcs: dict | None = None, items: dict | None = None) -> int:
+    """the kills a quest's objectives take as the play-through counts them: each mob, two for each item or object; a
+    quest with neither XP nor counts in the data at its level's usual counts (usual: usual_counts'), but one of a named
+    mob or an item only named mobs drop (UNIQUE_SPAWNS or fewer spawn points in npcs)"""
     obj, counts = x.get("obj") or {}, x.get("counts") or {}
-    n = sum(counts.get(i) or 1 for i in obj.get("n") or [])
-    return n + sum(2 * (counts.get(i) or 1) for g in ("o", "i") for i in obj.get(g) or [])
+    guess = usual is not None and not counts and not x.get("xp")
+
+    def named(mobs):
+        if not (npcs and mobs):
+            return False
+        return all(sum(len(p) for p in ((npcs.get(m) or {}).get("spawns") or {}).values()) <= UNIQUE_SPAWNS for m in mobs)
+
+    def c(i, k):
+        if counts.get(i):
+            return counts[i]
+        if not guess or named([i] if k == "n" else ((items or {}).get(i) or {}).get("n") or [] if k == "i" else []):
+            return 1
+        return usual_of(usual, x.get("lvl"), k)
+    n = sum(c(i, "n") for i in obj.get("n") or [])
+    if items is None:   # (no item data: every item and object two kills, as before 2026-12-06)
+        return n + sum(2 * c(i, g) for g in ("o", "i") for i in obj.get(g) or [])
+    return n + sum(2 * c(i, "i") for i in obj.get("i") or [] if (items.get(i) or {}).get("n"))
+
+
+def objective_gathers(x: dict, usual: dict | None = None, npcs: dict | None = None, items: dict | None = None) -> int:
+    """what a quest's objectives have you gather, not kill (the play-through's gathers, 2026-12-06): each object to use,
+    each item no mob drops (only objects hold it), one each; objective_kills has the rest"""
+    obj, counts = x.get("obj") or {}, x.get("counts") or {}
+    guess = usual is not None and not counts and not x.get("xp")
+
+    def c(i, k):
+        return counts.get(i) or (usual_of(usual, x.get("lvl"), k) if guess else 1)
+    return (sum(c(i, "o") for i in obj.get("o") or [])
+            + sum(c(i, "i") for i in obj.get("i") or [] if not ((items or {}).get(i) or {}).get("n")))
+
+
+# a gather's time (the play-through's GATHER_SECS): finding the next, opening it (judgement: the game's "Opening" and
+# gathering casts run 1.5-5 s), taking it
+OPEN_SECS = 3.0
+GATHER_SECS = KT.SEARCH_SECS + OPEN_SECS + KT.LOOT_SECS
 
 
 def kill_xp_at(level: int) -> float:
@@ -367,22 +494,24 @@ def kill_xp_at(level: int) -> float:
 # you (UNDER_FIGHT shorter a level under, to FIGHT_FLOOR), a death now and then from DEATH_FROM levels over (DEATH_P a
 # kill each level from it, DEATH_SECS each), and the XP the game's: 5% more a level over (4 at most), less under by its
 # zero-difference levels. One physics for the builder (hours, below) and the play-through (tools/playthrough.py)
-SEARCH_SECS = 10.0   # of a kill's time: finding the next (the rest is the fight and the rest after it)
+SEARCH_SECS = KT.SEARCH_SECS   # of a kill's time: finding the next, 10 s (the rest is the fight and the rest after it)
 OVER_FIGHT, UNDER_FIGHT, FIGHT_FLOOR = 0.20, 0.05, 0.75
 DEATH_FROM, DEATH_P, DEATH_SECS = 3, 0.03, 150.0
 ZERO_DIFF = ((7, 5), (9, 6), (11, 7), (15, 8), (19, 9), (29, 11), (39, 12), (44, 13), (49, 14), (54, 15), (59, 16), (60, 17))
 OWN_OVER = 2         # levels: objectives whose fight is more than this over you wait (Guide.lua's OWN_OVER)
 
 
-def mob_xp(level: int, mob, n: float = 1) -> float:
-    """n kills' XP at level of mobs of level mob (None: one a level under you, as before)"""
+def mob_xp(level: int, mob, n: float = 1, elite: bool = False, group: int = 1) -> float:
+    """n kills' XP at level of mobs of level mob (None: one a level under you, as before); an elite's ELITE_XP times it,
+    and in a group your share (killtime.xp_share: the game's)"""
+    s = KT.xp_share(elite, group)
     if mob is None:
-        return kill_xp_at(max(level - 1, 1)) * n
+        return kill_xp_at(max(level - 1, 1)) * n * s
     base = level * 5 + 45.0
     if mob >= level:
-        return base * (1 + 0.05 * min(mob - level, 4)) * n
+        return base * (1 + 0.05 * min(mob - level, 4)) * n * s
     zd = next((z for top, z in ZERO_DIFF if level <= top), 17)
-    return max(0.0, base * (1 - (level - mob) / zd)) * n
+    return max(0.0, base * (1 - (level - mob) / zd)) * n * s
 
 
 def fight_factor(level, mob) -> float:
@@ -400,10 +529,211 @@ def death_secs(level, mob) -> float:
     return DEATH_P * (mob - level - DEATH_FROM + 1) * DEATH_SECS
 
 
-def kill_secs_at(level, mob, n: float = 1, pace=None) -> float:
-    """n kills' whole time at level against mobs of level mob: the fight (fight_factor) and finding the next"""
-    k = kill_time(level, pace) if pace is not None else kill_time(level)
+def kill_secs_at(level, mob, n: float = 1, pace=None, cls=None, elite: bool = False, group: int = 1) -> float:
+    """n kills' whole time at level against mobs of level mob: the fight (fight_factor) and finding the next; elites
+    and a group's kills as killtime has them"""
+    k = kill_time(level, pace, cls, elite, group)
     return n * ((k - SEARCH_SECS) * fight_factor(level, mob) + death_secs(level, mob) + SEARCH_SECS)
+
+
+# Elites and groups (2026-12-06, the clock made honest): a quest's elites had been killed at a normal mob's time and pay,
+# alone, so the leveling route's group quests (Guide.lua's Group quests, "yes" by default) were free XP: the route
+# with them was 25-30 h quicker to 60 than the one planned without them. Now an elite is killed as killtime has it: on
+# your own when one fight leaves you standing (killtime.survives: hunters and warlocks, whose pets hold it, or one well
+# under you), else with a group, the smallest that survives it (2 to 5), found in GROUP_FIND_SECS (judgement: asking
+# in the zone's channel, waiting, meeting up: about ten minutes of /played a quest, none when you already quest in a
+# group: grouped questing, the play-through's --group), the kills shared and their XP split as the game splits it.
+# A group found stays for the zone's next elite quests while they come within GROUP_KEEP_SECS (judgement: a group made
+# for one elite quest does the others there with you, then breaks up)
+GROUP_FIND_SECS = 600.0
+GROUP_KEEP_SECS = 1800.0
+
+
+def elite_party(level, mob=None, cls=None, group: int = 1) -> int:
+    """the party you kill an elite of level mob with: your own group (group, when more than 1) if it survives the fight,
+    else the smallest that does (killtime.survives), at most 5"""
+    lv = float(level)
+    m = None if mob is None else float(mob)
+    for n in range(max(1, int(group)), 6):
+        if KT.survives(lv, cls, True, n, m):
+            return n
+    return 5
+
+
+# A dungeon run (2026-12-06, the play-through's --dungeons: a flat hour a run, its XP the solo grinding rate's): the run
+# as the game's numbers have it. Finding the group DUNGEON_FIND_SECS (judgement: a party of five for a dungeon takes
+# longer to gather than a pair for a quest, and the walk to the meeting stone; ~15 minutes). Inside, the part of the
+# dungeon the run needs (share: the quests you're there for against the dungeon's, at least DUNGEON_MIN_SHARE, the way
+# to its first bosses) of its hostile spawns (killtime GAME["dungeon"], the dump's; Forever's own dungeons, not in it:
+# DUNGEON_DEFAULT's spawns at your level): their health over the party's damage (PARTY_DPS of five of you: a tank and a
+# healer deal less, judgement) and each pull's overhead (PULL_MOBS a pull, PULL_SECS: the pull, the loot, the walk on
+# and the drinks between, judgement). Their XP the game's for each mob at its own level (GAME["dungeon"]'s weights:
+# elites ELITE_XP, bosses their ExperienceMultiplier's 2 on top) in a party of five (killtime.xp_share: the group bonus
+# shared five ways), at Forever's FOREVER_DUNGEON_XP of Classic's. A whole clear comes to what players say one takes:
+# Ragefire Chasm at 15 and the Deadmines at 20 ~45 min, Wailing Caverns ~65, Scarlet Monastery's four wings at 35 ~2 h,
+# Blackrock Depths at 55 ~5 h (a quest run of half of it ~2.6 h).
+# 2026-12-07, checked against the owner's two runs (a Tauren warrior: Ragefire Chasm at 16, 0.47 h inside, 5.2k XP;
+# Wailing Caverns at 22, 2.08 h, 17.9k): 8.6-11k XP an hour inside against the model's ~5k. The dump's spawns had
+# missed every spawn whose creature its spawn group picks (the Stockade 28 of 105, Zul'Farrak 129 of 276, the Sunken
+# Temple 157 of 338, Gnomeregan 253 of 399), each mob's XP came from the dungeon's middle level, bosses' double XP
+# wasn't counted, and FOREVER_DUNGEON_XP was 0.45 (Conquest Capped's estimate). Blizzard's 8 Nov hotfix, "Experience
+# rewarded for all enemy kills in dungeons increased by 50%", is reported by its community manager as 40% to 60% of
+# Classic Era's (guided.news, 10 Nov; Eurogamer's own sum was 36%, Conquest Capped's 45%, testers 40-60%): 0.60, the
+# one figure from Blizzard, and the one nearer the owner's runs. The rest of the gap (about 1.5x) isn't the game's
+# rules: rested XP (doubles kill XP; the minutes don't record it), a party under five, a faster clear; not fitted on two
+# runs
+DUNGEON_FIND_SECS = 900.0
+DUNGEON_MIN_SHARE = 0.35
+PARTY = 5
+PARTY_DPS = 0.8
+PULL_MOBS, PULL_SECS = 3.0, 30.0
+FOREVER_DUNGEON_XP = 0.60
+DUNGEON_DEFAULT = (250, 0.6)   # (spawns, elites' share) of a dungeon not in the dump: about the Classic ones' middle
+
+
+def dungeon_run(level, area=None, share: float = 1.0, cls=None) -> tuple:
+    """(seconds inside, XP for you, mobs killed) of a run of the dungeon (its area: Quests.lua's dungeon id) at your
+    level, the share of it the run needs (DUNGEON_MIN_SHARE at least); finding the group not counted (DUNGEON_FIND_SECS)"""
+    lv = max(1.0, min(60.0, float(level)))
+    d = (KT.GAME.get("dungeon") or {}).get(int(area)) if area is not None else None
+    if d:
+        spawns, mob, elite_share, health = d[:4]
+        weights = d[4] if len(d) > 4 else ((mob, spawns * (1 + elite_share * (KT.ELITE_XP - 1))),)
+    else:
+        spawns, elite_share = DUNGEON_DEFAULT
+        mob = lv
+        eh = KT.elite_scale(lv)[0]
+        normal = KT._between({k: v[0] for k, v in KT.GAME["mob"].items()}, lv)
+        health = spawns * normal * (1 + elite_share * (eh - 1))
+        weights = ((mob, spawns * (1 + elite_share * (KT.ELITE_XP - 1))),)
+    part = max(DUNGEON_MIN_SHARE, min(1.0, float(share)))
+    dps = PARTY * PARTY_DPS * KT.parts(lv, cls)["dps"] if cls else \
+        PARTY * PARTY_DPS * sum(KT.parts(lv, c)["dps"] for c in KT.CLASSES) / len(KT.CLASSES)
+    n = spawns * part
+    secs = health * part / max(dps, 1.0) + n / PULL_MOBS * PULL_SECS
+    # (each mob's XP at its own level: weights, the dump's spawns by level with the elites' and bosses' multipliers)
+    xp = part * sum(w * mob_xp(int(lv), m, 1) for m, w in weights) * KT.xp_share(False, PARTY) * FOREVER_DUNGEON_XP
+    return secs, xp, n
+
+
+# a dungeon run is worth its time when its XP an hour beats the route's questing at your level (2026-12-07: the guide
+# offered whichever dungeon was at its best, and the play-through's Orc warrior ran Blackrock Depths at 57 and Blackrock
+# Spire at 59, 8 h slower to 60 than questing on). The guide (Dungeons.lua's ns.DungeonAdvice) adds its quests' XP
+# inside, those you have left; from here, the rest: what a whole run takes and its mobs give at each level of the
+# dungeon's window (dungeon_run, the class average), the way round the run from where the route has you at that level
+# (dungeon_worth: the play-through's Orc at 41 went from Kalimdor to Scarlet Monastery for a run of an hour, 40-45 three
+# hours slower), finding the group, the least share of it a run is, and the route's XP an hour at each level (hours
+# along the route, each side's races together). Measured on the play-through to 60 (warrior, dungeons on): Orc 152.0 ->
+# 143.6 h, Human 154.0 -> 139.1 h (without dungeons 143.1 and 139.5). SIDE_RACES: the races a side's pace is measured on (the first: where the
+# route has you)
+SIDE_RACES = {"H": ("Orc", "Troll", "Tauren", "Scourge"), "A": ("Human", "Dwarf", "NightElf", "Gnome")}
+PACE_SPAN = 1      # levels each side of one its pace is the average over (a level's own is uneven: a hub's hand-ins at once)
+DUNGEON_WORTH = 0.55   # a run is offered at this share of the route's XP an hour or more (2026-12-07, the owner: "go with 55%":
+                      # a player who turns dungeons on gets 4-5 runs to 60, not 1, and still reaches 60 sooner than before the rule;
+                      # XP only counts here, not a run's gear or rewards)
+WORTH_MARGIN = 5   # levels each side of a dungeon's window its numbers are shipped for (the guide's window may differ)
+
+
+def _placer(db: dict):
+    """place(map, x, y) -> (continent, x, y) in yards, as hours() places a step"""
+    from .journey import GEO
+    zn = zone_names(db)
+
+    def place(m, x, y):
+        name = zn.get(m)
+        g = GEO.get(name)
+        w, h = G.zone_yards(name)
+        if not g:
+            return name, x / 100 * w, y / 100 * h
+        return (g[0], g[1] / 100 * CONTINENT_YARDS - w / 2 + x / 100 * w,
+                g[2] / 100 * CONTINENT_YARDS - h / 2 + y / 100 * h)
+    return place
+
+
+def route_pace(db: dict, f: str, steps: str, at: dict | None = None) -> dict:
+    """{level: XP an hour} along the route (steps) for side f: each of its races' hours by level (hours' marks), the
+    levels' XP over their time, PACE_SPAN levels each side. at: filled with where the side's first race is as it
+    reaches each level"""
+    from .advisor import XP_TO_NEXT
+    per = {}
+    for i, race in enumerate(SIDE_RACES.get(f, ())):
+        marks = {1: 0.0}
+        hours(db, f, walk_of(db, steps, race), marks=marks, where=at if i == 0 else None)
+        for L in range(1, 60):
+            if L in marks and L + 1 in marks and marks[L + 1] > marks[L]:
+                per.setdefault(L, []).append((XP_TO_NEXT[L], marks[L + 1] - marks[L]))
+    out = {}
+    for L in range(1, 60):
+        xp = sum(x for k in range(L - PACE_SPAN, L + PACE_SPAN + 1) for x, _ in per.get(k, ()))
+        secs = sum(s for k in range(L - PACE_SPAN, L + PACE_SPAN + 1) for _, s in per.get(k, ()))
+        if secs > 0:
+            out[L] = xp / secs * 3600
+    return out
+
+
+def dungeon_worth(db: dict, steps: dict, dungeons: dict) -> dict:
+    """{side: {"pace": {level: XP an hour}, "runs": {dungeon: {level: (seconds inside, mob XP, seconds outside)}}}}
+    for each side with a route (steps' side key, guide.ROUTE_KEYS' levelling one) and dungeons (guide.dungeon_guides'):
+    a whole run's inside, the guide scaling it to the share its quests are; outside, the way round the run from where
+    the route has you at that level: its quests' givers, the entrance, their hand-ins and back (nearest first; Travel,
+    every flight path of your side known). The play-through's Orc warrior ran Blackrock Spire at 58 and its hand-ins,
+    in Kargath, Orgrimmar and the Burning Steppes, were still in the log at 60"""
+    out = {}
+    maps = db.get("maps") or {}
+    quests, npcs, objects = db.get("quests") or {}, db.get("npcs") or {}, db.get("objects") or {}
+    place = _placer(db)
+
+    def at(who):   # (an NPC or object's first spot, placed)
+        for z, pts in ((who or {}).get("spawns") or {}).items():
+            if pts:
+                return place(int(maps.get(z) or z), pts[0][0], pts[0][1])
+        return None
+    for f, ds in (dungeons or {}).items():
+        route = (steps or {}).get(f)
+        if not route or not ds:
+            continue
+        where = {}
+        pace = route_pace(db, f, route, where)
+        trip = Travel(db, f, place)
+        trip.known = list(trip.fms)
+        kept = {}
+
+        def go(a, b, L):
+            key = (a, b, L >= MOUNT_LEVEL)
+            if key not in kept:
+                kept[key] = trip.go(a, b, level=L)
+            return kept[key]
+
+        def tour(a, pts, b, L):   # (a, each of pts nearest first, then b)
+            secs, left = 0.0, list(pts)
+            while left:
+                nxt = min(left, key=lambda p: go(a, p, L))
+                secs += go(a, nxt, L)
+                left.remove(nxt)
+                a = nxt
+            return secs + go(a, b, L)
+        spots, last = {}, None
+        for L in range(1, 61):   # (where the route has you at each level: the last place reached by then)
+            last = where.get(L) or last
+            spots[L] = last
+        runs = {}
+        for did, d in ds.items():
+            ents = [place(int(maps.get(a) or a), x, y) for a, x, y in d.get("entrances") or ()]
+            inside = [int(t[1:]) for t in d["steps"] if t[0] == "c" and int(t[1:]) in quests]
+            givers = {p for p in (at(G._who(quests[q].get("start") or {}, npcs, objects)) for q in inside) if p}
+            ends = {p for p in (at(G._who(quests[q].get("finish") or {}, npcs, objects)) for q in inside) if p}
+            per = {}
+            for L in range(max(1, int(d["lo"]) - WORTH_MARGIN), min(60, int(d["hi"]) + WORTH_MARGIN) + 1):
+                secs, xp = dungeon_run(L, did)[:2]
+                way = 0.0
+                if spots.get(L) and ents:
+                    me = place(*spots[L])
+                    e = min(ents, key=lambda p: go(me, p, L))
+                    way = tour(me, givers, e, L) + tour(e, ends, me, L)
+                per[L] = (secs, xp, way)
+            runs[did] = per
+        out[f] = {"pace": pace, "runs": runs}
+    return out
 
 
 def hand_in_xp(xp: float, level: int, lvl: int) -> float:
@@ -412,7 +742,8 @@ def hand_in_xp(xp: float, level: int, lvl: int) -> float:
     return xp * (1.0 if d <= 5 else 0.8 if d == 6 else 0.6 if d == 7 else 0.4 if d == 8 else 0.2 if d == 9 else 0.1)
 
 
-def hours(db: dict, f: str, walk: list, level: int = 60, start_xp: float = 0.0, finish: bool = False) -> tuple:
+def hours(db: dict, f: str, walk: list, level: int = 60, start_xp: float = 0.0, finish: bool = False,
+          marks: dict | None = None, where: dict | None = None) -> tuple:
     """(hours, quest XP, the level reached) along walk until you reach level, played as the guide has you play it (the
     note above). finish: a route that ends short of level has the rest ground (2026-11-24: the builder's choice between
     its variants; fast had picked one that ran out at 59, its hours being only to there)."""
@@ -426,6 +757,9 @@ def hours(db: dict, f: str, walk: list, level: int = 60, start_xp: float = 0.0, 
         xp -= XP_TO_NEXT[lv]
         lv += 1
     sec, qxp = 0.0, 0.0
+    usual = db_usual_counts(quests)
+    pug = None   # (a group found for elites: its map and until when it stays)
+    money, mounted = 0.0, False   # (copper: the quests' money and the kills' loot; the mount bought: MOUNT_COST)
 
     def gain(v):
         nonlocal lv, xp
@@ -433,13 +767,29 @@ def hours(db: dict, f: str, walk: list, level: int = 60, start_xp: float = 0.0, 
         while lv < 60 and xp >= XP_TO_NEXT[lv]:
             xp -= XP_TO_NEXT[lv]
             lv += 1
+            if marks is not None:   # (marks: the seconds played when each level's reached, dungeon_worth's pace)
+                marks[lv] = sec
+            if where is not None:   # (where: where you are then, (map, x, y): dungeon_worth's way to a dungeon)
+                where[lv] = here
+
+    def earn(c):
+        """copper earned; the mount bought once you're MOUNT_LEVEL and it's covered"""
+        nonlocal money, mounted, sec
+        money += c
+        if not mounted and lv >= MOUNT_LEVEL and money >= MOUNT_COST:
+            money -= MOUNT_COST
+            mounted = trip.mounted = True
+            sec += MOUNT_TRIP_SECS
 
     def grind_to(to):
         nonlocal sec
         while lv < min(to, 60):
             need = XP_TO_NEXT[lv] - xp
-            sec += need / kill_xp_at(lv) * kill_time(lv) / GRIND_SHARE
+            kills = need / kill_xp_at(lv)
+            sec += kills * kill_time(lv) / GRIND_SHARE
+            at = lv
             gain(need)
+            earn(kills * KT.loot(at))
 
     def place(m, x, y):
         name = zn.get(m)
@@ -467,6 +817,7 @@ def hours(db: dict, f: str, walk: list, level: int = 60, start_xp: float = 0.0, 
     log, done, passed = {}, set(), set()   # (log: quest -> its objectives done)
     here = None
     trip = Travel(db, f, place)
+    trip.mounted = False   # (on foot until the mount's bought: earn)
     camps = Camps(db, f, zn)
 
     def status(i):
@@ -530,12 +881,12 @@ def hours(db: dict, f: str, walk: list, level: int = 60, start_xp: float = 0.0, 
             got, a = trip.learn(place(*here), lv)   # (a flight master close by: its flight path first)
             sec += got + trip.go(a, place(m, x, y), level=lv)
             if got == 0.0 and here[0] == m:   # (on foot, or riding, on one map: round the camps well over you)
-                sec += camps.extra(m, here[1:], (x, y), lv) / run_yps(lv)
+                sec += camps.extra(m, here[1:], (x, y), lv) / run_yps(lv, mounted)
                 # (and over the terrain, round mountains and up lifts: walkratio, a walk not a flight)
                 pa, pb = place(*here), place(m, x, y)
                 straight = math.dist(pa[1:], pb[1:])
                 if straight < FAR:
-                    sec += straight * (WR.factor(m, here[1:], (x, y), by_map=True) - 1.0) / run_yps(lv)
+                    sec += straight * (WR.factor(m, here[1:], (x, y), by_map=True) - 1.0) / run_yps(lv, mounted)
         here = (m, x, y)
         sec += TALK_SECS
         Q = quests[q]
@@ -543,15 +894,28 @@ def hours(db: dict, f: str, walk: list, level: int = 60, start_xp: float = 0.0, 
             log[q] = q not in has_obj
         elif k == "objective":
             log[q] = True
-            n = objective_kills(Q)
-            sec += kill_secs_at(lv, mob_lv.get(q), n)
-            gain(mob_xp(lv, mob_lv.get(q), n))
+            n = objective_kills(Q, usual, db.get("npcs"), db.get("items") or {})
+            sec += objective_gathers(Q, usual, db.get("npcs"), db.get("items") or {}) * GATHER_SECS
+            mob, at = mob_lv.get(q), lv
+            if (Q.get("grp") or 0) > 1:   # (a group quest: its mobs elite, the builder's data has no rank for each)
+                party = elite_party(lv, mob)
+                fight = kill_secs_at(lv, mob, n, elite=True, group=party)
+                if party > 1 and not (pug and pug[0] == m and sec <= pug[1]):   # (a group found here still with you)
+                    fight += GROUP_FIND_SECS
+                pug = (m, sec + fight + GROUP_KEEP_SECS) if party > 1 else pug
+                sec += fight
+                gain(mob_xp(lv, mob, n, elite=True, group=party))
+            else:
+                sec += kill_secs_at(lv, mob, n)
+                gain(mob_xp(lv, mob, n))
+            earn(n * KT.loot(at))
         else:
             log.pop(q, None)
             done.add(q)
             v = hand_in_xp(Q.get("xp") or Q.get("gx") or Q.get("xpe") or 0, lv, Q.get("lvl") or 1)
             qxp += v
             gain(v)
+            earn(Q.get("money") or 0)
     reached = lv
     if finish:
         grind_to(level)

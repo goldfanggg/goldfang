@@ -45,7 +45,7 @@ def _steps(ns):
 def test_a_grey_quest_whose_objectives_are_off_over_here_is_dropped_and_not_routed():
     L, ns = _boot()
     _log(L, (905, False))
-    assert _drops(ns) == {905: "over-leveled: gray now, the leveling route won't do it"}
+    assert _drops(ns) == {905: "over-leveled: gray now, the Fastest route won't do it"}
     assert ("c", 905) not in _steps(ns)
 
 
@@ -95,3 +95,39 @@ def test_a_grey_class_quest_the_guide_still_sends_you_to_is_never_offered_for_dr
     # and a plain grey quest off over here is still offered, as before
     _log(L, (908, False), (905, False))
     assert 905 in _drops(ns) and 908 not in _drops(ns)
+
+
+def test_a_grey_quest_whose_chain_is_all_grey_is_not_needed_later():
+    # 2026-12-06 in game, the owner at 23 in Mulgore, sent to Winterhoof Cleansing (level 6): "a grey quest". The rest
+    # of its chain (Thunderhorn Totem to Thunderhorn's Report, levels 7-10) was gray too, yet counted as quests to come,
+    # so the first stayed "needed later" and the guide led him to it. Only a chain that reaches a quest you'd still do
+    # keeps it: Old Chain (10) stays for Next Scouts (26); Old Start (10) before Old Middle (10), both gray, doesn't
+    quests = {**_QUESTS, 910: _q("Old Start", 10, 10, obj={"n": [20]}, counts={20: 5}),
+              911: _q("Old Middle", 10, 10, obj={"n": [20]}, counts={20: 5}, pre=[910]),
+              912: _q("Old Lead", 10, 10, obj={"n": [20]}, counts={20: 5}),
+              913: _q("Old Link", 10, 10, obj={"n": [20]}, counts={20: 5}, pre=[912]),
+              914: _q("New End", 26, 10, obj={"n": [20]}, counts={20: 5}, pre=[913])}
+    L, ns = boot_with_steps(_STEPS + " a910 c910 t910 a911 c911 t911 a912 c912 t912 a913 c913 t913 a914 c914 t914", quests)
+    L.execute("MOCK.px, MOCK.py = 0.6, 0.6")
+    _log(L, (910, False), (912, False))
+    drops = _drops(ns)
+    assert drops.get(910) == "over-leveled: gray now, the Fastest route won't do it"
+    assert ("c", 910) not in _steps(ns)
+    assert 912 not in drops and ("c", 912) in _steps(ns)   # (the chain reaches New End, level 26: through Old Link)
+
+
+def test_one_done_for_a_map_the_route_goes_back_to_is_kept_for_its_hand_in():
+    # 2026-12-06 in game, the owner at 23 in the Barrens with Silverpine quests done (Thule Ravenclaw, Mura Runetotem,
+    # off the route, gray) and the route back in Silverpine at 24: "are they still valid?". Kept while there's room in
+    # the log: handed in when you're there. Thork (11) is in the Barrens (17); you're in map 400
+    quests = {**_QUESTS, 920: _q("Old Delivery", 10, 10, finish=11)}
+    L, ns = boot_with_steps("z400 a100 c100 t100 z17 a103 t103", quests)
+    L.execute("MOCK.px, MOCK.py = 0.6, 0.6")
+    _log(L, (920, True))
+    _steps(ns)
+    assert 920 not in _drops(ns)                         # (the route has the Barrens still to come)
+    L2, ns2 = boot_with_steps("z400 a100 c100 t100", quests)
+    L2.execute("MOCK.px, MOCK.py = 0.6, 0.6")
+    _log(L2, (920, True))
+    _steps(ns2)
+    assert 920 in _drops(ns2)                            # (nothing more there: drop it)

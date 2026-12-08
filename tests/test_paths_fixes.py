@@ -108,6 +108,14 @@ def test_a_search_that_runs_out_of_squares_ends():
 
 # ---------------------------------------------------------------- 3. the graph is built again only when it changed
 
+def rebuilt(ns, *leg):
+    """a route once its map's walked graph, built again, is in: built a frame at a time while the last one serves
+    (ns.WalkPump; 2026-12-07, Details > Speed: at once it was ~5 ms each minute you walked a map you know well)"""
+    r = ns.PathRoute(*leg)
+    ns.WalkPump(1e9)
+    return ns.PathRoute(*leg) or r
+
+
 def test_the_graph_is_built_again_only_when_a_new_stretch_was_walked():
     L, ns = boot()
     walk(L, ns, L_ROUTE)
@@ -121,14 +129,14 @@ def test_the_graph_is_built_again_only_when_a_new_stretch_was_walked():
     ns.PathRoute(MAP, 40.0, 50.0, 60.0, 40.0)
     assert ns.PathGraphBuilds() == b
     walk(L, ns, [(20.25 + i * 0.5, 20.25) for i in range(10)])          # somewhere new, a while since the last build
-    assert ns.PathRoute(MAP, 20.25, 20.25, 24.75, 20.25) is not None
+    assert rebuilt(ns, MAP, 20.25, 20.25, 24.75, 20.25) is not None
     assert ns.PathGraphBuilds() == b + 1
     walk(L, ns, [(20.25 + i * 0.5, 30.25) for i in range(10)])          # and more: it can wait a minute
     L.execute("MOCK.gametime = MOCK.gametime + 10")
     assert ns.PathRoute(MAP, 20.25, 30.25, 24.75, 30.25) is None
     assert ns.PathGraphBuilds() == b + 1
     L.execute("MOCK.gametime = MOCK.gametime + 51")
-    assert ns.PathRoute(MAP, 20.25, 30.25, 24.75, 30.25) is not None
+    assert rebuilt(ns, MAP, 20.25, 30.25, 24.75, 30.25) is not None
     assert ns.PathGraphBuilds() == b + 2
 
 
@@ -145,7 +153,7 @@ def test_a_burst_from_the_party_is_one_build():
         ns.PathRoute(MAP, 40.0, 50.0, 60.0, 40.0)
     assert ns.PathGraphBuilds() == b                                    # still coming: not yet
     L.execute("MOCK.gametime = MOCK.gametime + 2")
-    r = ns.PathRoute(MAP, 40.25, 20.25, 59.75, 20.25)                  # along what they sent
+    r = rebuilt(ns, MAP, 40.25, 20.25, 59.75, 20.25)                   # along what they sent
     assert r is not None and ns.PathGraphBuilds() == b + 1
     ns.PathRoute(MAP, 40.0, 50.0, 60.0, 40.0)
     assert ns.PathGraphBuilds() == b + 1
@@ -337,7 +345,7 @@ def test_a_failing_route_points_the_arrow_straight_and_is_reported_once():
     reported = list(L.eval("MOCK.reported").values())
     assert len(reported) == 1 and "boom" in reported[0]
     text = L.eval("GoldfangArrow.dist:GetText()")
-    assert "yd" in text and "the way" not in text and "along your route" not in text
+    assert "yd" in text and "the way" not in text and "door" not in text and "along your route" not in text
 
 
 def test_a_failing_sample_is_reported_once():

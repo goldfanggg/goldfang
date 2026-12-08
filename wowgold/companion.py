@@ -381,36 +381,44 @@ class Tray:
         """the addon this program carries into the game folder, when it's newer than the one there (after an update,
         and at each start: the owner chose the companion keeps the addon up to date)"""
         from . import updater as UP
-        if not setup_done(self.root) or read_settings(self.root).get("auto_update") is False:
+        if not setup_done(self.root):
             return
         try:
-            import re
-            from .addon import addon_dir, install
+            from .addon import addon_dir, install, write_status
+            from .dataformat import toc_version
             from .pipeline import load_config
             cfg = load_config(self.root)
-            toc = addon_dir(cfg) / "Goldfang.toc"
-            have = ""
-            if toc.is_file():
-                m = re.search(r"^## Version:\s*(\S+)", toc.read_text(encoding="utf-8", errors="replace"), re.M)
-                have = m.group(1) if m else ""
+            have = toc_version(addon_dir(cfg)) or ""
             mine = _version()
-            # (and the guide's data, when another version wrote it: 2026-12-03, the owner's, the old companion's last
-            # hourly run wrote its data seconds before the update replaced it, and the new one, seeing the addon already
-            # at its version, left it: the old dungeon guides for up to an hour)
-            from .questdb import written_by
-            data = addon_dir(cfg).parent / "Goldfang_Guide" / "GuideData.lua"
-            try:
-                by = written_by(data.read_text(encoding="utf-8", errors="replace")[:2000]) if data.is_file() else None
-            except OSError:
-                by = None
-            stale = data.is_file() and (by is None or UP.newer(mine, by))   # (never over a newer one's: the owner's own)
+
+            def say_version():   # (Status.lua names this companion now, not the one of its last run: Formats.lua)
+                with contextlib.suppress(Exception):
+                    write_status(cfg, None, self.root)
+            # a newer addon (CurseForge's, or the owner's own) is never replaced by this older one's (2026-12-07): its
+            # data stays (the hourly run keeps its route too, wowgold.dataformat), and this companion looks for its own
+            # update now, not in 90 s
+            if have and UP.newer(have, mine):
+                say_version()
+                sync_failed(self.root, None)
+                threading.Thread(target=self.maybe_update, daemon=True).start()
+                return
+            if read_settings(self.root).get("auto_update") is False:
+                say_version()
+                return
+            # (and this version's own quest data in the addon's shipped names, when they hold another's: 2026-12-03, the
+            # owner's, the old companion's last hourly run wrote its data seconds before the update replaced it, and the
+            # new one, seeing the addon already at its version, left it: the old dungeon guides for up to an hour. Since
+            # 2026-12-07 the game falls back on the shipped data when the companion's is older)
+            stale = shipped_stale(addon_dir(cfg))
             if have and not UP.newer(mine, have) and not stale:
+                say_version()
                 sync_failed(self.root, None)
                 if updated:
                     self.notify("Goldfang", f"Goldfang updated to {mine}.")
                 return
             before = toc_files(addon_dir(cfg).parent)
             install(self.root, cfg)
+            say_version()
             if have and not UP.newer(mine, have):   # (only the data written again: nothing new to /reload for)
                 sync_failed(self.root, None)
                 return
@@ -552,6 +560,29 @@ def toc_files(addons: Path) -> set[str]:
         out.add(f"{name}/")
         out |= {f"{name}/{ln.strip()}" for ln in lines if ln.strip() and not ln.lstrip().startswith("#")}
     return out
+
+
+def shipped_stale(folder: Path) -> bool:
+    """the addon's shipped quest data (QuestsShipped.lua, wowgold.dataformat) isn't the release's this companion
+    carries: none there, or another version's. False when it carries none (run from source)"""
+    from .dataformat import shipped_version
+    from .paths import resource_root
+    from .questdb import written_by
+    rel = resource_root() / "release" / "Quests.lua"
+    try:
+        with open(rel, encoding="utf-8", errors="replace") as fh:
+            want = written_by(fh.read(3000))
+    except OSError:
+        return False
+    return shipped_version(folder) != want
+
+
+def match_problem(root: Path) -> str:
+    """the addon in the game isn't this companion's version (the last export's wowgold.dataformat.plan): one line for
+    the window, "" when they match"""
+    from .addon import load_match
+    from .dataformat import words
+    return words(load_match(root))
 
 
 def sync_failed(root: Path, error: str | None) -> None:
@@ -791,7 +822,7 @@ class Api:
         out["last_run"] = lr.get("t")
         out["problem"] = ((lr.get("note") or "") if lr.get("ok", True)
                           else "The last update didn't finish. Goldfang tries again every hour.")
-        out["problem"] = sync_problem(root) or out["problem"]
+        out["problem"] = sync_problem(root) or match_problem(root) or out["problem"]
         out["next_run"] = int(time.time() + seconds_to_next_run()) + 1   # (:35, not 12:34:59)
         out["prices_age"], out["characters"] = None, None
         try:
@@ -799,6 +830,8 @@ class Api:
                 out["characters"] = con.execute("SELECT COUNT(*) FROM addon_characters").fetchone()[0]
                 region = (con.execute("SELECT region FROM addon_characters WHERE region IS NOT NULL LIMIT 1").fetchone()
                           or [None])[0]
+                from . import slowspots   # (Goldfang's slow moments in game, the worst few: Speed.lua)
+                out["slow"] = slowspots.top(con, 3)
             at = self._feed_at(region) if region else None
             if at:
                 out["prices_age"] = max(0, int(time.time()) - at)
@@ -844,7 +877,8 @@ class Api:
                 b = S.bundle(con, S.state(self._root).get("last"), parts=S.parts_on(sh))
             words = {"scans": "auction prices", "sales": "auction results", "quests": "quest rewards", "kills": "mob kills",
                      "drops": "drops", "nodes": "gathering", "rates": "time per zone", "errors": "error reports",
-                     "pace": "kill pace", "questtimes": "quest times", "paths": "walked routes", "places": "places found"}
+                     "pace": "kill pace", "questtimes": "quest times", "paths": "walked routes", "places": "places found",
+                     "slow": "slow moments"}
             got = [f"{len(b.get(k) or [])} {w}" for k, w in words.items() if b.get(k)]
             if not got:
                 return "Nothing to send yet: it builds up as you play."
@@ -935,9 +969,16 @@ class Api:
     @ours_only
     def install_addon(self) -> dict:
         try:
-            from .addon import install
+            from .addon import addon_dir, install
+            from .dataformat import toc_version
             from .pipeline import load_config
-            where = install(self._root, load_config(self._root))
+            from .updater import newer
+            cfg = load_config(self._root)
+            have, mine = toc_version(addon_dir(cfg)), _version()
+            if have and newer(have, mine):   # (CurseForge's, newer: never put back to this older one; 2026-12-07)
+                return {"ok": True, "msg": f"Your Goldfang addon ({have}) is newer than this companion's ({mine}), so it "
+                                           "stays. Check for updates to update the companion."}
+            where = install(self._root, cfg)
             return {"ok": True, "msg": f"Goldfang addon installed in {where.parent.name}\\{where.name}. /reload in game to use it."}
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "msg": f"Couldn't install the addon there ({type(e).__name__}). Is the game folder right?"}

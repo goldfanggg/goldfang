@@ -8,6 +8,7 @@ The only files this writes outside the project are inside our own AddOns/Goldfan
 from __future__ import annotations
 
 import argparse
+import collections
 import datetime as dt
 import json
 import math
@@ -20,6 +21,7 @@ from pathlib import Path
 import pandas as pd
 
 from . import analytics as A
+from . import dataformat as DF
 from . import groups as G
 from . import skillup
 from .luapack import packed, packed_records
@@ -288,23 +290,92 @@ def _rates_out(plan: dict | None):
 
 
 GATHERING_PROFS = ("Mining", "Skinning", "Herbalism", "Fishing")
-SECONDARY_PROFS = ("Cooking", "First Aid")   # plans are for the main crafting professions
+# (Cooking and First Aid are planned too since 2026-12-07, the owner: "there's actually nothing in there for cooking";
+# Fishing's advice, where to fish at your skill, is the game's own: Professions.lua. It has no recipes to plan)
 
 
-def profession_plans(con, addons: str, chars: dict) -> dict:
-    """{char: {prof: profplan.plan(...)}} for every crafting profession: the cost to level it realistically and what
-    it earns once there. The character's level gates the trainer ranks."""
+def known_from_game(sv) -> dict:
+    """{character: set(spell)}: the recipes Goldfang saw you know (GoldfangDB.known["Name - Realm"]: the profession
+    window's scan, and the game's IsPlayerSpell for the recipes a plan makes mats with, ProfCoach.lua); {} without"""
+    if not sv:
+        return {}
+    try:
+        from .luasv import load_savedvariables
+        db = load_savedvariables(sv).get("GoldfangDB") or {}
+    except Exception:  # noqa: BLE001  (a save file mid-write)
+        return {}
+    out = {}
+    for key, spells in (db.get("known") or {}).items() if isinstance(db.get("known"), dict) else []:
+        if not isinstance(spells, dict):
+            continue
+        name = str(key).split(" - ")[0]
+        out.setdefault(name, set()).update(int(s) for s, v in spells.items() if v is True and str(s).isdigit())
+    return out
+
+
+def with_known(chars: dict, known: dict, R: dict) -> dict:
+    """chars with the recipes the game says each character knows (known_from_game) added to the profession each
+    belongs to (R: skillup.recipes)"""
+    if not known:
+        return chars
+    from . import skillup
+    lines = {v: k for k, v in skillup.SKILL_LINES.items()}
+    out = {}
+    for c, per in chars.items():
+        extra = known.get(c) or set()
+        out[c] = {}
+        for prof, info in per.items():
+            mine = {s for s in extra if (R.get(s) or {}).get("skill_line") == lines.get(prof)}
+            out[c][prof] = {**info, "spells": set(info.get("spells") or ()) | mine} if mine else info
+    return out
+
+
+def profession_plans(con, addons: str, chars: dict, inv=None, known: dict | None = None) -> dict:
+    """{char: {prof: profplan.plan(...)}} for every crafting profession, Cooking and First Aid: the cost to level it
+    realistically and what it earns once there. The character's level gates the trainer ranks. inv: what each character
+    holds (analytics.inventory_value, this ruleset's characters): the plan uses your own stock and your alts' (by mail)
+    before buying. known: known_from_game, the recipes the game says each character knows."""
+    from . import gamedata as GD
     from . import profplan
     out = {}
+    stock_of, held = {}, {}
+    try:
+        if inv is not None and not inv.empty:
+            rows = inv[inv["location"].isin(["bags", "bank", "mail"])]
+            for (c, iid), q in rows.groupby(["character", "item_id"])["quantity"].sum().items():
+                stock_of.setdefault(c, {})[int(iid)] = int(q)
+                held.setdefault(int(iid), {})[c] = int(q)
+    except Exception:  # noqa: BLE001  (the stock only adds)
+        stock_of, held = {}, {}
+    if known:
+        try:
+            chars = with_known(chars, known, A._skillup(addons)[1])
+        except Exception:  # noqa: BLE001  (the game's record only adds)
+            pass
+    drops = None
     for char, per in chars.items():
         for prof in per:
-            if prof in GATHERING_PROFS or prof in SECONDARY_PROFS:
+            if prof in GATHERING_PROFS:
                 continue
             try:
                 row = con.execute("SELECT level FROM character_xp WHERE character=? ORDER BY observed_at DESC LIMIT 1",
                                   (char,)).fetchone()
                 level = row[0] if row else None
-                pl = profplan.plan(con, addons, chars, char, prof, level=level)
+                alts = {i: {c: q for c, q in v.items() if c != char} for i, v in held.items()}
+                kw = {}
+                if prof == "Cooking":   # (the meats mobs drop: keep them as you go)
+                    if drops is None:
+                        T, R = A._skillup(addons)
+                        looted = {int(k) for k in (T.get("LootedFrom") or {})}
+                        cook = {i for r in R.values() if r.get("profession") == "Cooking" for i, _q in r["reagents"]}
+                        drops = profplan.drop_sources(addons, sorted(cook & looted), con)
+                    kw = {"drops": drops}
+                try:
+                    fac = GD.character_faction(con, char)
+                except Exception:  # noqa: BLE001
+                    fac = None
+                pl = profplan.plan(con, addons, chars, char, prof, level=level, stock=stock_of.get(char) or {},
+                                   alts=alts, faction=fac, **kw)
             except Exception:  # noqa: BLE001  (a plan only adds detail)
                 pl = None
             if pl and (pl["to"] > pl["from"] or pl["earn"]):
@@ -630,15 +701,23 @@ def build_data(con: sqlite3.Connection, addons: str, chars: dict, share: float =
     trends = O.price_trends(con)
     dip, rise = O.dips(con), O.rises(con)
     results = O.flip_results(con, addons, dep_rate, dep_min)
-    prof_plans = profession_plans(con, addons, chars)
+    try:
+        known_spells = known_from_game(_save_file(con))
+    except Exception:  # noqa: BLE001  (the game's record only adds)
+        known_spells = {}
+    prof_plans = profession_plans(con, addons, chars, inv=inv, known=known_spells)
     for per in prof_plans.values():   # the Crafting tab names every craft and mat in its next steps
         for pl in per.values():
             for m in pl.get("milestones") or []:
                 for st in m.get("steps") or []:
                     ids |= {st["item"]} | {r["item"] for r in st["reagents"]}
                 for x in m.get("mats") or []:
-                    mk = x.get("make") or {}
-                    ids |= {x["item"]} | {f["item"] for f in mk.get("buy", []) + mk.get("crafts", [])}
+                    mk, ow = x.get("make") or {}, x.get("own") or {}
+                    ids |= {x["item"]} | {f["item"] for f in mk.get("buy", []) + mk.get("crafts", []) + ow.get("crafts", [])}
+                    for r in ow.get("recipes") or []:
+                        ids |= {j["item"] for j in r["inputs"]}
+            ids |= {k["item"] for k in pl.get("keep") or []}
+            ids |= {t["item"] for t in pl.get("training") or [] if t.get("item")}
     ids |= {i["item"] for i in results.get("items", [])}
     from . import gamedata as _G
     vflips = O.vendor_flips(con, addons, dep_rate, faction=_G.account_faction(con, chars), prices=prices.reset_index(),
@@ -926,7 +1005,7 @@ def _packed_plan(data: dict) -> dict:
 def render_data_lua(data: dict) -> str:
     return ("-- Generated by WoWGold (python -m wowgold.addon export). Do not edit; it is overwritten.\n"
             f"-- {dt.datetime.fromtimestamp(data['generated']):%Y-%m-%d %H:%M}\n"
-            "local _, ns = ...\nns.data = " + to_lua(_packed_plan(data)) + "\n")
+            "local _, ns = ...\n" + DF.stamp("data") + "ns.data = " + to_lua(_packed_plan(data)) + "\n")
 
 
 def render_data_sets_lua(sets: dict) -> str:
@@ -938,7 +1017,7 @@ def render_data_sets_lua(sets: dict) -> str:
     return ("-- Generated by WoWGold (python -m wowgold.addon export). Do not edit; it is overwritten.\n"
             f"-- {dt.datetime.fromtimestamp(first['generated']):%Y-%m-%d %H:%M}; one plan per ruleset: only the one you're "
             "on is built (Pack.lua's ns.RulesetSet)\n"
-            "local _, ns = ...\nns.data = nil\n" +
+            "local _, ns = ...\n" + DF.stamp("data") + "ns.data = nil\n" +
             "".join(f"ns.RulesetSet(\"data\", {to_lua(rs)}, function() return " + to_lua(_packed_plan(d)) + " end)\n"
                     for rs, d in sets.items()))
 
@@ -1099,33 +1178,97 @@ def install(root: Path, cfg: dict) -> Path:
                 old.unlink()
     # the release's full quest database and route (packaged with the companion), each time this version goes in (setup,
     # and sync_addon after an update): it went in only when there was none (2026-12-02), so a player without QuestieDB kept
-    # their first version's quests and route for good. With QuestieDB the next run writes them again, on the same route
-    shipped = resource_root() / "release" / "Quests.lua"
-    if shipped.is_file():
-        shutil.copy2(shipped, dst / "Quests.lua")
-    gshipped, gq = resource_root() / "release" / "GuideData.lua", dst.parent / GUIDE_ADDON / "GuideData.lua"
-    if gshipped.is_file() and gq.parent.is_dir():
-        shutil.copy2(gshipped, gq)
+    # their first version's quests and route for good. With QuestieDB the next run writes them again, on the same route.
+    # Since 2026-12-07 as the addon's own shipped copy (QuestsShipped.lua, GuideDataShipped.lua, as the CurseForge zip
+    # has them: wowgold.dataformat), never the companion's Quests.lua: that one is the hourly run's, and the shipped copy
+    # is what the game falls back on when the hourly one is older or can't be read
+    for name, folder, kind in (("Quests.lua", dst, "quests"), ("GuideData.lua", dst.parent / GUIDE_ADDON, "guide")):
+        rel = resource_root() / "release" / name
+        if rel.is_file() and folder.is_dir():
+            tmp = folder / (DF.SHIPPED[kind] + ".tmp")
+            tmp.write_text(DF.shipped_text(rel.read_text(encoding="utf-8"), kind), encoding="utf-8")
+            os.replace(tmp, folder / DF.SHIPPED[kind])
     return dst
 
 
-def render_status_lua(problems: list, at: int | None = None) -> str:
+def render_status_lua(problems: list, at: int | None = None, match: dict | None = None) -> str:
+    """Status.lua. match (dataformat.plan's): the companion's version, the addon's as it found it, a mismatch and the
+    kinds it kept the addon's own of (2026-12-07: the addon also comes from CurseForge), for the game's one line
+    (Formats.lua's ns.DataMismatch). Additive only (dataformat: the status kind never changes format)"""
     at = int(at or time.time())
     body = ", ".join(json.dumps(p[:300], ensure_ascii=False) for p in problems)
+    q = lambda s: json.dumps(str(s)[:40], ensure_ascii=True)
+    from .questdb import writer_version
+    m = match or {}
+    extra = f", companion = {q(m.get('companion') or writer_version())}"
+    if m.get("addon"):
+        extra += f", addon = {q(m['addon'])}"
+    if m.get("mismatch"):
+        extra += f", mismatch = {q(m['mismatch'])}"
+    if m.get("kept"):
+        extra += ", kept = { " + ", ".join(q(k) for k in sorted(m["kept"])) + " }"
     return ("-- Written by the WoWGold pipeline after each run. Do not edit; it is overwritten.\n"
-            f"local _, ns = ...\nns.status = {{ at = {at}, problems = {{ {body} }} }}\n")
+            "local _, ns = ...\n" + DF.stamp("status") +
+            f"ns.status = {{ at = {at}, problems = {{ {body} }}{extra} }}\n")
 
 
-def write_status(cfg: dict, problems: list) -> Path | None:
+def read_status(dst: Path) -> tuple[int | None, list]:
+    """(when, problems) of the Status.lua in dst, as render_status_lua wrote them; (None, []) without one"""
+    import re
+    try:
+        text = (dst / "Status.lua").read_text(encoding="utf-8")
+    except OSError:
+        return None, []
+    at = re.search(r"ns\.status = \{ at = (\d+), problems = \{ (.*?) \}(?:, companion| \})", text)
+    if not at:
+        return None, []
+    try:
+        problems = json.loads("[" + at.group(2) + "]")
+    except ValueError:
+        problems = []
+    return int(at.group(1)), [str(p) for p in problems]
+
+
+def write_status(cfg: dict, problems: list | None, root: Path | None = None) -> Path | None:
     """Status.lua: when the pipeline last ran and what failed, so the game can say so instead of showing old data
-    as if it were current (the export failed for a day on 2026-11-13 and nothing in game said why)."""
+    as if it were current (the export failed for a day on 2026-11-13 and nothing in game said why); and which companion
+    wrote it and whether the addon there matches it (dataformat.plan, also kept in root/work/addon-match.json for the
+    companion's window). problems None: the last run's kept, only the versions said again (the companion just updated
+    itself or the addon: sync_addon)."""
     dst = addon_dir(cfg)
     if not dst.is_dir():
         return None
+    m = DF.plan(dst)
+    if root is not None:
+        save_match(root, m)
+    if "status" not in m["write"]:   # (an addon that can't read this companion's: never happens while it's additive)
+        return None
+    at = None
+    if problems is None:
+        at, problems = read_status(dst)
     tmp = dst / "Status.lua.tmp"
-    tmp.write_text(render_status_lua(problems), encoding="utf-8")
+    tmp.write_text(render_status_lua(problems, at=at, match=m), encoding="utf-8")
     os.replace(tmp, dst / "Status.lua")
     return dst / "Status.lua"
+
+
+MATCH_FILE = "addon-match.json"   # (work/: the last export's dataformat.plan, for the companion's window and its update check)
+
+
+def save_match(root: Path, m: dict) -> None:
+    p = Path(root) / "work" / MATCH_FILE
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps({**m, "write": sorted(m.get("write") or []), "t": int(time.time())}), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def load_match(root: Path) -> dict:
+    try:
+        return json.loads((Path(root) / "work" / MATCH_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
 
 
 MIGRATE_STUB = "-- Written by the WoWGold pipeline: Ledgerwright's save data, carried over once. Nothing left to carry.\n"
@@ -1168,14 +1311,22 @@ def _mostly_expires(prices: pd.DataFrame, iid: int) -> bool:
 
 
 def render_rules_lua(rules: dict) -> str:
-    """ns.postRules[id] = {min, normal, max, undercut, group, operation}: your TSM Auctioning rules (wowgold.postrules)."""
+    """ns.postRules[id] = {min, normal, max, undercut, group, operation}: your TSM Auctioning rules (wowgold.postrules).
+    Each group and operation pair is written once (ns.postRuleNames) and each row names its pair by number (2026-12-05,
+    the price feed's memory: on the owner's 8,323 rules the same two pairs were ~230 KB of the file's ~430 KB, all of it
+    held in game). Market.lua's ns.PostRule reads either form."""
     if not rules:
-        return "ns.postRules = {}\n"
+        return "ns.postRuleNames = nil\nns.postRules = {}\n"
     q = lambda v: "" if v is None else str(int(v))
     s = lambda v: str(v).replace("\\", "/").replace('"', "'").replace("\t", " ").replace("\n", " ")
-    rows = {int(iid): "\t".join((q(r.get('mn')), q(r.get('nm')), q(r.get('mx')), q(r.get('uc')), s(r.get('g', '')), s(r.get('op', ''))))
-            for iid, r in rules.items()}
-    return ("-- TSM Auctioning rules per item: \"min<TAB>normal<TAB>max<TAB>undercut<TAB>group<TAB>operation\" (packed: Pack.lua)\n"
+    pairs = [(s(r.get('g', '')), s(r.get('op', ''))) for r in rules.values()]
+    names = [p for p, _ in collections.Counter(pairs).most_common()]   # (the commonest first: the shortest numbers)
+    num = {p: i + 1 for i, p in enumerate(names)}
+    rows = {int(iid): "\t".join((q(r.get('mn')), q(r.get('nm')), q(r.get('mx')), q(r.get('uc')), str(num[p])))
+            for (iid, r), p in zip(rules.items(), pairs)}
+    return ("-- TSM Auctioning rules per item: \"min<TAB>normal<TAB>max<TAB>undercut<TAB>n\", n: its group and operation in\n"
+            "-- ns.postRuleNames (packed: Pack.lua)\n"
+            "ns.postRuleNames = { " + ", ".join(f"{{ {to_lua(g)}, {to_lua(op)} }}" for g, op in names) + " }\n"
             "ns.postRules = " + packed(rows) + "\n")
 
 
@@ -1217,7 +1368,8 @@ def render_prices_lua(prices: pd.DataFrame, trends: dict, at: int | None = None,
         house = str(int(A.HOUSE_ID)) if A.HOUSE_ID else "nil"
         return f"{{at = {at}, source = {src}, feed = {feed}, house = {house}, prices = " + packed(rows) + "}"
     return (PRICES_HEADER +
-            f"local _, ns = ...\nns.pricesAt = {at}\nns.pricesSource = {src}\nns.pricesFeed = {feed}\n"
+            "local _, ns = ...\n" + DF.stamp("prices") +
+            f"ns.pricesAt = {at}\nns.pricesSource = {src}\nns.pricesFeed = {feed}\n"
             "ns.prices = " + packed(rows) + "\n")
 
 
@@ -1232,7 +1384,7 @@ def render_prices_sets_lua(sets: dict) -> str:
     has its own auction houses); the game builds only its own ruleset's (Pack.lua's ns.RulesetSet). (With only
     Normal's, write_prices writes the plain file, as before.)"""
     return (PRICES_HEADER + "-- (one set per ruleset: only the one you're on is built, Pack.lua's ns.RulesetSet)\n"
-            "local _, ns = ...\nns.prices = {}\n" +
+            "local _, ns = ...\n" + DF.stamp("prices") + "ns.prices = {}\n" +
             "".join(f"ns.RulesetSet(\"prices\", {to_lua(rs)}, function() return {body} end)\n" for rs, body in sets.items()))
 
 
@@ -1269,9 +1421,10 @@ def write_prices(con, dst: Path, sets: dict | None = None) -> Path:
     return dst / "Prices.lua"
 
 
-def write_quests(con, dst: Path, gather=None) -> Path | None:
+def write_quests(con, dst: Path, gather=None, guide: bool = True) -> Path | None:
     """Quests.lua: Goldfang's own quest database (wowgold.questdb). gather: the goal character's gathering professions
-    (the gold paths count them)."""
+    (the gold paths count them). guide: the levelling guide's part (GuideData.lua) too (export: when the addon reads
+    its format)."""
     from . import questdb as QD
     try:
         priced = {int(i) for i in A.current_prices(con)["item_id"].dropna()}
@@ -1311,7 +1464,7 @@ def write_quests(con, dst: Path, gather=None) -> Path | None:
         # (2026-12-05, the review: a Goldfang from before 0.25's split, the guide still inside it, the companion's
         # own update of it off: the split data left its guide empty; it gets everything in Quests.lua, as it reads it)
         core = QD.render(db, int(time.time()))
-    if gdir.is_dir():
+    if gdir.is_dir() and guide:
         gtmp = gdir / "GuideData.lua.tmp"
         gtmp.write_text(guide_part, encoding="utf-8")
         os.replace(gtmp, gdir / "GuideData.lua")
@@ -1405,12 +1558,20 @@ def export(root: Path, cfg: dict) -> Path | None:
             sets[rs] = build_data(con, str(dst.parent), chars, float(cfg.get("plan_market_share", 0.05)), goals["Normal"], goals,
                                   ruleset=rs if len(rulesets) > 1 else None)
             price_sets[rs] = prices_body(con, as_set=len(rulesets) > 1)
-    tmp = dst / "Data.lua.tmp"
-    tmp.write_text(render_data_sets_lua(sets), encoding="utf-8")
-    os.replace(tmp, dst / "Data.lua")
+    # only what the addon there can read, and never an older route over a newer addon's (2026-12-07: the addon also
+    # comes from CurseForge, so it can be newer or older than this companion; wowgold.dataformat). What isn't written
+    # stays as it is: the addon falls back to the quest data it shipped with. Status.lua says so (write_status)
+    m = DF.plan(dst)
+    save_match(root, m)
+    if "data" in m["write"]:
+        tmp = dst / "Data.lua.tmp"
+        tmp.write_text(render_data_sets_lua(sets), encoding="utf-8")
+        os.replace(tmp, dst / "Data.lua")
     write_migrate(con, dst)
-    write_prices(con, dst, price_sets)
-    write_quests(con, dst, goal_gathering(con, chars, current_goal(con, cfg)))
+    if "prices" in m["write"]:
+        write_prices(con, dst, price_sets)
+    if "quests" in m["write"]:
+        write_quests(con, dst, goal_gathering(con, chars, current_goal(con, cfg)), guide="guide" in m["write"])
     return dst / "Data.lua"
 
 

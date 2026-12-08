@@ -180,6 +180,29 @@ def test_pins_on_the_world_map_and_minimap():
     assert any(f.pin.kind == "turnin" for f in mini)
 
 
+
+def test_the_minimap_shows_only_the_current_steps_quest_spots_in_orange():
+    """2026-12-05 in game, the owner: "The mini map dots is weird and confusing": every quest's spots in yellow beside
+    the route's yellow dots. With the guide on, only the step you're on, as small orange dots; the world map keeps all"""
+    db = dict(DB, maps={400: 1441, 17: 1413})
+    L, ns = load_addon(DATA, setup=OPP_SETUP + SETUP + LOG_MODERN + PINS)
+    L.eval("loadstring")(QD.render(db, 0), "@Quests.lua")("Goldfang", ns)
+    L.execute("MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')")
+    mini = ("local t = {} for _, f in ipairs(MOCK.frames) do if f._parent == Minimap and f._shown and f.pin then"
+            " t[#t+1] = f end end return t")
+    L.execute("local ns = ...; ns.GuideOn = function() return true end;"
+              " ns.GuideSteps = function() return { { quests = { 101 } } } end", ns)
+    ns.MiniStepQuests(); ns.RefreshPins()
+    shown = list(L.execute(mini).values())
+    assert not any(f.pin.kind == "obj" for f in shown)              # another quest's step: its spots stay off
+    assert any(f.pin.kind == "turnin" for f in shown)               # (hand-ins are their own icon: kept)
+    L.execute("local ns = ...; ns.GuideSteps = function() return { { quests = { 100 } } } end", ns)
+    ns.MiniStepQuests(); ns.RefreshPins()
+    objs = [f for f in L.execute(mini).values() if f.pin.kind == "obj"]
+    assert objs and all(f.pin.q == 100 for f in objs)
+    assert all(abs(f.GetWidth(f) - 7) < 0.01 for f in objs)          # the small orange dot, not the log's yellow marker
+
+
 ADVICE = """plan = { questRoute = { ["Tarn Ember"] = { xph = 10000, sections = {} } },
   advice = { ["Tarn Ember"] = { goal = { name = "Mount at 40", owner = "Tarn Ember", target = 1134000, total = 200000, pct = 0.18,
     level = 26, goalLevel = 40, rates = { { label = "Quest in Iron zones", gph = 10000, source = "measured" } } }, options = {} } },"""

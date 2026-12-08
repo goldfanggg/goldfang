@@ -138,12 +138,12 @@ def test_the_arrow_says_how_far_and_who_with_the_rest_on_hover():
     L, ns = boot()
     dist, text = arrow(L, ns, {"area": 400, "x": 52.3, "y": 41.0, "who": "Mottled Boar"}, "Kill 10 Mottled Boar",
                        "here in Thousand Needles, on your route")
-    assert dist == "120 yd · Mottled Boar" and text == ""
+    assert dist == "120 yd · ~15 s\nMottled Boar" and text == ""   # (who on its own line)
     tip = list(ns.ArrowTip().values())
     assert tip[0] == "Kill 10 Mottled Boar" and "Mottled Boar · Thousand Needles 52.3, 41.0" in tip
     assert not any(l.startswith("Why") for l in tip)                              # the route's order isn't news
     dist, _ = arrow(L, ns, {"area": 400, "x": 52.3, "y": 41.0}, "Your corpse", None, yards=2500)
-    assert dist == "2,500 yd · Your corpse"                                       # no who: the step
+    assert dist == "2,500 yd · ~6 min\nYour corpse"                              # no who: the step
 
 
 def test_the_why_shows_on_hover_only_when_it_says_something():

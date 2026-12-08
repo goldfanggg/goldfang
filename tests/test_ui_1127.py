@@ -21,7 +21,7 @@ def test_settings_are_in_details_by_category_each_setting_in_one():
     L, ns = boot(ALTS)
     cats = [(c.key, c.label) for c in ns.SETTINGS.values()]
     assert cats == [("goal", "Goal"), ("guide", "Leveling guide"), ("quests", "Quests and party"),
-                    ("money", "Money and AH"), ("characters", "Characters"), ("display", "Display"), ("help", "Help")]
+                    ("money", "Money and AH"), ("characters", "Bank and alts"), ("display", "Display"), ("help", "Help")]
     seen = {}
     for key, label in cats:
         rows = tab(L, f"settings {key}")

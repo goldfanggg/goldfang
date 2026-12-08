@@ -77,7 +77,11 @@ GetAddOnMetadata = C_AddOns.GetAddOnMetadata
 C_Secrets = { HasSecretRestrictions = function() return true end }
 EventRegistry = { RegisterCallback = function() end }
 ERR_ITEM_NOT_FOUND, ERR_AUCTION_DATABASE_ERROR = 'Item not found', 'Internal auction error'
-GetItemInfo = function(id) return 'item ' .. tostring(id), '|Hitem:' .. tostring(id) .. '|h', 2, 30, 25, 'Trade Goods', 'Metal', 20, '', 134400, 50 end
+-- (a quest item, MOCK.questItems, is class 12 as the game says: 2026-12-06, the owner's stutter with ~15 in the bags;
+-- others have no class, as one the game hasn't loaded)
+MOCK.questItems = MOCK.questItems or {}
+GetItemInfo = function(id) return 'item ' .. tostring(id), '|Hitem:' .. tostring(id) .. '|h', 2, 30, 25, 'Trade Goods', 'Metal', 20, '', 134400, 50,
+  MOCK.questItems[id] and 12 or nil end
 GetItemIcon = function() return 134400 end
 C_Item.GetItemInfo = GetItemInfo
 C_Item.GetItemNameByID = function(id) return nil end   -- (an item the game hasn't loaded: no name yet)
@@ -120,6 +124,9 @@ C_QuestLog = {
   GetQuestIDForLogIndex = function(i) return MOCK.qlog[i] and MOCK.qlog[i].id end,
   IsOnQuest = function(id) return C_QuestLog.GetLogIndexForQuestID(id) ~= nil end,
   GetTitleForQuestID = function(id) return 'quest ' .. id end,
+  -- (a failed one and a timed one's clock: allowed, elapsed; the stress character has both)
+  IsFailed = function(id) for _, q in ipairs(MOCK.qlog) do if q.id == id then return q.failed or false end end return false end,
+  GetTimeAllowed = function(id) for _, q in ipairs(MOCK.qlog) do if q.id == id and q.timed then return 900, 120 end end end,
 }
 GetNumQuestLogEntries = function() return #MOCK.qlog, #MOCK.qlog end
 GetQuestLogTitle = function(i) local q = MOCK.qlog[i]; if q then return q.title, q.level, nil, false, false, q.done and 1 or nil, nil, q.id end end
@@ -196,6 +203,13 @@ SendMail = function(to) log('send', to) end
 CalculateTotalNumberOfFreeBagSlots = function() return 10 end
 C_Container.GetContainerNumFreeSlots = function() return 10, 0 end
 C_Container.UseContainerItem = function() end
+-- what the game says of a bag slot's quest item (MOCK.questItems: true, or the quest it starts) and its item
+C_Container.GetContainerItemID = function(bag, slot) local c = C_Container.GetContainerItemInfo(bag, slot); return c and c.itemID end
+C_Container.GetContainerItemQuestInfo = function(bag, slot)
+  local c = C_Container.GetContainerItemInfo(bag, slot)
+  local q = c and MOCK.questItems[c.itemID]
+  return { isQuestItem = q ~= nil, questID = type(q) == 'number' and q or nil, isActive = false }
+end
 C_Container.PickupContainerItem = function() end
 -- merchant
 MOCK.merchant = { { id = 3857, price = 500, stack = 1, available = -1 } }
@@ -262,12 +276,20 @@ def odd(texts: dict) -> list[str]:
     return out
 
 
+SHIPPED = ("QuestsShipped.lua",)   # the quest data a version came with (a release's, or the companion's install's)
+GUIDE_SHIPPED = ("GuideData.lua", "GuideDataShipped.lua")   # the guide's: the installed ones, else the source's
+
+
 def real_files(addon_dir: Path) -> dict[str, str]:
-    """The installed generated files (what the client loads), else the source stubs."""
+    """The installed generated files (what the client loads), else the source stubs; and the installed shipped quest
+    data (2026-12-07, wowgold.dataformat), else the source's placeholder."""
     out = {}
     for name in GENERATED:
         p = addon_dir / name
         out[name] = (p if p.is_file() else SRC / name).read_text(encoding="utf-8")
+    for name in SHIPPED:
+        if (addon_dir / name).is_file():
+            out[name] = (addon_dir / name).read_text(encoding="utf-8")
     return out
 
 
@@ -468,8 +490,15 @@ def identity(L, char: tuple[str, str], zone: str) -> None:
 # nothing is ever placed: the minimap route's, the nearest vendor's and the camps' costs (the owner's stutter) never
 # showed. It was opt-in while memory after login with it was over the budget (13 MB); the owner: "Let's trim and
 # optimize", and it's ~11.7 MB now
+# 2026-12-05 (the owner's profiler running round the Barrens): Durotar and the Barrens where the game has them (width,
+# height, west and north edges in world yards; the sizes are the ones the owner's game measured, GoldfangDB.mapYards),
+# so they lie on Walk.lua's walking map (WalkData.lua, Forever's terrain) and the searches on foot run as they do in
+# game; the boxes are off it (no walking map: no search ever ran there)
 REAL_MAP = """
+local REAL = { [1411] = { 5287.5, 3525.0, -1962.5, 1808.333 }, [1413] = { 10133.333, 6756.25, 2622.917, 1612.5 } }
 C_Map.GetWorldPosFromMapPos = function(m, v) local c, r = m % 10, math.floor(m / 10) % 10
+  local z = REAL[m]
+  if z then return 1, { x = z[4] - v.y * z[2], y = z[3] - v.x * z[1] } end
   return 1, { x = -(r * 4000 + v.y * 4000), y = -(c * 4000 + v.x * 4000) } end
 CreateVector2D = function(x, y) return { x = x, y = y, GetXY = function(v) return v.x, v.y end } end
 """
@@ -478,10 +507,17 @@ CreateVector2D = function(x, y) return { x = x, y = y, GetXY = function(v) retur
 # The speed check's count (run(count=True)): a tick every 1,000 Lua instructions, and the game's millisecond clock made of
 # them, COUNT_PER_MS thousand to the millisecond (about what the game's Lua does on a middling PC), so slicing's the same
 COUNT_PER_MS = 100
+# Each coroutine counted too (2026-12-07): Lua 5.1's debug.sethook is per thread and a new coroutine has no hook of its
+# own, so the guide's passes (Guide.lua, a frame at a time in a coroutine) went uncounted, and the clock stood still in
+# them, so a pass never stopped for the frame: the speed check saw none of its work
 COUNT_HOOK = """function(debug)
   local m = MOCK
   m.k = 0
-  debug.sethook(function() m.k = m.k + 1 end, "", 1000)
+  local function hook() m.k = m.k + 1 end
+  debug.sethook(hook, "", 1000)
+  local create = m.coCreate or coroutine.create
+  m.coCreate = create
+  coroutine.create = function(f) local co = create(f); debug.sethook(co, hook, "", 1000); return co end
   debugprofilestop = function() return m.k / %d end
 end""" % COUNT_PER_MS
 # walking (run(walk=True)): 120 frames, a quarter second each, moving ~0.0005 of the map a frame; the worst frame's kept
@@ -496,12 +532,929 @@ for i = 1, 120 do
   MOCK.worstFrame = math.max(MOCK.worstFrame, (MOCK.k or 0) - k)
 end
 WorldMapFrame:Hide()"""
+# Questing in a camp with a full log (run(camp=True); 2026-12-05, the owner's profiler at level 20 in the Barrens with
+# 36 quests in the log: spikes of 30-80 ms, "the stutter seems to happen after I kill a mob or loot it"). A log of up to
+# CAMP_LOG quests near your level (the zone's first; MOCK.campQuests: given ids), each with its objectives as Forever
+# writes them ("0/8 Razormane Water Seeker slain"), a quarter of them done. Then CAMP_KILLS kills of the current step's
+# mobs, each as the game plays it: target, pull, a fight with your spells, the kill (credit, XP: the events of one frame),
+# out of combat, the loot (window, items, coin, bags), the target cleared, a few seconds' walk to the next; an objective
+# finished and a quest done along the way. Frames a tenth of a second; timers run when due (C_Timer.After's delay), the
+# 10 s tickers every 10 s. Each moment (a frame's events and its OnUpdates) is counted: MOCK.campWorst is the heaviest,
+# MOCK.campMoments the worst of each kind. MOCK.campDetail (with MOCK.getinfo): the cost by handler too (MOCK.campBy),
+# and whose code it was (MOCK.fileAddon: each file's addon; MOCK.campAddons: per addon, its frames' work as the game's
+# addon profiler shows it, the innermost addon function's owner counted). PLAY is the part both scenes share (the
+# counting, the log, the settle); the "camp" names are the play's results for either
+CAMP_LOG, CAMP_KILLS = 36, 10
+PLAY = """
+local ns, M = GOLDFANG_NS, MOCK
+local LOG, KILLS, DT = %d, %d, %s
+-- (the addon's functions as they were, and the tooltip's: put back after, for the rest of the dry run)
+local orig = {}
+for k, v in pairs(ns) do if type(v) == 'function' then orig[k] = v end end
+local function restore()
+  for k, v in pairs(orig) do ns[k] = v end
+  GameTooltip.NumLines, _G.GameTooltipTextLeft1 = nil, nil
+  if M.play and M.play.mapOpen then WorldMapFrame:Hide() end
+  collectgarbage('restart')
+end
+M.combat, M.target = false, nil
+InCombatLockdown = function() return M.combat end
+UnitAffectingCombat = function(u) return u == 'player' and M.combat end
+UnitExists = function(u) return u == 'player' or (u == 'target' and M.target ~= nil) end
+local nameOf = UnitName
+UnitName = function(u) if u == 'target' then if M.target then return M.target.name end return nil end return nameOf(u) end
+UnitGUID = function(u) if u == 'target' and M.target then return 'Creature-0-1-2-3-' .. M.target.id .. '-0000ABCD' end end
+UnitIsDead = function(u) return u == 'target' and M.target ~= nil and M.target.dead or false end
+UnitCanAttack = function(_, u) return u == 'target' and M.target ~= nil end
+M.px, M.py = M.px or 0.45, M.py or 0.45
+C_Map.GetPlayerMapPosition = function() return { x = M.px, y = M.py, GetXY = function() return M.px, M.py end } end
+local src, measure
+-- timers when due, not at once (the Next box's 2 s wait, a pass a second after an event)
+local timed = {}
+local after = C_Timer.After
+C_Timer.After = function(d, fn) timed[#timed + 1] = { at = GetTime() + (tonumber(d) or 0), fn = fn } end
+local function runDue()
+  local now, due, keep = GetTime(), {}, {}
+  for _, t in ipairs(timed) do if t.at <= now then due[#due + 1] = t else keep[#keep + 1] = t end end
+  timed = keep
+  for _, t in ipairs(due) do measure('timer', t.fn) end
+end
+-- the cost by handler (MOCK.campDetail): "event file:line" and "OnUpdate file:line", {n, total, max} in thousands of
+-- instructions, and the game's calls each made: widget calls (SetText, SetPoint, Show: free here, not in game) and API
+-- calls (the quest log, the map, items)
+local by = {}
+M.campBy = by
+M.wc, M.api, M.callBy, M.apiBy = 0, 0, {}, {}
+-- (in detail, each call the game answers counted to the addon function that made it, M.apiBy: what costs in game that
+-- the count doesn't see)
+local function caller()
+  local own, gi = M.fileAddon, M.getinfo
+  if not (own and gi) then return end
+  local lvl = 3
+  while true do
+    local i = gi(lvl, 'Sn')
+    if not i then return end
+    local a = own[i.short_src]
+    if a then
+      local key = a .. ' ' .. i.short_src .. ':' .. (i.linedefined or 0) .. ' ' .. tostring(i.name or '?')
+      M.apiBy[key] = (M.apiBy[key] or 0) + 1
+      return
+    end
+    if i.what ~= 'C' then return end
+    lvl = lvl + 1
+  end
+end
+if M.campDetail then
+  local mt = getmetatable(UIParent)
+  for name, fn in pairs(mt) do
+    if type(fn) == 'function' and name:match('^%%u') then mt[name] = function(...) M.wc = M.wc + 1; M.callBy[name] = (M.callBy[name] or 0) + 1; caller(); return fn(...) end end
+  end
+  local idx = mt.__index
+  mt.__index = function(t, k)
+    local v = idx(t, k)
+    if type(v) == 'function' and type(k) == 'string' and k:match('^%%u') and rawget(mt, k) == nil then
+      return function() M.wc = M.wc + 1; M.callBy[k] = (M.callBy[k] or 0) + 1; caller() end
+    end
+    return v
+  end
+  local LUA = { pairs = 1, ipairs = 1, type = 1, tostring = 1, tonumber = 1, select = 1, unpack = 1, next = 1, rawget = 1,
+    rawset = 1, rawequal = 1, setmetatable = 1, getmetatable = 1, pcall = 1, xpcall = 1, error = 1, assert = 1,
+    loadstring = 1, collectgarbage = 1, print = 1, gcinfo = 1, newproxy = 1, setfenv = 1, getfenv = 1, time = 1, date = 1,
+    geterrorhandler = 1, strtrim = 1, CreateFrame = 1, hooksecurefunc = 1, debugprofilestop = 1, GetTime = 1, issecretvalue = 1 }
+  local function wrapAll(t, deep)
+    for k, fn in pairs(t) do
+      if type(k) == 'string' and type(fn) == 'function' and not LUA[k] and k:match('^%%u') then
+        local name = (t == _G and '' or 'C.') .. k
+        t[k] = function(...) M.api = M.api + 1; M.callBy[name] = (M.callBy[name] or 0) + 1; caller(); return fn(...) end
+      elseif deep and type(k) == 'string' and k:match('^C_') and type(fn) == 'table' then
+        wrapAll(fn, false)
+      end
+    end
+  end
+  wrapAll(_G, true)
+end
+-- (and while each handler runs, its stack every 1,000 instructions: its heaviest call's functions, b.prof)
+M.ownK, M.selfK, M.entryK = {}, {}, {}
+if M.campDetail and M.sethook then
+  local gi = M.getinfo
+  local own = M.fileAddon
+  M.sethook(function()
+    M.k = M.k + 1
+    if own then   -- (whose: the innermost function's file; the test client's own code counts as no addon's)
+      local i = gi(2, 'S')
+      local lvl = 2
+      while i and i.what == 'C' do lvl = lvl + 1; i = gi(lvl, 'S') end
+      local a = i and own[i.short_src]
+      if a then
+        M.ownK[a] = (M.ownK[a] or 0) + 1
+        local key = a .. ' ' .. i.short_src .. ':' .. (i.linedefined or 0)
+        M.selfK[key] = (M.selfK[key] or 0) + 1
+        -- (and where that addon's code was entered: the outermost of its own functions round this one, M.entryK)
+        local top, l2 = i, lvl
+        while true do
+          l2 = l2 + 1
+          local o = gi(l2, 'Sn')
+          if not o then break end
+          if o.what ~= 'C' then
+            if own[o.short_src] ~= a then break end
+            top = o
+            top.nm = o.name
+          end
+        end
+        local ek = a .. ' ' .. top.short_src .. ':' .. (top.linedefined or 0) .. ' ' .. tostring(top.nm or '?')
+        M.entryK[ek] = (M.entryK[ek] or 0) + 1
+        if M.entryF then M.entryF[ek] = (M.entryF[ek] or 0) + 1 end
+      end
+    end
+    local buf = M.sampleBuf
+    if buf then
+      local seen, lvl = {}, 2
+      while true do
+        local i = gi(lvl, 'Sn')
+        if not i then break end
+        local key = i.short_src .. ':' .. (i.linedefined or 0) .. ' ' .. (i.name or '?')
+        if not seen[key] then seen[key] = true; buf[key] = (buf[key] or 0) + 1 end
+        lvl = lvl + 1
+      end
+    end
+  end, '', 1000)
+end
+src = function(fn)
+  if not M.getinfo then return '?' end
+  local i = M.getinfo(fn, 'S')
+  return i and (i.short_src .. ':' .. (i.linedefined or 0)) or '?'
+end
+measure = function(kind, fn, ...)
+  if not M.campDetail then return fn(...) end
+  local before = {}
+  for n, c in pairs(M.callBy) do before[n] = c end
+  local k, wc, api, kb = M.k or 0, M.wc, M.api, collectgarbage('count')
+  local outer = M.sampleBuf
+  M.sampleBuf = {}
+  fn(...)
+  local samples = M.sampleBuf
+  M.sampleBuf = outer
+  local key = kind:match('^ns%%.') and kind or (kind .. ' ' .. src(fn))
+  local b = by[key]
+  if not b then b = { n = 0, total = 0, max = 0, wc = 0, wcmax = 0, api = 0, apimax = 0, kb = 0, kbmax = 0 }; by[key] = b end
+  local dk, dw, da, dkb = (M.k or 0) - k, M.wc - wc, M.api - api, math.max(0, collectgarbage('count') - kb)
+  b.kb, b.kbmax = b.kb + dkb, math.max(b.kbmax, dkb)
+  if dw + da > (b.wcmax + b.apimax) and dw + da > 200 then   -- (its busiest call: what it called)
+    local d = {}
+    for n, c in pairs(M.callBy) do if c - (before[n] or 0) > 0 then d[#d + 1] = n .. ' ' .. (c - (before[n] or 0)) end end
+    table.sort(d, function(x, y) return tonumber(x:match('%%d+$')) > tonumber(y:match('%%d+$')) end)
+    b.top = table.concat(d, ', ', 1, math.min(#d, 20))
+  end
+  if dk > b.max and dk >= 50 then
+    local p = {}
+    for name, c in pairs(samples) do p[#p + 1] = { name, c } end
+    table.sort(p, function(x, y) return x[2] > y[2] end)
+    local t = {}
+    for i = 1, math.min(#p, 30) do t[i] = p[i][2] .. ' ' .. p[i][1] end
+    b.prof = table.concat(t, string.char(10))
+  end
+  -- (and over all its calls, b.cum: where its work goes on the whole, not only in its heaviest call)
+  b.cumT = b.cumT or {}
+  for name, c in pairs(samples) do b.cumT[name] = (b.cumT[name] or 0) + c end
+  b.n, b.total, b.max = b.n + 1, b.total + dk, math.max(b.max, dk)
+  b.wc, b.wcmax, b.api, b.apimax = b.wc + dw, math.max(b.wcmax, dw), b.api + da, math.max(b.apimax, da)
+end
+-- (and the addon's own redraws and log reads, wherever they're called from)
+if M.campDetail then
+  for _, name in ipairs({ 'GuideChanged', 'RefreshTracker', 'RefreshPins', 'UpdateGuideButtons', 'UpdateTargetRow',
+      'QuestLogEntries', 'RefreshPlan', 'ArrowTarget', 'PartySend', 'RestockLine', 'BuildPins', 'GuideUnneeded',
+      'GuideAsYouGo', 'SummaryText', 'GuideTargetNames', 'GuideTargetRow', 'MountLine', 'BagsRow' }) do
+    local fn = ns[name]
+    if type(fn) == 'function' then
+      ns[name] = function(...)
+        local out
+        measure('ns.' .. name, function(...) out = { fn(...) } end, ...)
+        return unpack(out)
+      end
+    end
+  end
+end
+local fire = M.fire
+local function fireCounted(event, ...)
+  if not M.campDetail then return fire(event, ...) end
+  for _, f in ipairs(M.frames) do
+    local h = f._events[event] and f._scripts.OnEvent
+    if h then measure(event, h, f, event, ...) end
+  end
+end
+local tickAt = GetTime() + 10
+M.campWorst, M.campMoments, M.campSpikes = 0, {}, {}
+M.campSpikeWhat = {}
+-- (the frames over 1, 5 and 10 ms, and per addon in detail: frames, work, worst, those over 1/5/10 ms, the work of the
+-- frames over 1 ms; and its functions' own work in those frames, M.campBusy)
+M.campFrames, M.campOver = 0, { 0, 0, 0 }
+M.campAddons, M.campBusy = {}, {}
+local function busy(a, cost, selfK)
+  local s = M.campAddons[a]
+  if not s then s = { frames = 0, total = 0, worst = 0, over1 = 0, over5 = 0, over10 = 0, spike = 0 }; M.campAddons[a] = s end
+  if cost > s.worst then   -- (the worst frame's own functions: s.what)
+    local t = {}
+    for key, n in pairs(selfK) do if key:sub(1, #a + 1) == a .. ' ' then t[#t + 1] = { key, n } end end
+    table.sort(t, function(x, y) return x[2] > y[2] end)
+    local w = { M.frameLabel or '' }
+    for j = 1, math.min(#t, 12) do w[#w + 1] = t[j][2] .. ' ' .. t[j][1] end
+    s.what = table.concat(w, '; ')
+  end
+  s.total, s.worst = s.total + cost, math.max(s.worst, cost)
+  if cost >= 100 then
+    s.over1, s.spike = s.over1 + 1, s.spike + cost
+    for key, n in pairs(selfK) do
+      if key:sub(1, #a + 1) == a .. ' ' then M.campBusy[key] = (M.campBusy[key] or 0) + n end
+    end
+  end
+  if cost >= 500 then s.over5 = s.over5 + 1 end
+  if cost >= 1000 then s.over10 = s.over10 + 1 end
+end
+local function frame(label, events)
+  local k0 = M.k or 0
+  M.frameLabel = label .. ' ' .. M.campFrames
+  local own0 = {}
+  for a, n in pairs(M.ownK) do own0[a] = n end
+  M.selfK = {}
+  if M.fileAddon then M.entryF = {} end
+  if events then events() end
+  M.gametime = M.gametime + DT
+  runDue()
+  if GetTime() >= tickAt then tickAt = GetTime() + 10; M.tick() end
+  for _, f in ipairs(M.frames) do
+    local u = f._scripts.OnUpdate
+    if u and f._shown then
+      measure('OnUpdate', u, f, DT)
+    end
+  end
+  local cost = (M.k or 0) - k0
+  if cost > M.campWorst then M.campWorst, M.campWorstAt = cost, M.frameLabel end
+  if cost > (M.campMoments[label] or 0) then M.campMoments[label] = cost end
+  if cost >= 300 then M.campSpikes[#M.campSpikes + 1] = label .. ' ' .. cost end
+  -- (in detail, a heavy frame's addon code by where it was entered: M.campSpikeWhat)
+  if M.entryF and cost >= 500 then
+    local t = {}
+    for key, n in pairs(M.entryF) do t[#t + 1] = { key, n } end
+    table.sort(t, function(x, y) return x[2] > y[2] end)
+    local w = { label .. ' ' .. M.campFrames .. ': ' .. cost }
+    for j = 1, math.min(#t, 6) do w[#w + 1] = t[j][2] .. ' ' .. t[j][1] end
+    M.campSpikeWhat = M.campSpikeWhat or {}
+    M.campSpikeWhat[#M.campSpikeWhat + 1] = table.concat(w, '; ')
+  end
+  M.campFrames = M.campFrames + 1
+  for j, lim in ipairs({ 100, 500, 1000 }) do if cost >= lim then M.campOver[j] = M.campOver[j] + 1 end end
+  if M.fileAddon then
+    for _, a in ipairs({ 'core', 'guide' }) do
+      busy(a, (M.ownK[a] or 0) - (own0[a] or 0), M.selfK)
+      M.campAddons[a].frames = M.campAddons[a].frames + 1
+    end
+  end
+end
+local function frames(label, n) for _ = 1, n do frame(label) end end
+
+-- what the camp allocates (the collector's work in game): it doesn't run meanwhile
+collectgarbage('collect')
+collectgarbage('stop')
+local kb0 = collectgarbage('count')
+-- how often the addon's passes and redraws ran (MOCK.campCalls)
+M.campCalls = {}
+for _, name in ipairs({ 'GuideRefreshLater', 'GuideChanged', 'RefreshTracker', 'RefreshPins', 'UpdateGuideButtons',
+    'UpdateTargetRow', 'QuestLogEntries', 'WalkLater', 'WalkPath', 'WalkFrom', 'WayTerrain', 'PathLeg', 'WalkPump' }) do
+  local fn = ns[name]
+  if type(fn) == 'function' then
+    ns[name] = function(...) M.campCalls[name] = (M.campCalls[name] or 0) + 1; return fn(...) end
+  end
+end
+-- questing with the Next box (Details closed: it's opened earlier in the dry run)
+if ns.HideDetails then ns.HideDetails() end
+-- what you hold and have chosen (MOCK.play, run(play=...): PLAY_STATE says what it can hold, made up or a character's
+-- real state; its log, bags, settings and spot were there from login, PLAY_SETUP): else the play's own, a log near
+-- your level, a few gray, a quarter finished, the bags' quest items
+local P = M.play or {}
+local LOGN = P.logSize or LOG
+local area = ns.AreaOfMap and ns.AreaOfMap(M.mapID)
+-- the settings again (the stress character: every display option on), as they were at login
+for k, v in pairs(P.settings or {}) do if ns.db and ns.db.settings then ns.db.settings[k] = v end end
+-- Dungeon quests answered yes and a run planned (2026-12-06, the owner's stutter at level 23 with Wailing Caverns
+-- planned: the route's dungeon quests wait for their run, GuideRoute.lua): the dungeon nearest your level with quests,
+-- or P.dungeon's (false: none)
+local runQuests = {}
+if P.dungeon ~= false and ns.db and ns.db.settings and ns.DungeonList and ns.PlanDungeon then
+  ns.db.settings.dungeonQuests = true
+  local best
+  for _, d in ipairs(ns.DungeonList()) do
+    if (type(P.dungeon) == 'number' and d.id == P.dungeon) or (type(P.dungeon) ~= 'number'
+        and M.level >= d.lo - 3 and M.level <= d.hi and (not best or math.abs(d.lo - M.level) < math.abs(best.lo - M.level))) then best = d end
+  end
+  if best then
+    -- (as a click in Details > Dungeons plans it: its redraw before the play's frames, as the click's own)
+    local planned = ns.DungeonPlanned and ns.DungeonPlanned()
+    if not (planned and planned.id == best.id) then ns.PlanDungeon(best.id); M.campCalls = {} end   -- (the click's, not the play's)
+    for _, s in ipairs(ns.DungeonSteps and ns.DungeonSteps(best.id) or {}) do
+      if s.k == 'a' and #runQuests < 3 and not ns.QuestDone(s.q) then runQuests[#runQuests + 1] = s.q end
+    end
+  end
+end
+-- the log's quests: given (M.campQuests, P.log), else near your level, a few gray, the run's, and with P.special a
+-- timed one, an escort and a failed one
+local given = {}
+for _, g in ipairs(P.log or {}) do given[g.id] = g end
+local ids = M.campQuests
+if not ids and P.log then ids = {}; for _, g in ipairs(P.log) do ids[#ids + 1] = g.id end end
+if not ids then
+  local here, near, gray, timed, escort = {}, {}, {}, {}, {}
+  local grey = ns.GreyLevel and ns.GreyLevel(M.level) or 0
+  for id in ns.Rows(ns.qdb and ns.qdb.quests or {}) do
+    local lvl = type(id) == 'number' and ns.QuestLevelOf and ns.QuestLevelOf(id)
+    if lvl and lvl >= M.level - 4 and lvl <= M.level + 3 then
+      local q = ns.Quest(id)
+      if q and q.obj and q.counts then
+        if q.zone == area then here[#here + 1] = id else near[#near + 1] = id end
+      end
+      if q and q.timer then timed[#timed + 1] = id elseif q and q.escort then escort[#escort + 1] = id end
+    elseif lvl and lvl <= grey and lvl >= grey - 4 then   -- (and a few gray ones, kept in the log)
+      local q = ns.Quest(id)
+      if q and q.obj and q.counts and q.zone == area then gray[#gray + 1] = id end
+    end
+  end
+  table.sort(here); table.sort(near); table.sort(gray); table.sort(timed); table.sort(escort)
+  ids = {}
+  for i = 1, math.min(P.gray or 2, #gray) do ids[#ids + 1] = gray[i] end
+  if P.special then
+    if timed[1] then ids[#ids + 1] = timed[1]; given[timed[1]] = { id = timed[1], timed = true, done = false } end
+    if escort[1] then ids[#ids + 1] = escort[1]; given[escort[1]] = { id = escort[1], done = false } end
+  end
+  local seen = {}
+  for _, id in ipairs(ids) do seen[id] = true end
+  for _, l in ipairs({ runQuests, here, near }) do
+    for _, id in ipairs(l) do if #ids < LOGN and not seen[id] then seen[id] = true; ids[#ids + 1] = id end end
+  end
+  -- (with P.special, one failed: the last)
+  if P.special and #ids > 0 then given[ids[#ids]] = { id = ids[#ids], failed = true } end
+end
+local log, kills = {}, {}
+for n, id in ipairs(ids) do
+  local q = ns.Quest(id)
+  local g = given[id] or {}
+  if q and #log < LOGN then
+    local e = { id = id, title = q.name or ('Quest ' .. id), level = q.lvl or M.level, done = false, objectives = {},
+      failed = g.failed, timed = g.timed or (q.timer and true) or nil }
+    -- (each kind, 1 to 3: ipairs stopped at a quest with no kill objective, so item and object quests had none)
+    for kind = 1, 3 do local list = q.obj and q.obj[kind] or {}
+      for _, oid in ipairs(list) do
+        local need = q.counts and q.counts[oid] or 1
+        local t = kind == 1 and ns.QNpc(oid) or kind == 2 and ns.QObject(oid) or kind == 3 and ns.QItem(oid) or nil
+        local name = t and t.name or ('Thing ' .. oid)
+        local o = { type = kind == 1 and 'monster' or kind == 2 and 'object' or 'item', numFulfilled = 0, numRequired = need,
+          finished = false, name = name, suffix = kind == 1 and ' slain' or '', item = kind == 3 and oid or nil }
+        o.text = '0/' .. need .. ' ' .. name .. o.suffix
+        e.objectives[#e.objectives + 1] = o
+        local mob = kind == 1 and oid or kind == 3 and t and t.npcs and t.npcs[1] or nil
+        local m = mob and (kind == 1 and t or ns.QNpc(mob))
+        local sp = m and m.spawns and area and m.spawns[area]
+        if sp and #sp >= 2 then kills[#kills + 1] = { e = e, o = o, id = mob, name = m.name, item = kind == 3 and oid or nil, x = sp[1], y = sp[2] } end
+      end
+    end
+    if q.escort and #e.objectives == 0 then
+      e.objectives[1] = { type = 'event', numFulfilled = 0, numRequired = 1, finished = false, name = 'Escort', suffix = '', text = 'Escort ' .. e.title }
+    end
+    -- (a quarter done, waiting for their hand-in; or as given)
+    local fin = g.done
+    if fin == nil then fin = (n %% 4 == 0) end
+    if fin and #e.objectives > 0 and not e.failed then
+      e.done = true
+      for _, o in ipairs(e.objectives) do o.numFulfilled = o.numRequired; o.finished = true; o.text = o.numRequired .. '/' .. o.numRequired .. ' ' .. o.name .. o.suffix end
+    end
+    log[#log + 1] = e
+  end
+end
+-- quest items in the bags (2026-12-06, the owner's profiler at level 23 with ~15 of them, the item button showing): what
+-- the log's item objectives have so far, the items quests gave you or need used (with a use: the item button and the
+-- step's "use" text), and a few left from quests long done (the Bags row's leftover look); on top of P's bags, quest
+-- items and usable items (in the bags from login: PLAY_SETUP)
+local function bagQuestItem(id, n, use)
+  M.counts[id] = (M.counts[id] or 0) + n
+  M.questItems[id] = M.questItems[id] or true
+  if use then M.itemSpells = M.itemSpells or {}; M.itemSpells[id] = 'Use: item ' .. id end
+end
+for _, e in ipairs(log) do
+  local q = ns.Quest(e.id)
+  if q and q.src then bagQuestItem(q.src, 1, true) end
+  for _, iid in ipairs(q and q.need or {}) do bagQuestItem(iid, 1, true) end
+  for _, o in ipairs(e.objectives) do
+    if o.item then
+      if not o.finished then   -- (part way)
+        o.numFulfilled = math.floor(o.numRequired / 2)
+        o.text = o.numFulfilled .. '/' .. o.numRequired .. ' ' .. o.name
+      end
+      if o.numFulfilled > 0 then bagQuestItem(o.item, o.numFulfilled, P.usableObjectives) end
+    end
+  end
+end
+local old, inLog0 = 0, {}
+for _, e in ipairs(log) do inLog0[e.id] = true end
+for id in ns.Rows(ns.qdb and ns.qdb.quests or {}) do
+  local lvl = old < (P.leftover or 4) and type(id) == 'number' and not inLog0[id] and ns.QuestLevelOf and ns.QuestLevelOf(id)
+  if lvl and lvl < M.level - 10 then
+    local q = ns.Quest(id)
+    local iid = q and q.obj and q.obj[3] and q.obj[3][1]
+    if iid and not M.questItems[iid] then bagQuestItem(iid, 3); old = old + 1 end
+  end
+end
+if P.usableObjectives then   -- (every quest item in the bags with a use)
+  for id in pairs(M.questItems) do if (M.counts[id] or 0) > 0 then M.itemSpells = M.itemSpells or {}; M.itemSpells[id] = 'Use: item ' .. id end end
+end
+-- (the world map open the whole time: the stress character fights and loots with it up)
+if P.mapOpen then WorldMapFrame:Show(); if WorldMapFrame._scripts.OnShow then WorldMapFrame._scripts.OnShow(WorldMapFrame) end end
+M.qlog = log
+if M.playProgress then M.playProgress(log) end   -- (the log's own progress, P.log's: PLAY_SETUP)
+M.campLog = #log
+-- (what it held: quest items in the bags, those with a use, the run planned; the result's camp "held")
+M.campHeld = { questItems = 0, usable = 0, run = 0, failed = 0, timed = 0, done = 0 }
+for id, n in pairs(M.counts) do
+  if n > 0 and M.questItems[id] then M.campHeld.questItems = M.campHeld.questItems + 1 end
+  if n > 0 and M.itemSpells and M.itemSpells[id] then M.campHeld.usable = M.campHeld.usable + 1 end
+end
+local planned = ns.DungeonPlanned and ns.DungeonPlanned()
+M.campHeld.run = planned and planned.id or 0
+for _, e in ipairs(log) do
+  if e.failed then M.campHeld.failed = M.campHeld.failed + 1 end
+  if e.timed then M.campHeld.timed = M.campHeld.timed + 1 end
+  if e.done then M.campHeld.done = M.campHeld.done + 1 end
+end
+fireCounted('QUEST_LOG_UPDATE')
+frames('settle', 40)
+"""
+CAMP = (PLAY + """
+-- the step's mobs (else the first in the zone), and you at their camp
+local cur = ns.GuideSteps and ns.GuideSteps(1)[1]
+local mine = {}
+for _, q in ipairs(cur and (cur.quests or { cur.st and cur.st.q }) or {}) do mine[q] = true end
+local open = {}
+for _, k in ipairs(kills) do if not k.e.done and not k.o.finished then open[#open + 1] = k end end
+table.sort(open, function(a, b)
+  local ma, mb = mine[a.e.id] and 1 or 0, mine[b.e.id] and 1 or 0
+  if ma ~= mb then return ma > mb end
+  return (a.o.numRequired - a.o.numFulfilled) < (b.o.numRequired - b.o.numFulfilled)
+end)
+M.campKills, M.campOpen, M.campStep = 0, #open, cur and cur.title or ''
+if #open == 0 then restore(); C_Timer.After = after; for _, t in ipairs(timed) do t.fn() end; M.runTimers(); return end
+local k = open[1]
+M.px, M.py = k.x / 100, k.y / 100
+frames('settle', 30)
+-- a vein on the way: the mouse over it (the tooltip's OnShow, its name the first line), again a second later, and a
+-- minute on (2026-12-05, the owner: "it just lagged as I approached and hovered over a copper vein")
+local tipText = 'Copper Vein'
+_G.GameTooltipTextLeft1 = { GetText = function() return tipText end }
+GameTooltip.NumLines = function() return 1 end
+local function hover() GameTooltip:Hide(); GameTooltip:Show() end
+local function hoverNode(label)
+  frame(label, hover)
+  frames('mouse on the node', 10)
+  frame(label .. ' again', hover)
+  frame('mouse off', function() GameTooltip:Hide() end)
+end
+hoverNode('hover a node')
+local xp = M.xp
+for n = 1, KILLS do
+  if n == 4 then hoverNode('hover a node later') end
+  if k.o.finished then   -- (that one's done: the next open objective)
+    local nxt
+    for _, c in ipairs(open) do if not c.o.finished then nxt = c; break end end
+    -- (every objective here done: the same mobs for nothing, the kill and the loot's events all the same)
+    k = nxt or { id = k.id, name = k.name, e = { id = k.e.id, objectives = {} }, o = { finished = false }, none = true }
+  end
+  frame('target', function() M.target = { id = k.id, name = k.name }; fireCounted('PLAYER_TARGET_CHANGED', 'down') end)
+  for i = 1, 8 do frame('walk to it', function() M.px = M.px + 0.0003 end) end
+  frame('pull', function() M.combat = true; fireCounted('PLAYER_REGEN_DISABLED'); fireCounted('UNIT_SPELLCAST_SUCCEEDED', 'player', 'Cast-1', 100) end)
+  for i = 1, 60 do
+    frame('fight', i %% 15 == 0 and function() fireCounted('UNIT_SPELLCAST_SUCCEEDED', 'player', 'Cast-2', 78) end or nil)
+  end
+  -- the kill: credit, XP, the corpse (one frame), then out of combat
+  frame('kill', function()
+    M.target.dead = true
+    if not k.item and not k.none then
+      k.o.numFulfilled = math.min(k.o.numRequired, k.o.numFulfilled + 1)
+      k.o.finished = k.o.numFulfilled >= k.o.numRequired
+      k.o.text = k.o.numFulfilled .. '/' .. k.o.numRequired .. ' ' .. k.o.name .. k.o.suffix
+      local all = true
+      for _, o in ipairs(k.e.objectives) do if not o.finished then all = false end end
+      k.e.done = all
+      fireCounted('UNIT_QUEST_LOG_CHANGED', 'player'); fireCounted('QUEST_WATCH_UPDATE', k.e.id)
+    end
+    xp = xp + 150; M.xp = xp
+    fireCounted('PLAYER_XP_UPDATE', 'player'); fireCounted('QUEST_LOG_UPDATE')
+  end)
+  frame('out of combat', function() M.combat = false; fireCounted('PLAYER_REGEN_ENABLED') end)
+  frames('after the kill', 5)
+  -- (the corpse's loot: two slots, from this mob)
+  local guid = 'Creature-0-1-2-3-' .. k.id .. '-0000' .. (1000 + n)
+  GetNumLootItems = function() return 2 end
+  GetLootSourceInfo = function() return guid, 1 end
+  frame('loot', function()
+    fireCounted('LOOT_READY', true); fireCounted('LOOT_OPENED', true)
+  end)
+  frame('looted', function()
+    if k.item and not k.none then
+      M.counts[k.item] = (M.counts[k.item] or 0) + 1; M.questItems[k.item] = true
+      k.o.numFulfilled = math.min(k.o.numRequired, k.o.numFulfilled + 1)
+      k.o.finished = k.o.numFulfilled >= k.o.numRequired
+      k.o.text = k.o.numFulfilled .. '/' .. k.o.numRequired .. ' ' .. k.o.name
+      local all = true
+      for _, o in ipairs(k.e.objectives) do if not o.finished then all = false end end
+      k.e.done = all
+      fireCounted('UNIT_QUEST_LOG_CHANGED', 'player'); fireCounted('QUEST_WATCH_UPDATE', k.e.id)
+    end
+    M.counts[2589] = (M.counts[2589] or 0) + 1
+    fireCounted('CHAT_MSG_LOOT', 'You receive loot: [Linen Cloth].'); fireCounted('BAG_UPDATE', 0)
+    M.money = M.money + 37; fireCounted('CHAT_MSG_MONEY', 'You loot 37 Copper'); fireCounted('PLAYER_MONEY')
+    fireCounted('LOOT_SLOT_CLEARED', 1); fireCounted('LOOT_CLOSED')
+    GetNumLootItems = function() return 0 end
+    GetLootSourceInfo = function() return nil end
+  end)
+  frame('bags settle', function() fireCounted('BAG_UPDATE_DELAYED'); fireCounted('QUEST_LOG_UPDATE') end)
+  frame('target cleared', function() M.target = nil; fireCounted('PLAYER_TARGET_CHANGED', 'up') end)
+  for i = 1, 40 do frame('walk on', function() M.px = M.px - 0.0001; M.py = M.py + 0.00005 end) end
+  M.campKills = n
+end
+frames('after', 60)
+M.campAllocKB = math.floor(collectgarbage('count') - kb0)
+restore()
+C_Timer.After = after
+for _, t in ipairs(timed) do t.fn() end
+M.runTimers()
+""") % (CAMP_LOG, CAMP_KILLS, "0.1")
+# Running around (run(around=True); 2026-12-05, the owner at level 21 in the Barrens, questing and running about, the
+# addon profiler for 30 s: Goldfang over 1 ms 155 times, peaks of 15 ms). AROUND_SECS seconds' running at 7 yards a
+# second from one of the log's mob camps to the next with a full log (PLAY's), the Next box and the minimap's route
+# shown, the map closed, 30 frames a second. On the way what the game fires while you run: nameplates coming and going,
+# the mouse over a mob (its tooltip), a target now and then, the quest log's updates, a subzone's name, something looted
+# into the bags; and two stops at NPCs: a quest taken (into the log), one handed in (out of it, XP and money). Counted as
+# the camp is (its "camp" results: the worst frame, frames over 1/5/10 ms, per addon in detail)
+AROUND_LOG, AROUND_SECS, AROUND_FPS = 35, 180, 30
+
+# What a character holds and has chosen (run(play=...), MOCK.play): the one way a character's state reaches the test
+# client, made up (STRESS, a test's own) or real (2026-12-06: a snapshot saved at logout, wowgold.replay makes one from
+# it). 2026-12-06, the owner's stutter at level 23 with ~15 quest items in the bags, the item button showing and Wailing
+# Caverns planned. Any of:
+#   log: [{id, done, failed, timed, title, level, objectives: [{have, need, done, type, text}]}, ...]   the log's
+#       quests (else near your level, PLAY's own); done: finished; a title, level and objectives: the quest as it is
+#       in the log (the game's log from login, and the play's progress), else the quest data's with PLAY's progress
+#   logSize, gray: how many quests and gray ones   special: a timed one, an escort and a failed one among them
+#   bags: {item: count}   questItems: {item: True or the quest it starts}   usable: {item: True} (C_Item.GetItemSpell)
+#   free: free bag slots   usableObjectives: every quest item in the bags has a use   leftover: quest items from quests
+#   long done (4)   settings: {key: value} (GoldfangDB.settings)   dungeon: a dungeon id planned, False for none
+#   (default: the one nearest your level)   mapOpen: the world map open the whole time   map, x, y: where you stand (the
+#   map, percent)   cap: the log's size the game allows   path, money: your guide route and Mount money   group:
+#   {quest: choice} (GoldfangDB.groupChoice)
+# Your log, bags, settings, spot and choices are there from login (PLAY_SETUP, before the addon's files load), as a
+# character logs in with them; the rest is the play's (the camp and the run round the zone). Without it the play's own:
+# quest items from the log, its quests' given items with a use, a run planned
+PLAY_STATE = ("log", "logSize", "gray", "special", "bags", "questItems", "usable", "usableObjectives", "leftover",
+              "settings", "dungeon", "dungeonLeft", "mapOpen", "free", "map", "x", "y", "cap", "path", "money", "group")
+PLAY_LOG = ("id", "done", "failed", "timed", "title", "level", "objectives")
+PLAY_OBJECTIVE = ("have", "need", "done", "type", "text")
+
+
+def _num(v):
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def play_state(log=None, bags=None, settings=None, **more) -> dict:
+    """run(play=...) from a character's state: log [{id, done, failed, timed, title, level, objectives}], bags {item:
+    count}, settings {key: value}, and any other PLAY_STATE key (questItems, usable, dungeon, mapOpen, map...). Unknown
+    keys are refused; values are made plain ones (a saved file's are the game's: data, never Lua)"""
+    bad = set(more) - set(PLAY_STATE)
+    if bad:
+        raise ValueError(f"not play state: {sorted(bad)}")
+    out = {k: v for k, v in more.items() if v is not None}
+    if log is not None:
+        out["log"] = []
+        for e in log:
+            if set(e) - set(PLAY_LOG):
+                raise ValueError(f"not a log entry: {sorted(set(e) - set(PLAY_LOG))}")
+            g = {k: v for k, v in e.items() if v is not None}
+            g["id"] = int(g["id"])
+            if "objectives" in g:
+                g["objectives"] = [{k: o[k] for k in PLAY_OBJECTIVE if o.get(k) is not None} for o in g["objectives"]]
+            out["log"].append(g)
+        out.setdefault("logSize", len(out["log"]))
+    if bags is not None:
+        out["bags"] = {int(k): int(v) for k, v in bags.items()}
+    for k in ("questItems", "usable"):
+        if k in out:
+            out[k] = {int(i): v for i, v in out[k].items()}
+    if settings is not None:
+        out["settings"] = {str(k): v for k, v in settings.items() if isinstance(v, (bool, int, float, str))}
+    if "group" in out:
+        out["group"] = {int(q): str(v) for q, v in out["group"].items()}
+    for k in ("map", "x", "y", "cap", "free"):
+        if k in out and _num(out[k]) is None:
+            raise ValueError(f"{k}: not a number")
+    return out
+
+
+# The test client as the character's state has it, before the addon's files load (run(play=...) with any of
+# PLAY_CLIENT): the log (MOCK.qlog, with Forever's objectives: text, type, counts), the bags (one slot a kind of item,
+# the free slots after; quest items answer C_Container.GetContainerItemQuestInfo, usable ones C_Item.GetItemSpell), the
+# map and spot, the log's size, the settings and your choices into GoldfangDB. MOCK.playProgress: the play's log (PLAY,
+# made from the quest data) given the log's own titles, done and failed, and objectives' counts. Each value's type is
+# checked here (2026-11-29, the security pass: a saved file's values reach the test client as data, never pasted into
+# Lua source)
+PLAY_SETUP = r"""
+local P = ...
+local M = MOCK
+local function num(v) return type(v) == 'number' and v or nil end
+local function str(v) return type(v) == 'string' and v or nil end
+local function tab(v) return type(v) == 'table' and v or nil end
+-- the log
+if tab(P.log) then
+  local byId, log = {}, {}
+  for _, g in ipairs(P.log) do
+    local id = tab(g) and num(g.id)
+    if id then
+      local objs = {}
+      for _, o in ipairs(tab(g.objectives) or {}) do
+        if tab(o) then
+          objs[#objs + 1] = { text = str(o.text) or '', finished = o.done == true, type = str(o.type) or 'monster',
+            numFulfilled = num(o.have), numRequired = num(o.need) }
+        end
+      end
+      log[#log + 1] = { id = id, title = str(g.title) or ('Quest ' .. id), level = num(g.level) or M.level,
+        done = g.done == true, failed = g.failed == true, objectives = objs }
+      byId[id] = { g = g, objectives = objs }
+    end
+  end
+  M.qlog = log
+  C_QuestLog.IsFailed = function(id) for _, q in ipairs(M.qlog) do if q.id == id then return q.failed or false end end return false end
+  function M.playProgress(entries)
+    for _, e in ipairs(entries) do
+      local s = byId[e.id]
+      if s then
+        if str(s.g.title) then e.title = s.g.title end
+        if type(s.g.done) == 'boolean' then e.done = s.g.done end
+        if type(s.g.failed) == 'boolean' then e.failed = s.g.failed end
+        for i, o in ipairs(e.objectives) do
+          local so = s.objectives[i]
+          if so then
+            o.numFulfilled = so.numFulfilled or o.numFulfilled
+            o.numRequired = so.numRequired or o.numRequired
+            o.finished, o.text = so.finished, so.text
+          end
+        end
+      end
+    end
+  end
+end
+if num(P.cap) then C_QuestLog.GetMaxNumQuestsCanAccept = function() return P.cap end end
+-- quest items (a quest item is one to the game's item info too: its class, 12) and items with a use
+if tab(P.questItems) or tab(P.usable) then
+  M.questItems, M.itemSpells = {}, M.itemSpells or {}
+  for id, v in pairs(tab(P.questItems) or {}) do if num(id) and (v == true or num(v)) then M.questItems[id] = v end end
+  for id, v in pairs(tab(P.usable) or {}) do if num(id) and v then M.itemSpells[id] = 'Use' end end
+  local info = GetItemInfo
+  GetItemInfo = function(id)
+    local a, b, c, d, e, f, g, h, i, j, k = info(id)
+    local n = tonumber(id)
+    if n and M.questItems[n] then return a, b, 1, d, e, 'Quest', 'Quest', h, i, j, 0, 12, 0 end
+    return a, b, c, d, e, f, g, h, i, j, k
+  end
+  C_Item.GetItemInfo = GetItemInfo
+end
+-- the bags: a slot each kind of item (a new kind gets one when it comes), then the free ones
+if tab(P.bags) or num(P.free) then
+  local slots, dirty = {}, true
+  local counts = {}
+  for id, n in pairs(tab(P.bags) or {}) do if num(id) and num(n) then counts[id] = n end end
+  for id, n in pairs(M.counts) do if counts[id] == nil then counts[id] = n end end
+  M.counts = setmetatable(counts, { __newindex = function(t, k, v) rawset(t, k, v); dirty = true end })
+  local free = num(P.free) or 10
+  local function layout()
+    if not dirty then return slots end
+    dirty = false
+    local seen = {}
+    for _, id in ipairs(slots) do seen[id] = true end
+    local new = {}
+    for id in pairs(counts) do if not seen[id] then new[#new + 1] = id end end
+    table.sort(new)
+    for _, id in ipairs(new) do slots[#slots + 1] = id end
+    return slots
+  end
+  local function idAt(bag, slot)
+    local id = bag == 0 and layout()[slot]
+    if id and (counts[id] or 0) > 0 then return id end
+  end
+  local C = C_Container
+  C.GetContainerNumSlots = function(bag) return bag == 0 and #layout() + free or 0 end
+  C.GetContainerItemID = function(bag, slot) return idAt(bag, slot) end
+  C.GetContainerItemInfo = function(bag, slot)
+    local id = idAt(bag, slot)
+    if id then return { itemID = id, stackCount = counts[id], isBound = M.bound[id] or false,
+      quality = M.quality and M.quality[id] } end
+  end
+  C.GetContainerItemQuestInfo = function(bag, slot)
+    local id = idAt(bag, slot)
+    local q = id and M.questItems[id]
+    return { isQuestItem = q ~= nil and q ~= false, questID = num(q), isActive = false }
+  end
+  C.GetContainerNumFreeSlots = function(bag) return bag == 0 and free or 0, 0 end
+  CalculateTotalNumberOfFreeBagSlots = function() return free end
+end
+-- the map and the spot
+if num(P.map) then M.mapID = P.map end
+if num(P.x) and num(P.y) then
+  M.px, M.py = P.x / 100, P.y / 100
+  C_Map.GetPlayerMapPosition = function() local x, y = M.px or 0.5, M.py or 0.5
+    return { x = x, y = y, GetXY = function() return x, y end } end
+end
+-- the settings (yours, account-wide) and this character's choices
+GoldfangDB = type(GoldfangDB) == 'table' and GoldfangDB or {}
+local db = GoldfangDB
+if tab(P.settings) then
+  db.settings = type(db.settings) == 'table' and db.settings or {}
+  for k, v in pairs(P.settings) do
+    if type(k) == 'string' and (type(v) == 'boolean' or type(v) == 'number' or type(v) == 'string') then db.settings[k] = v end
+  end
+end
+local n, s = UnitName('player')
+local me = (s and s ~= '') and (n .. ' ' .. s) or n
+if str(P.path) then db.guidePath = type(db.guidePath) == 'table' and db.guidePath or {}; db.guidePath[me] = P.path end
+if type(P.money) == 'boolean' then db.guideMoney = type(db.guideMoney) == 'table' and db.guideMoney or {}; db.guideMoney[me] = P.money end
+if num(P.dungeon) then db.dungeonPlan = type(db.dungeonPlan) == 'table' and db.dungeonPlan or {}; db.dungeonPlan[me] = P.dungeon end
+-- (the runs that are over with hand-ins left: Dungeons.lua's db.dungeonLeft)
+if tab(P.dungeonLeft) then
+  db.dungeonLeft = type(db.dungeonLeft) == 'table' and db.dungeonLeft or {}; db.dungeonLeft[me] = {}
+  for _, id in ipairs(P.dungeonLeft) do if num(id) then db.dungeonLeft[me][id] = true end end
+end
+if tab(P.group) then
+  db.groupChoice = type(db.groupChoice) == 'table' and db.groupChoice or {}
+  for q, v in pairs(P.group) do if num(q) and str(v) then db.groupChoice[q] = v end end
+end
+"""
+# (the keys PLAY_SETUP sets the client up from: with none of them it isn't run, and the client is the dry run's own)
+PLAY_CLIENT = ("log", "bags", "questItems", "usable", "free", "settings", "map", "x", "y", "cap", "path", "money",
+               "dungeon", "dungeonLeft", "group")
+
+
+def setup_play(L, play: dict) -> None:
+    """the test client (a dryrun runtime, after the saved data and before the addon's files) as the character's state
+    (run(play=...), PLAY_STATE) has it: its log, bags, spot, settings and choices"""
+    if any(k in play for k in PLAY_CLIENT):
+        L.execute(PLAY_SETUP, L.table_from(play, recursive=True))
+
+
+# The worst case (2026-12-06, the owner: "yes do all three"): a full 40-quest log with gray, finished, escort, timed
+# and failed ones, bags full of quest items that all have a use, Dungeon quests on with a run planned, every display
+# option on (the map's and minimap's pins and route, the arrow, the target row and buttons, the Bags row always), the
+# world map open while fighting and looting
+STRESS = {"logSize": 40, "gray": 6, "special": True, "usableObjectives": True, "leftover": 12, "mapOpen": True,
+          "settings": {"minimapPins": True, "mapPins": True, "routeLines": True, "arrow": True, "guideButtons": True,
+                       "guideTargetRow": True, "guideMark": True, "bagsRow": True, "questTracker": True,
+                       "trackerCollapsed": False, "dungeonQuests": True}}
+AROUND = (PLAY + """
+local SECS, FPS = %d, %d
+local function mobAt(n) return kills[(n %% math.max(1, #kills)) + 1] end
+-- the units the game names on the way: nameplates, the mouse's, the target
+local units = {}
+local nameOf2, guidOf = UnitName, UnitGUID
+UnitName = function(u) local m = units[u]; if m then return m.name end return nameOf2(u) end
+UnitGUID = function(u) local m = units[u]; if m then return 'Creature-0-1-2-3-' .. m.id .. '-0000ABCD' end return guidOf(u) end
+local existsOf = UnitExists
+UnitExists = function(u) return u == 'player' or units[u] ~= nil end
+UnitIsDead = function() return false end
+local tipText = ''
+_G.GameTooltipTextLeft1 = { GetText = function() return tipText end }
+GameTooltip.NumLines = function() return 1 end
+-- the way: the log's mob camps on this map, one after another (else a loop round the middle)
+local spots = {}
+for _, k in ipairs(kills) do
+  if #spots < 6 and k.x and k.x > 5 and k.x < 95 and k.y > 5 and k.y < 95 then spots[#spots + 1] = { x = k.x / 100, y = k.y / 100 } end
+end
+if #spots < 2 then spots = { { x = 0.40, y = 0.40 }, { x = 0.55, y = 0.45 }, { x = 0.50, y = 0.60 } } end
+local size = ns.MapYards and ns.MapYards(M.mapID)
+local yw, yh = size and size.w > 0 and size.w or 4000, size and size.h > 0 and size.h or 4000
+M.px, M.py = spots[1].x, spots[1].y
+local goal, stopped = 2, 0
+local function run()
+  if stopped > 0 then stopped = stopped - 1; return end
+  local g = spots[goal]
+  local dx, dy = (g.x - M.px) * yw, (g.y - M.py) * yh
+  local d = math.sqrt(dx * dx + dy * dy)
+  local step = 7 / FPS
+  if d <= step then M.px, M.py = g.x, g.y; goal = goal %% #spots + 1; return end
+  M.px, M.py = M.px + dx / d * step / yw, M.py + dy / d * step / yh
+end
+-- a quest to take at the first stop (one near your level not in the log) and one to hand in at the second (a done one)
+local inLog = {}
+for _, e in ipairs(M.qlog) do inLog[e.id] = true end
+local take
+for id in ns.Rows(ns.qdb and ns.qdb.quests or {}) do
+  local lvl = type(id) == 'number' and not inLog[id] and ns.QuestLevelOf and ns.QuestLevelOf(id)
+  if lvl and lvl >= M.level - 2 and lvl <= M.level + 1 and (not take or id < take) then
+    local q = ns.Quest(id)
+    if q and q.obj and q.zone == area then take = id end
+  end
+end
+local hand
+for _, e in ipairs(M.qlog) do if e.done then hand = e; break end end
+local function npc(id) units.target = { id = id or 3441, name = 'Quest Giver' }; fireCounted('PLAYER_TARGET_CHANGED', 'down') end
+local function npcGone() units.target = nil; fireCounted('PLAYER_TARGET_CHANGED', 'up') end
+local plates, plateN = {}, 0
+local total = SECS * FPS
+local xp = M.xp
+for i = 1, total do
+  local t = i / FPS
+  local ev = {}
+  local function at(every, offset) return (i - math.floor((offset or 0) * FPS)) %% math.floor(every * FPS) == 0 end
+  -- nameplates: one comes into range or goes, every second
+  if at(1) then
+    if plateN < 4 or (i / FPS) %% 2 == 0 then
+      plateN = plateN + 1
+      local u = 'nameplate' .. plateN
+      units[u] = mobAt(plateN) or { id = 3100, name = 'Plainstrider' }
+      ev[#ev + 1] = function() fireCounted('NAME_PLATE_UNIT_ADDED', u) end
+    else
+      local u = 'nameplate' .. (plateN - 3)
+      units[u] = nil
+      ev[#ev + 1] = function() fireCounted('NAME_PLATE_UNIT_REMOVED', u) end
+    end
+  end
+  -- the mouse over a mob, its tooltip, a second later off it
+  if at(3, 0.5) then
+    local m = mobAt(i) or { id = 3100, name = 'Plainstrider' }
+    ev[#ev + 1] = function()
+      units.mouseover = m; tipText = m.name
+      fireCounted('UPDATE_MOUSEOVER_UNIT'); GameTooltip:Hide(); GameTooltip:Show()
+    end
+  elseif at(3, 1.5) then
+    ev[#ev + 1] = function() units.mouseover = nil; GameTooltip:Hide() end
+  end
+  -- the quest log's updates (the game sends them often: loot, objectives, givers nearby)
+  if at(6, 2) then ev[#ev + 1] = function() fireCounted('QUEST_LOG_UPDATE') end end
+  -- a target now and then, and off it
+  if at(20, 7) then ev[#ev + 1] = function() units.target = mobAt(i) or { id = 3100, name = 'Plainstrider' }; fireCounted('PLAYER_TARGET_CHANGED', 'down') end end
+  if at(20, 10) then ev[#ev + 1] = function() units.target = nil; fireCounted('PLAYER_TARGET_CHANGED', 'up') end end
+  -- something into the bags (a herb, a drop), its update a moment later
+  if at(30, 15) then ev[#ev + 1] = function()
+    M.counts[2589] = (M.counts[2589] or 0) + 1
+    fireCounted('CHAT_MSG_LOOT', 'You receive item: [Linen Cloth].'); fireCounted('BAG_UPDATE', 0)
+  end end
+  if at(30, 15.1) then ev[#ev + 1] = function() fireCounted('BAG_UPDATE_DELAYED'); fireCounted('QUEST_LOG_UPDATE') end end
+  -- a subzone's name
+  if at(45, 20) then ev[#ev + 1] = function() fireCounted('ZONE_CHANGED'); fireCounted('ZONE_CHANGED_INDOORS') end end
+  -- the first stop: a quest taken
+  if i == 60 * FPS then stopped = 8 * FPS; ev[#ev + 1] = function()
+    fireCounted('PLAYER_STOPPED_MOVING'); npc(3441); fireCounted('GOSSIP_SHOW'); fireCounted('QUEST_DETAIL')
+  end end
+  if i == 63 * FPS and take then ev[#ev + 1] = function()
+    local q = ns.Quest(take)
+    local e = { id = take, title = q.name or ('Quest ' .. take), level = q.lvl or M.level, done = false, objectives = {} }
+    -- (each kind, 1 to 3: ipairs stopped at a quest with no kill objective, so item and object quests had none)
+    for kind = 1, 3 do local list = q.obj and q.obj[kind] or {}
+      for _, oid in ipairs(list) do
+        local need = q.counts and q.counts[oid] or 1
+        e.objectives[#e.objectives + 1] = { type = kind == 1 and 'monster' or 'item', numFulfilled = 0, numRequired = need,
+          finished = false, text = '0/' .. need .. ' Thing ' .. oid }
+      end
+    end
+    M.qlog[#M.qlog + 1] = e
+    fireCounted('QUEST_ACCEPTED', take); fireCounted('QUEST_LOG_UPDATE'); fireCounted('QUEST_FINISHED'); fireCounted('GOSSIP_CLOSED')
+  end end
+  if i == 66 * FPS then ev[#ev + 1] = function() npcGone(); fireCounted('PLAYER_STARTED_MOVING') end end
+  -- the second: one handed in
+  if i == 120 * FPS then stopped = 8 * FPS; ev[#ev + 1] = function()
+    fireCounted('PLAYER_STOPPED_MOVING'); npc(3442); fireCounted('GOSSIP_SHOW')
+    if hand then fireCounted('QUEST_PROGRESS'); fireCounted('QUEST_COMPLETE') end
+  end end
+  if i == 123 * FPS and hand then ev[#ev + 1] = function()
+    xp = xp + 600; M.xp = xp; M.money = M.money + 1500
+    fireCounted('QUEST_TURNED_IN', hand.id, 600, 1500)
+    for n, e in ipairs(M.qlog) do if e == hand then table.remove(M.qlog, n); break end end
+    fireCounted('QUEST_REMOVED', hand.id); fireCounted('QUEST_LOG_UPDATE'); fireCounted('PLAYER_XP_UPDATE', 'player')
+    fireCounted('PLAYER_MONEY'); fireCounted('QUEST_FINISHED'); fireCounted('GOSSIP_CLOSED')
+  end end
+  if i == 126 * FPS then ev[#ev + 1] = function() npcGone(); fireCounted('PLAYER_STARTED_MOVING') end end
+  frame(stopped > 0 and 'at an NPC' or (#ev > 0 and 'events' or 'running'), function()
+    run()
+    for _, f in ipairs(ev) do f() end
+  end)
+end
+M.campKills = 0
+M.campAllocKB = math.floor(collectgarbage('count') - kb0)
+restore()
+UnitName, UnitGUID, UnitExists = nameOf2, guidOf, existsOf
+GameTooltip:Hide()
+C_Timer.After = after
+for _, t in ipairs(timed) do t.fn() end
+M.runTimers()
+""") % (AROUND_LOG, 0, repr(1 / AROUND_FPS), AROUND_SECS, AROUND_FPS)
 
 
 def run(addon_dir: Path, sv: Path | None, char: tuple[str, str] = ("Tarn", "Ember"), zone: str = "Thousand Needles",
         tsm: bool = False, src: Path = SRC, plain: bool = False, level: int = 30, race: str = "Orc", new: bool = False,
         clock: int | None = None, profile: str | None = None, guide: bool = True, real_map: bool = True,
-        count: bool = False, walk: bool = False) -> dict:
+        count: bool = False, walk: bool = False, camp: bool = False, camp_quests: list[int] | None = None,
+        camp_detail: bool = False, unsliced: bool = False, around: bool = False, play: dict | None = None) -> dict:
     """Load, play, measure. Returns {errors, missing, memory_kb, timings_ms, views}. plain: the packed and lazy
     tables made plain tables first (UNPACK). 2026-11-22: level, race (RACES: the faction follows) and new (a
     character made today: no quests in the log, no professions, no money, no XP); the addon-only install is
@@ -512,7 +1465,22 @@ def run(addon_dir: Path, sv: Path | None, char: tuple[str, str] = ("Tarn", "Embe
     count (2026-12-04, the speed check, tools/speedcheck.py): the work each step does in thousands of Lua instructions
     (the result's "work_k"), the same on any PC and any run, and the game's clock for slicing (debugprofilestop) runs
     on them too (COUNT_PER_MS), so where a long search pauses is the same each time. walk: two minutes' walking added
-    ("walk, minimap" and "walk, map open", 120 frames each), with each one's worst frame ("worst_frame_k")"""
+    ("walk, minimap" and "walk, map open", 120 frames each), with each one's worst frame ("worst_frame_k"). camp
+    (2026-12-05): questing in a camp with a full log (CAMP: "questing in a camp", its worst moment in "worst_frame_k";
+    the result's "camp" has the worst of each kind of moment, the log's size and the kills); camp_quests: the log's
+    quest ids; camp_detail: the cost by handler too (camp["by"]: {"EVENT file:line": {n, total, max, wc, wcmax, api, apimax}}),
+    and per addon (camp["addons"]: {"core"/"guide": {frames, total, worst, over1, over5, over10, spike}}, the innermost
+    addon function's owner counted, as the game's addon profiler does; camp["busy"]: each function's own work in that
+    addon's frames over 1 ms). around (2026-12-05): running around the zone with a full log (AROUND: "running around",
+    its worst frame in "worst_frame_k", the frames over 1 ms in "busy_frames"; the result's "around", as "camp" is).
+    play (2026-12-06): what the character holds and has chosen, the one way a character's state comes in, made up
+    (STRESS, the worst case) or real (a snapshot the addon saved at logout, GoldfangDB.replay: wowgold.replay makes one):
+    the log, bags, settings, spot and choices set up before the addon loads (PLAY_SETUP), and the camp's and the run's
+    log, quest items, dungeon run and the map open from it (PLAY_STATE)
+    unsliced (2026-12-05): the game's millisecond clock stands still, so every search that's run a slice a frame
+    (Walk.lua, the guide's passes) runs to its end in one go: otherwise the clock is the PC's own (os.clock), and where a
+    search pauses, so what's on show when a view is read, changes from run to run with the PC's load (the plain-vs-packed
+    test's row clicks, 77 one run and 74 the next)"""
     L, dbg = runtime(with_debug=True)
     L.execute("MOCK.tsm = " + ("true" if tsm else "false"))
     r_name, r_file, r_id, faction = RACES[race]
@@ -530,8 +1498,12 @@ def run(addon_dir: Path, sv: Path | None, char: tuple[str, str] = ("Tarn", "Embe
     worst: dict[str, int] = {}
     if count and profile:
         raise ValueError("count and profile both use the debug hook: one at a time")
-    if count:   # (set before any file loads: coroutines take the hook of the thread that makes them)
+    if count:   # (set before any file loads: the coroutines made after it are hooked as they're made)
         L.eval(COUNT_HOOK)(dbg)
+    if unsliced:
+        if count:
+            raise ValueError("count and unsliced both set the game's clock: one at a time")
+        L.execute("debugprofilestop = function() return 0 end")
     counted = L.eval("function() return MOCK.k or 0 end")
     pcall = L.eval("function(f, ...) local a = { ... }; local n = select('#', ...)"
                    "  local ok, e = xpcall(function() return f(unpack(a, 1, n)) end, debug.traceback); return ok, e end")
@@ -552,7 +1524,28 @@ def run(addon_dir: Path, sv: Path | None, char: tuple[str, str] = ("Tarn", "Embe
     end end""")(dbg)
     hook_off = L.eval("function(debug) return function() debug.sethook(); local t = PROF; PROF = nil; return t end end")(dbg)
 
+    gc = L.eval("function() collectgarbage('collect') end")
+    # (counting: the addon's own slow moments by tag, as Details > Settings > Help > Speed lists them in game (Speed.lua),
+    # on the test client's clock: each step's own (the list emptied after each), {step: {tag: [worst ms, times]}};
+    # 2026-12-07, the stutters by tag)
+    speed: dict[str, dict] = {}
+    speed_tags = L.eval("""function() local S = GoldfangDB and GoldfangDB.speed; local o = {}
+      for k, r in pairs(type(S) == 'table' and type(S.tags) == 'table' and S.tags or {}) do
+        if type(r) == 'table' then o[tostring(k)] = { r.worst or 0, r.n or 0 } end end
+      if type(GoldfangDB) == 'table' then GoldfangDB.speed = nil end
+      return o end""")
+
+    def note_speed(label):
+        got = {tag: [float(r[1]), int(r[2])] for tag, r in speed_tags().items()}
+        if got:
+            speed[label] = got
+
     def step(label, lua):
+        # (counting, every moment starts from a collected heap: a collection landing inside one emptied the weak quest
+        # cache there and it decoded its quests again, +40% on that moment from one build to the next with no new work;
+        # 2026-12-06, the travel clock's merge)
+        if count:
+            gc()
         t = time.perf_counter()   # the compile counted too (2026-11-22: the SavedVariables step showed 4 ms for a 2 MB
         k = counted()
         fn = L.eval("loadstring")(lua, "=" + label)   # file the client takes 45 ms to compile and run)
@@ -565,6 +1558,7 @@ def run(addon_dir: Path, sv: Path | None, char: tuple[str, str] = ("Tarn", "Embe
         timings[label] = round((time.perf_counter() - t) * 1000, 1)
         if count:
             work[label] = int(counted() - k)
+        note_speed(label)
         if not ok:
             errors.append(f"{label}: {err}")
         return ok
@@ -575,6 +1569,9 @@ def run(addon_dir: Path, sv: Path | None, char: tuple[str, str] = ("Tarn", "Embe
     svp = copy_sv(sv)
     if svp:
         step("SavedVariables", svp.read_text(encoding="utf-8"))
+        L.execute("if type(GoldfangDB) == 'table' then GoldfangDB.speed = nil end")   # (the game's own, not this run's)
+    if play:   # (what the character holds and has chosen, there from login)
+        setup_play(L, play)
     ns = L.table()
     load = L.eval("function(src, name, ns) local f, e = loadstring(src, '@' .. name); if not f then error(e) end; f('Goldfang', ns) end")
     t = time.perf_counter()
@@ -594,9 +1591,9 @@ def run(addon_dir: Path, sv: Path | None, char: tuple[str, str] = ("Tarn", "Embe
     if guide and (gdir / "Goldfang_Guide.toc").is_file():
         gns = L.table()
         gload = L.eval("function(src, name, ns) local f, e = loadstring(src, '@' .. name); if not f then error(e) end; f('Goldfang_Guide', ns) end")
-        installed = addon_dir.parent / "Goldfang_Guide" / "GuideData.lua"   # (its generated part: what the client loads)
+        installed = addon_dir.parent / "Goldfang_Guide"   # (its generated and shipped parts: what the client loads)
         for name in toc_files(gdir, "Goldfang_Guide.toc"):
-            path = installed if (name == "GuideData.lua" and installed.is_file()) else gdir / name
+            path = installed / name if (name in GUIDE_SHIPPED and (installed / name).is_file()) else gdir / name
             ok, err = pcall(gload, path.read_text(encoding="utf-8"), name, gns)
             if not ok:
                 errors.append(f"load {name}: {err}")
@@ -669,6 +1666,50 @@ def run(addon_dir: Path, sv: Path | None, char: tuple[str, str] = ("Tarn", "Embe
         for label, open_map in (("walk, minimap", False), ("walk, map open", True)):
             step(label, WALK_FRAMES % ("WorldMapFrame:Show();" if open_map else ""))
             worst[label] = int(L.execute("return MOCK.worstFrame or 0"))
+    camp_out, around_out, busy_frames = {}, {}, {}
+    files = {n: "core" for n in toc_files(src)}
+    if (src.parent / "Goldfang_Guide" / "Goldfang_Guide.toc").is_file():
+        files.update({n: "guide" for n in toc_files(src.parent / "Goldfang_Guide", "Goldfang_Guide.toc")})
+    for on, label, lua in ((camp, "questing in a camp", CAMP), (around, "running around", AROUND)):
+        if not on:
+            continue
+        g = L.globals()
+        g.MOCK.campQuests = L.table_from([int(q) for q in camp_quests]) if camp_quests else None
+        g.MOCK.play = L.table_from(play, recursive=True) if play else None
+        if camp_detail:
+            g.MOCK.campDetail = True
+            g.MOCK.getinfo, g.MOCK.sethook = dbg.getinfo, dbg.sethook
+            g.MOCK.fileAddon = L.table_from(files)
+        if step(label, lua):
+            worst[label] = int(L.execute("return MOCK.campWorst or 0"))
+            busy_frames[label] = int(L.execute("return MOCK.campOver and MOCK.campOver[1] or 0"))
+        g.MOCK.campDetail, g.MOCK.getinfo, g.MOCK.sethook, g.MOCK.fileAddon = None, None, None, None
+        if camp_detail and count:   # (the plain counting hook back: the sampling one stays otherwise)
+            L.eval(COUNT_HOOK.replace("m.k = 0", "m.k = m.k or 0"))(dbg)
+        out = {"log": int(L.execute("return MOCK.campLog or 0")),
+               "held": {str(k): int(v) for k, v in (L.execute("return MOCK.campHeld or {}") or {}).items()}, "kills": int(L.execute("return MOCK.campKills or 0")),
+               "open": int(L.execute("return MOCK.campOpen or 0")), "alloc_kb": int(L.execute("return MOCK.campAllocKB or 0")),
+               "calls": dict(L.execute("return MOCK.campCalls or {}").items()), "step": str(L.execute("return MOCK.campStep or ''")),
+               "moments": dict(L.execute("return MOCK.campMoments or {}").items()),
+               "spikes": list(L.execute("return MOCK.campSpikes or {}").values()),
+               "spike_what": list(L.execute("return MOCK.campSpikeWhat or {}").values()),
+               "frames": int(L.execute("return MOCK.campFrames or 0")), "worst_at": str(L.execute("return MOCK.campWorstAt or ''")),
+               "over": list(L.execute("return MOCK.campOver or {}").values()),
+               "addons": {str(a): dict(v.items()) for a, v in (L.execute("return MOCK.campAddons or {}") or {}).items()},
+               "busy": dict(sorted(((str(k), int(v)) for k, v in (L.execute("return MOCK.campBusy or {}") or {}).items()),
+                                   key=lambda kv: -kv[1])[:60]),
+               "entry": dict(sorted(((str(k), int(v)) for k, v in (L.execute("return MOCK.entryK or {}") or {}).items()),
+                                    key=lambda kv: -kv[1])[:60]),
+               "api_calls": dict(L.execute("return MOCK.callBy or {}").items()),
+               "api_by": dict(sorted(((str(k), int(v)) for k, v in (L.execute("return MOCK.apiBy or {}") or {}).items()),
+                                     key=lambda kv: -kv[1])[:60]),
+               "by": {str(k): dict({f: int(v[f]) for f in ("n", "total", "max", "wc", "wcmax", "api", "apimax", "kb", "kbmax")}, top=str(v.top or ""), prof=str(v.prof or ""),
+                                   cum=dict(sorted(((str(a), int(c)) for a, c in (v.cumT or {}).items()), key=lambda kv: -kv[1])[:40]))
+                      for k, v in (L.execute("return MOCK.campBy or {}") or {}).items()}}
+        if lua is CAMP:
+            camp_out = out
+        else:
+            around_out = out
     # pins on every zone the quest data maps (RefreshPins is pcall'd in game, so errors there are silent)
     n_maps = 0
     L.globals().HOME_MAP = ZONE_MAPS.get(zone, 1441)
@@ -749,7 +1790,7 @@ def run(addon_dir: Path, sv: Path | None, char: tuple[str, str] = ("Tarn", "Embe
                                                 "elseif GoldfangArrow then o[1] = GoldfangArrow.dist:GetText() or ''; "
                                                 "o[2] = GoldfangArrow.text:GetText() or ''; for _, l in ipairs(GOLDFANG_NS and GOLDFANG_NS.ArrowTip and "
                                                 "GOLDFANG_NS.ArrowTip() or {}) do o[#o + 1] = 'tip: ' .. l end end return o").values()]
-    return {"work_k": work, "worst_frame_k": worst, "profile": prof, "errors": errors, "coverage": coverage, "calls": calls, "texts": texts, "odd": odd(texts), "panels": panels, "missing": missing, "timings_ms": timings, "views": views, "chat": chat,
+    return {"work_k": work, "worst_frame_k": worst, "busy_frames": busy_frames, "speed": speed, "camp": camp_out, "around": around_out, "profile": prof, "errors": errors, "coverage": coverage, "calls": calls, "texts": texts, "odd": odd(texts), "panels": panels, "missing": missing, "timings_ms": timings, "views": views, "chat": chat,
             "memory_kb": {"mock": round(base), "after load": round(loaded - base), "after login": round(logged_in - base),
                           "after session": round(end - base)},
             "sv": str(svp) if svp else None}

@@ -72,7 +72,10 @@ def icon(work: Path) -> Path:
 
 
 RELEASE = ROOT / "release-data"   # (not "release": run from source, resource_root()/release is what wowgold.addon installs as packaged data)
-RELEASE_FILES = (("Goldfang/Quests.lua", "Quests.lua"), ("Goldfang_Guide/GuideData.lua", "GuideData.lua"), ("route.json", "route.json"))
+# (the shipped quest data, as the CurseForge zip has it: QuestsShipped.lua and GuideDataShipped.lua since 2026-12-07,
+# wowgold.dataformat; kept here under their old names, which wowgold.addon.install puts in the shipped names)
+RELEASE_FILES = (("Goldfang/QuestsShipped.lua", "Quests.lua"), ("Goldfang_Guide/GuideDataShipped.lua", "GuideData.lua"),
+                 ("route.json", "route.json"))
 
 
 def release_data(ci: bool = False) -> list:

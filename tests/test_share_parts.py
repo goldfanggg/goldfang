@@ -92,3 +92,71 @@ def test_the_server_publishes_kill_pace_once_enough_players_agree(tmp_path):
     assert again["kills"] == 99 + 2 * MIN_PACE_KILLS + 3 and again["mean"] == 60.0 and again["median"] == 32.0
     assert st.accept("bad", "", _pace_bundle("PIRATE", 30, 99, 60.0, 32.0))[0] == 400
     assert "inst0" not in json.dumps(st.published("us"))
+
+
+# ------------------------------------------------------------------------------------------------ kill pace's filter
+# (2026-12-07, the owner's play to 24 against the play-through: unfiltered, his pace read 4.5 h slow to 60, filtered
+# 2.0 h. Each rule on its own below, on a made-up warrior with a corpse every 30 s)
+def _pace_con(tmp_path, chars=("Tarn Ember",), start_level=12, xp_total=None, name="p.sqlite"):
+    con = D.connect(tmp_path / name)
+    for c in chars:
+        con.execute("INSERT INTO addon_characters (character, class, level) VALUES (?, 'WARRIOR', 12)", (c,))
+        con.execute("INSERT INTO addon_sessions (character, start, stop, start_level, start_xp_total) VALUES (?, 0, 100000, ?, ?)",
+                    (c, start_level, xp_total))
+    return con
+
+
+def _corpses(con, times, char="Tarn Ember", zone="The Barrens"):
+    for t in times:
+        con.execute("INSERT INTO addon_loot (character, t, kind, item_id, qty, zone, npc) VALUES (?, ?, 'mob', -1, 1, ?, 3)",
+                    (char, t, zone))
+
+
+def test_kill_pace_leaves_out_gaps_of_two_minutes_or_more(tmp_path):
+    con = _pace_con(tmp_path)
+    _corpses(con, [1000, 1030, 1060, 1060 + K.GAP_MAX, 1060 + K.GAP_MAX + 30, 1060 + 2 * K.GAP_MAX + 29])
+    assert K.GAP_MAX == 120
+    assert sorted(K.gaps(con)[("WARRIOR", 10)]) == [30, 30, 30, 119]    # (120 s on: a walk or a break, not a kill)
+
+
+def test_kill_pace_leaves_out_a_gap_with_a_quest_handed_in_inside_it(tmp_path):
+    con = _pace_con(tmp_path)
+    _corpses(con, [1000, 1030, 1090, 1120])
+    con.execute("INSERT INTO addon_quests VALUES ('Tarn Ember', 1050, 4904, 2450, 1200)")   # (between 1030 and 1090)
+    con.execute("INSERT INTO addon_quests VALUES ('Tarn Ember', 1000, 4905, 100, 0)")       # (at the first corpse: before)
+    assert sorted(K.gaps(con)[("WARRIOR", 10)]) == [30, 30]
+
+
+def test_kill_pace_leaves_out_corpses_in_a_dungeon(tmp_path):
+    con = _pace_con(tmp_path)
+    con.execute("INSERT INTO addon_minutes (character, t, field_secs, xp, money, zone, dungeon) "
+                "VALUES ('Tarn Ember', 5000, 60, 0, 0, 'Wailing Caverns', 1)")
+    _corpses(con, [1000, 1030, 1060])
+    _corpses(con, [2000, 2010, 2020, 2030], zone="Wailing Caverns")    # (a party's pulls: quick, and not yours alone)
+    assert sorted(K.gaps(con)[("WARRIOR", 10)]) == [30, 30]
+
+
+def test_kill_pace_files_each_kill_under_the_level_you_were_then(tmp_path):
+    # a session from the start of level 4 (its XP from level 1, the game's table) that levels to 6 as it goes
+    from wowgold.advisor import XP_TO_NEXT
+    at4 = sum(XP_TO_NEXT[lv] for lv in range(1, 4))
+    con = _pace_con(tmp_path, start_level=4, xp_total=at4)
+    _corpses(con, [1000, 1030, 1060])                                  # (level 4)
+    con.execute("INSERT INTO addon_minutes (character, t, field_secs, xp, money, zone) VALUES ('Tarn Ember', 1100, 60, ?, 0, 'Mulgore')",
+                (XP_TO_NEXT[4] + XP_TO_NEXT[5] + 10,))                 # (to level 6)
+    _corpses(con, [1200, 1230, 1260])
+    g = K.gaps(con)
+    assert sorted(g[("WARRIOR", 0)]) == [30, 30] and sorted(g[("WARRIOR", 5)]) == [30, 30]
+    # (no XP known: the session's starting level, as before)
+    con2 = _pace_con(tmp_path, start_level=4, name="no_xp.sqlite")
+    _corpses(con2, [1000, 1030])
+    assert list(K.gaps(con2)) == [("WARRIOR", 0)]
+
+
+def test_kill_pace_says_how_many_characters_are_behind_each_figure(tmp_path):
+    con = _pace_con(tmp_path, chars=("Tarn Ember", "Kodo Rider"))
+    _corpses(con, range(1000, 1000 + 30 * 8, 30))
+    _corpses(con, range(5000, 5000 + 40 * 6, 40), char="Kodo Rider")
+    [m] = K.measured(con)
+    assert m["chars"] == 2 and m["kills"] == 7 + 5 and m["cls"] == "WARRIOR" and m["band"] == 10
+    assert K.rows(con) == [["WARRIOR", 10, 12, m["mean"], m["median"]]]   # (what's shared: unchanged, no names)

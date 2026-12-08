@@ -41,6 +41,14 @@ PARALLEL = 4     # play-throughs at once (~1 core and ~90 s each)
 # rebuild whose pick is slower could miss a quicker way): up to ALT_PLAY besides its pick, the quickest by its measure
 # of each selection first, each played by its own side's two races (4 ways: 16 play-throughs more, ~6 minutes)
 ALT_PLAY = 4
+# the solo route (Group quests off: "H.solo") judged on its own, by its own play (Group quests off), and its planner's
+# other ways played too (ALT_PLAY of them, "solo_H_0"...): it's kept or taken whatever the levelling route's verdict, and
+# the levelling route whatever the solo route's (2026-12-07: the solo route's removal-walk selection was 9-10 h quicker
+# to 60 for the Horde and 3 h for the Alliance, and wasn't taken because the levelling route, a route other players
+# play, was slower for one race; the solo play was judged as part of each levelling route, and no other solo way played).
+# Each route still replaces the one before only when none of its races reaches 25 or 60 later. False: as before, the
+# faction's routes taken or kept together, the new route's solo route with every levelling alternative
+SOLO_APART = True
 
 
 def available() -> bool:
@@ -124,24 +132,42 @@ def parse(text: str) -> dict:
             "at25": float(m25.group(1)) if m25 else None}
 
 
+# 25 a little later for a lot sooner to 60 (2026-12-07, the owner: "yes to both"): a route that reaches 60 at least
+# AT25_GAIN hours sooner may reach 25 up to AT25_LEEWAY hours later (the time to 25 moves 0.2-0.9 h with any small
+# change; the Horde's solo route was 9-10 h quicker to 60 and the Undead 0.2 h later to 25)
+AT25_LEEWAY = 0.25
+AT25_GAIN = 5.0
+
+
 def not_slower(old: dict, new: dict) -> bool:
-    """new no later than old to 60 and to 25 (a race old didn't take to 60 doesn't hold new back)"""
+    """new no later than old to 60 and to 25 (a race old didn't take to 60 doesn't hold new back; 25 up to AT25_LEEWAY
+    later when 60 is AT25_GAIN or more sooner)"""
     if not old.get("reached"):
         return True
     if not new.get("reached") or new.get("hours") is None or old.get("hours") is None:
         return False
     if new["hours"] > old["hours"]:
         return False
-    return not (old.get("at25") is not None and (new.get("at25") is None or new["at25"] > old["at25"]))
+    if old.get("at25") is None:
+        return True
+    if new.get("at25") is None:
+        return False
+    leeway = AT25_LEEWAY if old["hours"] - new["hours"] >= AT25_GAIN else 0.0
+    return new["at25"] <= old["at25"] + leeway + 1e-9
 
 
 def alt_name(fac: str, i: int) -> str:
     return f"alt_{fac}_{i}"
 
 
+def solo_alt_name(fac: str, i: int) -> str:
+    return f"solo_{fac}_{i}"
+
+
 def races_of(name: str) -> list:
-    """the races a file's played with: an alternative way (alt_H_0) only its own faction's, the rest every race"""
-    if name.startswith("alt_"):
+    """the races a file's played with: an alternative way (alt_H_0, solo_H_0) only its own faction's, the rest every
+    race"""
+    if name.startswith("alt_") or name.startswith("solo_"):
         fac = name.split("_")[1]
         return [race for f, race in RACES if f == fac]
     return [race for _, race in RACES]
@@ -207,6 +233,10 @@ def pick(old: dict, new: dict, res: dict, alts: dict | None = None) -> tuple[dic
 
         def hours(name):
             return sum((res.get((name, r)) or {}).get("hours") or 0 for r in races)
+        if SOLO_APART and races and any(("new_solo", r) in res for r in races):
+            use, said[fac], said[fac + ".solo"] = _pick_apart(fac, o, n, res, alts or {}, races, hours)
+            chosen.update(use)
+            continue
         good = []   # (hours, name, steps)
         if o != n and races and solo_ok() and all(not_slower(res.get(("old", r)) or {}, res.get(("new", r)) or {})
                                                   for r in races):
@@ -231,6 +261,50 @@ def pick(old: dict, new: dict, res: dict, alts: dict | None = None) -> tuple[dic
                     use[k] = n[k]
         chosen.update(use)
     return chosen, said
+
+
+def solo_of(steps: dict, fac: str):
+    """a faction's solo route: its own ("H.solo"), else its levelling route (build_steps files one only where it differs)"""
+    return steps.get(fac + ".solo") or steps.get(fac)
+
+
+def _pick_apart(fac, o, n, res, alts, races, hours):
+    """(steps, the levelling route's verdict, the solo route's) for one faction, each route judged on its own
+    (SOLO_APART): the levelling route by the grouped play ("old", "new", alt_), the solo route by the solo play
+    ("old_solo", "new_solo", solo_); of those no race is slower with, the quickest"""
+    def ok(base, name):
+        return all(not_slower(res.get((base, r)) or {}, res.get((name, r)) or {}) for r in races)
+
+    def mine(steps):
+        return {k: v for k, v in steps.items() if faction_of(k) == fac}
+    good = []   # (hours, order, name, steps): the levelling route
+    if n.get(fac) != o.get(fac) and ok("old", "new"):
+        good.append((hours("new"), 0, "new", n))
+    for name, steps in alts.items():
+        if name.startswith("alt_") and name.split("_")[1] == fac and steps.get(fac) != o.get(fac) and ok("old", name):
+            good.append((hours(name), 1, name, mine(steps)))
+    if good:
+        _, _, gname, use = min(good, key=lambda g: g[:2])
+    else:
+        gname, use = ("same" if n.get(fac) == o.get(fac) else "old"), o
+    sgood = []   # the solo route
+    if solo_of(n, fac) != solo_of(o, fac) and ok("old_solo", "new_solo"):
+        sgood.append((hours("new_solo"), 0, "new", solo_of(n, fac)))
+    for name, steps in alts.items():
+        if (name.startswith("solo_") and name.split("_")[1] == fac and solo_of(steps, fac) != solo_of(o, fac)
+                and ok("old_solo", name)):
+            sgood.append((hours(name), 1, name, solo_of(steps, fac)))
+    if sgood:
+        _, _, sname, solo = min(sgood, key=lambda g: g[:2])
+    else:
+        sname, solo = ("same" if solo_of(n, fac) == solo_of(o, fac) else "old"), solo_of(o, fac)
+    use = {k: v for k, v in use.items() if k != fac + ".solo"}
+    # (the Completionist's route, every quest, isn't one for time: the newest has the quests it can place; 2026-12-02)
+    if fac + ".all" in n:
+        use[fac + ".all"] = n[fac + ".all"]
+    if solo is not None and solo != use.get(fac):
+        use[fac + ".solo"] = solo
+    return use, gname, sname
 
 
 def release_render():
@@ -271,7 +345,13 @@ def judge(db: dict, render=None) -> dict:
     # own: without one the solo play is the levelling route, and the solo route would change with it)
     alts, alt_info = {}, {}
     for fac, ws in sorted(ways.items()):
-        if fac in new and fac + ".solo" in new:
+        if fac.endswith(".solo"):   # (the solo route's ways: SOLO_APART)
+            f = faction_of(fac)
+            if SOLO_APART and f in new:
+                for i, w in enumerate(alternatives(ws, solo_of(new, f))):
+                    alts[solo_alt_name(f, i)] = dict(new, **{fac: w["steps"]})
+                    alt_info[solo_alt_name(f, i)] = {k: w[k] for k in ("h", "pick", "trim", "tail")}
+        elif fac in new and fac + ".solo" in new:
             for i, w in enumerate(alternatives(ws, new[fac])):
                 alts[alt_name(fac, i)] = dict(new, **{fac: w["steps"]})
                 alt_info[alt_name(fac, i)] = {k: w[k] for k in ("h", "pick", "trim", "tail")}
@@ -291,7 +371,8 @@ def judge(db: dict, render=None) -> dict:
             files[name + "_solo"].write_text(files[name].read_text(encoding="utf-8") + SOLO_LINE, encoding="utf-8")
         for name, steps in alts.items():
             files[name] = work / f"Quests_{name}.lua"
-            files[name].write_text(render(steps) if render else QD.render(dict(db, steps=steps), 0), encoding="utf-8")
+            files[name].write_text((render(steps) if render else QD.render(dict(db, steps=steps), 0))
+                                   + (SOLO_LINE if name.startswith("solo_") else ""), encoding="utf-8")
         res = play(files, work)
         verdict["races"] = {race: {k: res.get((k, race)) for k in ("old", "new", "old_solo", "new_solo", *alts)
                                    if (k, race) in res} for _, race in RACES}
@@ -302,7 +383,7 @@ def judge(db: dict, render=None) -> dict:
                              f"new route for {', '.join(took)}; kept the rest: slower for a race" if took else
                              "kept the route: the new one is slower for a race")
         for fac, v in sorted(verdict["factions"].items()):
-            if v.startswith("alt_"):
+            if v.startswith("alt_") or v.startswith("solo_"):
                 w = alt_info[v]
                 verdict["result"] += (f"; {fac}: another of the planner's ways (selection {w['pick']}, trim {w['trim']}, "
                                       f"{'with' if w['tail'] else 'without'} the tail; {w['h']:.1f} h by its measure)")

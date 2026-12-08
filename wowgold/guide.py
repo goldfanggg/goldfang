@@ -11,6 +11,7 @@ not followed exactly: anything done, too low or not for you is skipped.
 """
 from __future__ import annotations
 
+import os
 import re
 
 HUB_DIST = 4.0      # map percent: givers this close together are one hub
@@ -159,6 +160,47 @@ def _who(g: dict, npcs: dict, objects: dict):
         if o in objects:
             return objects[o]
     return None
+
+
+def objective_places(x: dict, npcs: dict, objects: dict, items: dict) -> list[set]:
+    """Where each of a quest's objectives is found: for each, the zones of every mob and object it comes from (an item's:
+    what drops it and what holds it), by their spawns' maps, else the zone the data files them under (a dungeon's mobs
+    have no spawns in the data, only their zone). An empty set: the data has no place for it."""
+    obj = x.get("obj") or {}
+    parts = [[npcs.get(n)] for n in obj.get("n") or []] + [[objects.get(o)] for o in obj.get("o") or []]
+    for i in obj.get("i") or []:
+        it = items.get(i) or {}
+        parts.append([npcs.get(n) for n in it.get("n") or []] + [objects.get(o) for o in it.get("o") or []])
+    out = []
+    for srcs in parts:
+        places = set()
+        for t in srcs:
+            if t:
+                places |= set(t.get("spawns") or ()) or ({t["zone"]} if t.get("zone") else set())
+        out.append(places)
+    return out
+
+
+def inside_objective(x: dict, npcs: dict, objects: dict, items: dict, inside) -> bool:
+    """One of a quest's objectives is found only inside: every place it comes from is one inside(zone) says yes to.
+    The one rule for "this quest is done in that dungeon" (2026-12-06 in game, the owner at Ratchet on a Tauren warrior
+    at 24: Blueleaf Tubers' tubers grow only in Razorfen Kraul, and the Next box sent him to Mebok Mizzyrix's feet,
+    "this quest is wrong I'm meant to go do something somewhere else"): the dungeon guides (dungeon_guides), the solo
+    quests (guide_quests), the class quests (class_legs) and the planner's pool (journey.pool_of: a raid's) all ask
+    it, each with its own inside: one dungeon's zones, any instance, a raid. The game's Dungeons.lua knows a dungeon's
+    quests by the dungeon guides' steps (ns.DungeonOfQuest), so by this rule too."""
+    return any(p and all(inside(z) for z in p) for p in objective_places(x, npcs, objects, items))
+
+
+def instance_quest(x: dict, db: dict, kinds=None) -> bool:
+    """Done in an instance: filed under one, or an objective found only inside one (inside_objective). kinds: the
+    instances' names (mobfarm.INSTANCES, every dungeon and raid, by default)"""
+    from .mobfarm import INSTANCES
+    kinds = INSTANCES if kinds is None else kinds
+    zones = db.get("zones") or {}
+    inside = lambda z: zones.get(z) in kinds
+    return inside(x.get("zone")) or inside_objective(x, db.get("npcs") or {}, db.get("objects") or {},
+                                                     db.get("items") or {}, inside)
 
 
 def _objective_pos(q: dict, zone: int, near, npcs: dict, objects: dict, items: dict):
@@ -534,6 +576,79 @@ def leg_map_steps(qids: list, zone: int, quests: dict, npcs: dict, objects: dict
 NOT_LEVELLING = re.compile(r"^(Legacy Reward:|Field of Honor\b|Craftsman's Writ\b|A Donation of\b|Additional Runecloth\b)")
 
 
+# the quests the route carries this many levels before their next step, left out of the shipped route (long_carries;
+# questdb._long_out; 0: off). Measured 2026-12-05 on the play-through (warriors, no dungeons, the kept route on the
+# release's data; hours to 60 and quests carried 3+ h, Tauren/Orc/Undead/Human): off 130.0/130.2/129.0/124.4 h and
+# 145/147/141/105; 6 levels +1.5/-0.4/+1.9/+2.1 h, carried -7 to -10%; 8 levels +0.7/-0.6/+1.1/-0.2 h, -3 to -8%;
+# 10 levels +0.2/-0.7/+0.6/-0.2 h, -3 to -6% (the Undead 0.3 h later to 25 at every setting). Not adopted: some races
+# slower, and it removes few carries (15-20 quests a route; the rest of the long ones span fewer levels).
+# 2026-12-06 (the owner: "I think we should be doing loops for the most part anyway ... I don't really see why we'd have
+# 40 quests unless the guide is not handing quests in early enough"): from the accept to the quest's LAST step
+# (LONG_CARRY_TO "last"), so a quest done at once and handed in 20 levels on counts too (The Absent Minded Prospector,
+# taken at 21 and handed in at 46; Crushridge Bounty done at 34 and handed in at 57), the dungeons' quests and what they
+# need first kept (questdb._dungeon_quests); the levelling route only (questdb._long_out_of). Played to 60 (--camps --field --bags, no dungeons; Tauren, Orc, Human,
+# Night Elf warriors, Undead priest, Troll shaman, Dwarf paladin, Gnome mage, Orc hunter, Human priest, Tauren druid),
+# 8 levels: -1.9 to +1.5 h, +0.3 on average; the log's mean 15-19 -> 12-16 (finished ones in it ~10 -> ~8), its most
+# 35-40 -> 31-37, hours with 30+ in it 1-7 -> 0-5. 10 levels: -1.0 to +0.9 h, +0.0 on average, the mean 1 more. With
+# dungeons the hours went with the runs the play-through made (6-24): without the runs' hours within -1.5 to +0.7 h
+LONG_CARRY = float(os.environ.get("GF_LONG_CARRY") or 8)
+LONG_CARRY_TO = os.environ.get("GF_LONG_CARRY_TO") or "last"   # "last": the quest's last step; "next": its next one
+
+
+def route_levels(route: str, quests: dict) -> list:
+    """the level you're at, about, at each of route's steps: each leg's ("z") middle quest level of what it takes, never
+    going down (a leg of low leftovers doesn't take you back)"""
+    toks = route.split()
+    out, at, leg, lvls = [], 0.0, [], []
+
+    def close():
+        nonlocal at
+        if lvls:
+            lvls.sort()
+            at = max(at, float(lvls[len(lvls) // 2]))
+        out.extend([at] * len(leg))
+        leg.clear(), lvls.clear()
+    for t in toks:
+        if t[0] in "zk" and leg:
+            close()
+        leg.append(t)
+        if t[0] in "ap" and re.fullmatch(r"[a-z][0-9+|]+", t):
+            for i in re.split(r"[+|]", t[1:]):
+                lv = (quests.get(int(i)) or {}).get("lvl")
+                if lv:
+                    lvls.append(lv)
+    close()
+    return out
+
+
+def long_carries(route: str, quests: dict, levels: float, to: str = "next", keep=()) -> set:
+    """the quests route takes levels or more (route_levels) before its next step of them, objectives or hand-in (to
+    "next"), or before its last (to "last": done at once and handed in levels on counts too): in the log all that while,
+    a slot of the 40 and its items in your bags (2026-12-05, the owner: "a quest sitting in the log for hours is a real
+    cost"). Not one a quest later on the route needs first (its pre), nor keep's, nor a class leg's ("k")"""
+    toks = route.split()
+    lv = route_levels(route, quests)
+    first, nxt, last, mine = {}, {}, {}, set()
+    for i, t in enumerate(toks):
+        if t[0] == "k":
+            break
+        if t[0] in "apct" and re.fullmatch(r"[a-z][0-9+|]+", t):
+            for s in re.split(r"[+|]", t[1:]):
+                q = int(s)
+                mine.add(q)
+                if t[0] in "ap":
+                    first.setdefault(q, i)
+                elif q in first:
+                    nxt.setdefault(q, i)
+                    last[q] = i
+    needed = set(keep)
+    for q in mine:
+        x = quests.get(q) or {}
+        needed |= set(x.get("pre") or []) | set(x.get("pre1") or [])
+    end = last if to == "last" else nxt
+    return {q for q, i in first.items() if q in end and q not in needed and lv[end[q]] - lv[i] >= levels}
+
+
 def route_quests(route: str) -> set:
     """the quest ids route's steps name (drop_quests' steps)"""
     out = set()
@@ -605,10 +720,14 @@ def guide_quests(db: dict, f: str, dungeons: bool = False, repeatables: bool = F
         return bool(places) and places <= HOME[other]
     quests = db.get("quests") or {}
     refiled = _refile_forever(quests, npcs, objects)
+    # (solo: nor one with an objective found only inside an instance, wherever it's filed: instance_quest, 2026-12-06;
+    # a class quest's chain is class_legs', which leaves those out by the same rule and what comes after them)
+    inside = (lambda x: False) if dungeons else (lambda x: not one_class(x) and instance_quest(x, db, INSTANCES))
     # (an event's quests are its own guide's, wowgold.events: a few are filed under a zone, the war effort's and the faire's)
     # (a class quest of level -1, the data's "your level", is in: class_legs, 2026-11-25)
     return {q: refiled.get(q, x) for q, x in quests.items()
             if not x.get("ev") and zones.get(x.get("zone")) not in group and (repeatables or not x.get("repeat"))
+            and not inside(x)
             and ((x.get("req") or 0) <= (x.get("lvl") or 0) + 10 or (one_class(x) and (x.get("lvl") or 0) < 0))
             and (not isinstance(x.get("zone"), int) or x["zone"] > 0 or x["zone"] in CLASS_SORTS or q in refiled)
             and (not x.get("races") or x["races"] & mask) and not theirs(x)
@@ -1016,19 +1135,8 @@ def dungeon_guides(db: dict, f: str, table: dict) -> dict:
             # Kraul and from plenty outside; Rite of Vision's Well Stone from one Maraudon mob and Mulgore's well; the
             # shamans' Elemental Mastery's elements all over the world. They were those dungeons' quests: their guides
             # took them, their level windows stretched (Gnomeregan's to 59), and they were left out for a player who
-            # said no to dungeon quests)
-            if x.get("zone") in ids:
-                return True
-            obj = x.get("obj") or {}
-            parts = [[npcs.get(n)] for n in obj.get("n") or []] + [[objects.get(o)] for o in obj.get("o") or []]
-            for i in obj.get("i") or []:
-                it = items.get(i) or {}
-                parts.append([npcs.get(n) for n in it.get("n") or []] + [objects.get(o) for o in it.get("o") or []])
-            for srcs in parts:
-                srcs = [s for s in srcs if s]
-                if srcs and all(s.get("zone") in ids for s in srcs):
-                    return True
-            return False
+            # said no to dungeon quests). The one rule, inside_objective (the solo route's and the class quests' too)
+            return x.get("zone") in ids or inside_objective(x, npcs, objects, items, lambda z: z in ids)
         qs = [q for q, x in quests.items() if inside(x) and xp(q) > 0]
         if not qs:
             continue
@@ -1131,17 +1239,8 @@ def class_legs(quests: dict, npcs: dict, objects: dict, items: dict, zones: dict
     # (a level under 1 is the data's "your level": the level you can take it at, 2026-11-25)
     lvl = lambda q: (cq[q].get("lvl") or 0) if (cq[q].get("lvl") or 0) > 0 else (cq[q].get("req") or 0)
 
-    def inside(x):   # an objective only found in a dungeon or a raid
-        obj = x.get("obj") or {}
-        things = [[npcs.get(n)] for n in obj.get("n") or []] + [[objects.get(o)] for o in obj.get("o") or []]
-        for i in obj.get("i") or []:
-            it = items.get(i) or {}
-            things.append([npcs.get(n) for n in it.get("n") or []] + [objects.get(o) for o in it.get("o") or []])
-        for srcs in things:   # (a dungeon's mobs have no spawns in the data, only their zone)
-            places = {zones.get(z) for t in srcs if t for z in (t.get("spawns") or ([t["zone"]] if t.get("zone") else []))}
-            if places and places <= INSTANCES:
-                return True
-        return False
+    def inside(x):   # an objective only found in a dungeon or a raid (inside_objective: the one rule)
+        return inside_objective(x, npcs, objects, items, lambda z: zones.get(z) in INSTANCES)
     before = {}
     for q, x in cq.items():
         n = x.get("next")
@@ -1574,24 +1673,30 @@ def build_steps(db: dict, factions=("H",), paths=PATHS) -> dict[str, str]:
     npcs = db.get("npcs") or {}
     objects, items, drops = db.get("objects") or {}, db.get("items") or {}, db.get("drops") or {}
     zone_id = {name: z for z, name in zones.items()}
+    # (the zones' measured sizes, db's own: every walk, the camps' detours and the builder's measure go by them.
+    # 2026-12-07: they were set only by questdb.build, so a build in a process of its own, the route guard's
+    # (python -m wowgold.routeguard) and tools/route_time.py's, planned with Classic's sizes and Forever's zones at
+    # DEFAULT_YARDS, and came out another route than tools/route_check.py's on the same data: the Orc 140.3 h to 60
+    # against 145.7)
+    if db.get("zones") or db.get("yards"):
+        set_zones(db)
     plan_minutes(db)
     # the route: one journey, the completionist's, with the levelling route as the same journey with fewer stops
     # (wowgold.journey, 2026-11-23: the owner chose "Yes, rebuild" after the legs and rounds sent Durotar's walk out and
     # back from Razor Hill a dozen times and the 30s across the sea and back by turns)
     from . import journey as JY
     out = {}
+    # each side's journeys, its solo route's too, built side by side where it pays (journey.builds; 2026-12-07)
+    tasks = [(f, tuple(paths), False) for f in factions]
+    if "levelling" in paths:
+        tasks += [(f, ("levelling",), True) for f in factions]
+    built = dict(zip(tasks, JY.builds(db, tasks, ROUTE_ALTS is not None)))
     for f in factions:
         everything = guide_quests(db, f)
         classes = []
         for leg in class_legs(everything, npcs, objects, items, zones):
             classes += [f"z{leg['zone']}", f"k{leg['cls']}"] + leg["steps"]
-        if ROUTE_ALTS is not None:
-            JY.ALTS = {}
-        try:
-            routes = JY.build(db, f, paths)
-            ways = (JY.ALTS or {}).get((f, False)) or []
-        finally:
-            JY.ALTS = None
+        routes, ways = built[(f, tuple(paths), False)]
         out_q = {q for q, x in (db.get("quests") or {}).items() if NOT_LEVELLING.match(str(x.get("name") or ""))}
         routes = {k: drop_quests(" ".join(v), out_q).split() for k, v in routes.items()}
         if ROUTE_ALTS is not None and ways:   # (each way filed as the levelling route is: below)
@@ -1606,8 +1711,11 @@ def build_steps(db: dict, factions=("H",), paths=PATHS) -> dict[str, str]:
         # the levelling route planned without group and elite quests, for Group quests off (wowgold.journey's no_group;
         # Guide.lua takes it then). Only where it differs from the levelling route
         if "levelling" in paths and out.get(f):
-            solo = JY.build(db, f, ("levelling",), no_group=True).get("levelling") or []
-            solo = drop_quests(" ".join(solo), out_q).split()
+            solo, sways = built[(f, ("levelling",), True)]
+            solo = drop_quests(" ".join(solo.get("levelling") or []), out_q).split()
+            if ROUTE_ALTS is not None and sways:   # (the solo route's ways, filed as it is: the guard plays them too)
+                ROUTE_ALTS[f + ROUTE_KEYS["solo"]] = [
+                    dict(w, steps=" ".join(drop_quests(" ".join(w["steps"]), out_q).split() + classes)) for w in sways]
             if solo:
                 solo = " ".join(solo + classes)
                 if solo != out[f]:

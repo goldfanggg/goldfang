@@ -2,11 +2,19 @@
 build that is laggy?"; "add the laggy build check"): this build's addon against the last published one, on today's data.
 
 Each is played in the test client (wowgold.dryrun, real map positions) as a few characters: login, every view, a play
-session's events, two minutes' walking with the minimap and with the world map open. The work each moment does is
+session's events, two minutes' walking with the minimap and with the world map open, and (2026-12-05) questing in a camp
+with a full quest log: ten kills, each with its target, fight, credit, XP, loot and bags, and a vein's tooltip; and (2026-12-05,
+the owner's profiler: "seems I'm still seeing lagg") three minutes running round the zone with a full log, the Next box and the
+minimap's route, nameplates, a mouseover, the log's updates, a loot and two NPC stops; and (2026-12-06, the owner's
+profiler at 23 round Camp Taurajo, "getting stutters") quest items in the bags, items with a use (the item button), Dungeon
+quests on with a run planned, as a Tauren at 23 in the Barrens, and a stress character with everything at once
+(dryrun.STRESS: a full 40-quest log, every display option on, the world map open). The work each moment does is
 counted in Lua instructions, so it's the same on any PC and any run (no timing noise), and both builds are measured on
 the same data, so a slower build shows as slower and nothing else does. A build fails when:
   - a moment does 20% more work than before, and at least ~2 ms more (STEP_PCT, STEP_MIN_K)
   - the worst frame while walking is 25% heavier and ~0.5 ms more (FRAME_PCT, FRAME_MIN_K), or over ~8 ms (FRAME_MAX_K)
+  - running around or questing in a camp has 25% more frames over ~1 ms, and BUSY_MIN more (BUSY_PCT: the addon
+    profiler's "over 1 ms" count)
   - memory after login or after the session is up 400 KB or 4% (MEM_MIN_KB, MEM_PCT)
 
     python tools/speedcheck.py              # check this source against the last published build
@@ -32,12 +40,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from wowgold import dryrun as D  # noqa: E402
+from wowgold import replay as R  # noqa: E402
 
 BASELINE = ROOT / "tools" / "speed_baseline.json"
 DIST = ROOT / "dist"
 STEP_PCT, STEP_MIN_K = 20, 200        # 200 thousand instructions: ~2 ms (dryrun.COUNT_PER_MS)
 FRAME_PCT, FRAME_MIN_K, FRAME_MAX_K = 25, 50, 800
 MEM_PCT, MEM_MIN_KB = 4, 400
+BUSY_PCT, BUSY_MIN = 25, 10
 # coverage sweeps, not play: every map's pins at once, a tooltip for all ~15,000 items, the saved data's size
 NOT_GATED = ("SavedVariables", "pins on every mapped zone", "tooltip every item")
 
@@ -48,15 +58,23 @@ def scenarios(sv: Path | None) -> dict[str, dict]:
     return {"Orc, The Barrens, level 19": dict(main, zone="The Barrens", level=19),
             "Human, Westfall, level 12": dict(main, zone="Westfall", level=12, race="Human"),
             "new character, Durotar": dict(main, zone="Durotar", level=1, new=True),
-            "level 60": dict(main, level=60)}
+            "level 60": dict(main, level=60),
+            # (2026-12-06, the owner's profiler at 23 round Camp Taurajo, "getting stutters": quest items in the bags,
+            # the item button showing, Dungeon quests on with Wailing Caverns planned; the camp and the run have them all)
+            "Tauren, The Barrens, level 23": dict(main, zone="The Barrens", level=23, race="Tauren"),
+            # (the worst case, everything at once: dryrun.STRESS)
+            "stress: full log, everything on": dict(main, zone="The Barrens", level=23, race="Tauren", play=D.STRESS)}
 
 
 def measure(src: Path, addon_dir: Path, sv: Path | None) -> dict:
-    """{scenario: {work, worst, memory, errors}} for the addon source at src (its Goldfang folder)"""
+    """{scenario: {work, worst, memory, errors}} for the addon source at src (its Goldfang folder). Each levelling
+    character also quests in a camp with a full log (2026-12-05, the owner's profiler at 36 quests: "the stutter seems to
+    happen after I kill a mob or loot it"; dryrun's CAMP): its work and its worst moment are checked as walking's are"""
     out = {}
-    for label, kw in scenarios(sv).items():
-        r = D.run(addon_dir, sv, src=src, count=True, walk=True, **kw)
-        out[label] = {"work": r["work_k"], "worst": r["worst_frame_k"],
+    # (and your characters' real state as saved at logout, the newest few: wowgold.replay, 2026-12-06)
+    for label, kw in {**scenarios(sv), **R.scenarios(sv)}.items():
+        r = D.run(addon_dir, sv, src=src, count=True, walk=True, camp=not kw.get("new"), around=not kw.get("new"), **kw)
+        out[label] = {"work": r["work_k"], "worst": r["worst_frame_k"], "busy": r.get("busy_frames", {}),
                       "memory": {k: r["memory_kb"][k] for k in ("after login", "after session")},
                       "errors": [e.splitlines()[0][:200] for e in r["errors"]]}
     return out
@@ -105,6 +123,10 @@ def compare(old: dict, new: dict) -> list[str]:
             was = o["worst"].get(label)
             if was is not None and w - was >= FRAME_MIN_K and w > was * (1 + FRAME_PCT / 100):
                 bad.append(f"{sc}, {label}: worst frame {pct(was, w)} heavier (~{was / D.COUNT_PER_MS:.1f} -> {w / D.COUNT_PER_MS:.1f} ms)")
+        for label, f in n.get("busy", {}).items():
+            was = o.get("busy", {}).get(label)
+            if was is not None and f - was >= BUSY_MIN and f > was * (1 + BUSY_PCT / 100):
+                bad.append(f"{sc}, {label}: {f} frames over ~1 ms, {was} before")
         for label, kb in n["memory"].items():
             was = o["memory"].get(label)
             if was is not None and kb - was >= max(MEM_MIN_KB, was * MEM_PCT / 100):
@@ -118,7 +140,8 @@ def pct(a: float, b: float) -> str:
 
 def summary(old: dict | None, new: dict) -> list[str]:
     """the play moments that matter, before and after, ms at the test client's rate"""
-    keys = ("ADDON_LOADED + PLAYER_LOGIN", "Next box x10", "walk, minimap", "walk, map open", "loot + bags", "quest turn-in", "zone change")
+    keys = ("ADDON_LOADED + PLAYER_LOGIN", "Next box x10", "walk, minimap", "walk, map open", "loot + bags", "quest turn-in", "zone change",
+            "questing in a camp", "running around")
     lines = []
     for sc, n in new.items():
         o = (old or {}).get(sc)
@@ -128,10 +151,16 @@ def summary(old: dict | None, new: dict) -> list[str]:
             if k in n["work"]:
                 was = o["work"].get(k) if o else None
                 parts.append(f"{k} {n['work'][k] / D.COUNT_PER_MS:.1f}" + (f" ({pct(was, n['work'][k])})" if was else ""))
-        worst = max(n["worst"].values() or [0])
+        worst = max([w for k, w in n["worst"].items() if k.startswith("walk")] or [0])
+        camp = n["worst"].get("questing in a camp")
+        run = n["worst"].get("running around")
+        busy = n.get("busy", {}).get("running around")
         otot = sum(w for k, w in o["work"].items() if k not in NOT_GATED) if o else None
         lines.append(f"{sc}: all {tot / D.COUNT_PER_MS:.0f} ms" + (f" ({pct(otot, tot)})" if otot else "")
-                     + f", worst walking frame {worst / D.COUNT_PER_MS:.1f} ms, memory after login {n['memory']['after login']:,} KB")
+                     + f", worst walking frame {worst / D.COUNT_PER_MS:.1f} ms"
+                     + (f", worst moment in a camp {camp / D.COUNT_PER_MS:.1f} ms" if camp is not None else "")
+                     + (f", running around: worst {run / D.COUNT_PER_MS:.1f} ms, {busy} frames over 1 ms" if run is not None else "")
+                     + f", memory after login {n['memory']['after login']:,} KB")
         lines.append("    " + ", ".join(parts))
     return lines
 

@@ -16,6 +16,119 @@ local addonName, ns = ...
 
 -- the lines for players, newest first; the version's own (Goldfang.toc) shows
 ns.WHATS_NEW = {
+	["0.29.47"] = {
+		"Smoother play: big jobs no longer land in the same frame",
+		"Dungeon runs judged on each mob's real XP, bosses and all",
+	},
+	["0.29.46"] = {
+		"Profession coach: click a profession for its own page and what to make next",
+		"Cooking and First Aid get plans; meat from mobs on your route is kept as you go",
+		"Plans use what you have first: your bank, your alts, ore you can smelt",
+		"A small panel beside your profession window says what to craft next",
+		"The guide box says when to train a profession nearby",
+		"New characters with a full log get a short catch-up before the route",
+	},
+	["0.29.45"] = {
+		"The Next box is now called Guide",
+		"Quest stops say what to do first: \"Hand in quest at Darsok\", each quest on its own line",
+		"The arrow on lines: distance and time, then who, then the way",
+		"Route lines show on the big map again",
+		"Skipped training comes back when you're next by your class trainer",
+		"A line in the guide box when the addon and companion versions don't match",
+		"Route times say they're time played, not counting breaks",
+		"Goldfang's mails have no text, so they delete themselves once emptied",
+		"The AH window no longer jumps when its status text changes",
+	},
+	["0.29.44"] = {
+		"Quicker routes: 1 to 8 hours sooner to 60 in a group, 9 to 20 hours solo",
+		"New Next box: each objective on its own line with its count, done ones folded",
+		"A loop strip shows accept, loop, hand in and where you go next",
+		"An XP bar shows the XP waiting in finished quests",
+		"The Next box fades in combat (Details > Settings > Display to turn it off)",
+	},
+	["0.29.43"] = {
+		"Fewer stutters at flight masters, town stops and while the guide works out steps",
+		"The arrow and Next box show how long a walk takes; the arrow turns green as you arrive",
+		"Clearer steps: no doubled words or counts, and the NPC's name first",
+		"Routes are now called Fastest and Every quest (your choice is kept)",
+		"Click the restock line and the arrow points to the nearest vendor",
+		"The quest item button pulses when you reach the spot to use it",
+		"Dungeons on: runs suggested only when worth the time, and the next once you're done",
+	},
+	["0.29.42"] = {
+		"Dungeon quest steps point at the dungeon entrance, not back at the quest giver",
+	},
+	["0.29.41"] = {
+		"The world map now shows the route line from you to your steps",
+		"Fixed stutters after handing in a quest and at flight masters",
+		"Leveling route: shorter loops in each zone, less running back and forth",
+	},
+	["0.29.40"] = {
+		"Route lines on the map and minimap follow natural paths, not square steps",
+		"The arrow and route lines cross bridges, like Thandol Span, instead of going around",
+		"The guide counts on riding only once you can ride, not from level 40",
+		"Slow moments go with error reports when you share them, so we can fix them",
+		"Details > Settings > Help > Speed also times windows opened later, and shows your level",
+	},
+	["0.29.39"] = {
+		"Less stutter while questing with a full log and quest items in your bags",
+		"The minimap shows only the line to your current step",
+		"The world map line updates as soon as your steps change",
+		"The item button only shows items for the steps you're on",
+		"Routes out of Mulgore go by its gate",
+		"Details > Settings > Help > Speed lists any moment Goldfang took over 5 ms",
+	},
+	["0.29.38"] = {
+		"Quest items you use, like the Horn of Echeyakee, get their button again",
+		"Named mobs that walk a route, like Hezrul Bloodmark, are shown along it, not at one spot",
+		"Walking routes no longer go over ridges you can't climb, like east of Red Rocks",
+	},
+	["0.29.37"] = {
+		"Dungeon quests are picked up with the run, not carried for hours",
+		"Fewer quests carried for many levels: a smaller quest log",
+		"Gray quests whose chain is all gray are no longer routed",
+		"Finished quests for places the route goes back to aren't offered for dropping",
+		"Quest items no quest needs any more show in the Next box to delete",
+	},
+	["0.29.36"] = {
+		"Travel by time: walk, fly or hearth, whichever is quicker, and the step says why",
+		"Flights you take are timed, so later choices use real flight times",
+		"Route lines go round mountains, not over them",
+		"Dungeon trips wait until your quests here are done",
+		"Dungeon quests done outside, like The Glowing Shard, point to the right place",
+	},
+	["0.29.35"] = {
+		"Fixed an error some players saw while out in the world",
+	},
+	["0.29.34"] = {
+		"Much less stutter while running around and questing",
+		"Fixed an error when talking to NPCs in some dungeons",
+	},
+	["0.29.33"] = {
+		"Timed quests come first, with the time left shown",
+		"A failed quest says to take it again; a failed escort is skipped",
+		"A quest giver who isn't there is set aside for a while, not waited for",
+		"Items your next quests need are no longer on the sell lists",
+		"Skip on the inn step sticks",
+		"Lighter: the price data takes less memory",
+	},
+	["0.29.32"] = {
+		"Less stutter after kills and loot while questing",
+		"Quests for the same camp are picked up together before you start",
+		"Quests that need you to reach a place now send you there",
+		"Finished quests by a capital are handed in, not carried for hours",
+		"No hearth or flight while you're escorting someone",
+		"Close-by hand-ins come before you hearth or fly away",
+		"Inns: bind only where your hearth will actually bring you back",
+		"Details > Settings > Help > Check lists quests carried long and leftover items",
+	},
+	["0.29.31"] = {
+		"The minimap shows quest spots for your current step only, as small orange dots",
+		"The target button puts the star on every mob again",
+		"Flights name the flight point, and your flight map marks where to go",
+		"No more being asked to set your hearth again in the same zone",
+		"What's new says which version it's for",
+	},
 	["0.29.30"] = {
 		"Smoother play: the guide, minimap route and vendor finder do far less work as you move",
 		"Lighter: Goldfang uses about 1.5 MB less memory",
@@ -256,7 +369,7 @@ local function window(name, title, w, h)
 	f:SetClampedToScreen(true)
 	f:EnableMouse(true)
 	UI.Flat(f, { 0.06, 0.06, 0.07, 1 })
-	UI.TitleBar(f, title, nil, true)
+	f.bar = UI.TitleBar(f, title, nil, true)
 	return f
 end
 
@@ -314,8 +427,8 @@ function ns.WelcomeOpen()
 		local guided = ns.HasGuide
 		local f = window("GoldfangWelcomeFrame", "Welcome to Goldfang", 460, (guided and 520 or 330) + (pick and 40 or 0))
 		welcome = f
-		text(f, -34, guided and "Your next step is always in the Next box. Everything else is in " ..
-			"Details. Spot a problem? Report, at the top of Details." or "Your next gold steps are always in the Next box. Everything else is in " ..
+		text(f, -34, guided and "Your next step is always in the guide box. Everything else is in " ..
+			"Details. Spot a problem? Report, at the top of Details." or "Your next gold steps are always in the guide box. Everything else is in " ..
 			"Details. Spot a problem? Report, at the top of Details.", "GameFontHighlightSmall", { 0.82, 0.78, 0.70 })
 		local y = -78
 		local function head(s) text(f, y, s, "GameFontNormalSmall", UI.GOLD); y = y - 16 end
@@ -323,8 +436,8 @@ function ns.WelcomeOpen()
 		local h
 		if guided then
 			head("Your route")
-			_, h = choices(f, y, { { key = "levelling", label = "Leveling: the quickest way to 60" },
-				{ key = "all", label = "Completionist: every quest, zone by zone" } },
+			_, h = choices(f, y, { { key = "levelling", label = "Fastest: the best quests for your time, to 60" },
+				{ key = "all", label = "Every quest: zone by zone, on after 60" } },
 				ns.GuidePath and ns.GuidePath() or "levelling", function(k) f.pick.path = k end)
 			y = y - h - 8
 		end
@@ -378,6 +491,8 @@ function ns.WelcomeOpen()
 			if ns.GuideDungeonChoice then ns.GuideDungeonChoice((p.dungeons or (ns.db.settings.dungeonQuests == false and "no" or "yes")) == "yes") end
 			if guided then ns.db.settings.groupQuests = (p.group or (ns.db.settings.groupQuests == false and "no" or "yes")) == "yes" end
 			ns.db.guideSetup = ns.db.guideSetup or {}
+			-- (new to the guide, its questions answered here: "Starting from here" may be offered, Goldfang Guide's CatchUp.lua)
+			if ns.db.guideSetup[me()] ~= true and ns.CatchUpNew then ns.CatchUpNew() end
 			ns.db.guideSetup[me()] = true
 			ns.ShareChoose(p.share)
 			ns.db.welcomeDone = ns.db.welcomeDone or {}
@@ -450,9 +565,6 @@ function ns.WhatsNewOpen(force)
 	local UI = ns.UI
 	if not news then
 		news = window("GoldfangWhatsNewFrame", "What's new", 440, 300)
-		news.ver = news:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-		news.ver:SetPoint("TOPRIGHT", -34, -7)
-		news.ver:SetTextColor(UI.GOLD[1], UI.GOLD[2], UI.GOLD[3])
 		news.body = text(news, -36, "", "GameFontHighlightSmall")
 		news.body:SetSpacing(4)
 		news.ask = text(news, -170, "", "GameFontHighlightSmall", { 0.82, 0.78, 0.70 })
@@ -473,7 +585,9 @@ function ns.WhatsNewOpen(force)
 		again:SetPoint("BOTTOMLEFT", 14, 14)
 		again:SetText("Details > Settings > Help shows this again")
 	end
-	news.ver:SetText(v)
+	-- (the version in the title, 2026-12-05, the owner: "on this window we could add the version number? so it's clear?":
+	-- a label at the top right was drawn under the title bar, so it never showed)
+	news.bar.title:SetText("What's new in " .. v)
 	news.body:SetText(table.concat(lines, "\n"))
 	-- (sharing, asked once until there's an answer: players who never saw the welcome, with the companion)
 	local ask = companion() and not ns.db.shareChoice

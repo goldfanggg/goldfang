@@ -10,6 +10,73 @@ local function secret(v) return issecretvalue and issecretvalue(v) end
 ns.HasGuide = false
 function ns.GuideOn() return false end
 
+-- ---------------------------------------------------------------- a frame's work
+-- Goldfang's big jobs share a frame (2026-12-07, Details > Speed in game and the speed check: the guide's pass, its share
+-- of a frame, landed in the same frame as the map pins' rebuild or the Next box's redraw, ~10 ms together): each notes
+-- what it took (ns.FrameNote, ms), and the next one in the same frame takes less or waits for the next frame
+-- (ns.FrameUsed). A frame is the game's moment: GetTime() is the same all through one
+local frameAt, frameUsed = nil, 0
+function ns.FrameUsed()
+	local now = GetTime and GetTime() or 0
+	if now ~= frameAt then return 0 end
+	return frameUsed
+end
+function ns.FrameNote(ms)
+	local now = GetTime and GetTime() or 0
+	if now ~= frameAt then frameAt, frameUsed = now, 0 end
+	frameUsed = frameUsed + (ms or 0)
+end
+-- a big job that waited for a frame claims the next one, and the guide's pass leaves that frame to it (ns.FrameClaimed;
+-- 2026-12-07, the speed check's stress run: the map pins waited out a long pass's frames, then rebuilt on top of its
+-- share anyway, ~8 ms). A claim is for the first frame after the one it was made in, then it's gone
+local claimMade, claimFor
+function ns.FrameClaim()
+	claimMade, claimFor = GetTime and GetTime() or 0, nil
+end
+function ns.FrameClaimed()
+	if not claimMade then return false end
+	local now = GetTime and GetTime() or 0
+	if now == claimMade then return false end
+	if claimFor == nil then claimFor = now end
+	if now == claimFor then return true end
+	claimMade, claimFor = nil, nil
+	return false
+end
+-- a bag slot's item as C_Container.GetContainerItemInfo has it (nil: empty), kept for the moment (ns.KeptKey) till a bag
+-- or a lock changes: the Next box's redraw went through your bags several times over (the restock line's free slots,
+-- grays and food, the least worth stack, what's for the AH, the gold plan's sell list), a call and a new table a slot
+-- each time; 2026-12-07, Details > Speed's "Next box". Not kept before the first frame (a test calling straight in).
+-- Read only: the same table goes to every caller (selling, mailing and posting read the game's own)
+local slotKept, slotKK, slotGen, slotAt = {}, nil, 0, -1
+if CreateFrame then
+	local bf = CreateFrame("Frame")
+	for _, e in ipairs({ "BAG_UPDATE", "BAG_UPDATE_DELAYED", "ITEM_LOCK_CHANGED" }) do pcall(bf.RegisterEvent, bf, e) end
+	bf:SetScript("OnEvent", function() slotGen = slotGen + 1 end)
+end
+function ns.BagSlot(bag, slot)
+	local f = C_Container and C_Container.GetContainerItemInfo
+	if not f then return nil end
+	local kk = ns.keptKey
+	if not kk then return f(bag, slot) end
+	if kk ~= slotKK or slotGen ~= slotAt then slotKept, slotKK, slotAt = {}, kk, slotGen end
+	local k = bag * 1000 + slot
+	local v = slotKept[k]
+	if v == nil then
+		v = f(bag, slot) or false
+		slotKept[k] = v
+	end
+	return v or nil
+end
+-- fn(...) with its time noted (no clock: as it is)
+local clock = debugprofilestop
+function ns.FrameTimed(fn, ...)
+	if not clock then return fn(...) end
+	local t0 = clock()
+	local a, b = fn(...)
+	ns.FrameNote(clock() - t0)
+	return a, b
+end
+
 -- ---------------------------------------------------------------- where things are
 
 -- world position of a map point (x, y in 0-1): continent, north, west (yards)
@@ -113,6 +180,26 @@ function ns.YardsText(y)
 	return s .. " yd"
 end
 
+-- about how long a walk of y yards takes at your pace (2026-12-07, the owner approved "time next to distance": "665 yd"
+-- alone doesn't say whether the side thing fits first): "~40 s" under a minute, "~1 min 20 s" up to 1,000 yd, "~4 min"
+-- past that. Rounded to 5 s, 10 s and a minute, so it changes as seldom as it can while you walk. pace: yards a second,
+-- else the guide's (Travel.lua's ns.TravelPace: running, riding once you can), else a run's 7
+local RUN_PACE = 7
+function ns.WalkTimeText(y, pace)
+	pace = pace or (ns.TravelPace and ns.TravelPace()) or RUN_PACE
+	if type(y) ~= "number" or type(pace) ~= "number" or pace <= 0 then return nil end
+	local secs = y / pace
+	local five = math.max(5, math.floor(secs / 5 + 0.5) * 5)
+	if five < 60 then return "~" .. five .. " s" end
+	if y <= 1000 then
+		local m = math.floor(secs / 60)
+		local s = math.floor((secs - m * 60) / 10 + 0.5) * 10
+		if s >= 60 then m, s = m + 1, 0 end
+		return s > 0 and string.format("~%d min %d s", m, s) or string.format("~%d min", m)
+	end
+	return "~" .. math.floor(secs / 60 + 0.5) .. " min"
+end
+
 -- a UI map's size in yards { w, h }, or nil (cached)
 local sizeCache = {}
 function ns.MapYards(mapID)
@@ -147,8 +234,22 @@ ns.RecordMapYards = recordMapYards   -- (tests)
 
 -- the area a UI map is: several share one (the Barrens' map is also Razorfen Kraul's entrance, 2026-11-17: a level 13
 -- at the Crossroads was sent to Thunder Bluff), so the one the guide's route has a leg on, else the lowest id
+-- (kept per map while the quest data and the route's legs are the same ones: asked each time the guide looks where you
+-- are, dozens of times a redraw, and each went through every leg and every map. 2026-12-06, the owner's profiler at 23)
+local areaKept = {}
 function ns.AreaOfMap(mapID)
 	if not mapID then return nil end
+	local legs = ns.GuideLegAreas and ns.GuideLegAreas() or false
+	if areaKept.qdb ~= ns.qdb or areaKept.legs ~= legs or areaKept.maps ~= (ns.qdb and ns.qdb.maps) then
+		areaKept = { qdb = ns.qdb, legs = legs, maps = ns.qdb and ns.qdb.maps }
+	end
+	local v = areaKept[mapID]
+	if v ~= nil then return v or nil end
+	v = ns.AreaOfMapNow(mapID)
+	areaKept[mapID] = v or false
+	return v
+end
+function ns.AreaOfMapNow(mapID)
 	local guided = {}
 	for _, a in pairs(ns.GuideLegAreas and ns.GuideLegAreas() or {}) do guided[a] = true end
 	local best

@@ -3,6 +3,8 @@
 local addonName, ns = ...
 -- (Goldfang Guide, the levelling guide's own addon, shares this namespace: its Link.lua. 2026-11-29, the split)
 GoldfangNS = ns
+-- the companion's files this version can't read, left out before anything uses them (Formats.lua, 2026-12-07)
+if ns.CheckDataFormats then ns.CheckDataFormats() end
 
 local GetMoney, GetTime, time, floor = GetMoney, GetTime, time, math.floor
 local DB_VERSION = 1
@@ -117,6 +119,35 @@ ns.events = CreateFrame("Frame")
 ns.handlers = {}
 ns.openInteractions = 0
 
+-- ------------------------------------------------------------------------- the game's answers, kept a moment
+-- (2026-12-05, the owner's profiler running round the Barrens at level 21 with a full log: Goldfang over 1 ms 155 times
+-- in 30 s. The quest log, the quests you've done, the client's language and your name were asked of the game again and
+-- again: in the dry run's three minutes 62,000 quest log calls, 41,000 done-quest checks, 33,000 language checks; a
+-- guide pass alone asked ~4,800 done-quest questions.) ns.KeptKey(): the same value while nothing can have changed, so
+-- what was asked can be kept under it: a quest event (the log, a quest taken, handed in or dropped, a level, a new zone),
+-- KEEP_FRAMES frames or KEEP_SECS seconds starts a new one (the game flags a quest done a moment after it's handed in,
+-- with no event). nil until a frame has been drawn (a test calling functions directly): then nothing's kept
+local KEEP_FRAMES, KEEP_SECS = 30, 1
+local keptKey, keptFrames, keptFrom, keptAt = nil, 0, 0, 0   -- (keptKey: nil till the first frame)
+do
+	local kf = CreateFrame("Frame")
+	for _, e in ipairs({ "QUEST_LOG_UPDATE", "UNIT_QUEST_LOG_CHANGED", "QUEST_ACCEPTED", "QUEST_REMOVED", "QUEST_TURNED_IN",
+		"QUEST_WATCH_UPDATE", "PLAYER_LEVEL_UP", "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA", "PLAYER_LOGIN" }) do
+		pcall(kf.RegisterEvent, kf, e)
+	end
+	kf:SetScript("OnEvent", function() if keptKey then keptKey, keptFrom = keptKey + 1, keptFrames; ns.keptKey = keptKey end end)
+	kf:SetScript("OnUpdate", function()   -- (the moment's end looked at once a frame: ns.KeptKey is asked thousands of times)
+		keptFrames = keptFrames + 1
+		local now = GetTime and GetTime() or 0
+		if not keptKey or keptFrames - keptFrom >= KEEP_FRAMES or now - keptAt >= KEEP_SECS or now < keptAt then
+			keptKey, keptFrom, keptAt = (keptKey or 0) + 1, keptFrames, now
+			ns.keptKey = keptKey   -- (the same, as a field: the hottest callers read it without a call)
+		end
+	end)
+end
+function ns.KeptKey() return keptKey end
+function ns.KeptChanged() if keptKey then keptKey, keptFrom = keptKey + 1, keptFrames; ns.keptKey = keptKey end end   -- (what the events don't tell)
+
 -- ------------------------------------------------------------------------- helpers
 
 function ns.Money(copper)
@@ -154,6 +185,23 @@ function ns.ParseMoney(str)
 	end
 	if not matched or str:gsub("%d+[gsc]", "") ~= "" then return nil end
 	return total
+end
+
+-- The game's item functions where the client has them (2026-12-06 in game, the owner: "this quest requires you to use the
+-- item but the guide isn't telling me to or giving me an action button"; the Horn of Echeyakee. Forever's client has the
+-- C_Item ones and not the old globals: GetItemSpell was nil, so no quest item ever had a use and the item button never
+-- showed; as GetItemCooldown, 2026-11-28, Travel.lua). Looked up when called (tests and the client set them late)
+function ns.ItemInfo(item)
+	local f = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+	if f then return f(item) end
+end
+function ns.ItemSpell(item)
+	local f = (C_Item and C_Item.GetItemSpell) or GetItemSpell
+	if f then return f(item) end
+end
+function ns.ItemIcon(item)
+	local f = (C_Item and C_Item.GetItemIconByID) or GetItemIcon
+	if f then return f(item) end
 end
 
 -- An item's name: the pipeline's, else the game's (once the client has seen the item), else "item 1234".
@@ -202,7 +250,14 @@ end
 
 -- On Forever, UnitName("player") returns the first name and the surname separately (as other
 -- addons on Forever handle it); the full name ("Name Surname") is what every other data source uses.
+local nameKept, nameKey, nameFn
 function ns.PlayerName()
+	local key = ns.KeptKey()   -- (asked hundreds of times a guide pass: kept a moment, ns.KeptKey)
+	if key and key == nameKey and nameFn == UnitName then return nameKept end
+	nameKept, nameKey, nameFn = ns.PlayerNameNow(), key, UnitName
+	return nameKept
+end
+function ns.PlayerNameNow()
 	local name, surname = UnitName("player")
 	if surname and surname ~= "" then
 		local sep = Constants and Constants.CharacterNameSeparatorConsts
@@ -236,6 +291,22 @@ function ns.CurrentZone()
 		if zoneByMap[mid] then return zoneByMap[mid] end
 	end
 	return GetRealZoneText and GetRealZoneText() or nil
+end
+
+-- the unit's GUID as a plain string, or nil: in places (a dungeon, 2026-12-05 in game: Wailing Caverns) the game hands
+-- addons a secret value, and indexing or matching one is an error ("attempt to index local 'guid' (a secret string
+-- value)"). Every GUID read goes through this
+function ns.SafeGUID(unit)
+	local ok, g = pcall(UnitGUID or function() end, unit)
+	if not ok or type(g) ~= "string" or (issecretvalue and issecretvalue(g)) then return nil end
+	return g
+end
+-- the NPC (or object) id from a unit's GUID, and its kind ("Creature", "GameObject", ...), or nil
+function ns.UnitNpcID(unit)
+	local g = ns.SafeGUID(unit)
+	if not g then return nil end
+	local kind, id = g:match("^(%a+)%-%d+%-%d+%-%d+%-%d+%-(%d+)")
+	return tonumber(id), kind
 end
 
 function ns.CharKey()
@@ -272,7 +343,7 @@ function ns.CharRuleset(name)
 	local best, bestT
 	local prefix = name .. " - "
 	for key, r in pairs(ns.db and ns.db.chars or {}) do
-		if type(key) == "string" and key:sub(1, #prefix) == prefix then
+		if type(key) == "string" and key:find(prefix, 1, true) == 1 then   -- (no new string a row: the Next box asks often)
 			local rs = ns.RowRuleset(r)
 			if rs and (not bestT or (r.t or 0) > bestT) then best, bestT = rs, r.t or 0 end
 		end
@@ -418,10 +489,16 @@ local function StartSession()
 	table.insert(db.sessions, ns.session)
 end
 
+-- a game answer that may be secret (2026-12-05 in game: UnitIsAFK("player") came back a secret boolean, and "not" on
+-- it is an error): the answer, or nil when it's secret
+local function known(v)
+	if issecretvalue and issecretvalue(v) then return nil end
+	return v
+end
 -- Time out in the world: not resting (cities and inns are rest areas) and not AFK where the client says so.
 -- fieldSecs / fieldMoney measure what playing out in the world earns; marketMoney is AH, mail, bank and trade.
 function ns.IsOutInWorld()
-	return not (IsResting and IsResting()) and not (UnitIsAFK and UnitIsAFK("player"))
+	return not known(IsResting and IsResting()) and not known(UnitIsAFK and UnitIsAFK("player"))
 end
 
 local lastTick
@@ -707,13 +784,18 @@ On("PLAYER_LOGIN", function()
 	StartSession()
 	moneyBefore = GetMoney()
 	ns.Rebaseline()
-	C_Timer.NewTicker(60, Heartbeat)
+	C_Timer.NewTicker(60, ns.Timed and ns.Timed("Every minute: session", Heartbeat) or Heartbeat)
 	if ns.OnLogin then ns.OnLogin() end
+	-- (Speed.lua: the passes timed by name from now on, and named frames as they come)
+	local okW, W = pcall(ns.SpeedPart or error, "wrap")
+	if okW and debugprofilestop then pcall(W.login) end
 end)
 
 
 On("PLAYER_LOGOUT", function()
 	if ns.FlushActivity then ns.FlushActivity() end   -- the partial minute and any loot still settling
+	local okR, R = pcall(ns.SpeedPart or error, "replay")   -- your state for the speed check (Replay.lua)
+	if okR then pcall(R.save) end
 	local s = ns.session
 	if s then
 		FieldTick()
@@ -762,6 +844,7 @@ scaleWatch:SetScript("OnUpdate", function(_, dt)   -- (frames are made as they'r
 	if scaleAcc < 1 then return end
 	scaleAcc = 0
 	if ns.db then ns.ApplyScale() end
+	if ns.SpeedLate then ns.SpeedLate() end   -- (Speed.lua: Goldfang's frames made since, timed too)
 end)
 
 function ns.SetScale(v)
@@ -777,7 +860,7 @@ end
 SLASH_GOLDFANG1, SLASH_GOLDFANG2 = "/gf", "/goldfang"
 -- the levelling guide's commands (Goldfang Guide, its own addon since 2026-11-29): without it, they say where it is
 local GUIDE_CMDS = { guide = true, stay = true, steps = true, leaveout = true, unskip = true, path = true, dungeon = true,
-	event = true, events = true, rep = true, group = true, dungeons = true, cleanup = true, skip = true, arrow = true }
+	event = true, events = true, rep = true, group = true, dungeons = true, cleanup = true, catchup = true, skip = true, arrow = true }
 SlashCmdList.GOLDFANG = function(msg)
 	local raw = strtrim(msg or "")
 	msg = raw:lower()
@@ -835,6 +918,8 @@ SlashCmdList.GOLDFANG = function(msg)
 		if ns.Brag then ns.Brag() end
 	elseif msg == "tour" then   -- the first-time tour again (Fun.lua)
 		if ns.Tour then ns.Tour() end
+	elseif msg == "speed" or msg:match("^speed ") then   -- Goldfang's own slow moments (Speed.lua; Details > Settings > Help > Speed)
+		if ns.SpeedPart then ns.SpeedPart("show").command(msg:sub(7)) end
 	elseif msg == "trophies" then   -- (Fun.lua, 2026-11-30)
 		if ns.ShowDetails then ns.ShowDetails("trophies") end
 	elseif msg == "bounty" then
@@ -933,12 +1018,13 @@ SlashCmdList.GOLDFANG = function(msg)
 		-- still work: fast is Levelling, gold and balanced Levelling with Mount money on)
 		local want = msg:match("^path%s+(%S+)")
 		local map = { levelling = "levelling", leveling = "levelling", level = "levelling", all = "all",
-			completionist = "all", complete = "all", fast = "levelling", gold = "levelling", balanced = "levelling" }
+			completionist = "all", complete = "all", fast = "levelling", gold = "levelling", balanced = "levelling",
+			fastest = "levelling", every = "all" }   -- (Fastest and Every quest: the names shown since 2026-12-07)
 		if want and ns.SetGuidePath and ns.SetGuidePath(map[want]) then
 			if (want == "gold" or want == "balanced" or want == "fast") and ns.SetMountMoney then ns.SetMountMoney(want ~= "fast") end
 			ns.Print("Guide: the " .. ns.GuidePathName() .. " route" .. (ns.MountMoney() and ", Mount money on." or "."))
 		else
-			ns.Print("Guide route: " .. (ns.GuidePathName and ns.GuidePathName() or "Leveling") .. " (/gf path leveling or completionist)")
+			ns.Print("Guide route: " .. (ns.GuidePathName and ns.GuidePathName() or "Fastest") .. " (/gf path fastest or every)")
 		end
 	elseif msg == "money" or msg:match("^money ") then   -- Mount money on or off (Settings > Mount money)
 		local want = msg:match("^money%s+(%S+)")
@@ -959,7 +1045,7 @@ SlashCmdList.GOLDFANG = function(msg)
 		ns.Print("Auto-accept quests: " .. (ns.db.settings.autoAccept and "on (hold Shift to stop it for one)" or "off"))
 	elseif msg == "autoturnin" then   -- auto turn-in on or off (Settings)
 		ns.db.settings.autoTurnIn = not ns.db.settings.autoTurnIn
-		ns.Print("Auto turn-in quests: " .. (ns.db.settings.autoTurnIn and "on (a reward to choose waits for you; hold Shift to stop it for one)" or "off"))
+		ns.Print("Auto hand-in quests: " .. (ns.db.settings.autoTurnIn and "on (a reward to choose waits for you; hold Shift to stop it for one)" or "off"))
 	elseif msg == "event" or msg:match("^event ") or msg == "events" then   -- follow a world event's guide (Events.lua)
 		if ns.EventCommand then ns.EventCommand(msg == "events" and "" or msg:sub(7)) end
 	elseif msg == "class" or msg:match("^class ") then   -- your class quests first, or back to the route (Classes.lua)
@@ -986,6 +1072,8 @@ SlashCmdList.GOLDFANG = function(msg)
 		ns.Print("Guide: dungeon quests " .. (ns.db.settings.dungeonQuests ~= false and "in your route" or "out (solo questing only)"))
 	elseif msg == "cleanup" then   -- the quests in your log the guide won't use
 		if ns.GuideCleanup then ns.GuideCleanup() end
+	elseif msg == "catchup" then   -- starting from here: the catch-up card (Details > Guide > Catch up from here)
+		if ns.CatchUpCommand then ns.CatchUpCommand() end
 	elseif msg == "bags" then   -- the least valuable thing in your bags, in the Next box always or only when nearly full
 		if ns.BagsToggle then ns.BagsToggle() end
 	elseif msg == "skip" then   -- skip the guide's current step
@@ -998,13 +1086,13 @@ SlashCmdList.GOLDFANG = function(msg)
 		ns.db.settings.questTracker = ns.db.settings.questTracker == false
 		if ns.db.settings.questTracker then ns.db.settings.trackerCollapsed = nil end
 		if ns.RefreshTracker then ns.RefreshTracker() end
-		ns.Print("Next box " .. (ns.db.settings.questTracker and "on" or "off: /gf next brings it back"))
+		ns.Print("Guide box " .. (ns.db.settings.questTracker and "on" or "off: /gf next brings it back"))
 	elseif msg == "session" then
 		local delta, perHour, secs = ns.SessionStats()
 		if delta then
 			ns.Print(string.format("this session: %s in %d min (%s / hour)", ns.Money(delta), floor(secs / 60), ns.Money(perHour)))
 		end
 	else
-		ns.Print("/gf - toggle the window · /gf today|plan|settings - the summary · /gf gold|route|quests|crafting|market|flips|characters|review - a Details section · /gf hour 60 - got an hour? a gold plan for it · /gf watch <item> - tell me when it's cheap · /gf check - does everything work on this client · /gf bug (or /gf idea) - report a bug, a route oddity or an idea · /gf new - what's new · /gf welcome - the welcome and its questions · /gf reserve 50s - gold to keep out of the budget · /gf bank - mark this character as a bank (no leveling steps) · /gf holds - hold flips and gear snipes on/off (off by default) · /gf guide - leveling guide on/off · /gf path leveling|completionist - the guide's route · /gf money on|off - mount money stops · /gf skip - skip the guide's step · /gf bags - the least valuable thing in your bags (click sells at a vendor, shift-click deletes) ·/gf stay - keep the guide in this zone · /gf arrow - arrow on/off · /gf next - Next box on/off · /gf ah - AH panel on/off · /gf vendor - merchant panel on/off · /gf maxprice 120 - Buy tab max price, % of the plan's price · /gf scale 0.8 - size of the window, Next box, arrow and buttons (or Ctrl+wheel) · /gf reset - reset window position · /gf session - gold this session · /gf learned - what Goldfang has learned from your play · /gf tooltip - toggle tooltip lines")
+		ns.Print("/gf - toggle the window · /gf today|plan|settings - the summary · /gf gold|route|quests|crafting|market|flips|characters|review - a Details section · /gf hour 60 - got an hour? a gold plan for it · /gf watch <item> - tell me when it's cheap · /gf check - does everything work on this client · /gf bug (or /gf idea) - report a bug, a route oddity or an idea · /gf new - what's new · /gf welcome - the welcome and its questions · /gf reserve 50s - gold to keep out of the budget · /gf bank - mark this character as a bank (no leveling steps) · /gf holds - hold flips and gear snipes on/off (off by default) · /gf guide - leveling guide on/off · /gf path fastest|every - the guide's route · /gf money on|off - mount money stops · /gf skip - skip the guide's step · /gf bags - the least valuable thing in your bags (click sells at a vendor, shift-click deletes) ·/gf stay - keep the guide in this zone · /gf arrow - arrow on/off · /gf next - Guide box on/off · /gf ah - AH panel on/off · /gf vendor - merchant panel on/off · /gf maxprice 120 - Buy tab max price, % of the plan's price · /gf scale 0.8 - size of the window, Guide box, arrow and buttons (or Ctrl+wheel) · /gf reset - reset window position · /gf session - gold this session · /gf learned - what Goldfang has learned from your play · /gf speed - Goldfang's slow moments (Details > Settings > Help > Speed) · /gf tooltip - toggle tooltip lines")
 	end
 end

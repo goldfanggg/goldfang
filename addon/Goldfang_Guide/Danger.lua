@@ -187,7 +187,9 @@ end
 function ns.DangerWords(c)
 	if not c then return "" end
 	local lv = c.lo == c.hi and tostring(c.lo) or (c.lo .. "-" .. c.hi)
-	return "round the level " .. lv .. (c.e and " elite " or " ") .. (c.name or "mobs")
+	-- (2026-12-07, the text audit: the words the arrow's warning line has, "Elite camp · level 18-19"; the mob's name is
+	-- on the arrow's hover)
+	return "around a level " .. lv .. (c.e and " elite camp" or " camp")
 end
 
 -- a target in a camp well over you (the step is there: no way round): its words, or nil
@@ -310,6 +312,45 @@ local function holdsIn(A, k, mobs, x, y, near)
 	return false
 end
 
+-- an area's camps in the order DangerLift looks through them, the highest lift first (the lowest level, an elite's
+-- ELITE_PLUS more), then by number: sorted once and kept with them (A.liftOrder; it was sorted again for each spawn list)
+local function liftOrder(A)
+	local order = A.liftOrder
+	if order then return order end
+	local top = {}
+	order = {}
+	for k = 1, A.n do order[k], top[k] = k, A.lo[k] + (A.e[k] and ELITE_PLUS or 0) end
+	table.sort(order, function(a, b) if top[a] ~= top[b] then return top[a] > top[b] end return a < b end)
+	A.liftOrder = order
+	return order
+end
+-- an area's camps by the squares their reach (near yards round the circle, and a yard more: a spot on its edge is in)
+-- crosses: { [square] = { k, ... } }, each square's in liftOrder's order, so a spot looks only through its own square's
+-- and finds the camp a look through them all finds. Kept with the area's camps, per near (A.lift; new when its yards are)
+local LIFT_CELL, LIFT_KEY, LIFT_GRID_PTS = 1000, 4096, 8   -- yards a square, the squares' key, spots from which it's used
+local NONE = {}
+local function liftCells(A, near)
+	local L = A.lift
+	if not L or L.X ~= A.X then L = { X = A.X }; A.lift = L end
+	local cells = L[near]
+	if cells then return cells end
+	cells = {}
+	local floor, X, Y = math.floor, A.X, A.Y
+	for _, k in ipairs(liftOrder(A)) do
+		local r = A.R[k] + near + 1
+		for gx = floor((X[k] - r) / LIFT_CELL), floor((X[k] + r) / LIFT_CELL) do
+			for gy = floor((Y[k] - r) / LIFT_CELL), floor((Y[k] + r) / LIFT_CELL) do
+				local key = gx * LIFT_KEY + gy
+				local l = cells[key]
+				if not l then l = {}; cells[key] = l end
+				l[#l + 1] = k
+			end
+		end
+	end
+	L[near] = cells
+	return cells
+end
+
 -- a quest's giver or one of its objectives, its spawns ({ [area] = {x, y, x, y, ...} }): the level from which it's clear
 -- of camps well over you, and the camp that holds it till then (0, nil: never held). escort: HOLD_OVER levels, not
 -- DANGER_OVER. own: { [mob name] = true }, the quest's objective mobs, and qlvl its level (HOLD_BAND above). Works for
@@ -322,16 +363,46 @@ function ns.DangerLift(spawns, escort, own, qlvl)
 	for area, pts in pairs(spawns or {}) do
 		local A = areaList(area)
 		local mobs = A and mobsOf(area, A)
+		-- (the camps that could hold a spot, the highest lift first, each with its circle and the hold's reach round it:
+		-- a spot stops at the first that holds it, the camp a look through them all finds. Each spot looked through
+		-- every camp, ~15 ms for a quest with spawns all over a map the first time its hold was asked; 2026-12-07, Details >
+		-- Speed's "Guide: working out the steps")
+		-- (the area's camps already in that order, liftOrder: the ones that could hold it taken in turn)
+		local cand, lv, reach = {}, {}, {}
+		if A then
+			for _, k in ipairs(liftOrder(A)) do
+				local lo, nm = A.lo[k], A.name[k]
+				local l = lo + (A.e[k] and ELITE_PLUS or 0) - over + 1
+				if l > 0 and A.f[k] == "" and lo <= HOLD_TOP and not (qlvl and lo >= qlvl + HOLD_ODD)
+					and not (own and own[nm] and qlvl and A.hi[k] <= qlvl + HOLD_BAND) then
+					cand[#cand + 1], lv[k], reach[k] = k, l, (A.R[k] + near) ^ 2
+				end
+			end
+		end
+		local X, Y, nc = A and A.X, A and A.Y, #cand
+		-- (several spots: each looks only through the camps whose reach crosses its square, liftCells, the candidates among
+		-- them in the same order, so the same camp's found. Every spot through every camp was ~1 ms a spawn list the first
+		-- time a quest with spots all over a map was asked, three lists in one step of a pass; 2026-12-07, the speed
+		-- check's stress run)
+		local cells = A and nc > 0 and #pts >= LIFT_GRID_PTS * 2 and liftCells(A, near) or nil
 		for i = 1, #pts - 1, 2 do
 			local best, bk = 0, nil
 			if A then
 				local x, y = pts[i] * A.w / 100, pts[i + 1] * A.h / 100
-				for k = 1, A.n do
-					local lo, nm = A.lo[k], A.name[k]
-					local l = lo + (A.e[k] and ELITE_PLUS or 0) - over + 1
-					if l > best and A.f[k] == "" and lo <= HOLD_TOP and not (qlvl and lo >= qlvl + HOLD_ODD)
-						and not (own and own[nm] and qlvl and A.hi[k] <= qlvl + HOLD_BAND) and holdsIn(A, k, mobs, x, y, near) then
-						best, bk = l, k
+				if cells then
+					local list = cells[math.floor(x / LIFT_CELL) * LIFT_KEY + math.floor(y / LIFT_CELL)] or NONE
+					for c = 1, #list do
+						local k = list[c]
+						if lv[k] then   -- (a candidate)
+							local dx, dy = X[k] - x, Y[k] - y
+							if dx * dx + dy * dy <= reach[k] and holdsIn(A, k, mobs, x, y, near) then best, bk = lv[k], k; break end
+						end
+					end
+				else
+					for c = 1, nc do
+						local k = cand[c]
+						local dx, dy = X[k] - x, Y[k] - y
+						if dx * dx + dy * dy <= reach[k] and holdsIn(A, k, mobs, x, y, near) then best, bk = lv[k], k; break end
 					end
 				end
 			end
@@ -353,3 +424,7 @@ end
 
 -- (tests)
 ns.DangerReset = function() parsed, parsedOrder, listed, listedN, sizes, mobPts, mobOrder, idsByName = {}, {}, {}, 0, {}, {}, {}, nil end
+ns.DangerLiftSquare = function(yards)   -- (tests: DangerLift's squares this many yards, 0: none)
+	LIFT_CELL, LIFT_GRID_PTS = yards > 0 and yards or LIFT_CELL, yards > 0 and 8 or math.huge
+	for _, A in pairs(parsed) do A.lift = nil end
+end

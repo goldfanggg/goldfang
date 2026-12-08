@@ -74,7 +74,7 @@ def test_a_german_log_points_at_the_open_objectives_mob_not_the_done_one():
     s = _step(ns)
     assert s.where.who == "Prairie Wolf" and round(s.where.x) == 80
     # worded from the game's own "getötet" (QUEST_MONSTERS_KILLED), the count last
-    assert s.title.startswith("Kill 4 Präriewolf") and s.title.endswith("1/4")
+    assert s.title.startswith("Kill Präriewolf") and s.title.endswith(" · 1/4")
     # the tracker's "where next" and the map pins go by it too: no pin for the striders already done
     entry = ns.QuestLogEntries()[1]
     assert ns.QuestNext(entry)[0].startswith("Prairie Wolf")
@@ -99,7 +99,7 @@ def test_english_is_as_it_was():
                                  ("Prairie Wolf slain: 1/4", False, "monster", 1, 4)])
     s = _step(ns)
     assert s.where.who == "Prairie Wolf"
-    assert s.title.startswith("Kill 4 Prairie Wolf") and s.title.endswith("1/4")
+    assert s.title.startswith("Kill Prairie Wolf") and s.title.endswith(" · 1/4")
 
 
 def test_a_german_item_objective_finds_the_mob_that_drops_it_and_says_loot():
@@ -107,7 +107,7 @@ def test_a_german_item_objective_finds_the_mob_that_drops_it_and_says_loot():
     _log(L, 801, "Trophäen", [("Ebenenschreiterschnabel: 5/5", True, "item", 5, 5), ("Wolfsfang: 0/3", False, "item", 0, 3)])
     s = _step(ns)
     assert s.where.who == "Prairie Wolf"
-    assert s.title.startswith("Loot 3 Wolfsfang")
+    assert s.title.startswith("Loot Wolfsfang")
 
 
 def test_without_the_logs_types_a_quest_of_one_kind_goes_by_place():
@@ -125,7 +125,7 @@ def test_objectives_done_in_one_spot_are_one_step_in_german_too():
     s = _step(ns)
     assert s.where.who in ("Kolkar Drudge", "Kolkar Outrunner")
     lines = list(s.lines.values())
-    assert lines == ["Kill Kolkarschufter 0/5", "Kill Kolkarläufer 0/3"]
+    assert lines == ["Kill Kolkarschufter · 0/5", "Kill Kolkarläufer · 0/3"]
 
 
 def test_counts_that_dont_agree_with_the_data_tell_nothing_and_the_quests_mobs_are_all_candidates():

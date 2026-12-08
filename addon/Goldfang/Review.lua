@@ -308,7 +308,7 @@ local function weekItems(me)
 			if s.loot and not looted then
 				-- the bank selling what another character looted: gold, but the time that earned it is above
 				looted = true
-				items[#items + 1] = { header = "Selling what you looted", note = "already counted above, when it was looted" }
+				items[#items + 1] = { header = "Loot you sold", note = "already in the totals above" }
 			end
 			local sub
 			if s.hours then
@@ -335,7 +335,7 @@ local function weekItems(me)
 		end
 	end
 	if rv.notes and #rv.notes > 0 then
-		items[#items + 1] = { header = "What it says" }
+		items[#items + 1] = { header = "In short" }
 		for _, s in ipairs(rv.notes) do items[#items + 1] = { text = s } end
 	end
 	return items

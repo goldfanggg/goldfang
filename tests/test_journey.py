@@ -151,11 +151,15 @@ def test_a_new_route_waits_for_the_guard_and_is_kept_only_if_no_race_is_slower(t
     assert RG.not_slower(old, new) and not RG.not_slower(new, old)
     assert not RG.not_slower(old, dict(new, at25=14.0)) and not RG.not_slower(old, dict(new, reached=False))
     assert RG.not_slower({"reached": False}, new)
+    # 25 a little later for a lot sooner to 60 (AT25_LEEWAY for AT25_GAIN): the Undead's solo route, 9.4 h sooner, 0.2 h later
+    assert RG.not_slower({"reached": True, "hours": 164.3, "at25": 18.7}, {"reached": True, "hours": 154.9, "at25": 18.9})
+    assert not RG.not_slower({"reached": True, "hours": 164.3, "at25": 18.7}, {"reached": True, "hours": 154.9, "at25": 19.0})
+    assert not RG.not_slower({"reached": True, "hours": 164.3, "at25": 18.7}, {"reached": True, "hours": 160.3, "at25": 18.8})
     assert RG.parse("reached level 60 in 2000 steps\n  hours by level:  5: 0.4, 25: 13.9, 30: 21.1; in all 87.3 h") == new
     walked = "reached level 60 in 2000 steps\n  walked by level: 5: 1.8k, 25: 162.2k\n  hours by level:  5: 0.4, 25: 13.9; in all 87.3 h"
     assert RG.parse(walked) == new   # (25's hours, not the walked line's 25)
     # judged (the play-throughs stubbed): the kept route filed under the new key when the new one is slower
-    monkeypatch.setattr(RG, "play", lambda files, out: {(n, r): (old if n == "old" else dict(old, hours=99.0))
+    monkeypatch.setattr(RG, "play", lambda files, out: {(n, r): (old if n.startswith("old") else dict(old, hours=99.0))
                                                          for n in files for _, r in RG.RACES})
     monkeypatch.setattr(G, "build_steps", lambda db, f: {k: v + " a9999" for k, v in first.items()})
     v = RG.judge(d2)
@@ -204,23 +208,42 @@ def test_the_guard_plays_the_planners_other_ways_and_takes_the_quickest_not_slow
         return r
     # the new route slower for a race, an alternative quicker for both: the alternative
     steps, said = RG.pick(old, new, res({"old": (100, 100), "new": (101, 99), "alt_H_0": (99, 99), "alt_H_1": (98, 101)}), alts)
-    assert steps == {"H": "x", "H.solo": "ns"} and said == {"H": "alt_H_0"}
+    assert steps == {"H": "x", "H.solo": "ns"} and said["H"] == "alt_H_0"
     # both not slower: the quicker of them; none: the route of before
     _, said = RG.pick(old, new, res({"old": (100, 100), "new": (99.5, 99.5), "alt_H_0": (99, 99), "alt_H_1": (99, 101)}), alts)
-    assert said == {"H": "alt_H_0"}
+    assert said["H"] == "alt_H_0"
     _, said = RG.pick(old, new, res({"old": (100, 100), "new": (99, 99), "alt_H_0": (99.5, 99), "alt_H_1": (99, 101)}), alts)
-    assert said == {"H": "new"}
+    assert said["H"] == "new"
     _, said = RG.pick(old, new, res({"old": (100, 100), "new": (101, 99), "alt_H_0": (100.5, 99), "alt_H_1": (99, 101)}), alts)
-    assert said == {"H": "old"}
-    # (the new solo route, which every alternative has, slower: none of them)
+    assert said["H"] == "old"
+    # (the routes judged together, SOLO_APART off: the new solo route, which every alternative has, slower: none of them)
+    monkeypatch.setattr(RG, "SOLO_APART", False)
     steps, said = RG.pick(old, new, res({"old": (100, 100), "new": (99, 99), "alt_H_0": (98, 98), "alt_H_1": (98, 98)},
                                         solo_new=101.0), alts)
     assert said == {"H": "old"} and steps["H"] == "o"
+    # each judged on its own (SOLO_APART, 2026-12-07): the levelling route's quickest way taken, the solo route kept
+    monkeypatch.setattr(RG, "SOLO_APART", True)
+    steps, said = RG.pick(old, new, res({"old": (100, 100), "new": (99, 99), "alt_H_0": (98, 98), "alt_H_1": (98, 98)},
+                                        solo_new=101.0), alts)
+    assert said == {"H": "alt_H_0", "H.solo": "old"} and steps == {"H": "x", "H.solo": "os"}
+    # ...and the solo route's own ways played (solo_H_0): the quickest not slower for a race, whatever the levelling
+    # route's verdict
+    salts = dict(alts, solo_H_0={"H": "n", "H.solo": "s0"}, solo_H_1={"H": "n", "H.solo": "s1"})
+    r = res({"old": (100, 100), "new": (101, 101)}, solo_new=101.0)
+    r.update({("solo_H_0", x): {"reached": True, "hours": 99.0, "at25": 18.0} for x in ("Orc", "Scourge")})
+    r.update({("solo_H_1", x): {"reached": True, "hours": 98.0, "at25": 18.5} for x in ("Orc", "Scourge")})
+    steps, said = RG.pick(old, new, r, salts)
+    assert said == {"H": "old", "H.solo": "solo_H_0"} and steps == {"H": "o", "H.solo": "s0"}
+    assert RG.races_of("solo_H_0") == ["Orc", "Scourge"]
+    # (a solo route the same as the levelling route chosen isn't filed twice: the game takes the levelling route then)
+    steps, _ = RG.pick(old, new, r, dict(salts, solo_H_0={"H": "n", "H.solo": "o"}))
+    assert steps == {"H": "o"}
     # (the planner's ways come out filed as its pick is: its pick among them, byte for byte)
     db = dict(DB, quests={q: dict(x) for q, x in DB["quests"].items()})
     monkeypatch.setattr(G, "ROUTE_ALTS", {})
     built = G.build_steps(db, ("H",))
     assert built["H"] in [w["steps"] for w in G.ROUTE_ALTS["H"]] and JY.ALTS is None
+    assert built.get("H.solo", built["H"]) in [w["steps"] for w in G.ROUTE_ALTS["H.solo"]]   # (the solo route's too)
 
 def test_the_game_asks_once_whether_dungeon_quests_are_in_your_route():
     from tests.test_guide import boot_with_steps
@@ -236,6 +259,9 @@ def test_the_game_asks_once_whether_dungeon_quests_are_in_your_route():
     assert ns.GuideSteps(1)[1].st.q == 103                                   # left out: solo questing only
     L.execute("SlashCmdList.GOLDFANG('dungeons')")                          # /gf dungeons: back in
     ns.GuideInvalidate()
+    # (taken with its run, 2026-12-06: GuideRoute.lua's LOOP.dungeon; the run planned, its pick-up first)
+    assert ns.GuideSteps(1)[1].st.q == 103
+    ns.PlanDungeon(719)
     assert ns.GuideSteps(1)[1].st.q == 100
 
 
@@ -642,24 +668,26 @@ def test_the_route_guard_runs_at_most_once_a_day(tmp_path, monkeypatch):
 def test_a_factions_own_settings_hold_while_its_route_is_built_and_no_longer(monkeypatch):
     # 2026-11-28, the play-through, the Horde at 25-40: a zeppelin and a flight each way for a quest or two at a time;
     # the Horde's journey counts a one-quest trip as small and crosses the sea only when it's twice as good
-    # (FACTION_SETTINGS), the Alliance's keeps the module's
-    assert JY.FACTION_SETTINGS == {"H": {"CONTINENT_STICK": 2.0, "SMALL_VISIT": 6}}
+    # (FACTION_SETTINGS), the Alliance's keeps the module's; 2026-12-07: each side's early trim, the Alliance's zone wait
+    assert JY.FACTION_SETTINGS == {"H": {"CONTINENT_STICK": 2.0, "SMALL_VISIT": 6, "EARLY_TRIM": 0.5},
+                                   "A": {"EARLY_TRIM": None, "ZONE_WAIT": 0.3}}
     seen = []
-    monkeypatch.setattr(JY, "_build", lambda db, f, paths, no_group=False: seen.append((f, JY.SMALL_VISIT, JY.CONTINENT_STICK)) or {})
-    before = (JY.SMALL_VISIT, JY.CONTINENT_STICK)
+    monkeypatch.setattr(JY, "_build", lambda db, f, paths, no_group=False: seen.append(
+        (f, JY.SMALL_VISIT, JY.CONTINENT_STICK, JY.EARLY_TRIM, JY.ZONE_WAIT)) or {})
+    before = (JY.SMALL_VISIT, JY.CONTINENT_STICK, JY.EARLY_TRIM, JY.ZONE_WAIT)
     JY.build({}, "H")
     JY.build({}, "A")
-    assert seen == [("H", 6, 2.0), ("A",) + before]
-    assert (JY.SMALL_VISIT, JY.CONTINENT_STICK) == before    # (put back after)
+    assert seen == [("H", 6, 2.0, 0.5, before[3]), ("A", before[0], before[1], None, 0.3)]
+    assert (JY.SMALL_VISIT, JY.CONTINENT_STICK, JY.EARLY_TRIM, JY.ZONE_WAIT) == before    # (put back after)
     monkeypatch.setattr(JY, "_build", lambda db, f, paths, no_group=False: 1 / 0)
     try:
         JY.build({}, "H")
     except ZeroDivisionError:
         pass
-    assert (JY.SMALL_VISIT, JY.CONTINENT_STICK) == before    # (put back after a failed build too)
+    assert (JY.SMALL_VISIT, JY.CONTINENT_STICK, JY.EARLY_TRIM, JY.ZONE_WAIT) == before   # (after a failed build too)
 
 
-def test_the_route_guard_judges_each_faction_by_its_own_races():
+def test_the_route_guard_judges_each_faction_by_its_own_races(monkeypatch):
     # 2026-11-28, the owner: a slower Alliance rebuild (Human 90.1 -> 98.9 h) kept the quicker Horde one out
     from wowgold import routeguard as RG
     old = {"H": "a1", "H.all": "a1 a2", "A": "a5", "A.all": "a5 a6"}
@@ -681,12 +709,19 @@ def test_the_route_guard_judges_each_faction_by_its_own_races():
     # ...and played solo too (Group quests off, the solo route): slower there keeps the faction's route of before
     # (2026-12-01, the owner: "yes do the solo route")
     res.update({(k, r): base for k in ("old_solo", "new_solo") for _, r in RG.RACES})
+    monkeypatch.setattr(RG, "SOLO_APART", False)   # (the faction's routes judged together, as before 2026-12-07)
     assert RG.pick(old, new, res)[1] == {"A": "old", "H": "new"}
     res[("new_solo", "Scourge")] = slow
     steps, said = RG.pick(old, new, res)
     assert said == {"A": "old", "H": "old"}
     # (the Completionist's route is the newest either way: every quest it can place, not a time; 2026-12-02)
     assert steps == {"H": "a1", "H.all": "a1 a2 a3", "A": "a5", "A.all": "a5 a6 a7"}
+    # each judged on its own (SOLO_APART): the Horde's levelling route taken, its solo route (the levelling route of
+    # before, the route having none of its own) kept; the Alliance's solo route taken, its levelling route kept
+    monkeypatch.setattr(RG, "SOLO_APART", True)
+    steps, said = RG.pick(old, new, res)
+    assert said == {"A": "old", "A.solo": "new", "H": "new", "H.solo": "old"}
+    assert steps == {"H": "a1 a3", "H.all": "a1 a2 a3", "H.solo": "a1", "A": "a5", "A.all": "a5 a6 a7", "A.solo": "a5 a7"}
     assert "groupQuests = false" in RG.SOLO_LINE
 
 
@@ -751,3 +786,91 @@ def test_the_completionist_route_sweeps_up_what_its_journey_left():
     assert handed == {791}                                    # (grey at 40: no XP draws a trip; the sweep goes)
     assert J.sweep(s, set(pool)) == []                        # (nothing left)
     assert not J.grey and not getattr(J, "sweeping", False)    # (as it was after)
+
+
+def test_the_finished_routes_visits_are_walked_the_short_way_round_again():
+    # 2026-12-06, the walking: a visit is planned as the journey goes, then the route changes under it (two visits to
+    # one map made one, spares and the tail put in) and its order isn't the short way round any more: refine_visits
+    npcs = {80: _npc("Camp", 400, (50.0, 50.0)),
+            81: _npc("North", 400, (50.0, 30.0)), 82: _npc("East", 400, (70.0, 50.0)), 83: _npc("NE", 400, (65.0, 35.0))}
+    quests = {610 + i: _q(f"Field {i}", 10, 80, obj={"n": [81 + i]}, counts={81 + i: 6}, xp=800) for i in range(3)}
+    J, pool = _journey(_db(quests, npcs))
+    field = {610: (50.0, 30.0), 611: (70.0, 50.0), 612: (65.0, 35.0)}
+    # a star: out to each field and back to the camp before the next
+    star = [(k, q, field[q] if k == "c" else (50.0, 50.0)) for q in (610, 611, 612) for k in "act"]
+    seq = JY.refine_visits(J, [(400, star)], JY.State(JY.xp_at(10), 400, (50.0, 50.0)))[0][1]
+    assert sorted((k, q) for k, q, _ in seq) == sorted((k, q) for k, q, _ in star)   # (the same steps)
+    assert JY.visit_walk(seq, 400) < JY.visit_walk(star, 400) * 0.8
+    order = [(k, q) for k, q, _ in seq]
+    for q in (610, 611, 612):   # (the rules hold: taken, done, handed in)
+        assert order.index(("a", q)) < order.index(("c", q)) < order.index(("t", q))
+
+
+def _reordered(s: set, k: int) -> set:
+    """the same quests as s, listed in another order (a set copied, or pickled, lists its quests in an order of its own)"""
+    pad = range(-1, -1 - 64 * k, -1)
+    out = set(pad)   # (a bigger table first: the quests fall into other places)
+    out.update(sorted(s, reverse=bool(k % 2)))
+    out.difference_update(pad)
+    return out
+
+
+def test_the_planners_picks_dont_go_by_the_order_a_set_lists_its_quests_in():
+    # 2026-12-07: the levelling ways built from copies of the planner (journey._ways) moved one Alliance quest, a copied
+    # set listing its quests in another order: a tie among select's quests went by that order. Quest order decides
+    npcs = {80: _npc("Camp", 400, (50.0, 50.0)), 81: _npc("Boar", 400, (55.0, 55.0), (56.0, 56.0)),
+            82: _npc("Wolf", 400, (40.0, 60.0), (41.0, 61.0))}
+    quests = {620 + i: _q(f"Good {i}", 10, 80, obj={"n": [81]}, counts={81: 4}, xp=3000) for i in range(2)}
+    alike = [630 + 8192 * i for i in range(8)]   # (ids a set's table puts in one place: their order is the set's own)
+    quests.update({q: _q(f"Alike {q}", 10, 80, obj={"n": [82]}, counts={82: 12}, xp=700) for q in alike})
+    J, pool = _journey(_db(quests, npcs))
+    visits = JY.prune(J.run(JY.State(JY.xp_at(10), 400, (50.0, 50.0)), set(pool), stop_level=None))
+    picks = set()
+    for k in range(6):
+        keep, spare = JY.select(J, visits, 10, "fast", _reordered(set(pool), k), solo=_reordered(set(pool), k + 1))
+        picks.add((frozenset(keep), frozenset(spare)))
+    assert len(picks) == 1                                      # the same quests, however the sets list them
+    kept = [q for q in alike if q in next(iter(picks))[0]]
+    assert 0 < len(kept) < 8 and kept == alike[:len(kept)]   # (a tie: the lower quests first)
+
+
+def test_a_quest_at_the_far_end_of_a_zone_pays_for_the_walk_there_in_the_selection_that_measures_it():
+    # 2026-12-07, the 25-40 band: a quest given and handed in at the hub had no walk of its own in select (its nearest
+    # neighbour was the hub), however far its objectives were; "removal" counts what its steps add to the visit
+    npcs = {80: _npc("Hub", 400, (50.0, 50.0)), 81: _npc("Near", 400, (52.0, 52.0)), 82: _npc("Far", 400, (90.0, 90.0))}
+    quests = {650: _q("Near By", 30, 80, obj={"n": [81]}, counts={81: 5}, xp=2000),
+              651: _q("Far Off", 30, 80, obj={"n": [82]}, counts={82: 5}, xp=2000)}
+    J, pool = _journey(_db(quests, npcs))
+    hub, near, far = (50.0, 50.0), (52.0, 52.0), (90.0, 90.0)
+    seq = [("a", 650, hub), ("a", 651, hub), ("c", 650, near), ("c", 651, far), ("t", 650, hub), ("t", 651, hub)]
+    a, b = JY.select_walks(J, [(400, seq)]), JY.select_walks(J, [(400, seq)], "removal")
+    assert a[651] == 0.0                                     # (the hub is its nearest neighbour)
+    assert b[651] > 10 * b[650] and b[651] > 1.0              # the walk out to its objectives and back
+
+
+def test_a_ways_later_quests_dont_pull_quests_under_the_split_level_into_it():
+    # 2026-12-07: under SPLIT_LEVEL every levelling way has the early selection's quests; a later quest of a way that
+    # needs one under it the early selection left out pulled it in (the Horde's gold selection: Weapons of Choice, 24,
+    # for the quests after it, and the route 145.7/143.2 h to 60 for the Orc and the Undead against 140.3/137.0
+    # without it): such a quest is left out of the way
+    from types import SimpleNamespace as NS
+    Q = {1: NS(lvl=20, pre=[], pre1=[]), 2: NS(lvl=24, pre=[], pre1=[]), 3: NS(lvl=27, pre=[2], pre1=[]),
+         4: NS(lvl=28, pre=[3], pre1=[]), 5: NS(lvl=27, pre=[1], pre1=[]), 6: NS(lvl=30, pre=[], pre1=[])}
+    J = NS(Q=Q, unsure=set(), carrier={})
+    band = lambda q: Q[q].lvl
+    keep = JY.early_keep(J, {3, 4, 5, 6, 2}, {1}, set(Q), band)
+    assert keep == {1, 5, 6}        # 3 needs 2 (24), not an early quest: out, and 4 after it
+    assert JY.early_keep(J, {3, 4}, {1, 2}, set(Q), band) == {1, 2, 3, 4}   # (the early quests have it: in)
+
+
+def test_the_route_is_built_with_the_databases_own_zone_sizes_in_any_process(monkeypatch):
+    # 2026-12-07: guide.zone_yards went by sizes only questdb.build set (guide.set_zones), so the route guard's own
+    # process and tools/route_time.py planned Forever's zones at DEFAULT_YARDS and built another route than
+    # tools/route_check.py on the same data (the Orc 140.3 h to 60 against 145.7)
+    G.set_zones({})   # (a process that never ran questdb.build)
+    seen = []
+    monkeypatch.setattr(JY, "builds", lambda db, tasks, alts=False: seen.append(G.zone_yards(400)) or
+                        [({}, []) for _ in tasks])
+    db = dict(DB, quests={q: dict(x) for q, x in DB["quests"].items()}, yards={"Thousand Needles": (1234.0, 987.0)})
+    G.build_steps(db, ("H",))
+    assert seen == [(1234.0, 987.0)]

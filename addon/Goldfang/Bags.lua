@@ -48,13 +48,28 @@ local function info(id)
 end
 
 -- the items quests still need: your log's (objectives and the items needed first) and the guide's route steps yours now
+-- (each quest's items, from the quest data once: worked out again after every guide pass, its to-do list a new table,
+-- and each quest was decoded again for them. 2026-12-06, the owner's profiler at 23, "getting stutters")
+local itemsOfQ, itemsData = {}, nil
+local function questItems(q)
+	if itemsData ~= ns.qdb then itemsOfQ, itemsData = {}, ns.qdb end
+	local l = itemsOfQ[q]
+	if l == nil then
+		local Q = ns.Quest and ns.Quest(q)
+		l = false
+		if Q then
+			l = {}
+			for _, iid in ipairs(Q.obj and Q.obj[3] or {}) do l[#l + 1] = iid end
+			for _, iid in ipairs(Q.need or {}) do l[#l + 1] = iid end
+		end
+		itemsOfQ[q] = l
+	end
+	return l
+end
 local function questNeeds()
 	local out = {}
 	local function addQuest(q)
-		local Q = ns.Quest and ns.Quest(q)
-		if not Q then return end
-		for _, iid in ipairs(Q.obj and Q.obj[3] or {}) do out[iid] = true end
-		for _, iid in ipairs(Q.need or {}) do out[iid] = true end
+		for _, iid in ipairs(questItems(q) or {}) do out[iid] = true end
 	end
 	for _, e in ipairs(ns.QuestLogEntries and ns.QuestLogEntries() or {}) do addQuest(e.id) end
 	local seen = {}
@@ -62,7 +77,39 @@ local function questNeeds()
 		local q = t.st and t.st.q
 		if q and q > 0 and not seen[q] then seen[q] = true; addQuest(q) end
 	end
+	-- (and what the route's quests will want within a few levels: Guide.lua's ns.GuideSoonItems, Goldfang Guide on)
+	if ns.GuideSoonItems and not (ns.GuideOn and not ns.GuideOn()) then
+		for iid in pairs(ns.GuideSoonItems() or {}) do out[iid] = true end
+	end
 	return out
+end
+
+-- (for the vendor and AH sell lists too: kept a second, as they ask once per bag slot; 2026-12-05 in game, Blood Shards
+-- sold at a vendor the route needed soon)
+-- (worked out again only when your quest log changes or the guide's steps do: its to-do list is a new table each pass)
+local needsSet, needsTodo, needsDirty = nil, nil, true
+local leftCache = {}   -- (item -> no quest needs it any more: leftover, below)
+local anyLeft = nil    -- (the leftover BagsRow shows, or false: none; nil, not worked out since your bags or quests changed)
+-- (and the least worth one it shows when it's always on or your bags are nearly full, the same way: every redraw of the
+-- Next box went through your bags, ~2 ms with them full. 2026-12-06, the owner's profiler, "getting stutters")
+local leastKept = nil
+do
+	local f = CreateFrame("Frame")
+	for _, e in ipairs({ "QUEST_LOG_UPDATE", "QUEST_ACCEPTED", "QUEST_TURNED_IN", "QUEST_REMOVED", "PLAYER_LEVEL_UP" }) do
+		pcall(f.RegisterEvent, f, e)
+	end
+	f:SetScript("OnEvent", function(_, e)
+		needsDirty = true
+		-- (what's left over changes with the quests you take, finish or drop and your level, not your log's counts:
+		-- 2026-12-06 in game, the owner's profiler, "getting stutters": every kill's QUEST_LOG_UPDATE started the look
+		-- through the quest data again)
+		if e ~= "QUEST_LOG_UPDATE" then leftCache, anyLeft, leastKept = {}, nil, nil end
+	end)
+end
+function ns.QuestNeedsItem(id)
+	local todo = ns.GuideTodo and ns.GuideTodo() or false
+	if needsDirty or not needsSet or todo ~= needsTodo then needsSet, needsTodo, needsDirty = questNeeds(), todo, false end
+	return needsSet[id] == true
 end
 
 -- what your plan and professions use: the crafts' reagents, what your professions hold back, the vendor mats they need,
@@ -106,17 +153,95 @@ local function ahUnit(id)
 	return 0
 end
 
+-- a quest item no quest needs any more (2026-12-06 in game, the owner: "anything in my bags I can drop and are no longer
+-- needed for quests?", after "I have a lot of quest items stacking"): none in your log or on the guide's route soon
+-- (questNeeds), and no quest still open to you uses it (its objectives, the items it needs first, the item its giver
+-- hands you, the item that starts it): one you're in, or one you could still take that isn't gray. Found by the item's
+-- number in the quest rows (Pack.lua's buckets: only rows with it are read), kept per item till your quests change
+local function itemIn(list, id)
+	for _, x in ipairs(list or {}) do if x == id then return true end end
+	return false
+end
+local ROW_BACK = 256   -- bytes: a stretch of a bucket looked back through for its row's start (stillUsed)
+local function stillUsed(id)
+	local quests = ns.qdb and ns.qdb.quests
+	local mt = quests and getmetatable(quests)
+	local buckets = mt and mt.packed
+	if not buckets then return true end   -- (no quest rows to judge by: kept)
+	local level = UnitLevel and UnitLevel("player") or 1
+	local grey = ns.GreyLevel and ns.GreyLevel(level) or 0
+	local key = tostring(id)
+	local seen = {}
+	for _, b in ipairs(buckets) do
+		-- (each place the number is in the bucket, as a whole number: its row only, not every row of the bucket. The
+		-- whole look took ~13 ms for 15 quest items when it walked every row of each bucket with the number in it)
+		local at = b:find(key, 1, true)
+		while at do
+			local pre, post = b:byte(at - 1), b:byte(at + #key)
+			local whole = not (pre and pre >= 48 and pre <= 57) and not (post and post >= 48 and post <= 57)
+			-- (the row's start only for the number as a whole, found by the string library a stretch at a time: it went
+			-- back a byte at a time for every place the digits were, part of a longer number too, ~3 ms an item;
+			-- 2026-12-07, Details > Speed's "Next box")
+			local qid
+			if whole then
+				local rs, to = nil, at - 1
+				while not rs do
+					local lo = to > ROW_BACK and to - ROW_BACK + 1 or 1
+					local p = b:sub(lo, to):match(".*\n()")
+					if p then rs = lo + p - 1 elseif lo == 1 then rs = 1 else to = lo - 1 end
+				end
+				qid = tonumber(b:match("^(%-?%d+)=", rs))
+			end
+			local re = b:find("\n", at, true) or (#b + 1)
+			at = b:find(key, re, true)
+			if qid and not seen[qid] then
+				seen[qid] = true
+				local Q = ns.Quest(qid)
+				if Q and (itemIn(Q.obj and Q.obj[3], id) or itemIn(Q.need, id) or Q.src == id
+					or itemIn(Q.start and Q.start[3], id) or (Q.counts and Q.counts[id])) then
+					if ns.QuestInLog and ns.QuestInLog(qid) then return true end
+					if not (ns.QuestDone and ns.QuestDone(qid)) and not (Q.lvl and Q.lvl <= grey)
+						and ns.QuestEligible and ns.QuestEligible(Q, 99) then
+						return true
+					end
+				end
+			end
+		end
+	end
+	return false
+end
+-- (LEFT_PER_FRAME new items looked up a frame at most: the rest are kept as quest items till a later look, leftPending)
+local LEFT_PER_FRAME = 1
+local leftFrame, leftDone, leftPending = nil, 0, false
+local function leftover(id, quest)
+	if quest[id] then return false end
+	local v = leftCache[id]
+	if v == nil then
+		local now = GetTime and GetTime() or 0
+		if now ~= leftFrame then leftFrame, leftDone = now, 0 end
+		if leftDone >= LEFT_PER_FRAME then leftPending = true; return nil end
+		leftDone = leftDone + 1
+		v = not stillUsed(id)
+		leftCache[id] = v
+	end
+	return v
+end
+function ns.BagsLeftover(id) return leftover(id, questNeeds()) end   -- (tests)
+
 -- why an item in your bags is kept whatever it's worth, or nil (it can be suggested)
 local function kept(bag, slot, c, quest, plan)
 	local id = c.itemID
 	if TOOLS[id] then return "a tool" end
 	local grey = c.quality == 0
 	local q = C_Container.GetContainerItemQuestInfo and C_Container.GetContainerItemQuestInfo(bag, slot)
-	if q and (q.isQuestItem or q.questID) then return "a quest item" end
 	if quest[id] then return "a quest needs it" end
 	local _, _, _, ilvl, _, _, _, _, equip, _, sell, classID = info(id)
 	-- (the game hasn't loaded what it is yet, just after login: kept until it has, rather than judged blind)
 	if classID == nil then return "not loaded yet" end
+	if (q and (q.isQuestItem or q.questID)) or classID == 12 then
+		if leftover(id, quest) then return nil, true end   -- (no quest needs it any more: LeastWorth suggests it)
+		return "a quest item"
+	end
 	if KEEP_CLASS[classID] and not grey then return KEEP_CLASS[classID] end
 	if classID == 12 or classID == 13 or classID == 1 or classID == 11 then return KEEP_CLASS[classID] end
 	if plan[id] then return "your plan uses it" end
@@ -134,7 +259,8 @@ local function kept(bag, slot, c, quest, plan)
 	return nil
 end
 
--- the least valuable stack in your bags: { bag, slot, item, count, value, grey } or nil
+-- the least valuable stack in your bags: { bag, slot, item, count, value, grey, leftover } or nil (a quest item no
+-- quest needs any more comes first: leftover)
 function ns.LeastWorth()
 	local C = C_Container
 	if not (C and C.GetContainerNumSlots and C.GetContainerItemInfo) then return nil end
@@ -142,13 +268,20 @@ function ns.LeastWorth()
 	local best
 	for bag = 0, NUM_BAG_SLOTS or 4 do
 		for slot = 1, C.GetContainerNumSlots(bag) or 0 do
-			local c = C.GetContainerItemInfo(bag, slot)
+			local c = ns.BagSlot(bag, slot)   -- (kept for the moment: Common.lua)
 			local id = c and c.itemID
-			if id and not secret(id) and not secret(c.stackCount) and not c.isLocked and not kept(bag, slot, c, quest, plan) then
+			local why, left
+			if id and not secret(id) and not secret(c.stackCount) and not c.isLocked then why, left = kept(bag, slot, c, quest, plan) end
+			if id and not secret(id) and not secret(c.stackCount) and not c.isLocked and not why then
 				local n = c.stackCount or 1
 				local unit = math.max((ns.VendorPrice and ns.VendorPrice(id)) or 0, ahUnit(id))
-				local x = { bag = bag, slot = slot, item = id, count = n, value = math.floor(unit * n + 0.5), grey = c.quality == 0 }
-				if not best or x.value < best.value or (x.value == best.value and x.grey and not best.grey) then best = x end
+				local x = { bag = bag, slot = slot, item = id, count = n, value = math.floor(unit * n + 0.5), grey = c.quality == 0,
+					leftover = left or nil }
+				-- (a quest item no quest needs any more first: it's only taking a slot)
+				if not best or (x.leftover and not best.leftover)
+					or (not x.leftover == not best.leftover and (x.value < best.value or (x.value == best.value and x.grey and not best.grey))) then
+					best = x
+				end
 			end
 		end
 	end
@@ -188,7 +321,7 @@ function ns.BagsForAHReset() forAH, forAHTotal = nil, nil end
 do
 	local ev = CreateFrame("Frame")
 	pcall(ev.RegisterEvent, ev, "BAG_UPDATE_DELAYED")
-	ev:SetScript("OnEvent", function() forAH, forAHTotal = nil, nil end)
+	ev:SetScript("OnEvent", function() forAH, forAHTotal, anyLeft, leastKept = nil, nil, nil, nil end)
 end
 
 -- "6 items, about 4g 20s (Linen Cloth x20, Copper Ore x12...)" for what BagsForAH lists, or nil
@@ -211,19 +344,43 @@ local function merchantOpen() return ns.VendorOpen and ns.VendorOpen() or false 
 function ns.BagsRow()
 	local full, free = false, nil
 	if ns.BagsNearlyFull then full, free = ns.BagsNearlyFull() end
-	if not (full or (ns.db and ns.db.settings.bagsRow)) then return nil end
-	local x = ns.LeastWorth()
+	local always = full or (ns.db and ns.db.settings.bagsRow)
+	-- (a quest item no quest needs any more shows the row too: worked out again when your bags or quests change)
+	local x
+	if always then
+		if leastKept == nil then
+			leftPending = false
+			leastKept = ns.LeastWorth() or false
+			local kept = leastKept
+			if leftPending then leastKept = nil end   -- (items not looked up yet: again next time)
+			x = kept or nil
+		else
+			x = leastKept or nil
+		end
+	else
+		if anyLeft == nil then
+			leftPending = false
+			local y = ns.LeastWorth()
+			anyLeft = (y and y.leftover) and y or false
+			if not anyLeft and leftPending then anyLeft = nil end   -- (items not looked up yet: again next time)
+		end
+		x = anyLeft or nil
+	end
 	if not x then return nil end
 	local name = (ns.ItemName and ns.ItemName(x.item)) or ("item " .. x.item)
-	local worth = string.format("%s x%d · %s", name, x.count, ns.UI and ns.UI.Plain(ns.Money(x.value)) or tostring(x.value))
-	local head = full and "Bags full: " or "Least worth: "
-	local del = x.grey and "shift-click deletes" or "shift-click twice deletes"
-	local text = merchantOpen() and string.format("Sell %s: click (%s)", worth, del)
-		or string.format("%s%s · %s", head, worth, x.grey and "shift-click to delete" or "shift-click twice to delete")
-	local tip = { "Least worth in your bags: " .. worth,
+	-- (2026-12-07, the text audit: the item first, its worth left out when it's nothing, and the click last; it was cut off
+	-- before the useful part, "No quest needs Silithid Egg x2 · 0c · shift-clic...")
+	local item = string.format("%s x%d", name, x.count)
+	local value = (type(x.value) == "number" and x.value > 0) and (ns.UI and ns.UI.Plain(ns.Money(x.value)) or tostring(x.value)) or nil
+	local worth = item .. (value and (" · " .. value) or "")
+	local del = x.grey and "Shift-click deletes" or "Shift-click twice deletes"
+	local text = merchantOpen() and string.format("Sell %s: click (%s)", worth, del:lower())
+		or (x.leftover and string.format("%s: quest done%s · %s", item, value and (" · " .. value) or "", del))
+		or string.format("%s%s · %s", full and "Bags full: " or "Cheapest in your bags: ", worth, del)
+	local tip = { (x.leftover and "A quest item no quest needs any more (none in your log, none you can still take): " or "Cheapest in your bags: ") .. worth,
 		(free and string.format("%d bag slot%s free. ", free, free == 1 and "" or "s") or "") ..
 			"Worth: the better of a vendor's price and the AH's where it sells. Quest items, tools, reagents, food, " ..
-			"bags and gear you might wear are never suggested.",
+			"bags and gear you might wear are never suggested; a quest item only once no quest needs it.",
 		"Click (at a vendor): sell it",
 		"Shift-click: delete it",
 		(ns.SettingPath and ns.SettingPath("display", "Bags row always") or "Details > Settings > Display") ..
@@ -285,8 +442,8 @@ function ns.BagsToggle()
 	if ns.Print then
 		local what = x and string.format("%s x%d (%s)", (ns.ItemName and ns.ItemName(x.item)) or ("item " .. x.item), x.count,
 			ns.UI and ns.UI.Plain(ns.Money(x.value)) or tostring(x.value)) or "nothing to suggest"
-		ns.Print("Bags: least worth now " .. what .. (ns.db.settings.bagsRow and ". The Next box shows it always (/gf bags again: only when nearly full)."
-			or ". The Next box shows it when your bags are nearly full."))
+		ns.Print("Bags: cheapest now " .. what .. (ns.db.settings.bagsRow and ". The guide box shows it always (/gf bags again: only when nearly full)."
+			or ". The guide box shows it when your bags are nearly full."))
 	end
 	if ns.RefreshTracker then ns.RefreshTracker() end
 end

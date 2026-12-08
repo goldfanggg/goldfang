@@ -24,6 +24,63 @@ local function age(at)
 	return h < 1 and string.format("%d min old", math.floor(h * 60)) or string.format("%.0f h old", h)
 end
 
+-- your quest log (2026-12-05 in game, the owner, a level 20 with 33 quests in his log, one taken 14 hours of play
+-- before at level 8: "I have a lot of quest items stacking... I feel like I've been picking up a lot of quests and either
+-- not doing them or not handing them in"; "maybe something else we need to monitor"): what's in it, the quests done and
+-- not handed in, the ones taken CARRY_HOURS of play ago or more (Learn.lua's accept times), and quest items in your bags
+-- for no quest in your log. { n, max, done = { {title, where, hours} }, old = { {title, hours} }, left = { {name, count} } }
+local CARRY_HOURS = 5
+local function zoneOf(w) return w and ns.ZoneName and ns.ZoneName(w.area) or nil end
+function ns.QuestLogReport()
+	local entries = ns.QuestLogEntries and ns.QuestLogEntries() or {}
+	local me = ns.PlayerName and ns.PlayerName() or "?"
+	local l = ns.db and ns.db.learn
+	local taken = l and l.qa and l.qa[me] or {}
+	local now = l and l.act and tonumber(l.act[me]) or nil
+	local function hours(q)
+		local at = type(taken[q]) == "string" and tonumber(taken[q]:match("^A(%d+):"))
+		return (at and now and now >= at) and (now - at) / 3600 or nil
+	end
+	local out = { n = #entries, max = ns.QuestLogMax and ns.QuestLogMax() or 40, done = {}, old = {}, left = {} }
+	local need = {}   -- (the items the quests in your log want: objectives, what they start with, what they need first)
+	for _, e in ipairs(entries) do
+		local h = hours(e.id)
+		local ready = (ns.ReadyToHandIn and ns.ReadyToHandIn(e)) or e.complete
+		if ready then
+			local w = ns.GuideWhere and ns.GuideWhere({ k = "t", q = e.id }, e)
+			out.done[#out.done + 1] = { title = e.title or tostring(e.id), where = zoneOf(w), hours = h }
+		elseif h and h >= CARRY_HOURS then
+			out.old[#out.old + 1] = { title = e.title or tostring(e.id), hours = h }
+		end
+		local Q = ns.Quest and ns.Quest(e.id)
+		for _, i in ipairs(Q and Q.obj and Q.obj[3] or {}) do need[i] = true end
+		for _, i in ipairs(Q and Q.need or {}) do need[i] = true end
+		if Q and Q.src then need[Q.src] = true end
+	end
+	table.sort(out.old, function(a, b) return a.hours > b.hours end)
+	local C = C_Container
+	if C and C.GetContainerNumSlots and C.GetContainerItemQuestInfo and C.GetContainerItemID then
+		local seen = {}
+		for bag = 0, NUM_BAG_SLOTS or 4 do
+			for slot = 1, C.GetContainerNumSlots(bag) or 0 do
+				local info = C.GetContainerItemQuestInfo(bag, slot)
+				local id = C.GetContainerItemID(bag, slot)
+				-- (an objective's item: not one that starts a quest, which the guide's own step uses)
+				if id and info and info.isQuestItem and not (info.questID and info.questID > 0) and not need[id] then
+					if not seen[id] then
+						seen[id] = { name = ns.ItemInfo(id) or ("item " .. id), count = 0 }
+						out.left[#out.left + 1] = seen[id]
+					end
+					local ci = C.GetContainerItemInfo and C.GetContainerItemInfo(bag, slot)
+					seen[id].count = seen[id].count + (type(ci) == "table" and ci.stackCount or 1)
+				end
+			end
+		end
+	end
+	return out
+end
+ns.QuestCarryHours = CARRY_HOURS
+
 -- {status = OK/WARN/BAD, what, detail}
 function ns.SelfCheck()
 	local out = {}
@@ -52,9 +109,20 @@ function ns.SelfCheck()
 		or ("empty: tooltips fall back to the plan's items" .. whose))
 	local nq = 0
 	for _ in ns.Rows(ns.qdb and ns.qdb.quests) do nq = nq + 1 end
-	add(nq > 0 and OK or WARN, "Quest database", nq > 0 and (nq .. " quests, " .. (age(ns.qdbAt) or "?")) or "empty: reinstall Goldfang (the Quests tab, tracker and pins need this file)")
+	-- (whose: the companion's hourly one, or the one this version came with: Formats.lua, 2026-12-07)
+	local from = ns.qdbFrom == "shipped" and (ns.qdbOlder and ", the addon's own (the companion's is older)" or ", the addon's own")
+		or ns.qdbFrom == "companion" and ", the companion's" or ""
+	add(nq > 0 and OK or WARN, "Quest database", nq > 0 and (nq .. " quests, " .. (age(ns.qdbAt) or "?") .. from) or "empty: reinstall Goldfang (the Quests tab, tracker and pins need this file)")
 	local st = ns.status
 	if st and st.problems and #st.problems > 0 then add(BAD, "Companion", st.problems[1]) end
+	-- the companion and this addon at different versions, or a file of the companion's this version can't read
+	local mm, mtip = nil, nil
+	if ns.DataMismatch then mm, mtip = ns.DataMismatch() end
+	if mm then
+		add(WARN, "Companion version", mm .. " " .. table.concat(mtip or {}, " "))
+	elseif st and type(st.companion) == "string" then
+		add(OK, "Companion version", st.companion)
+	end
 	-- the ruleset you're on (2026-11-27: each is its own world, ns.Ruleset): only its characters are listed or used
 	do
 		local rs, mode = ns.Ruleset and ns.Ruleset(), ns.GameModeID and ns.GameModeID()
@@ -101,7 +169,7 @@ function ns.SelfCheck()
 			or ((UnitLevel and UnitLevel("player") or 1) >= 60 and not (ns.GuidePath and ns.GuidePath() == "all")
 				and not (ns.MountMoney and ns.MountMoney())
 				and not (ns.EventPlanned and ns.EventPlanned()))
-				and "off at level 60 (it carries on with the Completionist route, /gf path completionist, or Mount money, /gf money on)"
+				and "off at level 60 (it carries on with the Every quest route or Mount money: " .. (ns.SettingPath and ns.SettingPath("guide") or "Details > Settings") .. ")"
 			or not (ns.qdb and ns.qdb.steps and next(ns.qdb.steps)) and "no steps in the quest database: reinstall Goldfang"
 		-- 2026-11-22: the quest data has both factions now (it was the account's only); one missing its steps is an old
 		-- or broken file, not something to wait for (it said "nothing to do at your level here")
@@ -113,6 +181,31 @@ function ns.SelfCheck()
 		end
 		local cur = not why and ns.GuideSteps and ns.GuideSteps(1)[1]
 		add((why and ns.HasGuide) and WARN or OK, "Leveling guide", why or (cur and ("on: " .. (cur.title or "")) or "on: nothing to do at your level here"))
+	end
+	-- your quest log: done and not handed in, carried long, quest items left over (ns.QuestLogReport above)
+	do
+		local ok, r = pcall(ns.QuestLogReport)
+		if ok and r then
+			local function names(list, f, most)
+				local s = {}
+				for i = 1, math.min(#list, most or 3) do s[#s + 1] = f(list[i]) end
+				return table.concat(s, ", ") .. (#list > (most or 3) and string.format(" and %d more", #list - (most or 3)) or "")
+			end
+			add(OK, "Quest log", string.format("%d/%d quests", r.n, r.max))
+			if #r.done > 0 then
+				add(WARN, "Quests to hand in", #r.done .. " done: " .. names(r.done, function(d)
+					return d.title .. (d.where and (" (" .. d.where .. ")") or "") end))
+			end
+			if #r.old > 0 then
+				add(WARN, "Quests carried long", string.format("%d taken %d+ hours of play ago: ", #r.old, CARRY_HOURS)
+					.. names(r.old, function(d) return string.format("%s (%.0f h)", d.title, d.hours) end)
+					.. " (the guide box's Drop, or /gf cleanup, for the ones the guide won't use)")
+			end
+			if #r.left > 0 then
+				add(WARN, "Quest items left over", #r.left .. (#r.left == 1 and " kind" or " kinds") .. " for no quest in your log: "
+					.. names(r.left, function(d) return d.name .. (d.count > 1 and (" x" .. d.count) or "") end))
+			end
+		end
 	end
 	add(OK, "AH scan", (ns.ScanCanReplicate and ns.ScanCanReplicate()) and "full dump available (C_AuctionHouse.ReplicateItems)"
 		or "page by page (no full dump on this client)")

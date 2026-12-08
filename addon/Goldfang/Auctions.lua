@@ -26,7 +26,7 @@ local function bagCounts(tradableOnly)
 	if not (C_Container and C_Container.GetContainerNumSlots) then return counts end
 	for bag = 0, 5 do
 		for slot = 1, C_Container.GetContainerNumSlots(bag) or 0 do
-			local info = C_Container.GetContainerItemInfo(bag, slot)
+			local info = ns.BagSlot(bag, slot)   -- (kept for the moment: Common.lua)
 			if info and info.itemID and not (tradableOnly and info.isBound) then
 				counts[info.itemID] = (counts[info.itemID] or 0) + (info.stackCount or 1)
 			end

@@ -55,7 +55,7 @@ function ns.ForTheAH()
 	for _, x in ipairs(ap and ap.todo or {}) do if x.item then keep[x.item] = true end end
 	for bag = 0, NUM_BAG_SLOTS or 4 do
 		for slot = 1, C_Container.GetContainerNumSlots(bag) or 0 do
-			local info = C_Container.GetContainerItemInfo and C_Container.GetContainerItemInfo(bag, slot)
+			local info = ns.BagSlot(bag, slot)   -- (kept for the moment: Common.lua)
 			local id = info and info.itemID
 			local it = id and ns.data.items[id]
 			if it and it.p and not it.ns and not keep[id] and not info.isBound and (info.quality or 0) >= 1
@@ -207,7 +207,9 @@ function ns.MailClick()
 		SetSendMailCOD(0)
 		local s = { task = t, to = recipient(t.to) }
 		sending = s
-		SendMail(s.to, subject, "Sent with Goldfang")
+		-- (no body: a mail with text is kept as a letter once its items are taken, so each had to be deleted by hand;
+		-- 2026-12-07 in game, the owner: "when you add the text to the mail I have to delete each mail one by one")
+		SendMail(s.to, subject, "")
 		C_Timer.After(10, function()   -- no answer at all (the server dropped it): don't stay on "Sending..."
 			if sending == s then
 				sending = nil

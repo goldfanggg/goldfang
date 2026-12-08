@@ -3,6 +3,12 @@
 -- bounty with a streak. None of it does anything for you: it watches what you do and cheers. The race goes over the
 -- game's own addon messages to your party (as party sync does); nothing else leaves the game.
 local _, ns = ...
+-- a game answer that may be secret (2026-12-05 in game: UnitIsAFK("player") came back a secret boolean, and "not" on
+-- it is an error): the answer, or nil when it's secret
+local function known(v)
+	if issecretvalue and issecretvalue(v) then return nil end
+	return v
+end
 
 local GOLD, WHITE, GREY = "|cffffd200", "|cffffffff", "|cff8d8b85"
 local function plain(c) return ns.UI and ns.UI.Plain and ns.UI.Plain(ns.MoneyShort(c or 0)) or tostring(c) end
@@ -80,7 +86,7 @@ local COINS, SHOWER_SECS = 10, 1.6
 local shower
 local function coinShower()
 	if not shower then
-		shower = CreateFrame("Frame", nil, UIParent)
+		shower = CreateFrame("Frame", "GoldfangCoinShower", UIParent)   -- (named: Speed.lua times it)
 		shower:SetSize(300, 220)
 		shower:SetPoint("TOP", UIParent, "TOP", 0, -120)
 		shower:SetFrameStrata("HIGH")
@@ -272,7 +278,7 @@ local KINDS = {
 			return n
 		end },
 	earn = { fits = function() return true end, target = function() return math.max(2000, level() * 500) end,
-		words = function(n) return string.format("Earn %s in coin out in the world", plain(n)) end,
+		words = function(n) return string.format("Earn %s out in the world", plain(n)) end,
 		progress = function()
 			local n, from = 0, dayStart()
 			for _, s in ipairs(ns.db.sessions or {}) do
@@ -334,7 +340,10 @@ function ns.BountyText()
 	local b, n = ns.BountyProgress()
 	if not b then return nil end
 	local streak = (b.streak or 0) > 1 and string.format(" · streak %d days", b.streak) or ""
-	if b.done then return string.format("Today's bounty: done (%s)%s", KINDS[b.kind].words(b.target), streak) end
+	if b.done then   -- ("Done: earn 1g 10s out in the world", 2026-12-07, the text audit)
+		local w = KINDS[b.kind].words(b.target)
+		return string.format("Today's bounty: Done: %s%s", w:sub(1, 1):lower() .. w:sub(2), streak)
+	end
 	local shown = b.kind == "earn" and string.format("%s of %s", plain(math.min(n, b.target)), plain(b.target))
 		or string.format("%d/%d", math.min(n, b.target), b.target)
 	return string.format("Today's bounty: %s (%s)%s", KINDS[b.kind].words(b.target), shown, streak)
@@ -366,8 +375,8 @@ local RACE_SEND, RACE_STALE, RACE_MIN = 60, 300, 600
 local racers, raceSince, lastSent = {}, nil, 0
 pcall(function() if C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix then C_ChatInfo.RegisterAddonMessagePrefix(PREFIX) end end)
 
-local function grouped() return IsInGroup and IsInGroup() and not (IsInRaid and IsInRaid()) end
-local function inGroup() return IsInGroup and IsInGroup() end   -- (a raid too: the race pauses, it doesn't end)
+local function grouped() return known(IsInGroup and IsInGroup()) and not known(IsInRaid and IsInRaid()) end
+local function inGroup() return known(IsInGroup and IsInGroup()) end   -- (a raid too: the race pauses, it doesn't end)
 local function short(name) return type(name) == "string" and (name:match("^([^%-]+)") or name) or nil end
 
 function ns.RaceSend(force)
@@ -530,7 +539,7 @@ end
 -- four short cards for a new player, after the welcome (2026-11-30): the Next box, Details, the AH panel and where to
 -- get help. Once an account (GoldfangDB.tourDone); /gf tour shows it again
 local TOUR = {
-	{ title = "The Next box", text = "Your next steps are here while you play. Hover any line for more; Details opens the rest, and the gear the Settings.",
+	{ title = "The guide box", text = "Your next steps are here while you play. Hover any line for more; Details opens the rest, and the gear the Settings.",
 		at = function() return GoldfangTracker end },
 	{ title = "Details", text = "Details has the rest: Today and Plan first, then the Gold page (got an hour, mount money, selling), the guide's pages and the weekly review." },
 	{ title = "At the auction house", text = "Goldfang's panel opens beside the AH: post, buy, flip and snipe. Every click is one action, and you make each one." },

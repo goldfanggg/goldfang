@@ -78,6 +78,8 @@ one place may upload the feed: the author's PC has `produce = false` in its `wow
 systemctl status goldfang-share
 journalctl -u goldfang-share -n 50
 sudo -u goldfang sh -c 'cd /opt/goldfang && python3 -m server.app --db /var/lib/goldfang/server.sqlite --errors'
+# Goldfang's slow moments players sent (by version and tag, worst first; add a version to see only its)
+sudo -u goldfang sh -c 'cd /opt/goldfang && python3 -m server.app --db /var/lib/goldfang/server.sqlite --slow'
 curl https://share.goldfang.gg/v1/health
 ```
 

@@ -38,7 +38,7 @@ def test_next_box_shows_the_goal_the_next_steps_and_quests():
     ns.RefreshTracker()
     assert L.execute("return GoldfangTracker:IsShown()")
     head = strip(L.execute("return GoldfangTracker.head:GetText()"))
-    assert head.startswith("Next")
+    assert head.startswith("Guide")
     shown = [strip(t) for t in L.execute(
         "local t = {} for _, f in ipairs(MOCK.frames) do if f._parent == GoldfangTracker.body and f._shown and f.title then t[#t+1] = f.title:GetText() end end return t").values()]
     assert shown and shown[0].startswith("1. ")                                       # Today's first step

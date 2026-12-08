@@ -29,7 +29,7 @@ def test_right_click_makes_the_macro_and_it_follows_the_steps_out_of_combat():
     m = L.execute("return MOCK.macros[1]")
     assert m.name == "Goldfang Target" and m.per is True and L.execute("return MOCK.cursor") == 1
     assert m.body.startswith("/cleartarget\n/targetexact Cliffwatcher Longhorn\n/cleartarget [dead]")
-    assert m.body.endswith("\n/tm [@target,exists,nodead] !1") and len(m.body) <= 255
+    assert m.body.endswith("\n/tm [@target,exists] 0\n/tm [@target,exists,nodead] 1") and len(m.body) <= 255
     # the step moves on: the macro follows; the same lines again: no edit
     L.execute("MOCK.log = { { id = 100, title = 'Pacify the Centaur', complete = false, objs = {} } }")
     ns.GuideInvalidate(); ns.UpdateGuideButtons()

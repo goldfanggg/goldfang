@@ -128,7 +128,7 @@ with tabs[0]:
         k1, k2, k3, k4 = st.columns(4)
         k1.metric("Gold (all characters)", A.money(g["gold"]))
         k2.metric("Sellable goods", A.money(g["liquid_goods"]))
-        k3.metric(f"Hours to level {goal['level']}", f"{g['hours_to_level']:.0f} h" if g.get("hours_to_level") else "—",
+        k3.metric(f"Hours of play to level {goal['level']}", f"{g['hours_to_level']:.0f} h" if g.get("hours_to_level") else "—",
                   help=g.get("xp_source"))
         k4.metric("Needed gold per hour played", A.money(g["need_gph"]) if g.get("need_gph") else "—")
         st.caption(f"XP pace: {g.get('xp_per_hour') or 0:,.0f} XP/h ({g.get('xp_source')}). Mount: 100g at 40 with the first "

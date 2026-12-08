@@ -365,6 +365,15 @@ In game:
     potions, tools), or reagents your plan crafts with. It only sells while the merchant window is open (the game
     would *use* the item otherwise) and re-checks the bag slot before each click. Mistakes are in the vendor's
     Buyback tab.
+* **Profession coach** (`ProfCoach.lua`, `Professions.lua`, `Crafting.lua`; `wowgold/profplan.py`, 2026-12-07):
+  Cooking and First Aid are planned like the crafting professions (their Expert rank is a book, Artisan a quest:
+  `training[].how`). A mat you can make from what you or your alts hold gets `own` (its recipes and spells), used
+  unless buying saves more than `OWN_SAVE_SHARE` of the stock's sale value and `OWN_SAVE_MIN`; the game checks an
+  unconfirmed recipe with `IsPlayerSpell` and records it in `GoldfangDB.known`, which the companion reads
+  (`addon.known_from_game`). Cooking meats that mobs near your level drop cost their vendor value (`drop`, and the
+  plan's `keep` by zone for the guide box's "As you go: keep X"). `altStock` is what your alts hold of the mats
+  ("Mail from your alts"). All additive: older addons ignore them. A small panel beside the profession window says
+  the next recipe and the bag counts; a click selects it (`SelectTradeSkill` / `C_TradeSkillUI.OpenRecipe`).
 * **Opportunities** (0.8.0, `wowgold/opportunities.py`; in the plan, the summary and the panels):
   * **What sells for you.** Every auction ends in a mail ("Auction successful / expired / canceled: X"), even
     ones that ended while you were offline. Goldfang lists the inbox headers when the mailbox opens
@@ -648,7 +657,15 @@ quests keep their own legs (`guide.class_legs`), appended after.
   and `journey.VERSION` (bump it when the journey changes). The export uses it; tests and the release build don't.
 * **In game** (Guide.lua), the route's order is followed: what's left where you are, then the route's next zone
   (`JOURNEY`). The old "another zone pays 25% more" choice remains only for older quest data. Dungeon quests are
-  asked about once (`ns.GuideDungeonAsk`, Settings > Dungeon quests, `/gf dungeons`).
+  asked about once (`ns.GuideDungeonAsk`, Settings > Dungeon quests, `/gf dungeons`); answered yes, the route's
+  dungeon quests are taken with their run, once it's planned (GuideRoute.lua's `LOOP.dungeon = "run"`, 2026-12-06).
+* **Long carries** (2026-12-06, the owner on loops): the release (and this PC's export) leaves out of the levelling
+  route (not the solo one) the quests carried `guide.LONG_CARRY` (8) levels or more from accept to their last step (`long_carries`,
+  `LONG_CARRY_TO = "last"`, `questdb._long_out_of`), not what a later route quest or a dungeon run needs. The loop gate
+  (GuideRoute.lua's `LOOP.on`: an accept whose quest isn't done on this visit waits for the last visit to its giver's
+  map) is off: 1-5 h slower to 60; so is the hub return (GuideOrder.lua's `HUB`: finished quests at one spot near you
+  handed in before going on), +0.1 to +3.2 h. The play-through's `loops:` line (and `GF_LOOP_DUMP`) measures the log: its most,
+  hours at 30+/35+, its mean and the finished quests in it, taken-to-done and done-to-handed-in hours, hub returns.
 * **Long trips** (2026-11-24, `lone_trips`): after a gold or fast route is built, a kept quest whose own steps add
   more than `LONE_WALK` map % of walking is a trip of its own. It's judged together with the kept quests after it in
   its chain, up to `LONE_TAIL`. If together they pay under `LONE_SHARE` of the level's typical quest (XP a minute, with
@@ -705,7 +722,7 @@ quests keep their own legs (`guide.class_legs`), appended after.
     grinding pace when a route ends short of 60.
   * `after_sixty`: quests of `AFTER_LEVEL`+ left, paying `AFTER_SHARE` of the best farm's gold a minute, planned by
     their gold.
-  * In game: Guide.lua's `ns.FarmDue` (the last `FARM_WINDOW` levels before 40, and at 60: your money plus the route's
+  * In game: GuideFarm.lua's `ns.FarmDue` (the last `FARM_WINDOW` levels before 40, and at 60: your money plus the route's
     quest gold still to come before the level, against `ns.MountTargets`; the farm is `ns.FarmFor(level)`). The guide
     stays on at 60 for Gold and Balanced. `settings.goal60` is the 60 target (1,000g).
   * Gathering and skinning in the farm stop (2026-11-24, the owner: "add gathering to the farm stops"):
@@ -735,7 +752,7 @@ quests keep their own legs (`guide.class_legs`), appended after.
     no class legs).
   * In game: `ns.GuidePath()` is `"levelling"` or `"all"` (Settings > Route, `/gf path`), and `ns.MountMoney()` is the
     toggle (Settings > Mount money, `/gf money on|off`), both per character (`GoldfangDB.guidePath`, `guideMoney`).
-    With Mount money on, Guide.lua's `parse` adds `"H.money"` after the leveling route (not after the
+    With Mount money on, GuideRoute.lua's `parse` adds `"H.money"` after the leveling route (not after the
     completionist's, which has those quests), `ns.FarmDue(level, money)` adds the farm stops, and the guide stays on
     at 60.
   * The first login asks "Leveling or Completionist?", "Help with mount money?", then the dungeon and group

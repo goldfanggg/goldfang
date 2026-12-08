@@ -1,5 +1,7 @@
 """The route's time as the play-through plays it (wowgold.routetime.hours, 2026-11-25: the journey builder picks Fast's
 way with it, and its own measure had ranked the ways against the play-through)."""
+import pytest
+
 from wowgold import routetime as RT
 from wowgold.advisor import XP_TO_NEXT
 
@@ -25,9 +27,11 @@ def test_kills_pay_as_the_play_through_counts_them():
     # each mob of the objective, two kills for each item; the XP of a kill at your level
     q = {"lvl": 1, "xp": 0, "obj": {"n": [10], "i": [20]}, "counts": {10: 8, 20: 3}}
     assert RT.objective_kills(q) == 8 + 6
-    h, qxp, reached = RT.hours(_db({7: q}), "H", [("accept", 7, 1, 50.0, 50.0), ("objective", 7, 1, 50.0, 50.0)],
-                               level=60)
-    assert abs(h * 3600 - (2 * RT.TALK_SECS + 14 * RT.KILL_SECS)) < 1e-6
+    # (2026-12-06: an item counts as kills when a mob drops it; one no mob drops is gathered: the item a mob's here)
+    db = _db({7: q})
+    db["items"] = {20: {"n": [10]}}
+    h, qxp, reached = RT.hours(db, "H", [("accept", 7, 1, 50.0, 50.0), ("objective", 7, 1, 50.0, 50.0)], level=60)
+    assert abs(h * 3600 - (2 * RT.TALK_SECS + 14 * RT.kill_time(1))) < 1e-6
     assert reached == 2   # (14 kills of 50 XP: past level 1's 400)
 
 
@@ -38,7 +42,7 @@ def test_a_quest_too_high_for_you_waits_and_with_nothing_else_you_grind_to_it():
             ("accept", 7, 1, 50.0, 50.0), ("turnin", 7, 1, 50.0, 50.0)]
     h, qxp, reached = RT.hours(_db({7: low, 8: high}), "H", walk, level=60)
     assert qxp == 1100   # (both done: the low one first, then ground up to the high one's)
-    ground = sum((XP_TO_NEXT[lv] - (100 if lv == 1 else 0)) / RT.kill_xp_at(lv) * RT.KILL_SECS / RT.GRIND_SHARE
+    ground = sum((XP_TO_NEXT[lv] - (100 if lv == 1 else 0)) / RT.kill_xp_at(lv) * RT.kill_time(lv) / RT.GRIND_SHARE
                  for lv in range(1, 10 - RT.RED_GAP))
     assert h * 3600 >= ground
 
@@ -162,13 +166,14 @@ def test_from_40_you_ride_on_every_walk_and_trip():
 
 
 def test_a_kill_takes_longer_as_you_level():
-    # (KILL_SECS at every level had the play-through's 40-60 at 51-64k XP an hour, past every human benchmark)
+    # (KILL_SECS at every level had the play-through's 40-60 at 51-64k XP an hour, past every human benchmark; the
+    # hand-drawn curve that followed, KILL_PACE, is kept by its points; 2026-12-05 the default is wowgold.killtime's)
     pace = RT.KILL_PACE
-    assert RT.kill_time(1) == RT.kill_time(5) == 25 and RT.kill_time(10) == RT.kill_time(30) == 33
-    assert (RT.kill_time(40), RT.kill_time(50), RT.kill_time(60), RT.kill_time(70)) == (42, 55, 62, 62)
-    assert RT.kill_time(45) == (42 + 55) / 2 and RT.kill_time(None) == RT.KILL_SECS
-    secs = [RT.kill_time(lv) for lv in range(1, 61)]
-    assert secs == sorted(secs)
+    assert (RT.kill_time(1, pace), RT.kill_time(5, pace), RT.kill_time(10, pace), RT.kill_time(30, pace)) == (25, 25, 33, 33)
+    assert tuple(RT.kill_time(lv, pace) for lv in (40, 50, 60, 70)) == (42, 55, 62, 62)
+    assert RT.kill_time(45, pace) == (42 + 55) / 2 and RT.kill_time(None) == RT.KILL_SECS
+    secs = [RT.kill_time(lv) for lv in range(1, 61)]   # (the classes' average: the builder's)
+    assert secs[-1] > 2 * secs[0] and all(secs[i + 10] > secs[i] for i in range(50))
     assert RT.kill_time(50, ((1, 25.0),)) == 25 and RT.kill_time(50, pace) == 55   # (another pace's points)
 
 
@@ -179,4 +184,96 @@ def test_the_kills_and_the_grinding_go_by_your_levels_kill_time():
     assert abs(h * 3600 - (2 * RT.TALK_SECS + 10 * RT.kill_time(45))) < 1e-6
     h, _, reached = RT.hours(_db({}), "H", [], level=52, start_xp=_xp_to(50), finish=True)
     ground = sum(XP_TO_NEXT[lv] / RT.kill_xp_at(lv) * RT.kill_time(lv) / RT.GRIND_SHARE for lv in (50, 51))
+    # (the 50 to 52 ground pays ~86 g of loot: under the mount's 100 g, so no trip to the riding trainer in it)
     assert reached == 50 and abs(h * 3600 - ground) < 1e-6
+
+
+# ------------------------------------------------------------------ the clock made honest (2026-12-06)
+def test_the_mount_is_bought_when_the_money_is_there_not_given_at_40():
+    # (Forever's riding at 40 costs 100 g with the first mount: on foot until your money covers it)
+    assert RT.MOUNT_COST == 1_000_000
+    assert RT.run_yps(45, False) == RT.RUN_YPS and RT.run_yps(30, True) == RT.RUN_YPS * RT.MOUNT_SPEED
+    assert RT.run_yps(45) == RT.RUN_YPS * RT.MOUNT_SPEED                   # (no say: by level, as before)
+    walk = [("accept", 7, 1, 10.0, 50.0), ("turnin", 7, 1, 10.0, 50.0), ("accept", 8, 1, 30.0, 50.0)]
+    poor = {7: {"lvl": 40, "xp": 10}, 8: {"lvl": 40, "xp": 10}}
+    rich = {7: {"lvl": 40, "xp": 10, "money": RT.MOUNT_COST}, 8: {"lvl": 40, "xp": 10}}
+    on_foot = RT.hours(_db(poor), "H", walk, level=60, start_xp=_xp_to(41))[0] * 3600
+    riding = RT.hours(_db(rich), "H", walk, level=60, start_xp=_xp_to(41))[0] * 3600
+    # (the trip to the trainer, then the walk after it ridden: 60% quicker)
+    walked = on_foot - 2 * RT.TALK_SECS - RT.TALK_SECS
+    assert abs((riding - RT.MOUNT_TRIP_SECS) - (on_foot - walked + walked / RT.MOUNT_SPEED)) < 1e-6
+
+
+def test_a_quest_the_data_knows_nothing_of_is_its_levels_usual_quest_in_its_work_too():
+    # (2026-12-06: Forever's own quests, no XP and no counts in the data, paid their level's usual XP for a kill or two)
+    usual = RT.usual_counts([(50, {"n": [10, 1, 1], "i": [8]}), (51, {"n": [8], "o": [], "i": []}),
+                             (20, {"n": [5]})])
+    assert usual[50] == {"n": 5, "i": 8} and usual[20] == {"n": 5}               # (the mean: the work adds up)
+    assert RT.usual_of(usual, 52, "n") == 5 and RT.usual_of(usual, 50, "o") == 1 and RT.usual_of(None, 50, "n") == 1
+    npcs = {1: {"spawns": {1: [(1, 1)] * 20}}, 2: {"spawns": {1: [(5, 5)]}}}    # (2: a named mob)
+    items = {3: {"n": [2]}}
+    known = {"lvl": 50, "xp": 6000, "obj": {"n": [1]}}                         # (Classic's: its one is one)
+    unknown = {"lvl": 50, "obj": {"n": [1, 2], "i": [3]}}
+    assert RT.objective_kills(known, usual, npcs, items) == 1
+    assert RT.objective_kills(unknown, usual, npcs, items) == 5 + 1 + 2 * 1    # (the named mob and its item: one)
+    assert RT.objective_kills(unknown) == 4                                    # (no usual counts: one each, as before)
+
+
+def test_what_only_objects_hold_is_gathered_not_killed():
+    # (2026-12-06: two kills an item, a fight, a rest and their XP, for every mushroom picked)
+    q = {"lvl": 30, "xp": 0, "obj": {"o": [5], "i": [20, 21]}, "counts": {5: 2, 20: 4, 21: 3}}
+    items = {20: {"o": [6]}, 21: {"n": [10]}}
+    assert RT.objective_kills(q, None, {}, items) == 6 and RT.objective_gathers(q, None, {}, items) == 2 + 4
+    db = _db({7: q})
+    db["items"] = items
+    h = RT.hours(db, "H", [("accept", 7, 1, 50.0, 50.0), ("objective", 7, 1, 50.0, 50.0)], level=60,
+                 start_xp=_xp_to(30))[0]
+    assert abs(h * 3600 - (2 * RT.TALK_SECS + 6 * RT.kill_time(30) + 6 * RT.GATHER_SECS)) < 1e-6
+
+
+def test_elites_need_a_party_found_for_them_and_pay_double_split_with_it():
+    assert RT.elite_party(50) > 1 and RT.elite_party(50, cls="HUNTER") == 1 and RT.elite_party(50, group=3) == 3
+    assert RT.mob_xp(50, 50, 1, elite=True) == 2 * RT.mob_xp(50, 50, 1)
+    assert RT.mob_xp(50, 50, 2, group=2) == RT.mob_xp(50, 50, 1)
+    q = {"lvl": 50, "xp": 0, "obj": {"n": [10]}, "counts": {10: 6}}
+    walk = [("accept", 7, 1, 50.0, 50.0), ("objective", 7, 1, 50.0, 50.0)]
+    alone = RT.hours(_db({7: q}), "H", walk, level=60, start_xp=_xp_to(50))[0]
+    elite = RT.hours(_db({7: dict(q, grp=3)}), "H", walk, level=60, start_xp=_xp_to(50))[0]
+    # (a party of three kills an elite about as quickly as you a normal mob; finding it is the cost)
+    assert elite * 3600 > alone * 3600 + RT.GROUP_FIND_SECS / 2
+
+
+def test_a_dungeon_run_takes_the_part_of_it_your_quests_need():
+    full, xp, n = RT.dungeon_run(20, 1581)                                     # (the Deadmines, the dump's spawns)
+    half = RT.dungeon_run(20, 1581, 0.5)
+    least = RT.dungeon_run(20, 1581, 0.01)
+    assert 30 * 60 < full < 75 * 60 and half[0] < full and xp > 0 and n == 198
+    assert least[0] == RT.dungeon_run(20, 1581, RT.DUNGEON_MIN_SHARE)[0]      # (the way to its first bosses at least)
+    assert RT.dungeon_run(55, 1584)[0] > 3 * full                              # (Blackrock Depths: a big one)
+    other = RT.dungeon_run(50, None)                                           # (Forever's own: a middling one)
+    assert 30 * 60 < other[0] < 4 * 3600 and other[2] == RT.DUNGEON_DEFAULT[0]
+
+
+def test_a_dungeon_runs_xp_is_each_mobs_at_its_own_level(monkeypatch):
+    # (2026-12-07: the owner's runs gave about twice the model's XP an hour inside): each mob's XP at its own level, an
+    # elite twice a normal's and a boss twice that (the dump's weights), your share of a party of five's (the group
+    # bonus, 1.4, five ways), at Forever's 60% of Classic's (Blizzard's 8 Nov hotfix: 40% to 60%)
+    assert RT.FOREVER_DUNGEON_XP == 0.60 and RT.KT.xp_share(False, RT.PARTY) == pytest.approx(1.4 / 5)
+    monkeypatch.setitem(RT.KT.GAME["dungeon"], 2437, (3, 14.0, 2 / 3, 3000, ((12, 2.0), (16, 4.0))))
+    secs, xp, n = RT.dungeon_run(14, 2437)
+    each = lambda mob: RT.mob_xp(14, mob)   # (a mob two under you gives less, one two over more: not one middle level's)
+    assert xp == pytest.approx((2 * each(12) + 4 * each(16)) * 1.4 / 5 * 0.60) and n == 3
+    assert each(12) < each(14) < each(16)
+    assert RT.dungeon_run(14, 2437, 0.5)[1] == pytest.approx(xp / 2)   # (half the dungeon: half its mobs)
+    # (an old four-number entry: its spawns at the middle level, the elites ELITE_XP)
+    monkeypatch.setitem(RT.KT.GAME["dungeon"], 2437, (3, 14.0, 2 / 3, 3000))
+    assert RT.dungeon_run(14, 2437)[1] == pytest.approx(3 * (1 + 2 / 3) * each(14) * 1.4 / 5 * 0.60)
+
+
+def test_the_owners_runs_are_nearer_the_models_xp_an_hour_inside():
+    # (2026-12-07, a Tauren warrior: Ragefire Chasm at 16, 5.2k XP in 0.47 h; Wailing Caverns at 22, 17.9k in 2.08 h:
+    # 11.1k and 8.6k an hour inside; the model had ~4.5k and ~5.2k). Not fitted to two runs (rested XP and the party's
+    # size unknown): the model below them, within half
+    for level, area, real in ((16, 2437, 5200 / 0.47), (22, 718, 17900 / 2.08)):
+        secs, xp, _ = RT.dungeon_run(level, area, 1.0, "WARRIOR")
+        assert real / 2 < xp / secs * 3600 < real

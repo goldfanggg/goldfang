@@ -112,17 +112,22 @@ def test_the_addon_only_moves_forward(tmp_path, monkeypatch):
     assert installed == [1]
 
 
-def test_the_guides_data_is_written_again_when_an_older_goldfang_wrote_it(tmp_path, monkeypatch):
+def test_the_shipped_quest_data_is_put_in_again_when_it_isnt_this_releases(tmp_path, monkeypatch):
     # 2026-12-03: the old companion's last hourly run wrote its data seconds before the update replaced it; the new one,
-    # the addon already at its version, left it (the old dungeon guides for up to an hour)
+    # the addon already at its version, left it (the old dungeon guides for up to an hour). Since 2026-12-07 the game falls
+    # back on the addon's shipped quest data (QuestsShipped.lua) when the companion's is older, so that's what's checked:
+    # the release's this companion carries, else installed again (never over a newer addon)
     from wowgold import companion as C
+    from wowgold import paths as P
     monkeypatch.setenv("WOWGOLD_HOME", str(tmp_path))
     (tmp_path / "data").mkdir()
     (tmp_path / "data" / "companion.json").write_text("{}")
+    res = tmp_path / "res"
+    (res / "release").mkdir(parents=True)
+    (res / "release" / "Quests.lua").write_text("-- Generated\n-- written by Goldfang 0.29.21\nlocal _, ns = ...\n")
+    monkeypatch.setattr(P, "resource_root", lambda: res)
     addons = tmp_path / "AddOns" / "Goldfang"
     addons.mkdir(parents=True)
-    guide = tmp_path / "AddOns" / "Goldfang_Guide"
-    guide.mkdir()
     installed = []
     import wowgold.addon as A
     monkeypatch.setattr(A, "addon_dir", lambda cfg: addons)
@@ -131,15 +136,23 @@ def test_the_guides_data_is_written_again_when_an_older_goldfang_wrote_it(tmp_pa
     t.notify = lambda *a: None
     monkeypatch.setattr(C, "_version", lambda: "0.29.21")
     (addons / "Goldfang.toc").write_text("## Version: 0.29.21\n")
-    (guide / "GuideData.lua").write_text("-- Generated\n-- written by Goldfang 0.29.21\nlocal _, ns = ...\n")
+    shipped = addons / "QuestsShipped.lua"
+    shipped.write_text("-- Goldfang's own\n-- it\n-- written by Goldfang 0.29.21\nlocal _, ns = ...\n")
     t.sync_addon()
-    assert installed == []                                              # its own: left
-    (guide / "GuideData.lua").write_text("-- Generated\n-- written by Goldfang 0.29.20\nlocal _, ns = ...\n")
+    assert installed == []                                              # this release's: left
+    shipped.write_text("-- Goldfang's own\n-- it\n-- written by Goldfang 0.29.20\nlocal _, ns = ...\n")
     t.sync_addon()
-    assert installed == [1]                                             # an older one's: written again
-    (guide / "GuideData.lua").write_text("-- Generated\n-- written by Goldfang 0.30.0\nlocal _, ns = ...\n")
+    assert installed == [1]                                             # another's: put in again
+    shipped.unlink()
     t.sync_addon()
-    assert installed == [1]                                             # a newer one's (the owner's own): left
+    assert installed == [1, 1]                                          # none (an install from before): put in
+    (addons / "Goldfang.toc").write_text("## Version: 0.30.0\n")         # a newer addon (CurseForge's): never replaced
+    t.sync_addon()
+    assert installed == [1, 1]
+    monkeypatch.setattr(P, "resource_root", lambda: tmp_path / "none")    # (run from source: no release carried)
+    (addons / "Goldfang.toc").write_text("## Version: 0.29.21\n")
+    t.sync_addon()
+    assert installed == [1, 1]
 
 
 def test_a_manifest_signed_with_a_backup_key_is_trusted_once_its_listed(monkeypatch):
@@ -345,3 +358,29 @@ def test_a_release_carries_its_players_notes_and_the_companion_keeps_and_shows_t
     assert st["status"] == "downloaded" and st["notes"] == "One\nTwo"
     html = (Path(C.__file__).parent / "ui" / "app.html").read_text(encoding="utf-8")
     assert 'id="updnotes"' in html and "What's new in" in html
+
+
+def test_protect_changes_a_passphrase_the_key_already_has(tmp_path, monkeypatch):
+    # (2026-12-07: --protect said "the key has a passphrase already" and stopped, so the owner couldn't change it)
+    import importlib.util
+    import sys
+    from pathlib import Path
+    tool = Path(U.__file__).parents[1] / "tools" / "publish_companion.py"
+    if not tool.is_file():
+        pytest.skip("the publish tool is the owner's only (not in the public repo)")
+    spec = importlib.util.spec_from_file_location("publish_companion", tool)
+    P = importlib.util.module_from_spec(spec)
+    sys.modules["publish_companion"] = P
+    spec.loader.exec_module(P)
+    key_file = tmp_path / "update.pem"
+    key_file.write_bytes(P.encrypted_pem(KEY, b"old passphrase here"))
+    monkeypatch.setattr(P, "KEY_FILE", key_file)
+    monkeypatch.delenv(P.PASS_ENV, raising=False)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
+    answers = iter(["old passphrase here", "a brand new passphrase", "a brand new passphrase"])
+    monkeypatch.setattr(P.getpass, "getpass", lambda prompt="": next(answers))
+    P.protect()
+    new = serialization.load_pem_private_key(key_file.read_bytes(), password=b"a brand new passphrase")
+    assert P.public_of(new) == P.public_of(KEY)
+    with pytest.raises(ValueError):
+        serialization.load_pem_private_key(key_file.read_bytes(), password=b"old passphrase here")

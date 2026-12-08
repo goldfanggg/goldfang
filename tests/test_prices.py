@@ -98,6 +98,14 @@ def test_posting_rules_price_the_ah_panel_like_tsm():
     assert ns.AHPostPrice(2772, None) == 420         # nobody else selling: normal
     assert ns.AHPostPrice(2589, 100) == 99           # no undercut in the rule: 1c
     assert "Filtered Search (High Deposit): min" in strip(ns.PostRuleNote(2772))   # the rule that prices it
+    # 2026-12-05 (memory): each group and operation written once, the rows naming them by number; an older file's rows
+    # (all six fields) read as before
+    assert rules.count("Filtered Search") == 1 and rules.count("Low Deposit") == 1
+    r = ns.PostRule(2589)
+    assert (r.mn, r.nm, r.mx, r.uc, r.g, r.op) == (50, 120, 300, None, "Cloth", "Low Deposit")
+    L.execute("local ns = ...; ns.postRuleNames = nil; ns.postRules = ns.Packed({ '\\n2772=166\\t420\\t1000\\t0\\tOld Group\\tOld Op\\n' })", ns)
+    r = ns.PostRule(2772)
+    assert (r.mn, r.nm, r.mx, r.uc, r.g, r.op) == (166, 420, 1000, 0, "Old Group", "Old Op")
 
 
 def test_data_lua_packs_the_snipe_rows_and_mob_values_and_leaves_the_data_alone():

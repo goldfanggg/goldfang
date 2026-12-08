@@ -4,16 +4,21 @@
 ## Author: Vzi
 ## X-License: GPLv3
 ## X-Website: https://goldfang.gg
-## Version: 0.29.30
+## Version: 0.29.47
 ## Category-enUS: Auctions
 ## IconTexture: Interface\AddOns\Goldfang\Assets\icon.png
 ## SavedVariables: GoldfangDB
 ## OptionalDeps: TradeSkillMaster, Auctionator
 
+Speed.lua
 Pack.lua
+# Formats.lua before the companion's files: which of them this version can read
+Formats.lua
 Data.lua
 Prices.lua
 Quests.lua
+# this version's own quest data: steps aside when the companion's Quests.lua can be read and isn't older
+QuestsShipped.lua
 Status.lua
 Migrate.lua
 Core.lua
@@ -57,3 +62,7 @@ AH.lua
 Scan.lua
 Vendor.lua
 Mail.lua
+# the skill-up coach beside the profession window, and the guide box's "keep it as you go"
+ProfCoach.lua
+# Replay.lua last: it marks where Goldfang's frames end (Speed.lua)
+Replay.lua

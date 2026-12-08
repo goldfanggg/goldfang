@@ -17,10 +17,11 @@ local function routeItems(me)
 	end
 	if g.hours and g.hours > 0 then
 		items[#items + 1] = { title = string.format("Level %d to %d", g.level or 0, g.goalLevel or 0), sub = g.xpSource,
-			pill = string.format("~%d h", math.floor(g.hours + 0.5)), pillStyle = "info", icon = "Interface\\Icons\\INV_Misc_Book_09" }
+			pill = string.format("~%d h of play", math.floor(g.hours + 0.5)), pillStyle = "info", icon = "Interface\\Icons\\INV_Misc_Book_09",
+			tip = "Hours of play, not counting breaks" }
 	end
 	if g.route and g.route.segments and #g.route.segments > 0 then
-		items[#items + 1] = { header = "Route", note = string.format("~%d h, the fewest hours from your data", math.floor((g.route.hours or 0) + 0.5)) }
+		items[#items + 1] = { header = "Route", note = string.format("~%d h of play, not counting breaks: the fewest from your data", math.floor((g.route.hours or 0) + 0.5)) }
 		for _, sgm in ipairs(g.route.segments) do
 			items[#items + 1] = { title = sgm.label .. (sgm.skill and (" at Mining " .. sgm.skill) or ""), sub = sgm.source,
 				value = gain(sgm.gold), pill = string.format("~%d h", math.floor((sgm.hours or 0) + 0.5)), pillStyle = "info",

@@ -169,3 +169,190 @@ def test_the_shared_search_is_carried_on_a_frame_at_a_time_by_whichever_question
     ns.WalkPump(math.inf)
     got = dict(box["far"].items())
     assert got == want_far
+
+
+BARRENS_WEST = (-820.0, -1800.0)        # the Barrens, by the Wailing Caverns' latitude
+SUN_ROCK = (930.0, 951.0)               # Sun Rock Retreat, Stonetalon
+
+
+def test_a_straight_line_over_a_ridge_is_not_open_and_the_arrow_takes_the_way_round():
+    """2026-12-05 in game, the owner, the way to Stonetalon drawn straight west from the Barrens over the hills: "there
+    is no path here through that mountain". The walking map had the canyon to the north (3,650 yd against 3,260 in a
+    straight line), but a walk under 1.25 times the line was drawn as the line, and a leg over 3,000 yd never searched.
+    Now a line that crosses ground you can't walk (WalkLineOpen) is drawn along the walk, for legs to 6,000 yd"""
+    L, ns = lua()
+    assert ns.WalkLineOpen(1, *BARRENS_WEST, *SUN_ROCK) is False
+    assert ns.WalkLineOpen(1, *ME, *FRANG) is False                       # (the Valley of Trials' walls)
+    assert ns.WalkLineOpen(1, -820.0, -1800.0, -1200.0, -2200.0) is True  # (the Barrens' open plain)
+    assert ns.WalkLineOpen(530, 0, 0, 1, 1) is None                       # (no walking map there)
+    walked = ns.WalkFrom(1, *BARRENS_WEST, L.table_from([L.table_from(list(SUN_ROCK))]), 10000)[1]
+    straight = math.dist(BARRENS_WEST, SUN_ROCK)
+    assert straight > 3000 and walked < 1.25 * straight                   # (not much longer: drawn straight before)
+    from tests.test_addon_lua import load_addon
+    from tests.test_opportunities import DATA, SETUP as OPP_SETUP
+    L, ns = load_addon(DATA, setup=OPP_SETUP, walk=True)
+    L.execute("MOCK.t = 100; GetTime = function() return MOCK.t end")
+    L.eval("""function(ns, mx, my, fx, fy)
+      ns.PlayerWorld = function() return 1, mx, my end
+      ns.WorldPos = function(t) return 1, fx, fy end
+    end""")(ns, *BARRENS_WEST, *SUN_ROCK)
+    ns.ArrowTerrainVia(L.table_from({"n": 0}))
+    ns.WalkPump(math.inf)
+    via = ns.ArrowTerrainVia(L.table_from({"n": 0}))
+    assert via is not None and via.kind == "terrain" and abs(via.total - walked) < 60
+
+
+def _mulgore(x, y):   # (Mulgore's map percent to world yards)
+    return (-272.9 - 2437.5 * y / 100, 2047.9 - 5137.5 * x / 100)
+
+
+TB_FOOT = _mulgore(44, 30)              # below Thunder Bluff's lifts
+HEZRUL = (-1167.06, -2042.27)           # Hezrul Bloodmark, the Barrens 46,41
+
+
+def test_no_way_over_red_rocks_ridge_to_the_barrens():
+    """2026-12-06 in game, the owner in Thunder Bluff, the line to Hezrul Bloodmark drawn straight north-east over the
+    ridge east of Red Rocks into the Barrens: "This TB to crossroads route is not possible". The walking map's slope was
+    the height step along the grid's two axes on the terrain's outer points (a slope across them looked gentler than it
+    is, and the inner points that make the real triangles were left out), and a 50-yard cell joined the ground either
+    side of a cliff inside it. Now each quad's triangles' own slopes and a cell is the ground in it you can walk round
+    close by (tools/terrain.py PIECES, AROUND): the way is the road past Bloodhoof Village and Mulgore's gate east.
+    The owner stood in the gully east of Red Rocks (Mulgore 59.0, 27.6): "there's no path here" (2026-12-06)"""
+    L, ns = lua()
+    path, length = ns.WalkPath(1, *TB_FOOT, *HEZRUL)
+    assert path is not None and length > 2800                             # (2,128 yd over the ridge before)
+    souths = [path[i][1] for i in range(1, len(path) + 1)]
+    assert min(souths) < _mulgore(50, 60)[0]                              # (south past Bloodhoof to the gate east)
+    assert ns.WalkLineOpen(1, *TB_FOOT, *HEZRUL) is False
+    for start in (_mulgore(55.6, 24.0), _mulgore(59.04, 27.63)):          # (Red Rocks' floor, the owner's gully)
+        walked = ns.WalkFrom(1, *start, L.table_from([L.table_from([-1007.3, -1754.7])]), 20000)[1]
+        assert walked is None or walked > 2 * math.dist(start, (-1007.3, -1754.7))
+        assert ns.WalkLineOpen(1, *start, -1007.3, -1754.7) is False
+
+
+def test_a_bridge_joins_the_ground_either_side_and_nothing_else():
+    """tools/terrain.py bridge_links (2026-12-06): a model's floor over a gorge the terrain can't cross, flush with the
+    ground you walk on at both ends, is a link between those two cells costing its walk; the same floor high over both
+    banks (a cliff's edge either side) or reaching one bank only is no way"""
+    import numpy as np
+    from tools import terrain as T
+    K, U = T.K, T.UNIT
+    R, C = 3, 7
+    P = np.ones((R * K, C * K), dtype=bool)
+    P[:, 3 * K:4 * K] = False                                   # (a gorge: the middle column of cells)
+    Sw = np.zeros_like(P)
+    O, I = np.zeros((R * K + 1, C * K + 1), dtype=np.float32), np.zeros((R * K, C * K), dtype=np.float32)
+    M, there = T.main_ground(P)
+    F = T.cell_flags(P, Sw, (M, there))
+    g = (0.0, 0.0, R, C, K * U, F.reshape(-1).tolist(), {})
+    left, right = 1 * C + 2, 1 * C + 4
+    assert T.walk_cells(g, left, (0, R - 1, 0, C - 1), {right}) == {}
+
+    def deck(z, y0, y1):   # (a floor 16 yards wide, west y0 to y1, at height z: two faces, up)
+        x0, x1 = -(K + 4) * U, -(K + 8) * U
+        return np.array([[(x0, y0, z), (x1, y0, z), (x1, y1, z)], [(x0, y0, z), (x1, y1, z), (x0, y1, z)]],
+                        dtype=np.float32)
+    found = T.bridge_links(F, P, Sw, M, O, I, deck(0.5, -2.5 * K * U, -4.5 * K * U), 0.0, 0.0)
+    assert [(a, b) for a, b, *_ in found] == [(left + 1, right + 1)]
+    assert 2.0 <= found[0][2] <= 3.0                              # (its walk in cells: about 100 yards)
+    assert T.bridge_links(F, P, Sw, M, O, I, deck(10.0, -2.5 * K * U, -4.5 * K * U), 0.0, 0.0) == []
+    assert T.bridge_links(F, P, Sw, M, O, I, deck(0.5, -2.5 * K * U, -3.8 * K * U), 0.0, 0.0) == []
+
+
+def test_a_wall_closes_every_side_a_step_crosses_diagonals_included():
+    """tools/terrain.py WALLS (2026-12-06, Mulgore's rim: "goes through land you cant traverse"): a line in world yards
+    closes each cell side whose center-to-center step crosses it, so no walk on the cells gets over it, not even
+    corner to corner, and a gap link across it goes"""
+    import numpy as np
+    from tools import terrain as T
+    R = C = 12
+    cell = 50.0
+    north, west = 0.0, 0.0
+    F = np.full((R, C), 7, dtype=np.uint8)                       # (open ground, every side open)
+    F[:, -1] &= ~2 & 0xFF
+    F[-1, :] &= ~4 & 0xFF
+    wall = [("a test wall", 1, [(10.0, -10.0), (-610.0, -610.0)])]   # (corner to corner, north-west to south-east)
+    assert T.close_walls(F, north, west, cell, 1, wall) > 0
+    assert T.close_walls(F, north, west, cell, 0, wall) == 0     # (another map's walls: none)
+    g = (north, west, R, C, cell, F.reshape(-1).tolist(), {})
+    ne, sw = 0 * C + (C - 1), (R - 1) * C + 0                    # (the corners either side of it)
+    assert T.walk_cells(g, ne, (0, R - 1, 0, C - 1), {sw}) == {}
+    assert T.walk_cells(g, ne, (0, R - 1, 0, C - 1), {1}) != {}  # (its own side still walks)
+    links = [(ne + 1, sw + 1, 3.0), (ne + 1, ne, 3.0)]
+    assert T.over_walls(links, north, west, C, cell, 1, wall) == [links[0]]
+
+
+@pytest.mark.parametrize("way", __import__("tools.terrain", fromlist=["CALIBRATION"]).CALIBRATION, ids=lambda w: w[0][:40])
+def test_the_ways_the_slope_was_calibrated_on(way):
+    """tools/terrain.py's CALIBRATION (the ways MAX_SLOPE was chosen by) on the shipped map, as Walk.lua walks it"""
+    name, cont, a, b, kind, times = way
+    L, ns = lua()
+    walked = ns.WalkFrom(cont, *a, L.table_from([L.table_from(list(b))]), 30000)[1]
+    line = ns.WalkLineOpen(cont, *a, *b)
+    straight = math.dist(a, b)
+    if kind == "open":
+        assert walked is not None and walked <= times * straight, (walked, straight)
+    elif kind == "line":
+        assert line is False and walked is not None and walked <= times * straight, (walked, straight)
+    elif kind == "closed":
+        assert line is False and (walked is None or walked >= times * straight), (walked, straight)
+
+
+def _corners(pts, deg=20):
+    """bends sharper than deg degrees along a line of points"""
+    n = 0
+    for a, b, c in zip(pts, pts[1:], pts[2:]):
+        v1, v2 = (b[0] - a[0], b[1] - a[1]), (c[0] - b[0], c[1] - b[1])
+        l1, l2 = math.hypot(*v1), math.hypot(*v2)
+        if l1 and l2:
+            n += math.degrees(math.acos(max(-1, min(1, (v1[0] * v2[0] + v1[1] * v2[1]) / (l1 * l2))))) > deg
+    return n
+
+
+@pytest.mark.parametrize("a, b", [(ME, FRANG), (TB_FOOT, HEZRUL), (TARSHAW, SOREK)], ids=["frang", "hezrul", "orgrimmar"])
+def test_the_way_drawn_bends_where_its_walked_not_at_every_cell(a, b):
+    """2026-12-06, the owner: the path lines showed square corners, stair-steps from the grid's cells. The way the arrow
+    and the maps draw (WalkPath's smooth) is the fewest points it bends at, every straight line between them over cells
+    you can be in and sides you can cross, a wall's included (tools/terrain.py WALLS: Mulgore's rim), bends' corners cut
+    where the cut is open too; the same length (the cells' walk) and the same ends"""
+    from tools import terrain as T
+    L, ns = lua()
+    cells, length = ns.WalkPath(1, *a, *b)
+    way, same = ns.WalkPath(1, *a, *b, True)
+    cells = [tuple(cells[i].values()) for i in range(1, len(cells) + 1)]
+    way = [tuple(way[i].values()) for i in range(1, len(way) + 1)]
+    assert same == length and way[0] == cells[0] == a and way[-1] == cells[-1] == b
+    assert len(way) * 2 < len(cells) and _corners(way) * 2 < _corners(cells)        # (Frang: 34 cells, 11 corners -> 14, 4)
+    for p, q in zip(way[1:-2], way[2:-1]):                                          # (the ends: your spot and the target's)
+        assert ns.WalkLineClear(1, *p, *q) is True and ns.WalkLineOpen(1, *p, *q) is True
+    walls = [w for _, m, w in T.WALLS if m == 1]
+    assert not any(T._crosses(p, q, u, v) for p, q in zip(way, way[1:]) for w in walls for u, v in zip(w, w[1:]))
+    assert 0.85 * length < sum(math.dist(p, q) for p, q in zip(way, way[1:])) <= length + 1
+
+
+def test_a_line_drawn_never_crosses_a_cell_or_side_it_cant():
+    """the straight lines the drawn way is pulled to (Walk.lua's ns.GridCross): every cell a line touches, exactly, not
+    a look each third of a cell; through a corner exactly, either way round"""
+    L, ns = lua()
+    got = L.eval("""function(ns, r0, c0, r1, c1)
+      local out = {}
+      ns.GridCross(r0, c0, r1, c1, function(r, c, dr, dc) out[#out + 1] = r .. ',' .. c .. ':' .. dr .. dc; return true end)
+      return table.concat(out, ' ')
+    end""")
+    assert got(ns, 0.5, 0.5, 0.5, 3.5) == "0,0:00 0,1:01 0,2:01 0,3:01"
+    assert got(ns, 0.5, 0.5, 2.5, 2.5) == "0,0:00 1,1:11 2,2:11"                      # (corner to corner)
+    assert got(ns, 0.2, 0.1, 1.9, 0.4) == "0,0:00 1,0:10"
+    assert got(ns, 0.9, 0.1, 0.1, 0.9) == "0,0:00"                                    # (inside one cell)
+    assert got(ns, 2.5, 2.5, 0.5, 0.2) == "2,2:00 2,1:0-1 1,1:-10 1,0:0-1 0,0:-10"     # (backwards)
+    # (it stops where enter says)
+    assert ns.GridCross(0.5, 0.5, 0.5, 9.5, L.eval("function(r, c) return c < 4 end")) is False
+
+
+def test_the_arrow_and_the_line_go_on_from_the_piece_of_the_way_youre_on():
+    """a smooth way's points are where it bends, hundreds of yards apart: you on the line between two, the nearer point
+    can be behind you; the piece you're on is what's measured (the arrow points on along it, not across the bend)"""
+    L, ns = lua()
+    path = L.table_from([L.table_from([0, 0]), L.table_from([0, -1000]), L.table_from([-1000, -1000])])
+    assert ns.WalkNearestPiece(path, 0, -600) == 1           # (600 yd past its first point, 400 short of the bend)
+    assert ns.WalkNearestPiece(path, -500, -1000) == 2
+    assert ns.WalkNearestPiece(path, -1100, -1000) == 3      # (past its end: its end)

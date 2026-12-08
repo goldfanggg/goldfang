@@ -38,6 +38,8 @@ The companion keeps itself and the addon up to date. After an update, `/reload` 
 - In Discord: #beta-feedback for how it felt, #bug-reports for bugs (its pinned post says what helps).
 - With sharing on, Goldfang's own errors arrive by themselves: `python -m server.app --errors` lists them on the
   server, most players first.
+- So do its slow moments (anything of Goldfang's over 5 ms at a time): `python -m server.app --slow` lists them by
+  version and tag, worst first (`--slow 0.29.40` for one version).
 
 ## Done when
 

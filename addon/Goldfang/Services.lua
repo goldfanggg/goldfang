@@ -85,7 +85,8 @@ local function placesOf(kind, cont, side)
 	return p
 end
 function ns.ServicePlacesReset() placed = {}; walkCache = {} end
-function ns.NearestService(kind)
+-- straight: the nearest by the straight line only, no walk worked out (GuideTrain's skipped step, asked often)
+function ns.NearestService(kind, straight)
 	local side = mine()
 	local cands = {}
 	-- (2026-12-04, the owner's profiler: every spawn of a kind was placed with two map calls and sorted, each look,
@@ -93,15 +94,31 @@ function ns.NearestService(kind)
 	-- kept (placesOf), and only the WALK_FEW nearest kept in order)
 	local mc, mn, mw
 	if ns.PlayerWorld then mc, mn, mw = ns.PlayerWorld() end
+	-- (the walked answer kept for where you are, below: given before looking through every spawn again; the Next box
+	-- asks after each loot, your bags changed, for the merchants, the repairer and the mailbox. 2026-12-05, the owner's
+	-- profiler while questing in a camp)
+	if mc and ns.WalkFrom and not straight then
+		local c = walkCache[kind]
+		if c and c.pc == mc and c.cx == math.floor(mn / WALK_AGAIN) and c.cy == math.floor(mw / WALK_AGAIN)
+			and (GetTime and GetTime() or 0) - c.at < WALK_FOR then return c.best, c.by end
+	end
 	if mc then
 		local p = placesOf(kind, mc, side)
+		-- (squared distances to pass over the far ones, the root only for one that's kept: every place of each kind
+		-- was a root and two powers, the Next box's merchants, repairer and mailbox; 2026-12-07, Details > Speed)
+		local sqrt = math.sqrt
 		for k = 1, #p, PLACE do
-			local yards = math.sqrt((p[k] - mn) ^ 2 + (p[k + 1] - mw) ^ 2)
+			local dn, dw = p[k] - mn, p[k + 1] - mw
+			local d2 = dn * dn + dw * dw
 			local n = #cands
-			if n < WALK_FEW or yards < cands[n].yards then
-				local at = n < WALK_FEW and n + 1 or n
-				while at > 1 and cands[at - 1].yards > yards do cands[at] = cands[at - 1]; at = at - 1 end
-				cands[at] = { yards = yards, k = k }
+			local full = n >= WALK_FEW
+			if not full or d2 <= cands[n].d2 then
+				local yards = sqrt(d2)
+				if not full or yards < cands[n].yards then
+					local at = full and n or n + 1
+					while at > 1 and cands[at - 1].yards > yards do cands[at] = cands[at - 1]; at = at - 1 end
+					cands[at] = { yards = yards, d2 = d2, k = k }
+				end
 			end
 		end
 		for _, cand in ipairs(cands) do
@@ -129,7 +146,7 @@ function ns.NearestService(kind)
 	if #cands == 0 then return nil end
 	local pc, px, py
 	if ns.PlayerWorld then pc, px, py = ns.PlayerWorld() end
-	if not (pc and ns.WalkFrom and #cands > 1) then return cands[1].t, cands[1].yards end
+	if straight or not (pc and ns.WalkFrom and #cands > 1) then return cands[1].t, cands[1].yards end
 	-- (the same answer while you're within WALK_AGAIN yards of where it was worked out and for WALK_FOR seconds: the
 	-- guide asks often, and a walk to a town far off hardly changes in a few yards; 25 yards and 10 seconds before,
 	-- 2026-12-02: a search each time, the stutter)
@@ -155,7 +172,7 @@ function ns.NearestService(kind)
 			end
 			best, by = best or cands[1].t, by or cands[1].yards
 		end
-		walkCache[kind] = { at = now, cx = cx, cy = cy, best = best, by = by }
+		walkCache[kind] = { at = now, pc = pc, cx = cx, cy = cy, best = best, by = by }
 		return best, by
 	end
 	if #targets == 0 then return settle(nil) end
@@ -178,7 +195,7 @@ function ns.ArrowOverride(t, title, why, clear)
 		local zone = (t.area and ns.ZoneName and ns.ZoneName(t.area)) or t.zone or ""
 		title = title or "There"
 		if zone ~= "" and not title:find(zone, 1, true) then title = title .. ", " .. zone end
-		ns.Print(string.format("%s: %.0f, %.0f (the arrow comes with Goldfang Guide)", title, tonumber(t.x) or 0, tonumber(t.y) or 0))
+		ns.Print(string.format("%s: %.1f, %.1f (the arrow comes with Goldfang Guide)", title, tonumber(t.x) or 0, tonumber(t.y) or 0))
 	end
 end
 
@@ -226,7 +243,7 @@ function ns.Near(what)
 	end
 	ns.ArrowOverride(t, (t.who or label), "the nearest " .. label, "arrive")
 	if ns.Print then
-		ns.Print(string.format("Nearest %s: %s, %s %.0f, %.0f (%s).", label, t.who or "?", ns.ZoneName(t.area) or "",
+		ns.Print(string.format("Nearest %s: %s, %s %.1f, %.1f (%s).", label, t.who or "?", ns.ZoneName(t.area) or "",
 			t.x, t.y, ns.YardsText(yards)))
 	end
 end
@@ -234,18 +251,32 @@ end
 -- restock (release plan 8c): low on ammo (a hunter) or food and drink with a vendor for it close by: a line in the Next
 -- box, not a trip (the guide doesn't send you shopping)
 local RESTOCK_NEAR = 200   -- yards
+-- (what's in your bags kept till a bag changes: the food count and BagState below were each a look at every slot, three
+-- a Next box redraw (RestockLine's key, then its line) and the box redrawn after every guide pass. Not kept before the
+-- first frame (a test calling straight in: ns.KeptKey), nor while an item's info hasn't come from the game yet.
+-- 2026-12-07, Details > Speed's "Next box")
+local bagsGen, foodKept, stateKept = 0, nil, nil
+do
+	local bf = CreateFrame("Frame")
+	for _, e in ipairs({ "BAG_UPDATE", "BAG_UPDATE_DELAYED" }) do pcall(bf.RegisterEvent, bf, e) end
+	bf:SetScript("OnEvent", function() bagsGen = bagsGen + 1; foodKept, stateKept = nil, nil end)
+end
+local function keeping() return ns.KeptKey and ns.KeptKey() ~= nil end
 local function foodCount()
-	if not (C_Container and C_Container.GetContainerNumSlots and GetItemInfo) then return nil end
-	local n = 0
+	if not (C_Container and C_Container.GetContainerNumSlots) then return nil end
+	if foodKept and foodKept.gen == bagsGen then return foodKept.n end
+	local n, known = 0, true
 	for bag = 0, 4 do
 		for slot = 1, C_Container.GetContainerNumSlots(bag) or 0 do
-			local info = C_Container.GetContainerItemInfo and C_Container.GetContainerItemInfo(bag, slot)
+			local info = ns.BagSlot(bag, slot)   -- (kept for the moment: Common.lua)
 			if info and info.itemID then
-				local _, _, _, _, _, _, _, _, _, _, _, classID, subID = GetItemInfo(info.itemID)
+				local _, _, _, _, _, _, _, _, _, _, _, classID, subID = ns.ItemInfo(info.itemID)
 				if classID == 0 and subID == 5 then n = n + (info.stackCount or 1) end   -- consumable: food & drink
+				if classID == nil then known = false end
 			end
 		end
 	end
+	foodKept = known and keeping() and { gen = bagsGen, n = n } or nil
 	return n
 end
 
@@ -275,16 +306,19 @@ end
 function ns.BagState()
 	local free, greys, value = 0, 0, 0
 	if not (C_Container and C_Container.GetContainerNumSlots and C_Container.GetContainerNumFreeSlots) then return nil end
+	local k = stateKept
+	if k and k.gen == bagsGen then return k.free, k.greys, k.value end   -- (kept till a bag changes: foodCount above)
 	for bag = 0, NUM_BAG_SLOTS or 4 do
 		free = free + (C_Container.GetContainerNumFreeSlots(bag) or 0)
 		for slot = 1, C_Container.GetContainerNumSlots(bag) or 0 do
-			local info = C_Container.GetContainerItemInfo and C_Container.GetContainerItemInfo(bag, slot)
+			local info = ns.BagSlot(bag, slot)
 			if info and info.quality == 0 and not info.hasNoValue and info.itemID then
 				greys = greys + 1
 				value = value + (ns.VendorPrice and ns.VendorPrice(info.itemID) or 0) * (info.stackCount or 1)
 			end
 		end
 	end
+	stateKept = keeping() and { gen = bagsGen, free = free, greys = greys, value = value } or nil
 	return free, greys, value
 end
 
@@ -299,31 +333,31 @@ function ns.BankCharacter()
 end
 
 local function nearestMerchant()
-	local best, by
+	local best, by, bk
 	for _, kind in ipairs(MERCHANTS) do
 		local t, y = ns.NearestService(kind)
-		if t and (not by or y < by) then best, by = t, y end
+		if t and (not by or y < by) then best, by, bk = t, y, kind end
 	end
-	return best, by
+	return best, by, bk
 end
 
 local function townLine()
 	local free, greys, value = ns.BagState()
 	local worn = ns.WornShare()
-	local m, my = nearestMerchant()
+	local m, my, mk = nearestMerchant()
 	local r, ry = ns.NearestService("repair")
 	local sell = free and m and my <= RESTOCK_NEAR and greys > 0 and (greys >= GREYS_MIN or free <= BAGS_LOW)
 	local fix = worn < REPAIR_AT and r and ry <= RESTOCK_NEAR
 	if fix and (sell or (greys > 0 and free and free <= BAGS_LOW)) then   -- (a repairer buys greys too)
 		return string.format("Repair (gear at %d%%) and sell %d gray%s (%s) at %s, %d yd", math.floor(worn * 100), greys,
-			greys == 1 and "" or "s", ns.UI.Plain(ns.Money(value)), r.who or "?", math.floor(ry + 0.5)), r
+			greys == 1 and "" or "s", ns.UI.Plain(ns.Money(value)), r.who or "?", math.floor(ry + 0.5)), r, "repair"
 	end
 	if fix then
-		return string.format("Repair (gear at %d%%) at %s, %d yd", math.floor(worn * 100), r.who or "?", math.floor(ry + 0.5)), r
+		return string.format("Repair (gear at %d%%) at %s, %d yd", math.floor(worn * 100), r.who or "?", math.floor(ry + 0.5)), r, "repair"
 	end
 	if sell then
 		return string.format("Sell %d gray%s (%s) at %s, %d yd%s", greys, greys == 1 and "" or "s", ns.UI.Plain(ns.Money(value)),
-			m.who or "?", math.floor(my + 0.5), free <= BAGS_LOW and string.format(": %d bag slot%s free", free, free == 1 and "" or "s") or ""), m
+			m.who or "?", math.floor(my + 0.5), free <= BAGS_LOW and string.format(": %d bag slot%s free", free, free == 1 and "" or "s") or ""), m, mk
 	end
 	local bank = ns.BankCharacter()
 	if bank and ns.ForTheAH then
@@ -331,7 +365,7 @@ local function townLine()
 		local mb, mby = ns.NearestService("mail")
 		if #stacks > 0 and (#stacks >= BANK_MIN or (free and free <= BAGS_LOW)) and mb and mby <= RESTOCK_NEAR then
 			return string.format("Mail %d AH item%s to %s (~%s) at the mailbox, %d yd", #stacks, #stacks == 1 and "" or "s", bank,
-				ns.UI.Plain(ns.Money(net)), math.floor(mby + 0.5)), mb
+				ns.UI.Plain(ns.Money(net)), math.floor(mby + 0.5)), mb, "mail"
 		end
 	end
 	if free and free <= BAGS_FULL then
@@ -344,7 +378,7 @@ end
 -- nearest merchant, repairer, mailbox, ammo and food among every spawn, and the Next box asked twice a redraw; 2026-12-04,
 -- the owner's profiler, Goldfang spikes to 77 ms)
 local RESTOCK_FOR, RESTOCK_MOVE = 2, 30
-local restockKey, restockAt, restockA, restockB
+local restockKey, restockAt, restockA, restockB, restockC
 local realRestock
 function ns.RestockLine()
 	if not ns.db or ns.db.settings.restock == false then return nil end
@@ -361,12 +395,12 @@ function ns.RestockLine()
 	local now = GetTime and GetTime() or 0
 	if k == restockKey and restockAt and now - restockAt < RESTOCK_FOR then
 		if restockA == nil then return nil end
-		return restockA, restockB
+		return restockA, restockB, restockC
 	end
 	restockKey, restockAt = k, now
-	restockA, restockB = realRestock()
+	restockA, restockB, restockC = realRestock()
 	if restockA == nil then return nil end
-	return restockA, restockB
+	return restockA, restockB, restockC
 end
 realRestock = function()
 	local tl, tt = townLine()
@@ -377,7 +411,7 @@ realRestock = function()
 		if ammo < 200 then
 			local t, yards = ns.NearestService("ammo")
 			if t and yards <= RESTOCK_NEAR then
-				return string.format("Restock: ammo (%d left) at %s, %d yd", ammo, t.who or "?", math.floor(yards + 0.5)), t
+				return string.format("Ammo low (%d) · %s, %d yd", ammo, t.who or "?", math.floor(yards + 0.5)), t, "ammo"
 			end
 		end
 	end
@@ -385,7 +419,7 @@ realRestock = function()
 	if food and food < 5 then
 		local t, yards = ns.NearestService("food")
 		if t and yards <= RESTOCK_NEAR then
-			return string.format("Restock: food and drink (%d left) at %s, %d yd", food, t.who or "?", math.floor(yards + 0.5)), t
+			return string.format("Food low (%d) · %s, %d yd", food, t.who or "?", math.floor(yards + 0.5)), t, "food"
 		end
 	end
 end

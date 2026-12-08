@@ -255,7 +255,8 @@ def _files(root: Path):
             yield p
 
 
-GAME_DATA = ("Quests.lua", "GuideData.lua")   # (generated from the game's quest data: NPC, quest and item names)
+GAME_DATA = ("Quests.lua", "GuideData.lua",   # (generated from the game's quest data: NPC, quest and item names;
+             "QuestsShipped.lua", "GuideDataShipped.lua")   # the release's copies under these since 2026-12-07)
 
 
 def scan(root: Path, private: dict[str, set], addons: set, strict: bool = False) -> dict[str, list[str]]:

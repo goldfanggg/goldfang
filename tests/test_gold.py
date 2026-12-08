@@ -130,8 +130,8 @@ def test_mount_progress_counts_what_the_quests_still_pay():
     assert int(m.level) == 40 and int(m.target) == 1000000 and int(m.have) == 300000
     assert int(m.short) == 1000000 - 300000 - int(m.toCome)
     ns.SetMountMoney(True)
-    text, tip = ns.MountLine()
-    assert text == "30g/100g" and tip[1].startswith("Mount money for level 40: 30g 00s of 100g 00s")
+    text, tip, _figures = ns.MountLine()   # (and its figures, for the Next box's spine)
+    assert text == "30g/100g" and tip[1] == "Mount money: 30g of 100g by level 40"
 
 
 # ------------------------------------------------------------------------------------------------ posting
@@ -181,14 +181,14 @@ def test_got_an_hour_posts_the_bags_first_then_the_best_gold_an_hour():
     items = ns.GoldItems()
     titles = [x.title for x in items.values() if x.title]
     titles = [x for x in titles if not x.startswith(("Earn ", "Post ", "Sell ", "Gather "))]   # (today's bounty first)
-    assert titles[0].startswith("60 minutes: about")
+    assert titles[0].startswith("1 hour: about")
 
 
 def test_details_has_a_gold_section_and_gf_hour_prints_the_plan():
     L, ns = _boot(_TOWN, setup=_ITEMS)
     items = ns.DetailItems("gold", ns.PlayerName(), 100000)
     heads = [x.header for x in items.values() if x.header]
-    assert heads[:2] == ["Today's bounty", "Got an hour?"] and "Cheap now" in heads   # (the bounty first, 2026-11-30)
+    assert heads[:2] == ["Today's bounty", "Got some time?"] and "Cheap now" in heads   # (the bounty first, 2026-11-30)
     L.execute("SlashCmdList.GOLDFANG('hour 30')")
     chat = [str(c) for c in L.eval("MOCK.chat").values()]
     assert any("Got 30 minutes?" in c or "Got an hour? Nothing to plan" in c for c in chat)
