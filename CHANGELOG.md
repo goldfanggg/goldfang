@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.29.57 (2026-12-09): routes through Talondeep Path, no walls walked through, dungeon-only givers wait for the run
+
+### Fixed
+- The walking map finds tunnels (tools/terrain.py TUNNELS): model floors under the ground, a span of them under ground you can't walk with each end on the ground, joined as bridges are (the same savings and landing rules). The Talondeep Path among them: Sun Rock to Ashenvale 6,041 -> 2,919 yd (the owner: the line round by the Barrens, "thats not a path").
+- Walls the terrain hasn't got (WALLS): Mor'shan Rampart west of its gate (the way into Ashenvale drawn through it into Silverwing Grove), and the southern Barrens' escarpment between Northwatch's coast and the high ground the road runs on (the owner: "this also isnt a route"; their walked steps go inland by the north). Calibration ways for each; the cells still walk 99.1% of the owner's walked steps on Kalimdor. The play-through to 60: Orc 147.1 -> 147.5 h (the false shortcuts gone), Human unchanged.
+- A quest whose giver or hand-in is only inside a dungeon is that dungeon's (ns.DungeonOfQuest), taken with its run: an escort has no objectives to place, so Willix the Importer was a solo step at 26, "inside Razorfen Kraul" (the owner: "am I meant to be in the dungeon?"). About 40 quests a side: Deathstalkers in Shadowfang, the Platinum Discs, the Sunken Temple's chain, Blackrock Depths' and Spire's, the Dire Maul books. The play-through to 60 had them as solo steps: Orc 147.5 -> 150.1 h, Human 139.7 -> 140.1 h (902 and 1,001 quests handed in, 5 and 3 fewer).
+
+### Added
+- The CurseForge project's id in both tocs (X-Curse-Project-ID), for addon managers.
+
 ## 0.29.56 (2026-12-09): click a mail row to do that one, smoother questing, mount money says what's gold
 
 ### Changed

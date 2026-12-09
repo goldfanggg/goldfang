@@ -30,8 +30,8 @@ LINKS = {
 # what's public yet (2026-11-28, the owner chose "Site, no downloads": the site goes up while the beta is tested; the
 # zips go to testers on the Discord). DOWNLOADS: the Download page offers the zips; GITHUB_PUBLIC: links to the
 # repository (it's private until it's made public, so a link would only say "not found")
-DOWNLOADS = False
-GITHUB_PUBLIC = False
+DOWNLOADS = True     # (2026-12-09, the owner: "yes switch the site to public downloads", the CurseForge launch)
+GITHUB_PUBLIC = True  # (2026-12-09: goldfanggg/goldfang made public)
 # the Discord's beta channels open to everyone (docs/discord-posts.md 7, on the owner's yes): the Beta page's step 2
 # says "open #beta-download" instead of "ask for the beta role"
 BETA_OPEN = False

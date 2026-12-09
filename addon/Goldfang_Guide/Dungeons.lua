@@ -79,14 +79,41 @@ end
 
 -- the dungeon a quest's objectives are in (its id), or nil: the route has dungeon quests in it, and they're yours
 -- only if you said so (2026-11-23, the owner: "all three routes should ask if dungeon and groups quests are included")
+-- Also a quest whose giver (or hand-in) is only inside the dungeon (every one of them: Quests.lua's floor "i"), its
+-- accept or hand-in a step of the run: an escort or an event has no objectives to find, no "c" step (2026-12-09 in game,
+-- the owner at 26, solo: "Accept Willix the Importer (escort) · Willix the Importer (inside Razorfen Kraul)", "am I
+-- meant to be in the dungeon?")
 local inDungeon
+local function onlyInside(who)   -- (a quest's start or finish: { npcs, objects }) every one of them inside a dungeon
+	local any = false
+	for _, id in ipairs(who and who[1] or {}) do
+		local n = ns.QNpc and ns.QNpc(id)
+		if not (n and n.floor == "i") then return false end
+		any = true
+	end
+	for _, id in ipairs(who and who[2] or {}) do
+		local o = ns.QObject and ns.QObject(id)
+		if not (o and o.floor == "i") then return false end
+		any = true
+	end
+	return any
+end
 function ns.DungeonOfQuest(q)
 	local src = ns.qdb and ns.qdb.dsteps
 	if not inDungeon or inDungeon.side ~= side() or inDungeon.src ~= src then
 		inDungeon = { side = side(), src = src }
+		local ends = {}
 		for id, raw in pairs(ns.qdb and ns.qdb.dsteps and ns.qdb.dsteps[side()] or {}) do
 			for k, one in raw:gmatch("(%a)(%d+)") do
-				if k == "c" then inDungeon[tonumber(one)] = id end
+				if k == "c" then inDungeon[tonumber(one)] = id
+				elseif k == "a" or k == "t" then ends[#ends + 1] = { k, tonumber(one), id } end
+			end
+		end
+		for _, e in ipairs(ends) do
+			local k, qq, id = e[1], e[2], e[3]
+			if not inDungeon[qq] then
+				local Q = ns.Quest and ns.Quest(qq)
+				if Q and onlyInside(k == "a" and Q.start or Q.finish) then inDungeon[qq] = id end
 			end
 		end
 	end

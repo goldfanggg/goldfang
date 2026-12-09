@@ -25,7 +25,7 @@ def test_the_site_builds_says_nothing_of_other_addons_and_links_this_version(tmp
     v = S.version()
     if S.DOWNLOADS:
         assert f'href="downloads/Goldfang-{v}.zip"' in pages["download.html"]
-        assert f'href="downloads/GoldfangCompanion-{v}.zip"' in pages["download.html"]
+        assert f'href="downloads/GoldfangCompanionSetup-{v}.exe"' in pages["download.html"]
     else:   # (2026-11-28, the beta with testers: no downloads, the Discord instead)
         assert ".zip" not in pages["download.html"] and "discord.gg/" in pages["download.html"]
     if not S.GITHUB_PUBLIC:   # (the repository is private: no link to it on any page)

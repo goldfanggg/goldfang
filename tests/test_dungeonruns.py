@@ -232,3 +232,16 @@ def test_the_dungeon_rates_count_runs_as_the_runs_are_split():
     assert DR.run_ids([("Tarn", t, z) for t, z in zip(ts, zones)]) == [0, 0, 1, 2, 3]
     g = pd.DataFrame({"t": ts, "field_secs": 60, "xp": 100, "money": 0, "zone": zones, "dungeon": 1})
     assert {x["zone"]: x["runs"] for x in Y._instances(g, None)} == {"The Deadmines": 3, "Shadowfang Keep": 1}
+
+
+def test_a_quest_given_only_inside_a_dungeon_is_that_dungeons():
+    # (2026-12-09 in game, the owner at 26, solo: "Accept Willix the Importer (escort) · Willix the Importer (inside
+    # Razorfen Kraul)", "am I meant to be in the dungeon?"): an escort has no objectives to place, so only its "c" step
+    # was looked at; a quest whose giver or hand-in is only inside a dungeon is that dungeon's, taken with its run
+    from tests.test_memory_pass import load
+    for faction in ("Horde", "Alliance"):
+        L, ns = load(faction)
+        assert ns.DungeonOfQuest(1144) == 491                   # Willix the Importer: Razorfen Kraul
+        assert ns.DungeonOfQuest(1221) == 491                   # (one done inside, as before)
+    L, ns = load("Horde")
+    assert ns.DungeonOfQuest(1531) is None and ns.DungeonOfQuest(1824) is None   # (accepted outside: the route's)

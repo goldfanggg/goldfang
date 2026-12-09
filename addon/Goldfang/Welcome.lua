@@ -16,6 +16,10 @@ local addonName, ns = ...
 
 -- the lines for players, newest first; the version's own (Goldfang.toc) shows
 ns.WHATS_NEW = {
+	["0.29.57"] = {
+		"Routes go through tunnels like Talondeep Path, and no longer through walls or cliffs",
+		"Quests given inside a dungeon wait for your run there, not your solo route",
+	},
 	["0.29.56"] = {
 		"Mount money shows your gold, with items to sell as their own part of the bar",
 		"Smoother questing: the guide box and the route's travel planning do less per frame",
