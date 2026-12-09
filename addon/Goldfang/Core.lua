@@ -352,7 +352,23 @@ end
 -- A character's ruleset ("Name Surname"): you're on yours; another's as its last login recorded it (GoldfangDB.chars,
 -- keyed "Name - Realm", its newest row that says), else the companion's (plan.rulesets). An unknown one counts as Normal:
 -- the owner's older characters predate the field, and each tags itself at its next login.
+-- (kept for the moment, ns.keptKey: each looked through every saved character, and the Next box asks for each mail,
+-- alt and bank line. 2026-12-09, the owner's saved state: ~10% of the box's redraw)
+local rsKey, rsKept = nil, {}
+local charRuleset
 function ns.CharRuleset(name)
+	local kk = ns.keptKey
+	if kk then
+		if kk ~= rsKey then rsKey, rsKept = kk, {} end
+		local v = rsKept[name or false]
+		if v then return v end
+		v = charRuleset(name)
+		rsKept[name or false] = v
+		return v
+	end
+	return charRuleset(name)
+end
+charRuleset = function(name)
 	if name ~= nil and name == ns.PlayerName() then return ns.Ruleset() or "Normal" end
 	if type(name) ~= "string" then return "Normal" end
 	local best, bestT

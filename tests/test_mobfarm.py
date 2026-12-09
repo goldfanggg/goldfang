@@ -439,3 +439,32 @@ def test_a_quest_worth_handing_in_comes_first_and_no_verdict_without_a_compariso
     assert "move: Whirlwind Shredder" in strip(ns.GrindLine("Tarn Ember"))                   # unfinished: as before
     L, ns = boot(5, GRIND)
     assert strip(ns.GrindLine("Tarn Ember")).endswith("(12 kills).")                         # under 10: no verdict
+
+
+def test_the_grind_reads_only_new_loot_and_says_what_a_fresh_read_does():
+    # (2026-12-09, the owner's saved state: each Next box redraw decoded the whole session's loot, ~20% of it)
+    L, ns = load_addon(DATA.replace("plan = {", GRIND, 1), setup=SETUP + "\nUnitLevel = function() return 29 end\n")
+    L.execute("MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')")
+    L.execute("""local s = GoldfangDB.sessions[#GoldfangDB.sessions]
+      s.start = time() - 3600
+      table.insert(GoldfangDB.loot, { t = time() - 4000, c = s.char, k = 'mob', items = {}, coin = 900, n = { [4093] = 1 } })
+      for i = 1, 8 do
+        table.insert(GoldfangDB.loot, { t = time() - 600 + 60 * i, c = s.char, k = 'mob', items = {}, coin = 200, n = { [4093] = 1 } })
+      end""")
+    first = strip(ns.GrindLine("Tarn Ember") or "")
+    rows = L.eval("""function(ns) local real, n = ns.LootRow, 0
+      ns.LootRow = function(r) n = n + 1; return real(r) end
+      ns.GrindLine('Tarn Ember'); ns.GrindLine('Tarn Ember')
+      local s = GoldfangDB.sessions[#GoldfangDB.sessions]
+      for i = 1, 5 do   -- (a new mob: the newest kills, read alone)
+        table.insert(GoldfangDB.loot, ns.LootString({ t = time() - 100 + 10 * i, c = s.char, k = 'mob', items = {}, coin = 350, n = { [3426] = 1 } }))
+      end
+      local before = n
+      local line = ns.GrindLine('Tarn Ember')
+      ns.LootRow = real
+      return before, n - before, line end""")(ns)
+    before, read, line = rows
+    assert first and before == 0 and read == 5                  # kept, then only the 5 new rows read
+    ns.SessionGrindReset()
+    assert strip(line) == strip(ns.GrindLine("Tarn Ember"))     # the same as reading them all again
+    assert strip(line).startswith("Grinding")

@@ -195,3 +195,39 @@ def test_a_send_on_the_inbox_switches_to_the_send_mail_tab_first():
       MailFrameTab2 = { Click = function() table.insert(MOCK.calls, 'tab 2'); SendMailFrame.shown = true end }""")
     ns.MailClick()
     assert calls(L)[0] == "tab 2" and calls(L)[-1] == "send Tarn Ember Iron Ore x25"
+
+
+def test_a_rows_click_does_that_one_whatever_is_above_it():
+    # (2026-12-09, the owner: mail to collect above the gold and the AH items to send, with no bag space or near a
+    # bank: a row's click does that row, one mailbox action, as the big button would)
+    L, ns = boot()
+    L.execute("""local real = GoldfangMailFrame.rows.Set
+      GoldfangMailFrame.rows.Set = function(self, items) MOCK.mailRows = items; return real(self, items) end""")
+    ns.RefreshMail()
+    rows = lambda: [dict(r) for r in L.execute("return MOCK.mailRows").values()]
+    got = rows()
+    gold = next(r for r in got if strip(r.get("title") or "") == "Gold to Tarn Ember")
+    assert gold["click"] == "Click: send this one now."
+    gold["onClick"]()
+    assert calls(L)[-3:] == ["clear", "money=20000", "send Tarn Ember Gold: toward the mount"]   # the plan's 2g
+    assert "money 1" not in calls(L) and not any(c.startswith("item") for c in calls(L))   # the mails above untouched
+    L.execute("MOCK.fire('MAIL_SEND_SUCCESS')")
+    # the items mail, below the gold mail: taken on its own
+    items = next(r for r in rows() if strip(r.get("title") or "") == "Auction expired: Copper Bar")
+    assert items["click"] == "Click: take this one now."
+    items["onClick"]()
+    assert calls(L)[-1] == "item 2 1"
+    # COD mail has no click
+    assert not any(strip(r.get("title") or "") == "COD from a stranger" and r.get("onClick") for r in rows())
+
+
+def test_a_rows_click_on_a_mail_that_moved_takes_nothing():
+    L, ns = boot()
+    L.execute("""local real = GoldfangMailFrame.rows.Set
+      GoldfangMailFrame.rows.Set = function(self, items) MOCK.mailRows = items; return real(self, items) end""")
+    ns.RefreshMail()
+    items = next(dict(r) for r in L.execute("return MOCK.mailRows").values()
+                 if strip(dict(r).get("title") or "") == "Auction expired: Copper Bar")
+    L.execute("table.remove(MOCK.inbox, 1)")          # the gold mail taken elsewhere: the items mail is now 1st
+    items["onClick"]()
+    assert not any(c.startswith("item") for c in calls(L))

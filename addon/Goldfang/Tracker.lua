@@ -1451,6 +1451,10 @@ local function placeSpine(y, sp, mline, tip, mount)
 		s.mfill:SetHeight(MOUNT_BAR)
 		s.mghost = bar(s, "ARTWORK", PAL.where, 0.35)
 		s.mghost:SetHeight(MOUNT_BAR)
+		-- (the items you'd sell: between your gold and what's to come, a shade between; 2026-12-09, the owner: "why is
+		-- this saying I have 40g", 10g of it gold)
+		s.mgoods = bar(s, "ARTWORK", PAL.where, 0.6)
+		s.mgoods:SetHeight(MOUNT_BAR)
 		s:SetScript("OnEnter", function(self)
 			ns.NextHover(true)
 			if not (self.tip and GameTooltip) then return end
@@ -1475,6 +1479,7 @@ local function placeSpine(y, sp, mline, tip, mount)
 	s.mtrack:SetShown(m ~= nil)
 	s.mfill:SetShown(m ~= nil)
 	s.mghost:SetShown(false)
+	s.mgoods:SetShown(false)
 	if m then
 		local top = SPINE_BAR + 3
 		s.coin:ClearAllPoints()
@@ -1487,14 +1492,24 @@ local function placeSpine(y, sp, mline, tip, mount)
 		s.mtrack:ClearAllPoints()
 		s.mtrack:SetPoint("TOPLEFT", tx, -(top + 4))
 		s.mtrack:SetWidth(bw)
-		local have = (m.target or 0) > 0 and math.min(1, (m.have or 0) / m.target) or 0
-		local come = (m.target or 0) > 0 and math.min(1 - have, (m.toCome or 0) / m.target) or 0
+		local t = m.target or 0
+		local gold = t > 0 and math.min(1, (m.gold or m.have or 0) / t) or 0
+		local goods = t > 0 and math.min(1 - gold, (m.goods or 0) / t) or 0
+		local come = t > 0 and math.min(1 - gold - goods, (m.toCome or 0) / t) or 0
 		s.mfill:ClearAllPoints()
 		s.mfill:SetPoint("TOPLEFT", s.mtrack, "TOPLEFT", 0, 0)
-		setWidth(s.mfill, bw * have)
+		setWidth(s.mfill, bw * gold)
+		local last = s.mfill
+		if goods > 0.005 then
+			s.mgoods:ClearAllPoints()
+			s.mgoods:SetPoint("TOPLEFT", s.mfill, "TOPRIGHT", 0, 0)
+			setWidth(s.mgoods, bw * goods)
+			s.mgoods:Show()
+			last = s.mgoods
+		end
 		if come > 0.005 then
 			s.mghost:ClearAllPoints()
-			s.mghost:SetPoint("TOPLEFT", s.mfill, "TOPRIGHT", 0, 0)
+			s.mghost:SetPoint("TOPLEFT", last, "TOPRIGHT", 0, 0)
 			setWidth(s.mghost, bw * come)
 			s.mghost:Show()
 		end

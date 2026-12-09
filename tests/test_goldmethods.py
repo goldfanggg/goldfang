@@ -106,7 +106,7 @@ def test_a_paladins_mount_goal_is_free_at_40_and_the_charger_quest_at_60():
 
 def test_a_goal_of_nothing_is_reached(monkeypatch):
     from wowgold import advisor as V
-    monkeypatch.setattr(V, "net_worth", lambda con, rs=None: {"gold": 50.0, "liquid_goods": 0.0, "total": 50.0})
+    monkeypatch.setattr(V, "net_worth", lambda con, rs=None, reserved=None: {"gold": 50.0, "liquid_goods": 0.0, "total": 50.0})
     monkeypatch.setattr(V, "leveling", lambda con, char, lvl: {"level": 35})
     s = V.goal_status(None, "A", {"name": "Mount at 40", "target": 0, "level": 40})
     assert s["pct"] == 1.0 and s["remaining"] == 0

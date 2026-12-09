@@ -393,7 +393,8 @@ def profession_plans(con, addons: str, chars: dict, inv=None, known: dict | None
     return out
 
 
-def build_advice(con, addons: str, chars: dict, goal: dict | None, goals: dict | None = None, keep=None) -> dict:
+def build_advice(con, addons: str, chars: dict, goal: dict | None, goals: dict | None = None, keep=None,
+                 reserved: dict | None = None) -> dict:
     """Per character: goal progress and ranked ways to make gold (wowgold.advisor). goals: {ruleset: goal}, each
     character planned for its own ruleset's (2026-11-27, the owner: "yes, separate goal per ruleset"); a ruleset not in
     it has `goal`."""
@@ -409,7 +410,8 @@ def build_advice(con, addons: str, chars: dict, goal: dict | None, goals: dict |
             continue
         goal = (goals or {}).get(RS.of(con, char, known)) or base_goal
         try:
-            a = V.advise(con, addons, chars, char, goal, classes=classes)
+            a = V.advise(con, addons, chars, char, goal, classes=classes,
+                         reserved=(reserved or {}).get(RS.of(con, char, known)))
         except Exception as e:  # advice must never break the data file
             out[char] = {"error": f"{type(e).__name__}: {e}"}
             continue
@@ -422,7 +424,8 @@ def build_advice(con, addons: str, chars: dict, goal: dict | None, goals: dict |
                      "short": _num(g.get("short")), "topupHours": _num(g.get("topup_hours"), 1), "farmGph": _num(g.get("farm_gph")),
                      "route": _route_out(g.get("plan")), "rates": _rates_out(g.get("plan")),
                      "routeError": (g.get("plan") or {}).get("error"),
-                     "liquid": _num(g["liquid_goods"]), "pct": _num(g["pct"], 3), "level": g.get("level"),
+                     "liquid": _num(g["liquid_goods"]), "kept": _num(g.get("kept_goods")) or None,
+                     "pct": _num(g["pct"], 3), "level": g.get("level"),
                      "goalLevel": goal["level"], "hours": _num(g.get("hours_to_level"), 1),
                      "xph": _num(g.get("xp_per_hour")), "xpSource": g.get("xp_source"), "needGph": _num(g.get("need_gph"))},
             "options": [{"key": o["key"], "title": o["title"], "gold": _num(o["gold"]), "hours": _num(o["hours"], 2),
@@ -726,6 +729,13 @@ def build_data(con: sqlite3.Connection, addons: str, chars: dict, share: float =
     except Exception:  # noqa: BLE001  (the game's record only adds)
         known_spells = {}
     prof_plans = profession_plans(con, addons, chars, inv=inv, known=known_spells)
+    # what each ruleset's profession climbs will use: not mount money (advisor.net_worth), and not written out
+    reserved_by = {}
+    for c, per in prof_plans.items():
+        rsv = reserved_by.setdefault(RS.of(con, c, known_rulesets), {})
+        for pl in per.values():
+            for i, q in (pl.pop("uses", None) or {}).items():
+                rsv[i] = rsv.get(i, 0) + q
     for per in prof_plans.values():   # the Crafting tab names every craft and mat in its next steps
         for pl in per.values():
             for m in pl.get("milestones") or []:
@@ -751,7 +761,7 @@ def build_data(con: sqlite3.Connection, addons: str, chars: dict, share: float =
     # the Snipe scan's prices: not things a vendor sells (a vendor caps what anyone pays for them). Names come from
     # the game when one turns up, so they aren't exported for all of them.
     snipe = {k: v for k, v in O.snipe_prices(con, addons, dep_rate, prices.reset_index(), dep_min=dep_min).items() if k not in vbuy_all}
-    advice = build_advice(con, addons, chars, goal, goals, keep)
+    advice = build_advice(con, addons, chars, goal, goals, keep, reserved=reserved_by)
     owner = next((a["goal"].get("owner") for a in advice.values() if a.get("goal") and a["goal"].get("owner")), None)
     # each ruleset's goal character (2026-11-27, wowgold.rulesets: the alt plans mail gold to it, never across rulesets)
     owners = {}

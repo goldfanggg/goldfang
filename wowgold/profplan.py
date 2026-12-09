@@ -509,7 +509,10 @@ def plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None 
                   for i, q in mats_now.items() if q >= 0.5), key=lambda m: -m["qty"])
     out = {"char": char, "prof": prof, "from": info["rank"], "capNow": info["max"], "to": skill, "cap": cap, "level": level,
            "stop": stop, "capital": int(capital), "net": int(net), "training": training, "path": path, "mats": mats[:10],
-           "matsNow": now[:10], "stretchCap": first_cap, "milestones": milestones, "earn": earnings(recipes, names, spd)}
+           "matsNow": now[:10], "stretchCap": first_cap, "milestones": milestones, "earn": earnings(recipes, names, spd),
+           # every material the climb uses (mats is its top 10): what you hold of these isn't mount money (advisor's
+           # net_worth, 2026-12-09); taken out before the data file is written (addon.export)
+           "uses": {int(i): int(math.ceil(q)) for i, q in mats_used.items() if q >= 0.5}}
     # the drops on your way the climb uses, by zone (area id: up to 3 mob names): the guide's "keep it as you go"
     keep = []
     for i, q in sorted(mats_used.items(), key=lambda kv: -kv[1]):

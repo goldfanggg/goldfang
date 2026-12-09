@@ -152,11 +152,22 @@ end
 
 
 -- the nodes you can gather that this zone has most of, best first: { {name, value}, ... }
+-- (kept for the zone, your Mining and Herbalism, the prices and NODES_FOR seconds: every node was read at each redraw
+-- of the Next box, ~10% of it; 2026-12-09, the owner's saved state)
+local NODES_FOR = 60
+local nodesKey, nodesKept, nodesAt
 function ns.NodesHere(area)
 	area = area or (ns.GuideMyArea and ns.GuideMyArea())
 	local out = {}
 	if not area then return out end
 	local sk = skills()
+	local key = table.concat({ area, tostring(sk.Mining), tostring(sk.Herbalism), tostring(ns.prices), tostring(ns.data),
+		tostring(ns.qdb) }, "|")
+	local now = GetTime and GetTime() or 0
+	if key == nodesKey and nodesAt and now - nodesAt < NODES_FOR and now >= nodesAt then
+		for i, x in ipairs(nodesKept) do out[i] = x end
+		return out
+	end
 	for name in pairs(ns.qdb and ns.qdb.nodes or {}) do
 		local row = ns.NodeRow(name)
 		local prof = row.kind == "M" and "Mining" or row.kind == "H" and "Herbalism" or nil
@@ -171,6 +182,8 @@ function ns.NodesHere(area)
 		end
 	end
 	table.sort(out, function(a, b) return a.value > b.value end)
+	nodesKey, nodesAt, nodesKept = key, now, {}
+	for i, x in ipairs(out) do nodesKept[i] = x end
 	return out
 end
 
@@ -238,7 +251,12 @@ function ns.MountProgress()
 		local d = (ns.session and ns.session.startMoney) and (have - ns.session.startMoney) or 0
 		local short = math.max(0, (g.short or 0) - d)
 		local f = short > 0 and ns.FarmFor and ns.FarmFor(level) or nil
-		return { level = g.goalLevel, target = g.target, have = g.total + d, what = g.classQuest,
+		-- (gold and the items you'd sell apart, 2026-12-09, the owner: "why is this saying I have 40g", 10g of it gold:
+		-- have is both, for what's short; the numbers shown are your gold, the items beside them. kept: what your
+		-- profession climbs will use, not counted)
+		local gold = (g.gold or g.total) + d
+		return { level = g.goalLevel, target = g.target, have = g.total + d, gold = gold, goods = math.max(0, g.total - (g.gold or g.total)),
+			kept = g.kept, what = g.classQuest,
 			toCome = math.max(0, (g.projected or g.total) - g.total), short = short, farm = f, measured = true,
 			hours = (f and f.gph and f.gph > 0) and short / f.gph or nil }
 	end
@@ -247,7 +265,7 @@ function ns.MountProgress()
 			local toCome = ns.GuideGoldToCome and ns.GuideGoldToCome(m.level == 60 and 61 or m.level) or 0
 			local short = math.max(0, m.gold - have - toCome)
 			local f = short > 0 and ns.FarmFor and ns.FarmFor(level) or nil
-			return { level = m.level, target = m.gold, have = have, toCome = toCome, short = short, farm = f, what = m.what,
+			return { level = m.level, target = m.gold, have = have, gold = have, goods = 0, toCome = toCome, short = short, farm = f, what = m.what,
 				hours = (f and f.gph and f.gph > 0) and short / f.gph or nil }
 		end
 	end
@@ -289,11 +307,17 @@ function ns.MountLine()
 	if not (ns.MountMoney and ns.MountMoney()) then return nil end
 	local m = ns.MountProgress()
 	if not m then return nil end
-	local tip = { string.format("Mount money: %s of %s by level %d", roundGold(m.have), roundGold(m.target), m.level)
+	local tip = { string.format("Mount money: %s of %s by level %d", ns.MountHaveWords(m), roundGold(m.target), m.level)
 			.. (m.what and (m.level >= 60 and string.format(" (the %s quest chain's gold and materials; it gives the riding)", m.what)
 				or string.format(" (class training only; your class quest gives the %s)", m.what)) or ""),
 		m.measured and string.format("You'll earn ~%s more on the way, after training", roundGold(m.toCome))
 			or string.format("The route's quests pay ~%s more on the way", roundGold(m.toCome)) }
+	if (m.goods or 0) > 0 then
+		tip[#tip + 1] = "Items: what your characters hold that sells on the AH, after the cut"
+	end
+	if (m.kept or 0) > 0 then
+		tip[#tip + 1] = string.format("Not counted: ~%s of materials your profession climbs will use", roundGold(m.kept))
+	end
 	if m.short > 0 then
 		local w = shortWords(m)
 		tip[#tip + 1] = string.format("~%s short", roundGold(m.short)) .. (w and (": " .. w) or "")
@@ -301,7 +325,14 @@ function ns.MountLine()
 		tip[#tip + 1] = "On track: the quests to come cover the rest"
 	end
 	-- (and the figures: the Next box's spine draws them as a bar without working them out again, UI step 2)
-	return string.format("%s/%s", wholeGold(m.have), wholeGold(m.target)), tip, m
+	return string.format("%s/%s", wholeGold(m.gold or m.have), wholeGold(m.target)), tip, m
+end
+-- "10g gold + 33g in items to sell", or the gold alone
+function ns.MountHaveWords(m)
+	if (m.goods or 0) >= 10000 then
+		return string.format("%s gold + %s in items to sell", roundGold(m.gold or m.have), roundGold(m.goods))
+	end
+	return roundGold(m.have)
 end
 
 -- ---------------------------------------------------------------- which gathering professions pay
@@ -770,7 +801,7 @@ function ns.GoldItems()
 	if m then
 		items[#items + 1] = { header = "Mount money", note = "level " .. m.level .. (m.what and (m.level >= 60 and (" · the " .. m.what .. " quest chain")
 			or " · class training only") or "") }
-		items[#items + 1] = { title = string.format("%s of %s by level %d", roundGold(m.have), roundGold(m.target), m.level),
+		items[#items + 1] = { title = string.format("%s of %s by level %d", ns.MountHaveWords(m), roundGold(m.target), m.level),
 			sub = m.measured and string.format("You'll earn ~%s more on the way, after training", roundGold(m.toCome))
 				or string.format("The route's quests pay ~%s more on the way", roundGold(m.toCome)),
 			pill = m.short > 0 and "short" or "on track", pillStyle = m.short > 0 and "warn" or "good" }
@@ -974,7 +1005,8 @@ function ns.GoldCardRow(me)
 	local bank = ns.IsBank and ns.IsBank(me)
 	local m = (not bank and ns.MountMoney and ns.MountMoney()) and ns.MountProgress() or nil
 	if m then
-		bits[#bits + 1] = string.format("Mount %s/%s", wholeGold(m.have), wholeGold(m.target))
+		bits[#bits + 1] = string.format("Mount %s/%s", wholeGold(m.gold or m.have), wholeGold(m.target))
+			.. ((m.goods or 0) >= 10000 and string.format(" (+%s items)", wholeGold(m.goods)) or "")
 		tip[#tip + 1] = m.short > 0 and string.format("Mount money: short about %s at your pace", plain(m.short))
 			or "Mount money: on track"
 	end
@@ -1011,7 +1043,8 @@ function ns.SpendWords(cost)
 	if not m or cost < m.target * SPEND_MIN then return nil end
 	local after = m.have - cost
 	local short = math.max(0, m.target - after - m.toCome)
-	return string.format("Mount money %s -> %s of %s%s", wholeGold(m.have), wholeGold(math.max(0, after)), wholeGold(m.target),
+	local gold = m.gold or m.have
+	return string.format("Mount money %s -> %s of %s%s", wholeGold(gold), wholeGold(math.max(0, gold - cost)), wholeGold(m.target),
 		short > 0 and string.format(" (short ~%s)", plain(short)) or " (still on track)")
 end
 local function addSpend(tt, cost)

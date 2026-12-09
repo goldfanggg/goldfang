@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+## 0.29.56 (2026-12-09): click a mail row to do that one, smoother questing, mount money says what's gold
+
+### Changed
+- Mount money leads with your gold (the owner: "why is this saying I have 40g", 10g of it in coin): the Next box's figure is your gold, the bar shows the items you'd sell as a shade of their own between your gold and what's to come, and the hover and Details > Gold say "10g gold + 34g in items to sell". What's short still counts the items.
+- What your profession climbs will use isn't mount money (profplan's "uses", advisor.net_worth's reserved): that much of what your characters hold is left out, its worth said on the hover ("Not counted: ~6g of materials your profession climbs will use": the owner's 308 Copper Ore for smelting).
+
+### Fixed
+- The Next box's redraw lighter again (the owner on 0.29.54, "seeing stutters still": "Guide box" 141 times over 5 ms in 25 min, ~8 ms each, questing in Stonetalon): the session's grind read only from the loot added since (ns.SessionGrind decoded every row of the session each redraw); "train here" looked for again only once a trainer could be in reach (each profession with a rank due searched every trainer every 2 s; now not till you've walked as far as the nearest was past 60 yd, 30 s at most); the nodes worth gathering here kept for the zone, your skill and the prices (60 s at most); a character's ruleset kept for the moment (every saved character looked through for each mail, alt and bank line). The dry run on the owner's saved state: the box's redraws 16.9 M -> 14.2 M instructions, the worst frame 1.54 M -> 1.31 M.
+- The guide's travel planning (flights, the hearth, the inn, items that start quests) stops for the frame between its parts when its share is spent: "Guide pass: hand-ins and quests near to travel" was up to 20 ms in one go.
+
+### Added
+- The mail panel's rows: a click does that row's mail, whatever's above it (ns.MailClick(pick); the owner: the gold and the AH items to send sat under mail to collect, with no bag space or saving it for near a bank). One mailbox action a click, the big button's checks (the same mail, never COD, your bags as they were); a row no longer on the list or not doable does nothing and the list is worked out again.
+
 ## 0.29.55 (2026-12-09): only dips that bounce are held, the Post tab shows what's held
 
 ### Fixed

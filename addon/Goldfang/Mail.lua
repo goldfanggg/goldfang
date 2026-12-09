@@ -140,9 +140,17 @@ local function first()
 	end
 end
 
-function ns.MailClick()
-	local t = first()
+-- pick: a row's own task (its click: that one, whatever's above it; 2026-12-09, the owner: "if i want to send the cash
+-- to the bank char like in this list, I'd need to loot all the items in the mailbox first ... I think being able to
+-- click the line should perform that one"). Else the first that can be done, as the big button does.
+function ns.MailClick(pick)
+	local t = pick or first()
 	if not (t and mailOpen) or sending then return end
+	if pick then   -- (still on the list, and doable: the list is worked out again as the mailbox changes)
+		local still = false
+		for _, x in ipairs(tasks) do if x == pick then still = true; break end end
+		if not (still and label(pick)) then build(); ns.RefreshMail(); return end
+	end
 	if pending() then
 		panel.noteText = "The mailbox is still busy with the last one: click again in a moment."
 		ns.RefreshMail()
@@ -299,6 +307,15 @@ local function rows()
 			elseif t.have < t.qty then sub = string.format("Only %d of %d in your bags", t.have, t.qty) .. (sub ~= "" and (" · " .. sub) or "") end
 			items[#items + 1] = { item = t.item, title = string.format("%s x%d to %s", name(t.item), t.qty, t.to), sub = sub,
 				pill = "send", pillStyle = "warn", dim = not can, showItem = true }
+		end
+	end
+	-- (each row: a click does that one, one mailbox action, as the big button would)
+	for i, t in ipairs(tasks) do
+		local r = items[i]
+		if i > 30 or not r then break end
+		if label(t) then
+			r.click = (t.kind == "money" or t.kind == "items") and "Click: take this one now." or "Click: send this one now."
+			r.onClick = function() ns.MailClick(t) end
 		end
 	end
 	if #items == 0 then items[1] = { text = "Nothing to collect or send." } end

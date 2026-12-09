@@ -377,6 +377,15 @@ def test_mount_money_is_on_the_spine_with_its_figure():
     assert s.mount and plain(s.mtext._text) == "29g/144g" and s.coin._shown and s.mghost._shown
     assert "mount" not in plain(L.eval("GoldfangTracker.status.title._text")).lower()
     assert "Mount money: 29g of 144g by level 40" in "\n".join(s.tip.values())
+    assert not s.mgoods._shown                                     # (no items to sell: two parts, as before)
+    # gold, then the items to sell, then what's to come (2026-12-09: "why is this saying I have 40g", 10g of it gold)
+    ns.MountLine = L.eval("""function() return '9g/140g', { 'Mount money' },
+      { level = 40, target = 1400000, have = 430000, gold = 100000, goods = 330000, toCome = 440000, short = 530000 } end""")
+    draw(L, ns, KINDS[0][1])
+    s = L.eval("GoldfangTracker.spine")
+    width = L.eval("function(t) return t.gfW end")
+    fill, goods, come = width(s.mfill), width(s.mgoods), width(s.mghost)
+    assert s.mgoods._shown and s.mghost._shown and abs(goods / fill - 3.3) < 0.1 and abs(come / fill - 4.4) < 0.1   # (whole pixels)
 
 
 # ------------------------------------------------------------------------------------------------ one palette

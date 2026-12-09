@@ -327,17 +327,26 @@ end
 
 -- The guide box's "Cooking: train Journeyman here": a rank you can train now from a trainer of yours close by (the
 -- straight line, PROF_HERE yards). { text, tip, onClick } or nil. Kept a few seconds: the box asks each redraw
-local PROF_HERE, HERE_FOR = 60, 2
-local hereKept, hereAt = nil, nil
+-- (with none in reach, kept till you've walked as far as the nearest was past PROF_HERE, HERE_LONG at most: each look
+-- searched every trainer of each profession with a rank due, ~17% of the box's redraw. 2026-12-09, the owner's saved
+-- state, three professions due)
+local PROF_HERE, HERE_FOR, HERE_LONG = 60, 2, 30
+local hereKept, hereAt, hereFar = nil, nil, nil
 function ns.ProfTrainHere()
 	local now = GetTime and GetTime() or 0
 	if hereAt and now - hereAt < HERE_FOR then return hereKept or nil end
-	hereAt, hereKept = now, false
+	if hereFar and now - hereAt < HERE_LONG and ns.PlayerWorld then
+		local c, n, w = ns.PlayerWorld()
+		if c and c == hereFar.c and (n - hereFar.n) ^ 2 + (w - hereFar.w) ^ 2 < hereFar.yards ^ 2 then return nil end
+	end
+	hereAt, hereKept, hereFar = now, false, nil
+	local nearest = math.huge
 	if ns.IsBank and ns.IsBank(ns.PlayerName and ns.PlayerName()) then return nil end
 	for _, p in ipairs(ns.MyProfessions()) do
 		local r = ns.ProfessionRankInfo(p)
 		if r and r.ready and r.how == "trainer" and ns.NearestService then
 			local t, yards = ns.NearestService(p.name, true)
+			if yards and yards < nearest then nearest = yards end
 			if t and yards and yards <= PROF_HERE then
 				local prof = p.name
 				hereKept = { text = string.format("%s: train %s here", prof, r.name), prof = prof,
@@ -348,5 +357,9 @@ function ns.ProfTrainHere()
 			end
 		end
 	end
+	-- (none in reach: no look again till you could be, or HERE_LONG; a rank coming due waits that long at most)
+	local c, n, w
+	if ns.PlayerWorld then c, n, w = ns.PlayerWorld() end
+	if c then hereFar = { c = c, n = n, w = w, yards = nearest - PROF_HERE } end
 	return nil
 end

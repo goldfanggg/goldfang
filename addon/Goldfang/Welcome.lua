@@ -16,6 +16,11 @@ local addonName, ns = ...
 
 -- the lines for players, newest first; the version's own (Goldfang.toc) shows
 ns.WHATS_NEW = {
+	["0.29.56"] = {
+		"Mount money shows your gold, with items to sell as their own part of the bar",
+		"Smoother questing: the guide box and the route's travel planning do less per frame",
+		"Mail panel: click any row to collect or send just that one",
+	},
 	["0.29.55"] = {
 		"Items are held off the AH only when the price usually bounces back",
 		"The Post tab shows what's held for a better price, with a click to post it anyway",

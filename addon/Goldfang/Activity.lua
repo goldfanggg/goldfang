@@ -223,14 +223,27 @@ names:SetScript("OnEvent", function(_, event, unit) pcall(noteName, UNIT_OF[even
 -- your latest kills (in the last 5 minutes), its gold per kill (coin + loot at what it sells for; a Classic estimate
 -- until you've looted GRIND_MIN of it) and your kills an hour on it. nil if you aren't killing anything.
 local GRIND_MIN, GRIND_GAP = 5, 180
-function ns.SessionGrind(ev, pace)
-	local s = ns.session
-	if not (s and ns.db and ns.db.loot) then return nil end
-	local by, last = {}, nil
-	for i = #ns.db.loot, 1, -1 do
-		local l = ns.LootRow(ns.db.loot[i])
-		if (l.t or 0) < s.start then break end
-		if l.c == s.char and l.k == "mob" and type(l.n) == "table" then
+-- the session's loot looked through once, then only the rows added since (each row was decoded at every redraw of the
+-- Next box, ~20% of it; 2026-12-09, the owner's saved state, "seeing stutters still"). Again from the session's start
+-- when the session, the list or the prices change
+local grind
+local function grindRows(s)
+	local loot = ns.db.loot
+	local g = grind
+	if not (g and g.s == s and g.start == s.start and g.char == s.char and g.loot == loot and g.data == ns.data
+			and g.prices == ns.prices and g.n <= #loot and (g.n == 0 or loot[g.n] == g.lastRow)) then
+		local from = #loot + 1
+		for i = #loot, 1, -1 do
+			if (ns.RowTime(loot[i]) or 0) < s.start then break end
+			from = i
+		end
+		g = { s = s, start = s.start, char = s.char, loot = loot, data = ns.data, prices = ns.prices, n = from - 1, by = {} }
+		grind = g
+	end
+	local by = g.by
+	for i = g.n + 1, #loot do   -- (oldest first: each mob's times in order, the newest kill last)
+		local l = ns.LootRow(loot[i])
+		if (l.t or 0) >= s.start and l.c == s.char and l.k == "mob" and type(l.n) == "table" then
 			local npc, count = next(l.n)
 			if npc and next(l.n, npc) == nil then   -- one kind of mob in the window
 				local m = by[npc]
@@ -238,11 +251,19 @@ function ns.SessionGrind(ev, pace)
 				m.corpses = m.corpses + count
 				m.value = m.value + (l.coin or 0)
 				for id, q in pairs(l.items or {}) do m.value = m.value + q * ns.LootValue(tonumber(id) or id) end
-				table.insert(m.times, 1, l.t)
-				last = last or l
+				m.times[#m.times + 1] = l.t
+				g.last = l
 			end
 		end
 	end
+	g.n, g.lastRow = #loot, loot[#loot]
+	return by, g.last
+end
+ns.SessionGrindReset = function() grind = nil end   -- (tests)
+function ns.SessionGrind(ev, pace)
+	local s = ns.session
+	if not (s and ns.db and ns.db.loot) then return nil end
+	local by, last = grindRows(s)
 	if not last or time() - last.t > 300 then return nil end
 	local npc = next(last.n)
 	local m = by[npc]

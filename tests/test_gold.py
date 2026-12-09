@@ -104,6 +104,17 @@ def test_gather_here_lists_what_you_can_gather_in_this_zone_with_mount_money_on(
     ns.SetMountMoney(True)
     line = ns.GatherHereLine()[0]
     assert line == "Gather here: Copper Vein ~2s 01c"           # (Tin needs 65; Peacebloom's another zone, no Herbalism)
+    # kept for the zone, your skill and the prices (2026-12-09: every node read at each Next box redraw): no node read
+    # again till one of them changes, then the new answer at once
+    n = L.eval("""function(ns) local real, n = ns.NodeRow, 0
+      ns.NodeRow = function(...) n = n + 1; return real(...) end
+      ns.GatherHereLine()
+      local kept = n
+      ns.MyProfessions = function() return { { name = 'Mining', rank = 130, max = 150 } } end
+      local line = ns.GatherHereLine()
+      ns.NodeRow = real
+      return kept, line end""")(ns)
+    assert n[0] == 0 and n[1].startswith("Gather here: Iron Deposit")   # (Mining 130: Iron opens, worth most)
 
 
 def test_a_node_tooltip_gets_its_worth():
@@ -392,3 +403,23 @@ def test_undercut_auctions_are_found_away_from_the_ah():
     assert text.startswith("2 of your auctions are undercut:") and "by 4c" in text
     L.execute("local ns = ...; ns.Floor = function() return 28 end", ns)   # (reposting 25c would go under your floor)
     assert len(list(ns.Undercuts().values())) == 0
+
+
+def test_mount_money_shows_your_gold_with_the_items_to_sell_beside_it():
+    # (2026-12-09, the owner: "why is this saying I have 40g" with 10g in coin: 33g of it was items to sell, ore for
+    # smelting among them). The line and the bar lead with your gold; the items are a shade of their own and say so
+    L, ns = _boot(_TOWN, setup=_ITEMS)
+    L.execute("""local ns = ...
+      MOCK.money = 100000
+      if ns.session then ns.session.startMoney = MOCK.money end   -- (nothing earned since login)
+      ns.data.plan.advice = ns.data.plan.advice or {}
+      ns.data.plan.advice[ns.PlayerName()] = { goal = { goalLevel = 40, target = 1407000, total = 433729, gold = 97837,
+        liquid = 335892, kept = 60000, projected = 873649, short = 533351 } }""", ns)
+    m = ns.MountProgress()
+    assert int(m.have) == 433729 and int(m.gold) == 97837 and int(m.goods) == 335892
+    ns.SetMountMoney(True)
+    text, tip, _ = ns.MountLine()
+    assert text == "9g/140g"
+    assert tip[1] == "Mount money: 10g gold + 34g in items to sell of 141g by level 40"   # (rounded; the bar shows whole gold)
+    assert "Not counted: ~6g of materials your profession climbs will use" in list(tip.values())
+    assert ns.SpendWords(20000).startswith("Mount money 9g -> 7g of 140g")

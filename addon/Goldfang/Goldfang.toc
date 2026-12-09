@@ -4,7 +4,7 @@
 ## Author: Vzi
 ## X-License: GPLv3
 ## X-Website: https://goldfang.gg
-## Version: 0.29.55
+## Version: 0.29.56
 ## Category-enUS: Auctions
 ## IconTexture: Interface\AddOns\Goldfang\Assets\icon.png
 ## SavedVariables: GoldfangDB

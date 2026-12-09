@@ -755,6 +755,9 @@ function ns.TravelSteps(target, here, log)
 	end
 	if not yards or yards < TRIVIAL then return out end
 	local spd = pace()
+	-- (a guide pass's share of the frame spent: on from here next frame. 2026-12-09, the owner's Details > Speed:
+	-- "Guide pass: hand-ins and quests near to travel" up to 20 ms, all of this in one go)
+	if ns.GuideSlice then ns.GuideSlice("travel: start") end
 	local known = knownMasters()
 	local t = store()
 	local home = t.home
@@ -770,6 +773,7 @@ function ns.TravelSteps(target, here, log)
 	local hearthMay = left == 0 and hy and HEARTH_SECS + hy / spd + minSaves < worst
 	local floor = me and #known >= 2 and flyFloor(me, target, known, spd)
 	local flyMay = floor and floor + FLY_SAVES < worst
+	if ns.GuideSlice then ns.GuideSlice("travel: the flight floor") end
 	local docks
 	for _, tr in ipairs(TRANSPORT) do
 		local d = (tr.side == "B" or tr.side == side()) and dockOf(tr)
@@ -784,6 +788,7 @@ function ns.TravelSteps(target, here, log)
 	-- it: 2026-12-05, the speed check, a level 60's every step 300+ yd off searched to every flight path known). While
 	-- it's worked out, straight lines all round, and no other search started
 	local w1, ok1 = walkTo(me, target)
+	if ns.GuideSlice then ns.GuideSlice("travel: the walk") end
 	local plain = not ok1 or nil
 	local walkG = ok1 and w1 and w1 / spd
 	if walkG then
@@ -801,8 +806,10 @@ function ns.TravelSteps(target, here, log)
 	-- (no leg past the walk to the step itself is worked out: walksFrom's cap)
 	local cap = w1 and (w1 + CAP_SLACK) or nil
 	local secs, mine, theirs, ready, walkS, flyS, ff, ft = quickest(me, target, legs, plain, spd, cap)
+	if ns.GuideSlice then ns.GuideSlice("travel: flying from here") end
 	local fromHome, homeReady, _
 	if hearthMay then fromHome, _, _, homeReady = quickest(home, target, homeLegs, plain, spd, cap) end
+	if ns.GuideSlice then ns.GuideSlice("travel: from your hearth") end
 	-- (both sides the same way, walks or straight lines: one worked out and the other not tipped it either way)
 	if not ready or (hearthMay and homeReady == false) then
 		secs, mine, theirs, _, walkS, flyS, ff, ft = quickest(me, target, legs, true, spd)

@@ -571,8 +571,10 @@ function ns.GuideSteps(n)
 		if chosen.area and chosen.area == here then
 			for _, t in ipairs(todo) do if t.key == chosen.key then left = left + 1 end end
 		end
+		ns.GuideSlice("travel: worked out")
 		local home = ns.HomeStep and ns.HomeStep(left, here)
 		if home then tr[#tr + 1] = home end
+		ns.GuideSlice("travel: an inn")
 		-- (after training that's first because the trainer's here or by you: the flight or boat out goes after it.
 		-- 2026-12-02, the play-through: at Thunder Bluff's trainer, "Fly to Stonetalon" went first, and two levels on
 		-- the guide sent you 4,900 yards back)
@@ -589,6 +591,7 @@ function ns.GuideSteps(n)
 	-- Stone: use Note Scrap", the quest level 23 needing 20 and the item too, so the game wouldn't take it): its
 	-- required level, the quests before it, your class and race (ns.QuestEligible), and no more than RED_GAP over you.
 	-- Till then it waits in your bags
+	ns.GuideSlice("items that start quests")
 	for _, s in ipairs(questStarters(log)) do
 		local lvl = ns.QuestLevelOf(s.q)
 		local Q = ns.Quest(s.q)

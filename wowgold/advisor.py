@@ -177,9 +177,12 @@ def hours_rising(level: int, xp: int, target_level: int, xph: float) -> float:
 # ----------------------------------------------------------------------------- goal
 
 
-def net_worth(con, ruleset: str | None = None) -> dict:
+def net_worth(con, ruleset: str | None = None, reserved: dict | None = None) -> dict:
     """Gold and what sells, across your characters; with `ruleset`, that ruleset's only (2026-11-27, wowgold.rulesets:
-    another ruleset's gold can't be mailed over, so it never counts toward this one's goal)."""
+    another ruleset's gold can't be mailed over, so it never counts toward this one's goal). reserved: {item: qty} your
+    profession climbs will use (profplan's "uses"): that much of what you hold isn't counted, its worth in
+    "kept_goods" (2026-12-09, the owner: "why is this saying I have 40g", 10g of it gold, 6g of it Copper Ore for
+    smelting)."""
     gh = A.gold_history(con)
     inv = A.inventory_value(con)
     if ruleset is not None:
@@ -196,11 +199,19 @@ def net_worth(con, ruleset: str | None = None) -> dict:
         thin = inv["item_id"].map(p["thin_market"].to_dict())
         inv = inv[~thin.map(lambda v: True if v is None or v != v else bool(v))]
         liquid = float((inv["value"] * (1 - A.AH_CUT)).sum())
-    return {"gold": float(gold), "liquid_goods": liquid, "total": float(gold) + liquid}
+    kept = 0.0
+    if reserved and not inv.empty:
+        by = inv.groupby("item_id").agg(q=("quantity", "sum"), v=("value", "sum"))
+        for iid, r in by.iterrows():
+            need = reserved.get(int(iid)) or 0
+            if need > 0 and r["q"] > 0:
+                kept += float(r["v"]) * min(1.0, need / float(r["q"])) * (1 - A.AH_CUT)
+        liquid -= kept
+    return {"gold": float(gold), "liquid_goods": liquid, "kept_goods": kept, "total": float(gold) + liquid}
 
 
-def goal_status(con, char: str, goal: dict = GOAL_DEFAULT, ruleset: str | None = None) -> dict:
-    nw = net_worth(con, ruleset)
+def goal_status(con, char: str, goal: dict = GOAL_DEFAULT, ruleset: str | None = None, reserved: dict | None = None) -> dict:
+    nw = net_worth(con, ruleset, reserved)
     lv = leveling(con, char, goal["level"])
     left = max(0.0, goal["target"] - nw["total"])
     hours = lv.get("hours_left")
@@ -543,7 +554,7 @@ def projection(con, owner: str, status: dict, chars: dict, addons: str) -> dict:
 
 
 def advise(con, addons: str, chars: dict, char: str, goal: dict = GOAL_DEFAULT, reserve: float = 1000,
-           classes: dict | None = None) -> dict:
+           classes: dict | None = None, reserved: dict | None = None) -> dict:
     # One goal for the account (e.g. Tarn's mount): every character's gold counts, the goal character's level
     # sets the timeline. Alts get their own money-making options but no "level to 40" requirement.
     # 2026-11-27: one per ruleset (wowgold.rulesets, the owner: another ruleset's characters are hidden entirely): its own
@@ -553,7 +564,7 @@ def advise(con, addons: str, chars: dict, char: str, goal: dict = GOAL_DEFAULT, 
     ruleset = R.of(con, char, known)
     owner = goal_character(con, goal, ruleset) or char
     goal = class_goal(goal, (classes or {}).get(owner), con)
-    status = with_class_training(dict(goal_status(con, owner, goal, ruleset), owner=owner, ruleset=ruleset), addons,
+    status = with_class_training(dict(goal_status(con, owner, goal, ruleset, reserved), owner=owner, ruleset=ruleset), addons,
                                  (classes or {}).get(owner), goal, con)
     status.update(projection(con, owner, status, chars, addons))
     if char == owner and addons:

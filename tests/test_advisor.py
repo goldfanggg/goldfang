@@ -302,3 +302,26 @@ def test_time_to_level_leaves_rested_xp_out_and_the_plan_reckons_it_the_same_way
     assert lv["xp_left_now"] < lv["xp_left"]   # (later levels' XP comes quicker)
     rates = {"questing": {"xph": 200 * 60, "gph": 1000, "label": "Quest", "source": "measured"}}
     assert Y.route(rates, lv["xp_left_now"], 0)["hours"] == pytest.approx(lv["hours_left"])
+
+
+def test_what_your_profession_climbs_use_isnt_mount_money(monkeypatch):
+    # (2026-12-09, the owner: "why is this saying I have 40g" with 10g in coin: 6g of the rest was Copper Ore in the bank
+    # for smelting): what a climb will use comes off the items counted, its worth said apart
+    import pandas as pd
+    from wowgold import analytics as A
+    monkeypatch.setattr(A, "gold_history", lambda con: pd.DataFrame(
+        [{"ts": 1, "character": "Tarn Ember", "copper": 100000}]))
+    monkeypatch.setattr(A, "inventory_value", lambda con: pd.DataFrame([
+        {"character": "Tarn Ember", "location": "bank", "item_id": 2770, "quantity": 300, "value": 60000.0},
+        {"character": "Tarn Ember", "location": "bags", "item_id": 2770, "quantity": 100, "value": 20000.0},
+        {"character": "Tarn Ember", "location": "bags", "item_id": 2592, "quantity": 20, "value": 10000.0}]))
+    monkeypatch.setattr(A, "current_prices", lambda con: pd.DataFrame(
+        [{"item_id": 2770, "thin_market": False}, {"item_id": 2592, "thin_market": False}]))
+    plain = V.net_worth(None)
+    assert plain["liquid_goods"] == pytest.approx(90000 * 0.95) and plain["kept_goods"] == 0
+    nw = V.net_worth(None, reserved={2770: 250, 9999: 5})      # the climb smelts 250 of the 400 ore
+    assert nw["kept_goods"] == pytest.approx(80000 * 250 / 400 * 0.95)
+    assert nw["liquid_goods"] == pytest.approx((80000 * 150 / 400 + 10000) * 0.95)
+    assert nw["total"] == pytest.approx(100000 + nw["liquid_goods"])
+    # more than you hold: all of it kept, never below nothing
+    assert V.net_worth(None, reserved={2770: 1000})["liquid_goods"] == pytest.approx(10000 * 0.95)

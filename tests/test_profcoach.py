@@ -437,3 +437,23 @@ def test_a_rank_that_is_a_book_names_its_vendor_and_never_sends_you_to_the_train
     cook.onClick()
     assert L.eval("MOCK.arrowTo") == "Wulan"
     assert "from Wulan, Desolace" in ns.ProfessionLine() or "Cooking" not in ns.ProfessionLine()
+
+
+def test_train_here_looks_again_only_once_a_trainer_could_be_in_reach():
+    # (2026-12-09, the owner's saved state: three professions due, every trainer of each searched every 2 s, ~17% of the
+    # Next box's redraw): with the nearest 400 yards off, no look till you've walked 340 yards or 30 s have passed
+    L, ns = boot(setup="""
+      GetProfessions = function() return 2 end
+      GetProfessionInfo = function(i) return 'Cooking', 133971, 60, 75, 0, 0, 185 end""")
+    ns.MyProfessions = L.eval("function() return { { name = 'Cooking', rank = 60, max = 75 } } end")
+    L.execute("MOCK.pw = { 1, 1000, 1000 }; MOCK.looks = 0")
+    ns.PlayerWorld = L.eval("function() return MOCK.pw[1], MOCK.pw[2], MOCK.pw[3] end")
+    ns.NearestService = L.eval("""function() MOCK.looks = MOCK.looks + 1
+      local d = math.sqrt((MOCK.pw[2] - 1400) ^ 2 + (MOCK.pw[3] - 1000) ^ 2)
+      return { area = 1637, x = 1, y = 1, who = 'Zamja' }, d end""")
+    assert ns.ProfTrainHere() is None and L.eval("MOCK.looks") == 1
+    L.execute("MOCK.gametime = MOCK.gametime + 5; MOCK.pw = { 1, 1200, 1000 }")   # 200 yards on: can't be in reach yet
+    assert ns.ProfTrainHere() is None and L.eval("MOCK.looks") == 1
+    L.execute("MOCK.gametime = MOCK.gametime + 5; MOCK.pw = { 1, 1350, 1000 }")   # 350 yards on: looked at again, here
+    row = ns.ProfTrainHere()
+    assert L.eval("MOCK.looks") == 2 and row.text == "Cooking: train Journeyman here"
