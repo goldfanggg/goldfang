@@ -16,19 +16,15 @@ local function loaded(name)
 	local f = (C_AddOns and C_AddOns.IsAddOnLoaded) or IsAddOnLoaded
 	return f and f(name) and true or false
 end
-local function age(at)
-	if not at then return nil end
-	-- 2026-11-22: kept at 0: a PC clock behind the data's timestamp printed "-3 min old"
-	local h = math.max(0, (time() - at) / 3600)
-	if h < 1 / 60 then return "just now" end
-	return h < 1 and string.format("%d min old", math.floor(h * 60)) or string.format("%.0f h old", h)
-end
+-- (2026-11-22: never under 0, a PC clock behind the data's timestamp printed "-3 min old"; ns.Ago since 2026-12-08)
+local function age(at) return at and ns.Ago(at) or nil end
 
 -- your quest log (2026-12-05 in game, the owner, a level 20 with 33 quests in his log, one taken 14 hours of play
 -- before at level 8: "I have a lot of quest items stacking... I feel like I've been picking up a lot of quests and either
 -- not doing them or not handing them in"; "maybe something else we need to monitor"): what's in it, the quests done and
 -- not handed in, the ones taken CARRY_HOURS of play ago or more (Learn.lua's accept times), and quest items in your bags
--- for no quest in your log. { n, max, done = { {title, where, hours} }, old = { {title, hours} }, left = { {name, count} } }
+-- no quest needs any more (Bags.lua's rule, ns.BagsLeftover: not your log's, the route's soon, nor one you can still take).
+-- { n, max, done = { {title, where, hours} }, old = { {title, hours} }, left = { {name, count} } }
 local CARRY_HOURS = 5
 local function zoneOf(w) return w and ns.ZoneName and ns.ZoneName(w.area) or nil end
 function ns.QuestLogReport()
@@ -42,7 +38,6 @@ function ns.QuestLogReport()
 		return (at and now and now >= at) and (now - at) / 3600 or nil
 	end
 	local out = { n = #entries, max = ns.QuestLogMax and ns.QuestLogMax() or 40, done = {}, old = {}, left = {} }
-	local need = {}   -- (the items the quests in your log want: objectives, what they start with, what they need first)
 	for _, e in ipairs(entries) do
 		local h = hours(e.id)
 		local ready = (ns.ReadyToHandIn and ns.ReadyToHandIn(e)) or e.complete
@@ -52,28 +47,21 @@ function ns.QuestLogReport()
 		elseif h and h >= CARRY_HOURS then
 			out.old[#out.old + 1] = { title = e.title or tostring(e.id), hours = h }
 		end
-		local Q = ns.Quest and ns.Quest(e.id)
-		for _, i in ipairs(Q and Q.obj and Q.obj[3] or {}) do need[i] = true end
-		for _, i in ipairs(Q and Q.need or {}) do need[i] = true end
-		if Q and Q.src then need[Q.src] = true end
 	end
 	table.sort(out.old, function(a, b) return a.hours > b.hours end)
 	local C = C_Container
-	if C and C.GetContainerNumSlots and C.GetContainerItemQuestInfo and C.GetContainerItemID then
+	if C and C.GetContainerItemID then
 		local seen = {}
-		for bag = 0, NUM_BAG_SLOTS or 4 do
-			for slot = 1, C.GetContainerNumSlots(bag) or 0 do
-				local info = C.GetContainerItemQuestInfo(bag, slot)
-				local id = C.GetContainerItemID(bag, slot)
-				-- (an objective's item: not one that starts a quest, which the guide's own step uses)
-				if id and info and info.isQuestItem and not (info.questID and info.questID > 0) and not need[id] then
-					if not seen[id] then
-						seen[id] = { name = ns.ItemInfo(id) or ("item " .. id), count = 0 }
-						out.left[#out.left + 1] = seen[id]
-					end
-					local ci = C.GetContainerItemInfo and C.GetContainerItemInfo(bag, slot)
-					seen[id].count = seen[id].count + (type(ci) == "table" and ci.stackCount or 1)
+		for _, x in ipairs(ns.BagQuestItems()) do   -- (Common.lua)
+			local id = x.item
+			-- (an objective's item: not one that starts a quest, which the guide's own step uses)
+			if id and x.questItem and not (x.q and x.q > 0) and ns.BagsLeftover and ns.BagsLeftover(id, true) then
+				if not seen[id] then
+					seen[id] = { name = ns.ItemInfo(id) or ("item " .. id), count = 0 }
+					out.left[#out.left + 1] = seen[id]
 				end
+				local ci = C.GetContainerItemInfo and C.GetContainerItemInfo(x.bag, x.slot)
+				seen[id].count = seen[id].count + (type(ci) == "table" and ci.stackCount or 1)
 			end
 		end
 	end
@@ -174,9 +162,9 @@ function ns.SelfCheck()
 		-- 2026-11-22: the quest data has both factions now (it was the account's only); one missing its steps is an old
 		-- or broken file, not something to wait for (it said "nothing to do at your level here")
 		if not why then
-			local f = UnitFactionGroup and UnitFactionGroup("player")
-			if (f == "Alliance" or f == "Horde") and not ns.qdb.steps[f == "Alliance" and "A" or "H"] then
-				why = "no " .. f .. " steps in the quest database: reinstall Goldfang, or let the companion run once"
+			local s = ns.Side()
+			if s and not ns.qdb.steps[s] then
+				why = "no " .. (s == "A" and "Alliance" or "Horde") .. " steps in the quest database: reinstall Goldfang, or let the companion run once"
 			end
 		end
 		local cur = not why and ns.GuideSteps and ns.GuideSteps(1)[1]
@@ -206,6 +194,11 @@ function ns.SelfCheck()
 					.. names(r.left, function(d) return d.name .. (d.count > 1 and (" x" .. d.count) or "") end))
 			end
 		end
+	end
+	-- the dungeon entry limit (Instances.lua, 2026-12-08): what's counted this hour, and what the game says here
+	if ns.DungeonEntriesCheck then
+		local ok, d = ns.DungeonEntriesCheck()
+		add(ok and OK or WARN, "Dungeon entries", d)
 	end
 	add(OK, "AH scan", (ns.ScanCanReplicate and ns.ScanCanReplicate()) and "full dump available (C_AuctionHouse.ReplicateItems)"
 		or "page by page (no full dump on this client)")

@@ -72,13 +72,13 @@ and whether to share data) and you can change any of them later in Settings. The
 | **Tooltips** | What an item sells for, how fast, what you've seen it at and who drops it. |
 | **Map and minimap** | Quest givers, objectives and turn-ins (with Goldfang Guide). |
 
-![The guide box: your next step and the two after it, on screen while you play](site/shots/next-box.png)
+![The guide box: your next step and the two after it, on screen while you play](../site/shots/next-box.png)
 
 ## Making gold
 
 **The Gold page** (Details > Gold, or `/gf gold`) is the place to start.
 
-![Details: the best ways to make gold right now, ranked for your goal, with raid prep and what you supply](site/shots/details.png)
+![Details: the best ways to make gold right now, ranked for your goal, with raid prep and what you supply](../site/shots/details.png)
 
 - **Got an hour?** A plan for 30 minutes, an hour or two hours: post what's in your bags, work your flips, make your
   crafts, then spend the rest on the best farm or gathering for your level. `/gf hour 45` plans any length of time.
@@ -117,7 +117,7 @@ Goldfang players at your level.
 
 **Tooltips** show what an item sells for, its last 7 days' low and high, and on a recipe, whether crafting it pays.
 
-![The AH panel: post, cancel, buy, flip and snipe, one click per action](site/shots/ah-panel.png)
+![The AH panel: post, cancel, buy, flip and snipe, one click per action](../site/shots/ah-panel.png)
 
 **The AH panel** posts no more than sells in an auction's time, never posts under your floor price, and holds your
 stock through a price dip instead of selling cheap. **Flip** lists items selling under their usual price. **Snipe**
@@ -130,7 +130,7 @@ them.
 **Details > Review** has a weekly review: where your gold came from, your best gold per hour, and a scorecard of how
 Goldfang's suggestions turned out (it says plainly when there's too little data to judge).
 
-![The weekly review: where your gold came from, and how the advice worked out](site/shots/review.png)
+![The weekly review: where your gold came from, and how the advice worked out](../site/shots/review.png)
 
 ## The leveling guide
 
@@ -148,7 +148,7 @@ and stays on a continent until the other one clearly has more for you. In each c
 order that walks least. Objectives in the same place are one step. As you play, it re-plans the next few stops from
 where you actually are.
 
-![Details > Guide: each step in order, and where to go for it](site/shots/guide.png)
+![Details > Guide: each step in order, and where to go for it](../site/shots/guide.png)
 
 There are two routes, set per character (Details > Settings > Leveling guide > Route, or `/gf path`):
 

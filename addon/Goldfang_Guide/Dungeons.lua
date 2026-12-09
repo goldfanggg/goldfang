@@ -6,7 +6,7 @@ local _, ns = ...
 
 local GREY = "|cff8d8b85"
 
-local function side() return (UnitFactionGroup and UnitFactionGroup("player") == "Alliance") and "A" or "H" end
+local function side() return ns.Side() or "H" end   -- (the Horde's when the game won't say)
 local function me() return ns.PlayerName and ns.PlayerName() or "?" end
 
 local list
@@ -220,9 +220,17 @@ local function nearest(t, level)   -- (the level's own, else the nearest the dat
 		if v then return v end
 	end
 end
-local function cut(xp, level, lvl)   -- (a quest's XP handed in at your level: the game's cut, routetime.hand_in_xp)
+-- a quest's XP handed in at your level: the game's cut (routetime.hand_in_xp); one copy, the gray-quest rule's too
+-- (GuideRoute.lua's GuideLowPays, 2026-12-08)
+local function cut(xp, level, lvl)
 	local d = level - lvl
 	return xp * ((d <= 5 and 1) or (d == 6 and 0.8) or (d == 7 and 0.6) or (d == 8 and 0.4) or (d == 9 and 0.2) or 0.1)
+end
+ns.QuestXPCut = cut
+-- the route's XP an hour at a level (the release's drun pace: routetime's questing pace), or nil without the data
+function ns.RoutePace(level)
+	local c = worthData()
+	return c and nearest(c.pace, level) or nil
 end
 -- XP an hour of a run of d at your level, and the bar it must reach there: the route's XP an hour times the data's
 -- worth (routetime.DUNGEON_WORTH: a run offered at that share of questing's pace or more). nil without the numbers
@@ -259,9 +267,29 @@ end
 
 -- the dungeon at its best for your level now, with quests still to do and worth its time (nil if none): for the Next
 -- box. The best: the most XP an hour (with the numbers), else the most XP
+-- (kept till you level, take, drop or hand in a quest, or ADVICE_FOR seconds: it was worked out at every Next box
+-- redraw, each dungeon's quests looked through, ~0.2 M instructions. 2026-12-08, the owner's Details > Speed, "Guide
+-- box" 147 ms in Stonetalon. Not before the first frame: a test calling straight in)
+local ADVICE_FOR = 30
+local adviceGen, adviceKept = 0, nil
+do
+	local f = CreateFrame("Frame")
+	for _, e in ipairs({ "QUEST_ACCEPTED", "QUEST_REMOVED", "QUEST_TURNED_IN", "PLAYER_LEVEL_UP" }) do pcall(f.RegisterEvent, f, e) end
+	f:SetScript("OnEvent", function() adviceGen = adviceGen + 1 end)
+end
+local realAdvice
 function ns.DungeonAdvice(level)
 	level = level or (UnitLevel and UnitLevel("player") or 1)
 	if ns.DungeonPlanned() then return nil end
+	local now = GetTime and GetTime() or 0
+	local key = level .. "|" .. adviceGen .. "|" .. tostring(ns.qdb) .. "|" .. tostring(ns.data)
+	local k = adviceKept
+	if ns.keptKey and k and k.key == key and now >= k.at and now - k.at < ADVICE_FOR then return k.d or nil end
+	local d = realAdvice(level)
+	adviceKept = ns.keptKey and { key = key, at = now, d = d or false } or nil
+	return d
+end
+realAdvice = function(level)
 	local log
 	local best, bestRate
 	for _, d in ipairs(ns.DungeonList()) do
@@ -283,7 +311,7 @@ function ns.DungeonAdvice(level)
 	return best
 end
 
-local function money(c) return ns.UI and ns.UI.Plain(ns.MoneyShort(c or 0)) or tostring(c) end
+local money = ns.UI.PlainShort
 
 -- Details > Dungeons
 function ns.DungeonItems()

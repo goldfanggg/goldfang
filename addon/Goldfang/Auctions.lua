@@ -11,7 +11,7 @@ local DURATION_HOURS = { 12, 24, 48 }     -- the auction durations 1/2/3
 local MAIL_DELAY = 3600                    -- sold gold can take up to an hour to reach the mailbox
 local KEEP_DAYS = 30
 
-local function secret(v) return issecretvalue and issecretvalue(v) end
+local secret = ns.Secret
 
 function ns.Auctions()
 	ns.db.auctions = ns.db.auctions or {}

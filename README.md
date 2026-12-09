@@ -21,7 +21,7 @@ GPLv3.
 
 ## Set a goal, get your next steps
 
-- **The Next box** sits on screen while you play: your goal and how far along you are, and your next three steps,
+- **The guide box** sits on screen while you play: your goal and how far along you are, and your next three steps,
   each with what it's worth. Click a step to act on it (an auction house step opens the right tab), or hover it for
   the reasoning.
 - **Steps are ranked by gold for your time.** A quest that pays well for its XP, a mob worth farming, a craft that
@@ -33,19 +33,21 @@ GPLv3.
 
 - **A leveling guide that pays**: its route is picked for the gold each level brings in, not just the XP. Step by
   step (accept these quests, do their objectives, hand them in), and every step says why it's next. It reads your
-  quest log, so it picks up wherever you are, whatever you've already done.
+  quest log, so it picks up wherever you are, whatever you've already done. Starting midway with a full quest log?
+  A short catch-up first: drop what the route won't use, finish what's nearly done, then join the route.
 - **A quest database** for every zone, with quest givers, objectives and turn-ins on your map and minimap, and a
   quest tracker.
 - **Quests ranked by the gold they pay for their XP**, so you know which ones are worth doing.
 - **Goldfang's own leveling route**, zone by zone in walking order, chosen for gold per level rather than XP alone.
-- **Is this grind worth it?** While you fight, the Next box says what the mobs in front of you are worth per hour,
+- **Is this grind worth it?** While you fight, the guide box says what the mobs in front of you are worth per hour,
   and how busy the spot is (how many mobs other players are tagging).
 
 ## Gathering and crafting
 
 - **Where to gather** at your skill: the zone with the most nodes you can work, and what an hour there brings in.
-- **Your profession climb**, step by step: what to craft for each skill-up, what the materials cost, and when to
-  visit the trainer.
+- **Your profession climb**, step by step, for every crafting profession, Cooking and First Aid too: what to craft for each
+  skill-up, what the materials cost, and when to visit the trainer. It uses what you already have first (your bank,
+  your alts, ore you can smelt), and a small panel beside your profession window says what to make next.
 - **Crafts that make money right now**, after the auction house cut, and only for things that actually sell.
 - **A shopping list** for your next stretch, which the auction house and vendor panels can fill.
 

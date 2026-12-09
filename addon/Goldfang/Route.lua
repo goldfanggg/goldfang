@@ -8,12 +8,12 @@ local function routeItems(me)
 	if not g then return { { text = "No goal data yet: the Goldfang companion adds it once it has run with your characters." } } end
 	items[#items + 1] = { header = g.name or "Goal" }
 	items[#items + 1] = { title = "Gold toward it", sub = string.format("Gold %s + goods you can sell %s, %s",
-		ns.UI.Plain(ns.MoneyShort(g.gold or 0)), ns.UI.Plain(ns.MoneyShort(g.liquid or 0)), ns.CharactersLabel()), value = ns.UI.Coin(g.total, true),
+		ns.UI.PlainShort(g.gold or 0), ns.UI.PlainShort(g.liquid or 0), ns.CharactersLabel()), value = ns.UI.Coin(g.total, true),
 		pill = math.floor((g.pct or 0) * 100 + 0.5) .. "%", pillStyle = "warn", icon = "Interface\\Icons\\INV_Misc_Coin_01" }
 	if g.training and g.training > 0 then
-		items[#items + 1] = { title = "Target", sub = string.format("Mount %s + class spells %s%s", ns.UI.Plain(ns.MoneyShort(g.mount or 0)),
-			ns.UI.Plain(ns.MoneyShort(g.training)), (g.trainingOptional or 0) > 0 and string.format(" (optional ones ~%s more)",
-			ns.UI.Plain(ns.MoneyShort(g.trainingOptional))) or ""), value = ns.UI.Coin(g.target, true), icon = "Interface\\Icons\\Ability_Mount_Raptor" }
+		items[#items + 1] = { title = "Target", sub = string.format("Mount %s + class spells %s%s", ns.UI.PlainShort(g.mount or 0),
+			ns.UI.PlainShort(g.training), (g.trainingOptional or 0) > 0 and string.format(" (optional ones ~%s more)",
+			ns.UI.PlainShort(g.trainingOptional)) or ""), value = ns.UI.Coin(g.target, true), icon = "Interface\\Icons\\Ability_Mount_Raptor" }
 	end
 	if g.hours and g.hours > 0 then
 		items[#items + 1] = { title = string.format("Level %d to %d", g.level or 0, g.goalLevel or 0), sub = g.xpSource,
@@ -91,7 +91,7 @@ function ns.QuestRouteItems(items, me)
 		for i, g in ipairs(qr.route) do
 			items[#items + 1] = { num = i, title = string.format("%s (%d-%d)", g.zone or "?", g.lo or 0, g.hi or 0),
 				sub = string.format("level %.1f to %.1f · %d quests · %s a level", g.startLevel or 0, g.endLevel or 0, g.quests or 0,
-					ns.UI.Plain(ns.MoneyShort(g.perLevel or 0))),
+					ns.UI.PlainShort(g.perLevel or 0)),
 				value = g.gph and (ns.UI.Coin(g.gph, true) .. "/h") or nil, pill = "Goldfang", pillStyle = "good",
 				icon = "Interface\\Icons\\INV_Misc_Map_01",
 				tip = string.format("%d quests you haven't done in %s, levels %d to %d: %s all in (quest gold, rewards at what they " ..
@@ -117,7 +117,7 @@ function ns.QuestRouteItems(items, me)
 			s.quests, s.own or 0, ns.UI.Plain(ns.Money(s.perLevel or 0)), ns.UI.Plain(ns.Money(s.questGold or 0)),
 			ns.UI.Plain(ns.Money(s.rewardGold or 0)), ns.UI.Plain(ns.Money(s.killGold or 0)), s.kills or 0, qr.xph or "?")
 		items[#items + 1] = { title = string.format("%s (%d-%d)", s.name, s.lo, s.hi),
-			sub = string.format("%s a level · %d quests · %d kills", ns.UI.Plain(ns.MoneyShort(s.perLevel or 0)), s.quests, s.kills or 0),
+			sub = string.format("%s a level · %d quests · %d kills", ns.UI.PlainShort(s.perLevel or 0), s.quests, s.kills or 0),
 			value = s.gph and (ns.UI.Coin(s.gph, true) .. "/h") or nil, pill = SRC_PILL[s.source] or s.source,
 			pillStyle = s.source == "Zone" and "mute" or "info", dim = s.source == "Zone", icon = "Interface\\Icons\\INV_Misc_Note_01",
 			tip = tip }
@@ -191,9 +191,9 @@ function ns.GrindLine(me)
 	elseif level < GRIND_VERDICT_LEVEL then
 		verdict = nil
 	elseif best and best.npc ~= g.npc and best.gph >= 1.5 * g.gph then
-		verdict, good = string.format("move: %s in %s pays ~%s/h", best.name, best.zone or "?", ns.UI.Plain(ns.MoneyShort(best.gph))), false
+		verdict, good = string.format("move: %s in %s pays ~%s/h", best.name, best.zone or "?", ns.UI.PlainShort(best.gph)), false
 	elseif quest and quest > g.gph * 1.2 then
-		verdict, good = string.format("questing pays more (~%s/h)", ns.UI.Plain(ns.MoneyShort(quest))), false
+		verdict, good = string.format("questing pays more (~%s/h)", ns.UI.PlainShort(quest)), false
 	elseif busy then
 		verdict, good = "worth it, but busy: a quieter spot pays more", false
 	elseif not quest then
@@ -203,7 +203,7 @@ function ns.GrindLine(me)
 	end
 	return string.format("|cff8d8b85Grinding|r %s|cff8d8b85: %s a kill, ~%d/h%s = ~%s/h (%s).|r", g.name,
 		ns.UI.Plain(ns.Money(math.floor(g.perKill + 0.5))), math.floor(g.kph + 0.5), g.measuredPace and "" or " est.",
-		ns.UI.Plain(ns.MoneyShort(g.gph)), g.source) .. (verdict and (" " .. (good and "|cff5fbf5f" or "|cffe0a040") .. verdict .. "|r") or "")
+		ns.UI.PlainShort(g.gph), g.source) .. (verdict and (" " .. (good and "|cff5fbf5f" or "|cffe0a040") .. verdict .. "|r") or "")
 end
 
 function ns.CrowdLine()

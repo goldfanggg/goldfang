@@ -19,6 +19,7 @@ import time
 import pandas as pd
 
 from . import analytics as A
+from . import goldmethods as GM   # (resale held to a vendor's selling price: Black Lotus at 50g)
 
 # ---- outcomes
 MIN_TRIES = 3            # auctions before your own sell rate replaces the region's
@@ -144,7 +145,7 @@ def flips(con, addons: str | None, deposit_rate: float, prices: pd.DataFrame | N
     snap = con.execute("SELECT MAX(last_modified) FROM ah_snapshots WHERE house_id=? AND kind='commodities'", (A.HOUSE_ID,)).fetchone()
     if not snap or not snap[0]:
         return {"at": None, "list": [], "hold": []}
-    p = (prices if prices is not None else A.current_prices(con)).set_index("item_id")
+    p = GM.cap_frame(prices if prices is not None else A.current_prices(con)).set_index("item_id")
     ok = _liquid(p)
     if ok.empty:
         return {"at": int(snap[0]), "list": [], "hold": []}
@@ -274,7 +275,7 @@ def snipe_prices(con, addons: str | None, deposit_rate: float, prices: pd.DataFr
     (s x 0.95 - d) / (1 + FLIP_MIN_MARGIN). Commodities then get a live search and the flip rule on their listings
     (resale capped 1c under the listings left, at most `c` units); anything else (gear, BoE) is only listed for you
     to check, since one price per item can't tell a good random suffix from a bad one."""
-    p = (prices if prices is not None else A.current_prices(con)).set_index("item_id")
+    p = GM.cap_frame(prices if prices is not None else A.current_prices(con)).set_index("item_id")
     ok = _liquid(p)
     commodities = {int(r[0]) for r in con.execute(
         "SELECT DISTINCT item_id FROM ah_last_listings WHERE house_id=? AND kind='commodities'", (A.HOUSE_ID,))}
@@ -438,9 +439,35 @@ DIP_DAYS = 2              # a "dip": down FALLING+ over the last 2 days. The adv
                           # bounce (next day: median +3.7%, 49% up 5%+ vs 31% of all items), so dips mean hold / buy
 
 
+# Only the dips that bounce (2026-12-09, the owner: five things held off the AH panel, Sanguine Handwraps among them,
+# "why are these not being suggested to be posted, when there's clearly profit?"). Over 17 days of hourly snapshots,
+# 44,181 dips: the next day's median was +0.0% for all of them, -1.0% for items selling under 1 a day, and -5.0% where
+# the price was already back at its 7-day median (a spike wearing off, as the Handwraps': 46% down in 2 days, 10% in 7,
+# 3.9 a day). Items selling DIP_MIN_SOLD+ a day region-wide that were down FALLING+ over the TREND_DAYS too: +14.2%
+# (59% up 5%+, 24% down 5%+; n 4,011, 1,529 items); the rest of the 5+ a day ones +1.1%, under 5 a day +0.0%.
+# (The 7-day change stands in for "under its 7-day median", +16.9%, as the price feed sends it for houses with no
+# snapshots of yours.)
+DIP_MIN_SOLD = 5.0
+
+
 def dips(con) -> dict:
-    """{item: change} for items down FALLING+ over the last DIP_DAYS days (the window the scorecard backtested)."""
-    return {i: chg for i, (chg, _) in price_trends(con, days=DIP_DAYS).items() if chg <= FALLING}
+    """{item: change} for items down FALLING+ over the last DIP_DAYS days (the window the scorecard backtested) that
+    also sell DIP_MIN_SOLD+ a day region-wide and are down FALLING+ over TREND_DAYS: the dips that have bounced."""
+    two = price_trends(con, days=DIP_DAYS)
+    if not two:
+        return {}
+    week = price_trends(con, days=TREND_DAYS)
+    sold = _region_sold(con)
+    return {i: chg for i, (chg, _) in two.items()
+            if chg <= FALLING and i in week and week[i][0] <= FALLING and sold.get(i, 0) >= DIP_MIN_SOLD}
+
+
+def _region_sold(con) -> dict:
+    """{item: region sold per day} (the auction data's)"""
+    p = A.current_prices(con)
+    if p.empty or "DBRegionSoldPerDay" not in p:
+        return {}
+    return {int(i): float(v) for i, v in zip(p["item_id"], p["DBRegionSoldPerDay"].fillna(0))}
 
 
 RISEN = 0.10              # up 10%+ over the last 2 days. The other half of the scorecard's finding (2026-11-15): flat items
@@ -455,24 +482,49 @@ def rises(con) -> dict:
 
 def price_trends(con, days: int = TREND_DAYS) -> dict:
     """{item: (change, hours)}: the AH market price (cheapest 15% of listings) at the end of the last `days` of hourly
-    snapshots vs the start, as a fraction (-0.18 = down 18%), and how many hours that spans."""
-    rows = _df(con, "SELECT s.item_id, sn.last_modified AS t, s.market_unit FROM ah_item_stats s JOIN ah_snapshots sn "
-                    "ON sn.snapshot_id = s.snapshot_id WHERE sn.house_id=? AND s.market_unit > 0 AND sn.last_modified >= "
-                    "(SELECT MAX(last_modified) FROM ah_snapshots WHERE house_id=?) - ?",
-               (A.HOUSE_ID, A.HOUSE_ID, days * 86400))
-    out = {}
-    if rows.empty:
-        return feed_trends(days)
+    snapshots vs the start, as a fraction (-0.18 = down 18%), and how many hours that spans.
+    2026-12-08: an export asked 27 times (154 s), each reading the week again and going item by item. Now the week is
+    read once and every item worked out at once (trends_of, the price feed's math too), kept in a run cache."""
+    def build():   # (None: no snapshots in the window, the feed's then)
+        rows, newest = _trend_rows(con, max(days, TREND_DAYS))
+        if newest is None or not (rows["t"] >= newest - days * 86400).any():
+            return None
+        return trends_of(rows, newest - days * 86400)
+    out = A.cached(("price_trends", days), con, (A.HOUSE_ID, TREND_EDGE_HOURS, TREND_MIN_HOURS, _trend_rows), build)
+    return feed_trends(days) if out is None else dict(out)
+
+
+def _trend_rows(con, days: int):
+    """(rows (item_id, t, market_unit) of the house's last `days` of snapshots, the newest snapshot's time or None)"""
+    def build():
+        newest = con.execute("SELECT MAX(last_modified) FROM ah_snapshots WHERE house_id=?", (A.HOUSE_ID,)).fetchone()[0]
+        rows = _df(con, "SELECT s.item_id, sn.last_modified AS t, s.market_unit FROM ah_item_stats s JOIN ah_snapshots sn "
+                        "ON sn.snapshot_id = s.snapshot_id WHERE sn.house_id=? AND s.market_unit > 0 AND sn.last_modified >= ?",
+                   (A.HOUSE_ID, (newest or 0) - days * 86400))
+        return rows, newest
+    return A.cached(("trend_rows", days), con, (A.HOUSE_ID,), build)
+
+
+def trends_of(rows: pd.DataFrame, since) -> dict:
+    """price_trends' {item: (change, hours)} over rows (item_id, t, market_unit) from `since` on, every item at once
+    (also the price feed's, pricefeed.trends): an item spanning TREND_MIN_HOURS+ with 6+ rows, the median of its first
+    TREND_EDGE_HOURS against the median of its last"""
+    g = rows[rows["t"] >= since]
+    if g.empty:
+        return {}
+    by = g.groupby("item_id")["t"]
+    t0, t1 = by.transform("min"), by.transform("max")
     edge = TREND_EDGE_HOURS * 3600
-    for iid, g in rows.groupby("item_id"):
-        t0, t1 = g["t"].min(), g["t"].max()
-        hours = (t1 - t0) / 3600
-        if hours < TREND_MIN_HOURS or len(g) < 6:
+    first = g[g["t"] <= t0 + edge].groupby("item_id")["market_unit"].median()
+    last = g[g["t"] >= t1 - edge].groupby("item_id")["market_unit"].median()
+    span = (by.max() - by.min()) / 3600
+    count = by.size()
+    out = {}
+    for iid, f in first.items():
+        h = float(span[iid])
+        if h < TREND_MIN_HOURS or count[iid] < 6 or not f or f <= 0:
             continue
-        first = g.loc[g["t"] <= t0 + edge, "market_unit"].median()
-        last = g.loc[g["t"] >= t1 - edge, "market_unit"].median()
-        if first and first > 0:
-            out[int(iid)] = (float(last / first - 1), float(hours))
+        out[int(iid)] = (float(last[iid] / f - 1), h)
     return out
 
 

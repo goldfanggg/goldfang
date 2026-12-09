@@ -1,0 +1,308 @@
+"""The 2026-12-07 memory pass (a fresh install was 7,434 KB after login against the 7,500 KB budget, OWN_KB): what was
+made smaller gives the same answers as before, on the data a release ships (release-data/). The figure itself is pinned
+in tests/test_dryrun.py (FRESH_KB); python -m wowgold.dryrun --memory says where a fresh install's memory goes.
+
+  - the route's order (Quests.lua's ns.qdb.guide, ~1,600 quests a table slot each) packed as it loads (Pack.lua's
+    ns.PackNumbers): ns.GuideOrder as the table gave it
+  - the guide's quests with a step: no table of their own (GS.inGuide), told by their first step (GS.InGuide,
+    GS.EachInGuide): every quest the route's steps name
+  - a quest's next in chain and the item that starts it read from its row (ns.QuestChainNext, ns.QuestStartItem), not
+    by decoding the quest: as the decoded quest says, for every quest
+  - kept NPC and object records without a table each saying what they came from: the same fields, the same record again
+  - the camps' mob names kept as numbers in one sorted list (Danger.lua): the same NPCs for each name
+  - the services' places three numbers each (Services.lua): the same nearest, in a straight line
+  - arrays that are done growing at their own size (ns.FitArray)"""
+import re
+
+import pytest
+
+lupa = pytest.importorskip("lupa.lua51")
+
+from tests.test_addon_lua import ADDON, FILES, GUIDE, GUIDE_FILES   # noqa: E402
+from tests.test_guide import SETUP, asked   # noqa: E402
+from wowgold import dataformat as DF   # noqa: E402
+from wowgold import dryrun   # noqa: E402
+
+REL = dryrun.ROOT / "release-data"
+if not (REL / "Quests.lua").is_file():
+    pytest.skip("no release-data/ (run from the source)", allow_module_level=True)
+QUESTS_LUA = (REL / "Quests.lua").read_text(encoding="utf-8")
+GUIDE_LUA = (REL / "GuideData.lua").read_text(encoding="utf-8")
+
+# (whose side: UnitFactionGroup reads MOCK.faction)
+FACTION = "UnitFactionGroup = function() return MOCK.faction or 'Horde' end\n"
+
+
+def load(faction="Horde"):
+    """Goldfang and its guide as a release ships them: the source with release-data/'s quest data in the shipped files"""
+    L = lupa.LuaRuntime(unpack_returned_tuples=True)
+    L.execute((dryrun.ROOT / "tests" / "wow_mock.lua").read_text(encoding="utf-8"))
+    L.execute(SETUP + FACTION + f"MOCK.faction = '{faction}'")
+    shipped = {DF.SHIPPED["quests"]: DF.shipped_text(QUESTS_LUA, "quests"),
+               DF.SHIPPED["guide"]: DF.shipped_text(GUIDE_LUA, "guide")}
+    ns = L.table()
+    for name in FILES:
+        L.eval("loadstring")(shipped.get(name) or (ADDON / name).read_text(encoding="utf-8"), "@" + name)("Goldfang", ns)
+    gns = L.table()
+    for name in GUIDE_FILES:
+        L.eval("loadstring")(shipped.get(name) or (GUIDE / name).read_text(encoding="utf-8"), "@" + name)("Goldfang_Guide", gns)
+    L.execute("MOCK.fire('ADDON_LOADED', 'Goldfang')")
+    asked(L, ns)
+    return L, ns
+
+
+@pytest.fixture(scope="module")
+def horde():
+    return load("Horde")
+
+
+def packed_rows(name: str) -> dict[int, str]:
+    """release Quests.lua's packed table: id -> row"""
+    i = QUESTS_LUA.index(f"ns.qdb.{name} = ns.Packed({{")
+    j = QUESTS_LUA.index("\n})", i)
+    out = {}
+    for line in QUESTS_LUA[i:j].replace("\\n", "\n").split("\n"):
+        m = re.match(r"(-?\d+)=(.*)$", line)
+        if m:
+            out[int(m.group(1))] = m.group(2).rstrip('",')
+    return out
+
+
+def lua_table_line(text: str, key: str) -> dict:
+    """a one-line `ns.qdb.<key> = {[k]="v",...}` table: {k: v}"""
+    line = next(ln for ln in text.split("\n") if ln.startswith(f"ns.qdb.{key} = {{"))
+    return {(int(k) if k.isdigit() else k.strip('"')): v for k, v in re.findall(r'\[("?[^\]"]+"?)\]="([^"]*)"', line)}
+
+
+# ------------------------------------------------------------------------------------------------- the route's order
+def test_the_routes_order_packed_as_it_loads_gives_each_quest_its_place(horde):
+    L, ns = horde
+    want = {int(q): int(p) for q, p in re.findall(r"^G\[(\d+)\]=(\d+)$", QUESTS_LUA, re.M)}
+    assert len(want) > 1000
+    assert L.eval("function(ns) local mt = getmetatable(ns.qdb.guide); return mt ~= nil and mt.packed ~= nil end")(ns)
+    got = L.eval("""function(ns, ids) local out = {} for _, q in ipairs(ids) do out[q] = ns.GuideOrder(q) or false end
+      return out end""")(ns, L.table_from(list(want)))
+    assert {q: got[q] for q in want} == want
+    rows = L.eval("function(ns) local out = {} for q, p in ns.Rows(ns.qdb.guide) do out[q] = tonumber(p) end return out end")(ns)
+    assert dict(rows.items()) == want
+    others = [q for q in packed_rows("quests") if q not in want][:300]
+    assert L.eval("function(ns, ids) for _, q in ipairs(ids) do if ns.GuideOrder(q) ~= nil then return q end end end")(
+        ns, L.table_from(others)) is None
+
+
+def test_pack_numbers_leaves_any_other_table_as_it_was(horde):
+    L, ns = horde
+    assert L.eval("""function(ns)
+      local a, b, c, d = { [1] = 'x' }, { a = 1 }, { [1] = 1.5 }, {}
+      local e = setmetatable({ [1] = 2 }, {})
+      return ns.PackNumbers(a) == a and ns.PackNumbers(b) == b and ns.PackNumbers(c) == c and ns.PackNumbers(d) == d
+        and ns.PackNumbers(e) == e and ns.PackNumbers(nil) == nil end""")(ns)
+    assert L.eval("""function(ns)
+      local t = {} for i = 1, 500 do t[i * 7] = i end
+      local p = ns.PackNumbers(t, 10)
+      for k, v in pairs(t) do if tonumber(p[k]) ~= v then return false end end
+      return p[3] == nil and p[0] == nil end""")(ns)
+
+
+# ------------------------------------------------------------------------------------- the guide's quests with a step
+def route_quests(raw: str) -> set[int]:
+    """the quests the guide's parse() gives a step (GuideRoute.lua): a, c and t steps (p: an accept for later), one
+    quest or several (q+q, q|q); spare (s), leg (z), race (r) and class (k) entries aren't steps"""
+    out = set()
+    for k, q in re.findall(r"([A-Za-z])([\d+|]+)", raw):
+        if k == "p":
+            k = "a"
+        if k in "act" and len(k) == 1:
+            out |= {int(x) for x in re.findall(r"\d+", q)}
+    return out
+
+
+@pytest.mark.parametrize("faction,side", [("Horde", "H"), ("Alliance", "A")])
+def test_the_guide_has_a_step_for_every_quest_its_route_names_and_no_other(faction, side):
+    L, ns = load(faction)
+    steps = lua_table_line(GUIDE_LUA, "steps")
+    money = L.eval("function(ns) return ns.MountMoney() and true or false end")(ns)
+    want = route_quests(steps[side] + ((" " + steps.get(side + ".money", "")) if money else ""))
+    assert len(want) > 1000
+    got = L.eval("""function(ns)
+      ns.GuideLegAreas()   -- (parses the route)
+      local GS, out, n = ns.GuideShared, {}, 0
+      for q in GS.EachInGuide() do n = n + 1; out[n] = q end
+      return out end""")(ns)
+    got = list(got.values())
+    assert len(got) == len(set(got)), "a quest given twice"
+    assert set(got) == want
+    others = [q for q in packed_rows("quests") if q not in want][:400]
+    assert L.eval("""function(ns, want, others)
+      local GS = ns.GuideShared
+      for _, q in ipairs(want) do if not GS.InGuide(q) then return 'missing ' .. q end end
+      for _, q in ipairs(others) do if GS.InGuide(q) then return 'extra ' .. q end end
+      return GS.inGuide == nil and 'ok' or 'a table again' end""")(ns, L.table_from(sorted(want)), L.table_from(others)) == "ok"
+
+
+# ----------------------------------------------------------------------------- fields read from a quest's row alone
+def test_a_quests_next_in_chain_and_starting_item_read_from_its_row_are_the_decoded_quests(horde):
+    L, ns = horde
+    bad = L.eval("""function(ns)
+      local bad, n = {}, 0
+      for id in ns.Rows(ns.qdb.quests) do
+        n = n + 1
+        local Q = ns.Quest(id)
+        local st = Q and Q.start
+        local item = nil
+        if st and not (st[1] and st[1][1]) and not (st[2] and st[2][1]) and st[3] and st[3][1] then item = st[3][1] end
+        if ns.QuestChainNext(id) ~= Q.nxt then bad[#bad + 1] = 'next ' .. id end
+        if ns.QuestStartItem(id) ~= item then bad[#bad + 1] = 'item ' .. id end
+        if ns.GuideStartItem(id) ~= item then bad[#bad + 1] = 'guide item ' .. id end
+      end
+      return table.concat(bad, ', '), n end""")(ns)
+    assert bad[0] == "" and bad[1] > 3000, bad[0][:500]
+    # (a table row, an older file's or a test's: as the decoded quest says)
+    assert L.eval("""function(ns)
+      local was = ns.qdb.quests
+      ns.qdb.quests = { [5] = { 'Old', 3, 1, 12, { {}, {}, { 77 } }, nil, nil, nil, 6 } }
+      local ok = ns.QuestChainNext(5) == 6 and ns.QuestStartItem(5) == 77 and ns.QuestStartItem(9) == nil
+      ns.qdb.quests = was
+      return ok end""")(ns)
+
+
+def test_the_routes_quests_an_item_starts_are_read_once_and_the_same(horde):
+    L, ns = horde
+    bad = L.eval("""function(ns)
+      ns.GuideLegAreas()
+      local GS, bad, items = ns.GuideShared, {}, 0
+      for q in GS.EachInGuide() do
+        local want = ns.QuestStartItem(q)
+        if GS.steps.itemStart[q] ~= want then bad[#bad + 1] = q end
+        if want then items = items + 1 end
+      end
+      return table.concat(bad, ','), items end""")(ns)
+    assert bad[0] == "" and bad[1] > 5
+
+
+def test_a_quests_place_objective_is_the_datas(horde):
+    L, ns = horde
+    trig = lua_table_line(GUIDE_LUA, "trig")
+    assert len(trig) > 50
+    got = L.eval("""function(ns, ids) local out = {}
+      for _, q in ipairs(ids) do local t = ns.GuideTrigOf(q); out[q] = t and { t.area, t.x, t.y } or false end
+      return out end""")(ns, L.table_from(list(trig)))
+    for q, v in trig.items():
+        assert got[q] and list(got[q].values()) == [float(n) for n in v.split(",")], (q, v)
+    others = [q for q in packed_rows("quests") if q not in trig][:300]
+    assert L.eval("function(ns, ids) for _, q in ipairs(ids) do if ns.GuideTrigOf(q) then return q end end end")(
+        ns, L.table_from(others)) is None
+
+
+# --------------------------------------------------------------------------------------- kept NPC and object records
+def test_npc_and_object_records_have_the_rows_fields_and_are_kept(horde):
+    L, ns = horde
+    npcs, objects = packed_rows("npcs"), packed_rows("objects")
+    sample_n = sorted(npcs)[::25]
+    sample_o = sorted(objects)[::5]
+    got = L.eval("""function(ns, ns_ids, os_ids)
+      local out = {}
+      local function pts(sp) local t = {} for z, p in pairs(sp or {}) do t[#t + 1] = z .. ':' .. #p end table.sort(t) return table.concat(t, '|') end
+      for _, id in ipairs(ns_ids) do
+        local n = ns.QNpc(id)
+        out['n' .. id] = table.concat({ n.name or '', tostring(n.min), tostring(n.max), tostring(n.zone), n.f or '', n.floor or '',
+          n.path and 'path' or '', pts(n.spawns), tostring(ns.QNpc(id) == n) }, '/')
+      end
+      for _, id in ipairs(os_ids) do
+        local o = ns.QObject(id)
+        out['o' .. id] = table.concat({ o.name or '', tostring(o.zone), o.floor or '', pts(o.spawns), tostring(ns.QObject(id) == o) }, '/')
+      end
+      return out end""")(ns, L.table_from(sample_n), L.table_from(sample_o))
+
+    def spawn_text(raw):
+        parts = []
+        for z, pts in re.findall(r"(\d+):([^|]+)", raw or ""):
+            parts.append(f"{int(z)}:{len([v for v in pts.split(',') if v])}")
+        return "|".join(sorted(parts))
+
+    for id in sample_n:
+        f = (npcs[id].split("\t") + [""] * 8)[:8]
+        want = "/".join([f[0], str(int(f[1])) if f[1] else "nil", str(int(f[2])) if f[2] else "nil", str(int(f[3])) if f[3] else "nil",
+                         f[4], f[7], "path" if f[6] else "", spawn_text(f[5]), "true"])
+        assert got[f"n{id}"] == want, (id, npcs[id][:200])
+    for id in sample_o:
+        f = (objects[id].split("\t") + [""] * 4)[:4]
+        want = "/".join([f[0], str(int(f[1])) if f[1] else "nil", f[3], spawn_text(f[2]), "true"])
+        assert got[f"o{id}"] == want, (id, objects[id][:200])
+    # where you found one (Learn.lua) or other saved data: a new record, with the same fields from the data
+    assert L.eval("""function(ns, id)
+      local a = ns.QNpc(id)
+      ns.db = setmetatable({}, { __index = ns.db })
+      local b = ns.QNpc(id)
+      return a ~= b and a.name == b.name and a.zone == b.zone and ns.QNpc(id) == b end""")(ns, sample_n[0])
+
+
+# ------------------------------------------------------------------------------------------------- the camps' names
+def test_each_camps_mob_name_finds_exactly_the_npcs_of_that_name(horde):
+    L, ns = horde
+    by_name: dict[str, set[int]] = {}
+    for id, row in packed_rows("npcs").items():
+        by_name.setdefault(row.split("\t")[0], set()).add(id)
+    camps = lua_table_line(GUIDE_LUA, "camps")
+    names = set()
+    for raw in camps.values():
+        for lo, f, name in re.findall(r"[\d.]+,[\d.]+,[\d.]+,(\d+),\d+,\d,([A-Za-z]*),([^;]*)", raw):
+            if f == "" and int(lo) <= 63:   # (holdable: the camps a hold looks at, Danger.lua)
+                names.add(name)
+    assert len(names) > 1000
+    got = L.eval("""function(ns, names) local out = {}
+      for _, nm in ipairs(names) do out[nm] = table.concat(ns.DangerCampIds(nm), ',') end return out end""")(
+        ns, L.table_from(sorted(names)))
+    for nm in names:
+        assert got[nm] == ",".join(str(i) for i in sorted(by_name.get(nm, ()))), nm
+
+
+# ------------------------------------------------------------------------------------------------- services' places
+@pytest.mark.parametrize("kind", ["repair", "food", "mail", "flight", "general"])
+def test_the_nearest_service_in_a_straight_line_is_the_one_looking_through_them_all_finds(horde, kind):
+    L, ns = horde
+    res = L.eval("""function(ns, kind)
+      local side = UnitFactionGroup('player') == 'Alliance' and 'A' or 'H'
+      local out = {}
+      for _, at in ipairs({ { 0.1, 0.1 }, { 0.4, 0.45 }, { 0.5, 0.5 }, { 0.93, 0.2 } }) do
+        MOCK.px, MOCK.py = at[1], at[2]
+        ns.ServicePlacesReset()
+        local t, yards = ns.NearestService(kind, true)
+        -- (looking through them all: the first nearest in the list's order)
+        local mc, mn, mw = ns.PlayerWorld()
+        local best, bd
+        for _, thing in ipairs(ns.ServiceList(kind)) do
+          if not thing.f or thing.f:find(side, 1, true) then
+            for area, pts in pairs(thing.spawns) do
+              for i = 1, #pts - 1, 2 do
+                local c, n, w = ns.WorldPos({ area = area, x = pts[i], y = pts[i + 1] })
+                if c == mc then
+                  local d = math.sqrt((n - mn) ^ 2 + (w - mw) ^ 2)
+                  if not bd or d < bd then best, bd = { area = area, x = pts[i], y = pts[i + 1], who = thing.name }, d end
+                end
+              end
+            end
+          end
+        end
+        out[#out + 1] = (t and (t.area .. ' ' .. t.x .. ' ' .. t.y .. ' ' .. t.who .. ' ' .. string.format('%.3f', yards)) or 'none')
+          .. ' | ' .. (best and (best.area .. ' ' .. best.x .. ' ' .. best.y .. ' ' .. best.who .. ' ' .. string.format('%.3f', bd)) or 'none')
+      end
+      return out end""")(ns, kind)
+    lines = list(res.values())
+    assert any("none" not in ln for ln in lines)
+    for ln in lines:
+        a, b = ln.split(" | ")
+        assert a.rsplit(" ", 1)[1] == b.rsplit(" ", 1)[1], ln   # the same distance (the same one, or one as near)
+
+
+# ------------------------------------------------------------------------------------------------ arrays at their size
+def test_fit_array_keeps_an_arrays_values_and_leaves_short_and_very_long_ones(horde):
+    L, ns = horde
+    assert L.eval("""function(ns)
+      local t = {} for i = 1, 300 do t[i] = (i % 3 == 0) and false or i end
+      local f = ns.FitArray(t)
+      if f == t or #f ~= 300 then return false end
+      for i = 1, 300 do if f[i] ~= t[i] then return false end end
+      local s = { 1, 2, 3 }
+      local big = {} for i = 1, 5000 do big[i] = i end
+      return ns.FitArray(s) == s and ns.FitArray(big) == big and #ns.FitArray(t, 100) == 100 end""")(ns)

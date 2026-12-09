@@ -276,6 +276,17 @@ def theirs_out(per: dict, faction: str, zone_names: dict) -> dict:
     return out
 
 
+NODE_ZONES = 6   # a gathering node's zones in Quests.lua, most up first
+
+
+def node_row(prof: str, skill: int, per: dict) -> str:
+    """A gathering node's row in Quests.lua's nodes: "M:175|zone:count:x,y;...", its NODE_ZONES zones with most up at once
+    first (gamedata.gather_nodes {zone: [up, x, y]}; 2026-12-08: was its spots, a spot counted under every node it can
+    become); whole numbers, at least 1, as the addon reads them"""
+    top = sorted(per.items(), key=lambda kv: -kv[1][0])[:NODE_ZONES]
+    return f"{prof}:{skill}|" + ";".join(f"{z}:{max(1, round(n))}:{x:g},{y:g}" for z, (n, x, y) in top)
+
+
 def zone_frames(pairs) -> dict:
     """{zone: (map, (a, b), (c, d))}: each zone's map percent from Classic's world yards, x% = a * world y + b and
     y% = c * world x + d (the game's maps: x across runs against world y, y down against world x), fitted to pairs
@@ -303,6 +314,16 @@ def zone_frames(pairs) -> dict:
         if fx and fy and fx[0] < 0 and fy[0] < 0:
             out[z] = (m, fx, fy)
     return out
+
+
+def pickpocket(con, npcs: dict, hostile: set) -> list[int]:
+    """The quest data's mobs a rogue can Pick Pocket (2026-12-08, the gold methods report: "pickpocket here" while
+    leveling, Pickpocket.lua): those Classic gives pickpocket loot (classicdb VERSION 19). Classic's: Forever may differ"""
+    try:
+        have = {int(n) for (n,) in con.execute("SELECT npc FROM classic_pickpocket")}
+    except Exception:  # noqa: BLE001  (an import before VERSION 19: none, and no hint)
+        return []
+    return sorted(n for n in hostile if n in npcs and n in have)
 
 
 def _classic_places(con, npcs: dict, objects: dict, npc_names: dict, obj_names: dict, hostile: set) -> None:
@@ -363,7 +384,12 @@ def _classic_places(con, npcs: dict, objects: dict, npc_names: dict, obj_names: 
                 npcs[nid]["path"] = path
 
 
-ESCORT = __import__("re").compile(r"\b(escort|escorting|protect|defend|lead|rescue|free|help .* escape|safely|must reach)\b", 2)
+# an escort: its completion text, by the words' stems ("Kaya Escorted to Camp Aparaje": the whole word "escort" missed it;
+# 2026-12-08, the owner escorting Kaya while the guide sent him to Boulderslide Ravine), or its objective text's
+# "Escort ..." (ESCORT_OBJ: only that word there, the others are common in kill quests' texts). Measured on Forever's
+# quest data: 11 more, every one an escort (Protect Kaya, Stinky's Escape, Wandering Shay, Torek's Assault...)
+ESCORT = __import__("re").compile(r"\b(escort\w*|protect\w*|defend\w*|lead|rescue\w*|free[ds]?|help .* escape|safely|must reach)\b", 2)
+ESCORT_OBJ = __import__("re").compile(r"\bescort\w*\b", 2)
 
 
 def _trigger_text(v) -> str:
@@ -698,6 +724,9 @@ def _map_yards(con) -> dict:
         return {}
 
 
+RANK_BOOKS = (16072, 16084, 16083)   # Expert Cookbook, Expert First Aid - Under Wraps, Expert Fishing - The Bass and You
+
+
 def build(con, addons: str | None, drop_items: set | None = None, value_quest=None, factions=("H",),
           own_times: bool = True, own_drops: bool = True, route_cache=None, gather=None, value_steady=None,
           own_trainers: bool = True, route_steps: dict | None = None, not_in_game=None) -> dict:
@@ -732,6 +761,10 @@ def build(con, addons: str | None, drop_items: set | None = None, value_quest=No
     classic = {}
     try:
         C.ensure(con)
+        # (what an object summons: classic_summon, by the quests' objectives below; read once the import's current)
+        summons = {}
+        for n, g in con.execute("SELECT npc, go FROM classic_summon"):
+            summons.setdefault(int(n), []).append(int(g))
         for q, money, xp, kills, items, qtype, players in con.execute(
                 "SELECT quest, money, xp, kills, items, qtype, players FROM classic_quests"):
             classic[int(q)] = (money, xp, json.loads(kills or "[]"), json.loads(items or "[]"), qtype or 0, players or 0)
@@ -822,7 +855,9 @@ def build(con, addons: str | None, drop_items: set | None = None, value_quest=No
                        "counts": counts or None, "timer": timers.get(qid),
                        # an escort (its completion text: "Escort Corporal Keeshan back to Redridge", "Protect Feero
                        # Ironhand"): the guide starts it at its own step, never earlier (2026-11-23)
-                       "escort": bool(ESCORT.search(_trigger_text(row(f"X-Quest-{qid}-9")))) or None}
+                       "escort": bool(ESCORT.search(_trigger_text(row(f"X-Quest-{qid}-9")))
+                                      or ESCORT_OBJ.search(" ".join(x for x in (row(f"X-Quest-{qid}-8") or [])
+                                                                    if isinstance(x, str)))) or None}
         for g in (start, finish):
             want_n |= set(g["n"]); want_o |= set(g["o"]); want_i |= set(g["i"])
         want_n |= set(obj.get("n", [])); want_o |= set(obj.get("o", [])); want_i |= set(obj.get("i", []))
@@ -842,6 +877,12 @@ def build(con, addons: str | None, drop_items: set | None = None, value_quest=No
         if need:
             quests[qid]["need"] = need
             want_i |= set(need)
+        # a target summoned by using an object (classic_summon: Goggeroc by the Resonite Cask; 2026-12-08 in game, the
+        # owner: "needed to click the stone and spawn goggeroc"): {npc: [objects]}, the objects' spawns shipped too
+        use = {n: summons[n] for n in obj.get("n", []) if n in (summons or {})}
+        if use:
+            quests[qid]["use"] = use
+            want_o |= {g for gs in use.values() for g in gs}
     # what a quest needs that its objectives don't say (wowgold.questnotes, 2026-12-01: Verog only comes when you kill
     # Kolkar), for the quests here: the guide shows it under the step
     notes = {}
@@ -920,6 +961,16 @@ def build(con, addons: str | None, drop_items: set | None = None, value_quest=No
     svc, svc_zones = {}, set()
     kinds = dict(services(addons))
     kinds["mail"] = mailboxes(addons)
+    # the rank books, as services "Book<item>" (2026-12-08, the owner at the fishing trainer for Expert: "he cant train
+    # it"; "what vendor?"): Cooking's, First Aid's and Fishing's Expert is a book a vendor sells, not the trainer's.
+    # Who sells each, from the Classic vendor table (Wulan and Shandrina the cookbook, Old Man Heming the fishing book)
+    for item in RANK_BOOKS:
+        try:
+            ids = sorted({int(r[0]) for r in con.execute("SELECT npc FROM classic_vendor WHERE item=?", (item,))})
+        except Exception:  # noqa: BLE001  (no Classic import: none)
+            ids = []
+        if ids:
+            kinds[f"Book{item}"] = ids
     for kind, ids in kinds.items():
         parts = []
         for i in ids:
@@ -1048,11 +1099,10 @@ def build(con, addons: str | None, drop_items: set | None = None, value_quest=No
         from .gamedata import gather_nodes
         from .gathering_ref import node_skills, skillup_tables
         need = node_skills(skillup_tables(addons))   # (the same skills as the companion's plan: 2026-12-01)
-        for name, per in gather_nodes(addons).items():
+        for name, per in gather_nodes(addons, con).items():
             prof, skill = need[name]
-            top = sorted(per.items(), key=lambda kv: -kv[1][0])[:6]
-            nodes[name] = f"{prof}:{skill}|" + ";".join(f"{z}:{n}:{x:g},{y:g}" for z, (n, x, y) in top)
-            used_zones.update(z for z, _ in top)
+            nodes[name] = node_row(prof, skill, per)
+            used_zones.update(sorted(per, key=lambda z: -per[z][0])[:NODE_ZONES])
     except Exception:  # noqa: BLE001  (only adds)
         nodes = {}
     node_gph, zone_level = {}, {}
@@ -1144,6 +1194,7 @@ def build(con, addons: str | None, drop_items: set | None = None, value_quest=No
             "train": {c: ",".join(f"{lv}:{cost}" for lv, cost in sorted(t.items())) for c, t in train.items()},
             "trainSpells": {c: ",".join(v) for c, v in spells.items()},
             "trainerLists": recorded,
+            "pp": pickpocket(con, npcs, hostile),
             "zones": {z: zn[z] for z in sorted(used_zones) if z in zn},
             "maps": {z: ui[z] for z in sorted(used_zones) if ui.get(z)},
             "_route_pending": db.get("_route_pending")}   # (a new route to judge: wowgold.routeguard, from the export)
@@ -1151,26 +1202,15 @@ def build(con, addons: str | None, drop_items: set | None = None, value_quest=No
 
 # ----------------------------------------------------------------------------- Quests.lua
 
-from .luapack import packed  # noqa: E402
+from .luapack import lua_str, packed  # noqa: E402
 
 def _lua_str(s) -> str:
-    return '"' + str(s).replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ").replace("\r", " ").replace("\0", "") + '"'
-
-
-def _arr(xs) -> str:
-    return "{" + ",".join(str(int(x)) for x in xs) + "}" if xs else "nil"
+    # (one line, NULs dropped: Quests.lua and GuideData.lua ship, and come out as they always have)
+    return lua_str(str(s).replace("\0", ""), oneline=True)
 
 
 def _num(x) -> str:
     return "nil" if x is None else str(int(x))
-
-
-def _giv(g) -> str:
-    if not (g["n"] or g["o"] or g["i"]):
-        return "nil"
-    if len(g["n"]) == 1 and not g["o"] and not g["i"]:
-        return str(int(g["n"][0]))   # one NPC (most quests): a number, not three tables
-    return "{" + ",".join((_arr(g["n"]), _arr(g["o"]), _arr(g["i"]))) + "}"
 
 
 def _spraw(sp) -> str:
@@ -1311,7 +1351,10 @@ def render(db: dict, at: int) -> str:
                                      1 if q.get("escort") else None,   # (an escort: 1)
                                      # (its mobs spread over the zone: done as you go, journey.SPREAD_CELLS)
                                      1 if (q["spread"] if "spread" in q else JY.is_spread(q, npcs_, objects_, items_)) else None,
-                                     _csv(q.get("need"))).rstrip("\t")   # (empty tail: nil; need: I's items)
+                                     _csv(q.get("need")),
+                                     # (what an object summons for it: "npc:obj,obj;npc:obj", questnotes.summon_objects)
+                                     ";".join(f"{int(n)}:{_csv(gs)}" for n, gs in sorted((q.get("use") or {}).items())) or None
+                                     ).rstrip("\t")   # (empty tail: nil; need: I's items)
     # NPCs, objects, items and drops: one TAB-separated string each (QuestDB.lua's row() splits them)
     L.append("-- N[id] = \"name<TAB>min level<TAB>max level<TAB>zone<TAB>friendly to (H, A, AH)<TAB>spawns zone:x,y,x,y|zone:x,y"
              "<TAB>the path it walks, zone:x,y,x,y (in order)<TAB>d downstairs, u upstairs, i inside its zone (a dungeon)\"")
@@ -1418,6 +1461,8 @@ def render(db: dict, at: int) -> str:
     # guide's step to it, Guide.lua's trigOf)
     L.append("ns.qdb.trig = {" + ",".join(f"[{int(q)}]=" + _lua_str(f"{int(a)},{x:g},{y:g}")
                                           for q, (a, x, y) in sorted((db.get("trig") or {}).items())) + "}")
+    # the mobs a rogue can Pick Pocket, "npc,npc,..." (Pickpocket.lua's hint while leveling; Classic's pickpocket loot)
+    L.append("ns.qdb.pp = " + _lua_str(",".join(str(int(n)) for n in db.get("pp") or ())))
     L.append("-- M[area id] = UI map id (map pins)")
     L.append("local M = {}; ns.qdb.maps = M")
     for z, m in sorted(db.get("maps", {}).items()):

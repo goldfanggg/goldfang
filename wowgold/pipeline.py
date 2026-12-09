@@ -375,7 +375,7 @@ def main(argv=None) -> int:
             if "report" in steps:
                 try:
                     from .report import write_weekly
-                    log(f"report: {write_weekly(root, cfg)}")
+                    log(f"report: {write_weekly(root, cfg, con=con, once_a_day=True)}")
                 except Exception as e:  # never let the report break data collection
                     log(f"report: FAILED ({type(e).__name__}: {e})")
             # the opt-in leaderboards (2026-11-30): the characters turned on in game, sharing on or off (opting in is its
@@ -400,7 +400,7 @@ def main(argv=None) -> int:
                         before = dryrun.snapshot(adir)
                     except Exception:  # noqa: BLE001  (no lupa, no install: export unchecked)
                         dryrun = None
-                    out = export(root, cfg)
+                    out = export(root, cfg, con=con)
                     log(f"addon: {out or 'Goldfang not installed in the game yet: Setup in the companion installs it'}")
                     from .addon import load_match
                     from .dataformat import ADDON_NEWER, words

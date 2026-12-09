@@ -24,7 +24,7 @@ UI.PILL = {
 	mute = { { 0.15, 0.15, 0.16, 1 }, { 0.62, 0.62, 0.60 } },
 }
 
-local function secret(v) return issecretvalue and issecretvalue(v) end
+local secret = ns.Secret
 -- a number from a size getter, or d (the getters return nothing for frames that were never sized)
 local function num(v, d) return type(v) == "number" and v or d end
 UI.num = num
@@ -557,6 +557,10 @@ end
 function UI.Plain(s)
 	return ((s or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|T.-|t", ""))
 end
+
+-- an amount of money short and plain: "12g 34s", "56s 78c", "-" for none (2026-12-08: six files had their own copy,
+-- some reading none as 0, and ~50 calls spelled it out)
+function UI.PlainShort(c) return UI.Plain(ns.MoneyShort(c)) end
 
 -- the one big action button of a panel: flat, gold when it will do something, grey when there's nothing to do
 function UI.ActionButton(parent, onClick)

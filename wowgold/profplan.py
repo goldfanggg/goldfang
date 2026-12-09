@@ -167,7 +167,8 @@ def plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None 
     fees = {int(k): v for k, v in (T.get("TrainerFees") or {}).items()}
     ranks = rank_list(T, line, faction)   # [cap, fee, skill, level, how, ref]
     vbuy, vsell = A.vendor_prices(addons)
-    p = A.current_prices(con).set_index("item_id")
+    from .goldmethods import cap_frame   # (a mat a vendor sells costs no more than that: Black Lotus at 50g)
+    p = cap_frame(A.current_prices(con)).set_index("item_id")
     sale = _sale(p, vbuy)
     names = p["name"].to_dict()
     spd = {k: v for k, v in p["DBRegionSoldPerDay"].to_dict().items() if v == v}
@@ -332,6 +333,41 @@ def plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None 
         return out
 
     known = set(info["spells"]) | free_spells(T, R, line)
+    # the reagents you hold, used up as the climb goes (2026-12-08, the owner's Cooking at 75: 95 Rainbow Fin Albacore
+    # and "need 32 Raw Rainbow Fin Albacore" with 57 Longjaw Mud Snapper in the bags. Each recipe was priced at what its
+    # reagents cost to buy, so stock you already hold didn't count). While you hold a reagent it costs what you'd get
+    # for it (after the AH's cut; a vendor's price if it doesn't sell), not what you'd pay: the recipes your stock makes
+    # go first, and buying starts when it runs out
+    left = {}
+
+    def held(i):
+        if i not in left:
+            left[i] = float(owned(i))
+        return left[i]
+
+    def own_value(i):
+        c, s2 = cost_of(i), sale(i)
+        v = s2 * (1 - A.AH_CUT) if s2 is not None else float(vsell.get(i) or 0)
+        return min(c, v) if c is not None else v
+
+    def covered(sp, ch):
+        return all(held(i) >= q / ch - 1e-9 for i, q in R[sp]["reagents"])
+
+    def craft_cost(sp, ch, stocked=False):
+        """over the 1/ch crafts a skill point with sp takes: (its cost to choose by: your stock at what it'd sell for
+        less OWN_SAVE_SHARE, as for mats you'd make from your own stock: buying wins only when it clearly saves; the
+        rest at what it costs, OWN_SAVE_SHARE more while another recipe your stock covers is there: stocked), (its
+        cost to you: the stock at what it'd sell for), (the gold spent)"""
+        choose = worth = spend = 0.0
+        for i, q in R[sp]["reagents"]:
+            need = q / ch
+            mine = min(held(i), need)
+            bought = (need - mine) * cost_of(i)
+            choose += mine * own_value(i) * (1 - OWN_SAVE_SHARE) + bought * ((1 + OWN_SAVE_SHARE) if stocked else 1)
+            worth += mine * own_value(i) + bought
+            spend += bought
+        return choose, worth, spend
+
     skill, cap = info["rank"], info["max"]
     runs, seg_mats = [], {}   # this milestone's crafts in order, and its mats
     made, crafts, mats_used, seg = {}, {}, {}, {}
@@ -381,18 +417,52 @@ def plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None 
         if first_cap is None:
             first_cap = cap
         best = None
+        usable = []
         for sp, r in recipes.items():
             if sp not in known and not (r["fee"] and r["fee"][1] <= skill):
                 continue
             ch = _chance(r["th"], skill)
-            if ch <= 0:
-                continue
+            if ch > 0:
+                usable.append((sp, r, ch))
+        # (a recipe your stock covers this point, known now: buying for another must clearly save)
+        stocked = any(sp in known and covered(sp, ch) for sp, _r, ch in usable)
+        cands = []
+        for sp, r, ch in usable:
             n = made.get(sp, 0)
             back = (r["sale"] * (1 - A.AH_CUT) if r["sale"] and n < r["absorb"] else r["vendor"]) * r["q"]
             learn = r["fee"][0] if sp not in known else 0
-            per_point = (r["cost"] - back) / ch + learn
+            choose, _worth, _spend = craft_cost(sp, ch, stocked)
+            per_point = choose - back / ch + learn
+            cands.append((per_point, sp, ch, back, learn))
             if best is None or per_point < best[0]:
                 best = (per_point, sp, ch, back, learn)
+        # Stock that goes gray soonest goes first (2026-12-08, the owner: Charred Wolf Meat and Roasted Boar Meat
+        # "should have been suggested first as they wouldnt give a skill up for much longer"). Cheapest point by point
+        # left a recipe your stock covered to go gray unused while one that keeps working was cooked first. So among the
+        # recipes your stock covers and that are worth using at all, the one that goes gray first: worth using when
+        # its points cost no more than the best way that doesn't use stock, or not clearly more (OWN_SAVE_SHARE of the
+        # stock's worth a point, or OWN_SAVE_MIN over the points the stock gives before it goes gray). Stringy Wolf
+        # Meat at 1s on the AH for a 25% green recipe is ~4s a point: it stays out (and `unused` says sell it)
+        if best is not None:
+            pick = None
+            for c in cands:
+                pp, sp, ch, back, learn = c
+                if learn or not covered(sp, ch):
+                    continue
+                alt = min((o[0] for o in cands if o[1] != sp), default=None)   # (the best other way to the point)
+                if alt is not None and pp > alt:
+                    stock_pt = craft_cost(sp, ch)[1]   # (the stock's worth a point)
+                    gray = (recipes[sp]["th"] or [None] * 4)[3] or 999
+                    n = min(int(held(i) // q) for i, q in R[sp]["reagents"])
+                    points = min(max(0, gray - skill), n * ch)
+                    extra = pp - alt
+                    if extra > OWN_SAVE_SHARE * stock_pt and extra * points > OWN_SAVE_MIN:
+                        continue
+                g = (recipes[sp]["th"] or [None] * 4)[3] or 999
+                if pick is None or (g, pp) < pick[0]:
+                    pick = ((g, pp), c)
+            if pick is not None:
+                best = pick[1]
         if not best:
             stop = f"no recipe gives skill-ups at {skill} (a recipe from a drop or quest may be needed)"
             break
@@ -411,8 +481,11 @@ def plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None 
             capital += learn
             net += learn
             training.append({"recipe": names.get(recipes[sp]["item"]) or str(sp), "fee": learn})
-        capital += r["cost"] / ch
-        net += (r["cost"] - back) / ch
+        _choose, worth, spend = craft_cost(sp, ch)
+        capital += spend
+        net += worth - back / ch
+        for i, q in R[sp]["reagents"]:   # (your stock used)
+            left[i] = max(0.0, held(i) - q / ch)
         made[sp] = made.get(sp, 0) + 1 / ch
         crafts[sp] = crafts.get(sp, 0) + 1 / ch
         seg[sp] = seg.get(sp, 0) + 1 / ch
@@ -450,6 +523,27 @@ def plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None 
             keep.append({"item": i, "name": names.get(i), "need": int(math.ceil(q)), "zones": zones})
     if keep:
         out["keep"] = keep
+    # your stock of this profession's reagents the climb leaves unused (2026-12-08, the owner: "now I have the meat but
+    # no use for it?"): what to do with it instead: the AH, at its price after the cut, where it sells; else a vendor
+    reagent_of = {}
+    for sp in known:
+        if sp in R and R[sp].get("skill_line") == line:
+            for i, _q in R[sp]["reagents"]:
+                reagent_of.setdefault(i, []).append(sp)
+    unused = []
+    for i in reagent_of:
+        have = int(stock.get(i) or 0)
+        if have <= 0 or mats_used.get(i, 0) >= have - 0.5:
+            continue
+        n = int(have - math.ceil(mats_used.get(i, 0) - 1e-9))   # (what's left after the steps' whole crafts)
+        if n <= 0:
+            continue
+        price = sale(i)
+        liquid = (spd.get(i) or 0) >= 1
+        each = int(price * (1 - A.AH_CUT)) if price is not None and liquid else None
+        unused.append({"item": i, "name": names.get(i), "qty": n, "ah": each, "vendor": int(vsell.get(i) or 0)})
+    if unused:
+        out["unused"] = sorted(unused, key=lambda u: -(u["ah"] or u["vendor"] or 0) * u["qty"])[:KEEP_LIMIT]
     # what your alts hold of the mats and of what you'd make them from: the game asks you to mail it over
     used = set()
     for m in milestones:

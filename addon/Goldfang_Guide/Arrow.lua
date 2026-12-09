@@ -84,13 +84,8 @@ end
 
 -- world position of a map point (x, y in 0-1): continent, north, west (yards)
 -- (Common.lua's, a sum from the map's corners: the arrow, the guide and the services ask this many times a frame,
--- 2026-12-04's profiler; the game's own call if that's missing)
-local function world(mapID, x, y)
-	if ns.WorldOf then return ns.WorldOf(mapID, x, y) end
-	if not (C_Map and C_Map.GetWorldPosFromMapPos and CreateVector2D) then return nil end
-	local cont, pos = C_Map.GetWorldPosFromMapPos(mapID, CreateVector2D(x, y))
-	if cont and pos then return cont, pos.x, pos.y end
-end
+-- 2026-12-04's profiler. Goldfang, which the guide needs, always has it: its fallback went 2026-12-08)
+local function world(mapID, x, y) return ns.WorldOf(mapID, x, y) end
 
 -- (ns.WorldPos, ns.PlayerWorld: Common.lua)
 
@@ -236,7 +231,6 @@ local function setArrived(on)
 	shown.arrived = on
 	if ns.GuideItemCue then pcall(ns.GuideItemCue, on) end
 end
-ns.ArrowShownState = function() return shown end   -- (tests)
 
 -- the yards the arrow shows, rounded so the text changes a few times a walk, not each tick: to the yard under 100, to
 -- 5 under 1,000, to 10 past that
@@ -481,7 +475,14 @@ function ns.ArrowUpdate()
 	end
 	-- indoors, a kill or collect step isn't "here" by distance alone: it's through a wall or the roof (2026-11-22)
 	-- (unless it's indoors too: found there, Learn.lua)
+	-- (nor where you've walked indoors yourself: the cave you're standing in. 2026-12-08 in game, the owner 5 yards from
+	-- Goggeroc's spot in a Boulderslide Ravine cave, told "It's outside: head out the door": a mob that's summoned there
+	-- has no spawn to mark it inside, Paths.lua's indoor squares do)
 	local inside = target and target.objective and not target.inside and IsIndoors and IsIndoors()
+	if inside and ns.PathIndoorAt then
+		local tmap = target.map or (ns.qdb and ns.qdb.maps and ns.qdb.maps[target.area])
+		if tmap and target.x and target.y and ns.PathIndoorAt(tmap, target.x, target.y) then inside = false end
+	end
 	if not yards then
 		aim(0)
 		setAlpha(0.3)
@@ -556,7 +557,7 @@ end
 function ns.ArrowTarget(t, title, reason)
 	if not ns.db then return end
 	target, label, why = t, title, reason
-	local on = t ~= nil and ns.db.settings.arrow ~= false and not (IsInInstance and IsInInstance())
+	local on = t ~= nil and ns.db.settings.arrow ~= false and not ns.InstanceKind()
 	if not on then
 		if frame then frame:Hide() end
 		setArrived(false)

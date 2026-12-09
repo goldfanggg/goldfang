@@ -7,9 +7,20 @@ import re
 PER_BUCKET = 24
 
 
+def lua_str(s, oneline: bool = False) -> str:
+    """s as a Lua string literal: backslashes, quotes, line breaks and NULs escaped, every other byte as it is (Lua 5.1
+    strings are bytes, so UTF-8 comes back as it went in; JSON's \\uXXXX isn't Lua). oneline: each line break a space
+    instead (a packed row, where one ends the row, and the shipped quest data, written that way from the start).
+    2026-12-08: the one copy; there were five, one leaving line breaks raw and one writing \\uXXXX. (A NUL is \\000,
+    three digits: "\\0" then a digit would read as one escape.)"""
+    s = str(s).replace("\\", "\\\\").replace('"', '\\"')
+    s = s.replace("\r", " ").replace("\n", " ") if oneline else s.replace("\n", "\\n").replace("\r", "\\r")
+    return '"' + s.replace("\0", "\\000") + '"'
+
+
 def _esc(s: str) -> str:
     """A row inside a Lua string literal: no newline (it ends a row), quotes and backslashes escaped."""
-    return str(s).replace("\\", "\\\\").replace('"', '\\"').replace("\r", " ").replace("\n", " ")
+    return lua_str(s, oneline=True)[1:-1]
 
 
 def _buckets(rows: dict[int, str], per: int) -> str:

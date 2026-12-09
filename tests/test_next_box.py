@@ -730,7 +730,7 @@ def test_the_world_maps_lines_are_on_a_frame_of_their_own_over_the_maps_layers()
     ns.DrawGuideMap(canvas, 1441, 1000, 1000, 1)
     host = ns.GuideLineHost(canvas)
     assert L.eval("function(h, c) return h:GetParent() == c end")(host, canvas)
-    assert L.eval("function(h) return h:GetFrameLevel() end")(host) == 1990    # (marks 2020, pins 2000-2010)
+    assert L.eval("function(h) return h:GetFrameLevel() end")(host) == 2019    # (just under the marks, 2020: 2026-12-08)
     assert ((40.0, 45.0), (60.0, 45.0)) in _drawn(L)
     # (each line anchored to its own parent, the lines' frame: anchored to the canvas, the game drew none on the big
     # map; 2026-12-07 in game, 0.29.44: "lines dont show on big map")

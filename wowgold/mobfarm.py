@@ -29,6 +29,7 @@ import pandas as pd
 from . import analytics as A
 from . import classicdb as C
 from . import questie as Q
+from .killtime import DUNGEONS
 
 MIN_CORPSES = 15          # looted corpses before a mob counts as measured
 PRIOR_KILLS = 20          # the Classic estimate counts as this many kills of evidence
@@ -36,12 +37,10 @@ GAP = 180                 # seconds between kills that still count as one run of
 MIN_RUN = 5               # corpses in a run before it says anything about your pace
 DEFAULT_KPH = 30          # kills an hour when nothing of yours is measured (an estimate, labelled; a warrior rests)
 # not farms: instances (their mobs don't respawn for you), and totems, critters and gas clouds (cmangos CreatureType)
-INSTANCES = {"Ragefire Chasm", "Wailing Caverns", "The Deadmines", "Shadowfang Keep", "Blackfathom Deeps", "The Stockade",
-             "Stormwind Stockade", "Gnomeregan", "Razorfen Kraul", "Scarlet Monastery", "Razorfen Downs", "Uldaman",
-             "Zul'Farrak", "Maraudon", "Sunken Temple", "The Temple of Atal'Hakkar", "Blackrock Depths", "Blackrock Spire",
-             "Lower Blackrock Spire", "Upper Blackrock Spire", "Dire Maul", "Stratholme", "Scholomance", "Molten Core",
-             "Onyxia's Lair", "Blackwing Lair", "Zul'Gurub", "Ruins of Ahn'Qiraj", "Ahn'Qiraj", "Temple of Ahn'Qiraj",
-             "Naxxramas", "Hyjal Summit", "Barrow Deeps"}
+# (the Classic dungeons' names from killtime.DUNGEONS, 2026-12-08: one table of them), and the raids
+INSTANCES = {n for _, _, names in DUNGEONS for n in names} | {
+    "Molten Core", "Onyxia's Lair", "Blackwing Lair", "Zul'Gurub", "Ruins of Ahn'Qiraj", "Ahn'Qiraj", "Temple of Ahn'Qiraj",
+    "Naxxramas", "Hyjal Summit", "Barrow Deeps"}
 # WoW Forever's own dungeons (QuestieDB's Forever dungeon table, 1.1.9: each with its entrance). 2026-12-02: none were
 # here, so their quests counted as open-world ones: the Horde route, solo too, had A Lost Memento, whose item drops only
 # inside Blackmaw Hold (and mob farms could be offered inside them)
@@ -213,9 +212,9 @@ def to_try(con, addons: str | None, level: int | None, values: dict, prices, nam
 
 
 def zones(con, char: str, values: dict, days: int = ZONE_DAYS, now: int | None = None) -> list:
-    """Per zone you've played lately: gold/hour, XP/hour, kills/hour and crowding."""
+    """Per zone you've played lately: gold/hour, XP/hour (without the rested bonus), kills/hour and crowding."""
     since = (now or int(time.time())) - days * 86400
-    m = pd.read_sql_query("SELECT zone, field_secs, xp, money, mobs_seen, mobs_tapped, mobs_samples, players_near FROM addon_minutes "
+    m = pd.read_sql_query("SELECT zone, field_secs, xp - COALESCE(rested_xp, 0) AS xp, money, mobs_seen, mobs_tapped, mobs_samples, players_near FROM addon_minutes "
                           "WHERE character=? AND t>=? AND field_secs>0 AND zone IS NOT NULL AND COALESCE(dungeon,0)=0",
                           con, params=(char, since))
     if m.empty:

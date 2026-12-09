@@ -58,6 +58,7 @@ local function slow(tag, ev, d)
 	if ok then pcall(N.note, ev and tag .. tostring(ev) or tag, d) end
 end
 P.slow = slow
+ns.SpeedSlow = function(tag, d) slow(tag, nil, d) end   -- (a moment timed by its own code: the guide pass's stretches)
 local function done(tag, ev, t0, ...)
 	local d = debugprofilestop() - t0
 	if d > SLOW_MS then slow(tag, ev, d) end
@@ -264,7 +265,7 @@ return W
 ns.SpeedLater("note", [==[
 local ns, P = ...
 local N = {}
-local function secret(v) return issecretvalue and issecretvalue(v) end
+local secret = ns.Secret
 function N.add(S, tag, ms)
 	if type(S.n) ~= "number" then S.n = 0; for _ in pairs(S.tags) do S.n = S.n + 1 end end
 	if S.n >= P.MAX_TAGS then
@@ -285,16 +286,9 @@ local function questItems()
 	if P.bagAt and t - P.bagAt < 10 and t >= P.bagAt then return P.bagQ end
 	P.bagAt = t
 	local C = C_Container
-	if not (C and C.GetContainerNumSlots and C.GetContainerItemQuestInfo) then P.bagQ = nil; return nil end
-	local n = 0
-	for bag = 0, 4 do
-		for slot = 1, C.GetContainerNumSlots(bag) or 0 do
-			local q = C.GetContainerItemQuestInfo(bag, slot)
-			if q and (q.isQuestItem or q.questID) then n = n + 1 end
-		end
-	end
-	P.bagQ = n
-	return n
+	if not (C and C.GetContainerNumSlots and C.GetContainerItemQuestInfo and ns.BagQuestItems) then P.bagQ = nil; return nil end
+	P.bagQ = #ns.BagQuestItems()
+	return P.bagQ
 end
 function N.worst(r, ms, t)
 	local e = { ms = ms, t = t }
@@ -302,8 +296,7 @@ function N.worst(r, ms, t)
 	if ok and type(z) == "string" and not secret(z) and z ~= "" then e.z = z end
 	local lv = UnitLevel and UnitLevel("player")
 	if type(lv) == "number" and not secret(lv) then e.lv = lv end
-	local fight = (InCombatLockdown and InCombatLockdown()) or (UnitAffectingCombat and UnitAffectingCombat("player"))
-	if not secret(fight) and fight then e.c = 1 end
+	if ns.InCombat() then e.c = 1 end
 	local todo = ns.GuideTodo and ns.GuideOn and ns.GuideOn() and ns.GuideTodo()
 	local s = type(todo) == "table" and todo[1]
 	local st = type(s) == "table" and (s.st or s)
@@ -352,13 +345,7 @@ local ns, P = ...
 local V = {}
 local KIND = { a = "picking up", t = "handing in", c = "questing", use = "using an item", fly = "flying", train = "training",
 	grind = "grinding" }
-local function ago(t)
-	local s = time() - (t or 0)
-	if s < 60 then return "just now" end
-	local n, u = math.floor(s / 60), " min"
-	if s >= 86400 then n, u = math.floor(s / 86400), "d" elseif s >= 3600 then n, u = math.floor(s / 3600), "h" end
-	return n .. u .. " ago"
-end
+local ago = ns.Ago
 local function plural(n, one) return n .. " " .. one .. (n == 1 and "" or "s") end
 function V.reset() if ns.db then ns.db.speed = { since = time(), tags = {}, n = 0 } end end
 function V.doing(e)

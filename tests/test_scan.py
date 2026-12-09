@@ -5,8 +5,9 @@ from tests.test_addon_lua import load_addon
 SETUP = """
 MOCK.calls = {}
 local function log(...) table.insert(MOCK.calls, table.concat({ ... }, " ")) end
-MOCK.timers = {}
-C_Timer.After = function(_, fn) table.insert(MOCK.timers, fn) end
+MOCK.timers, MOCK.deadlines = {}, {}
+-- (a page's deadline, 45 s, kept apart: the tests fire the page timers by number)
+C_Timer.After = function(d, fn) table.insert(d >= 45 and MOCK.deadlines or MOCK.timers, fn) end
 Enum.AuctionHouseFilter = { PoorQuality = 0, ArtifactQuality = 6 }
 Enum.AuctionHouseSortOrder = { Price = 0, Name = 1 }
 MOCK.pages = { { { itemKey = { itemID = 2772 }, minPrice = 300, totalQuantity = 40 }, { itemKey = { itemID = 2589 }, minPrice = 25, totalQuantity = 500 } },
@@ -44,6 +45,23 @@ def test_browse_pages_on_a_timer_until_the_ah_is_done():
     assert tuple(ns.Live(2772))[0::2] == (300, 40)
     sc = list(L.execute("return GoldfangDB.scans").values())[0]
     assert sc.mode == "browse" and sc.n == 3 and "3858:900:12" in sc.d
+
+
+def test_a_page_the_ah_never_answers_ends_the_scan_with_what_it_has():
+    # (the 2026-12-08 review: it sat on "Scanning: first page..." for good)
+    L, ns = boot()
+    ns.ScanStart()
+    L.execute("MOCK.page = 1; MOCK.fire('AUCTION_HOUSE_BROWSE_RESULTS_UPDATED')")
+    L.execute("MOCK.deadlines[1]()")                    # page 1 came: its deadline does nothing
+    assert ns.ScanRunning()
+    L.execute("MOCK.timers[1]()")                       # page 2 asked for, no answer
+    L.execute("MOCK.deadlines[2]()")
+    assert not ns.ScanRunning() and L.execute("return GoldfangDB.lastScan.n") == 2
+    # a first page that never comes: nothing to keep, the button is free again
+    L2, ns2 = boot()
+    ns2.ScanStart()
+    L2.execute("MOCK.deadlines[1]()")
+    assert not ns2.ScanRunning() and L2.execute("return GoldfangDB.lastScan") is None and ns2.ScanStart()[0]
 
 
 def test_closing_the_ah_stops_the_scan_and_keeps_what_it_read():
@@ -135,6 +153,9 @@ C_AuctionHouse.GetReplicateItemInfo = function(i) return 'x', nil, 1, 1, true, 1
     L.execute("MOCK.timers[1]()")
     assert ns.ScanLabel() == "Scanning: 80%"
     L.execute("MOCK.timers[2]()")
+    # (2,500 items: saved 1,500 a frame, the 2026-12-08 speed check)
+    assert ns.ScanLabel() == "Scanning: saving..." and L.execute("return GoldfangDB.lastScan") is None
+    L.execute("MOCK.timers[3]()")
     assert ns.ScanLabel() == "Scan prices" and L.execute("return GoldfangDB.lastScan.n") == 2500
     # closing the AH part way says it stopped, not done
     L, ns = boot()

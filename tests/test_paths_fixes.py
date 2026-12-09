@@ -83,6 +83,9 @@ end"""
 def test_a_step_you_cant_reach_by_your_routes_is_given_up_on_early():
     L, ns = boot()
     L.eval(SNAKE)(ns)
+    # (3,600 stretches: the map's first graph is built a frame at a time, the straight line meanwhile; 2026-12-08)
+    assert ns.PathRoute(MAP, 10.25, 10.25, 39.75, 10.25) is None and ns.PathGraphBuilds() == 1
+    ns.WalkPump(float("inf"))
     assert ns.PathRoute(MAP, 10.25, 10.25, 80.25, 80.25) is None
     # the snake is all one: the search used to look at all of it (3600 squares) before giving up
     assert ns.PathLastSearch() < 600

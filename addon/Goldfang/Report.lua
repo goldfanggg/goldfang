@@ -312,7 +312,9 @@ local function build()
 			return
 		end
 		local k = KIND[frame.kind]
-		local willSend = companion() and send:GetChecked() and true or false
+		-- (Copy text only copies: it keeps the report here, never sent. Only Send sends, ticked: the 2026-12-08 review,
+		-- a copy had queued it to send with the tick on by default)
+		local willSend = not copy and companion() and send:GetChecked() and true or false
 		local r = ns.ReportSave(frame.kind, what, k.expected and frame.exp.edit:GetText() or "", willSend)
 		if not r then return end
 		frame:Hide()
@@ -325,9 +327,18 @@ local function build()
 		if copy or not willSend then ns.ReportCopy(r) end
 	end
 	local saveB = UI.TextButton(frame, "Save", function() save(false) end, "GameFontNormal")
+	frame.saveB = saveB
+	-- (the button says what it does: Send with the companion and the tick on, else Save)
+	send:SetScript("OnClick", function() if frame.saveLabel then frame.saveLabel() end end)
+	frame.saveLabel = function()
+		local s = companion() and send:GetChecked()
+		saveB:SetLabel(s and "Send" or "Save")
+	end
 	saveB:SetPoint("BOTTOMRIGHT", -150, 10)
 	local copyB = UI.TextButton(frame, "Copy text", function() save(true) end, "GameFontNormal")
 	copyB:SetPoint("LEFT", saveB, "RIGHT", 8, 0)
+	frame.copyB = copyB
+	ns.reportFrame = frame   -- (tests)
 	local cancel = UI.TextButton(frame, "Cancel", function() frame:Hide() end, "GameFontNormal")
 	cancel:SetPoint("LEFT", copyB, "RIGHT", 8, 0)
 end
@@ -341,13 +352,14 @@ function ns.ReportOpen(kind)
 	if companion() then
 		frame.send:Show(); frame.send:SetChecked(true)
 		frame.sendText:SetText("Send this with the Goldfang companion (to the Goldfang team, on its next hourly run)")
-		frame.note:SetText("Not sending it? Untick, then Copy text and paste it in #bug-reports on the Goldfang Discord.")
+		frame.note:SetText("Copy text keeps it here without sending: paste it in #bug-reports on the Goldfang Discord.")
 	else
 		frame.send:Hide(); frame.send:SetChecked(false)
 		frame.sendText:SetText("No Goldfang companion on this PC: Save gives you the text to paste in #bug-reports on "
 			.. "the Goldfang Discord (" .. DISCORD .. ").")
 		frame.note:SetText("")
 	end
+	if frame.saveLabel then frame.saveLabel() end
 	frame:Show()
 	frame.what.edit:SetFocus()
 end

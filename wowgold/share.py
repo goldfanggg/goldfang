@@ -12,7 +12,9 @@ What goes up (from Goldfang's own logs; no character names, no Battle.net API da
   quests  - quest, money, XP, and the level you were (a 5-level band)
   kills   - mobs you looted: npc, corpses, and the items and counts they dropped
   nodes   - gathering: zone, item, count
-  rates   - time out in the world per zone, level band and kind (field / dungeon): hours, gold, XP
+  rates   - time out in the world per zone, level band and kind (field / dungeon): hours, gold, XP; since 2026-12-07
+            also the rested XP used (and the XP of the minutes that recorded it) and the group's size (and in an
+            instance how many were in it with you) times the hours, over the hours that recorded it
   crowd   - per zone and hour of day: mobs seen, tagged by others, players near
   learned - what Goldfang learned from your play (2026-11-22): the ~25-yard squares walked between per map (counts, no
             times or order), the ways out of caves and buildings, where mobs were looted and NPCs and objects stood
@@ -221,15 +223,26 @@ def bundle(con, last: dict | None = None, now: int | None = None, parts=None, se
         "SELECT zone, item_id, SUM(qty) FROM addon_loot WHERE kind='node' AND zone IS NOT NULL AND item_id > 0 AND t > ? "
         "GROUP BY zone, item_id", (since("nodes"),))]
     rates = {}
-    for c, t, secs, xp, money, zone, dungeon in con.execute(
-            "SELECT character, t, field_secs, xp, money, zone, dungeon FROM addon_minutes WHERE t > ? AND zone IS NOT NULL",
-            (since("rates"),)):
+    for c, t, secs, xp, money, zone, dungeon, rx, g, gi in con.execute(
+            "SELECT character, t, field_secs, xp, money, zone, dungeon, rested_xp, party, party_inside FROM addon_minutes "
+            "WHERE t > ? AND zone IS NOT NULL", (since("rates"),)):
         k = (zone, _band(level(c, t)), "dungeon" if dungeon else "field")
-        r = rates.setdefault(k, [0.0, 0, 0])
-        r[0] += (secs or 0) / 3600
+        r = rates.setdefault(k, [0.0, 0, 0, None, None, None, None, None])
+        h = (secs or 0) / 3600
+        r[0] += h
         r[1] += max(money or 0, 0)
         r[2] += xp or 0
-    b["rates"] = [[z, lv, kind, round(h, 3), g, x] for (z, lv, kind), (h, g, x) in rates.items() if h > 0]
+        if rx is not None:   # (the minutes that recorded it: their rested XP and their XP)
+            r[3], r[4] = (r[3] or 0) + rx, (r[4] or 0) + (xp or 0)
+        if g is not None:    # (the group's size and, in an instance, those in it with you, times the hours; and the hours)
+            r[5], r[7] = (r[5] or 0.0) + g * h, (r[7] or 0.0) + h
+            if gi is not None:
+                r[6] = (r[6] or 0.0) + gi * h
+    rnd = lambda v: None if v is None else round(v, 3)   # noqa: E731
+    # (2026-12-07, added at the end, the server reads the first six: the rested XP and the XP of the minutes that recorded
+    # it, the group's size and those inside with you times the hours, and the hours with the group's size known)
+    b["rates"] = [[z, lv, kind, round(h, 3), g, x, rx, rk, rnd(pg), rnd(pi), rnd(ph)]
+                  for (z, lv, kind), (h, g, x, rx, rk, pg, pi, ph) in rates.items() if h > 0]
     # (crowding isn't sent: the server didn't use it; 2026-11-15 review)
     # Goldfang's own errors (release plan section 8: error reports), with your characters' names and any folder paths out
     names = _names(con)
@@ -525,7 +538,8 @@ def _loot_prices(con) -> dict:
     """{item: what one sells for on the auction house, after its cut}; {} without prices"""
     from . import analytics as A
     try:
-        price = A.current_prices(con).set_index("item_id")["price"].to_dict()
+        from .goldmethods import capped_prices   # (held to a vendor's selling price: Black Lotus at 50g)
+        price = capped_prices(A.current_prices(con).set_index("item_id")["price"].to_dict())
     except Exception:  # noqa: BLE001  (no prices yet: loot counts nothing, the field money still does)
         return {}
     return {int(i): float(p) * (1 - A.AH_CUT) for i, p in price.items() if p == p and p and p > 0}
@@ -551,16 +565,24 @@ def week_stats(con, now: int | None = None, price: dict | None = None) -> dict:
         if c in out:
             looted.setdefault(c, set()).add(int(item))
             out[c]["earned"] += (qty or 0) * price.get(int(item), 0.0)
+    # (as the note above says: a vendor sale added only for something looted with no auction house price, grey loot.
+    # It subtracted every other one instead, from field money that never had them: the addon keeps a merchant window's
+    # money out of field money. 2026-12-08, the review: the owner's week 11% low, another character's 4%, the greys
+    # never counted)
     try:
         for c, item, money in con.execute("SELECT character, item_id, SUM(money) FROM addon_vendor_sales WHERE t >= ? AND t <= ? "
                                           "GROUP BY character, item_id", (since, now)):
-            if c in out and not (int(item) in looted.get(c, ()) and int(item) not in price):
-                out[c]["earned"] -= money or 0
+            if c in out and int(item) in looted.get(c, ()) and int(item) not in price:
+                out[c]["earned"] += money or 0
     except Exception:  # noqa: BLE001  (a database from before vendor sales were logged)
         pass
-    for c, level, region in con.execute("SELECT character, level, region FROM addon_characters"):
+    from .advisor import levels   # (the level now: the newest record of it, 2026-12-08)
+    lv_now = levels(con)
+    for c, region in con.execute("SELECT character, region FROM addon_characters"):
         if c in out:
-            out[c]["level"], out[c]["region"] = level, region
+            out[c]["region"] = region
+    for c in out:
+        out[c]["level"] = lv_now.get(c)
     for c, lv in con.execute("SELECT character, COALESCE(stop_level, level) FROM addon_sessions WHERE start >= ? "
                              "ORDER BY start", (since,)):
         if c in out and not out[c]["level"] and lv:

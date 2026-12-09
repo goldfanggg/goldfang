@@ -4,7 +4,7 @@
 -- and the map sizes the companion measures with. The guide (Goldfang_Guide, its own folder) uses them too.
 local _, ns = ...
 
-local function secret(v) return issecretvalue and issecretvalue(v) end
+local secret = ns.Secret
 
 -- the guide's own functions stand in for these when it's loaded (Goldfang_Guide's Guide.lua sets ns.HasGuide)
 ns.HasGuide = false
@@ -50,7 +50,9 @@ end
 local slotKept, slotKK, slotGen, slotAt = {}, nil, 0, -1
 if CreateFrame then
 	local bf = CreateFrame("Frame")
-	for _, e in ipairs({ "BAG_UPDATE", "BAG_UPDATE_DELAYED", "ITEM_LOCK_CHANGED" }) do pcall(bf.RegisterEvent, bf, e) end
+	-- (and a quest taken, handed in or dropped: a quest item's "isActive" changes with no bag event; ns.BagQuestItems)
+	for _, e in ipairs({ "BAG_UPDATE", "BAG_UPDATE_DELAYED", "ITEM_LOCK_CHANGED", "QUEST_ACCEPTED", "QUEST_REMOVED",
+		"QUEST_TURNED_IN" }) do pcall(bf.RegisterEvent, bf, e) end
 	bf:SetScript("OnEvent", function() slotGen = slotGen + 1 end)
 end
 function ns.BagSlot(bag, slot)
@@ -67,6 +69,32 @@ function ns.BagSlot(bag, slot)
 	end
 	return v or nil
 end
+-- the quest items in your bags as the game has them (C_Container.GetContainerItemQuestInfo): a slot each that holds a
+-- quest item or one that starts a quest, { bag, slot, item, q (the quest it starts), active (that quest's taken),
+-- questItem }. Looked at again only when a bag changes or a quest is taken, handed in or dropped (2026-12-08: the guide's
+-- pass asked the game about every slot every pass; the speed note, /gf check and the replay each had their own look).
+-- Not kept before the first frame (a test calling straight in). Read only: the same table goes to every caller
+local bagQ, bagQAt = nil, -1
+function ns.BagQuestItems()
+	local C = C_Container
+	if not (C and C.GetContainerNumSlots and C.GetContainerItemQuestInfo) then return {} end
+	if bagQ and bagQAt == slotGen and ns.keptKey then return bagQ end
+	local out, getID = {}, C.GetContainerItemID
+	for bag = 0, NUM_BAG_SLOTS or 4 do
+		for slot = 1, C.GetContainerNumSlots(bag) or 0 do
+			local info = C.GetContainerItemQuestInfo(bag, slot)
+			if info and (info.isQuestItem or info.questID) then
+				local id = getID and getID(bag, slot)
+				if not id then local c = ns.BagSlot(bag, slot); id = c and c.itemID end
+				out[#out + 1] = { bag = bag, slot = slot, item = id, q = info.questID,
+					active = info.isActive, questItem = info.isQuestItem }
+			end
+		end
+	end
+	bagQ, bagQAt = out, slotGen
+	return out
+end
+
 -- fn(...) with its time noted (no clock: as it is)
 local clock = debugprofilestop
 function ns.FrameTimed(fn, ...)
@@ -341,10 +369,56 @@ end
 -- mount money (2026-11-24, the owner: the gold path is "to help players get their level 40 and 60 mount money";
 -- "1000g (Classic)" at 60): your goal's gold for the mount at 40 (Goldfang's goal, 100g by default) and
 -- settings.goal60 (1,000g) at 60
+-- A class whose class quests give the riding and mount at that level has no riding to save for there (2026-12-08:
+-- Paladins and Warlocks, at 40 and 60; wowgold/goldmethods.py's CLASS_QUEST_RIDING says why, and CLASS_QUEST_RIDING_ON
+-- turns it off, GoldMethods.lua's classRiding then empty).
+function ns.ClassQuestRides(level)
+	local cls = UnitClass and select(2, UnitClass("player"))
+	local r = cls and ns.goldMethods and ns.goldMethods.classRiding and ns.goldMethods.classRiding[cls]
+	return r ~= nil and r[level] == true
+end
+
+-- What this character's level 60 class mount's quest chain costs (GoldMethods.lua's classMount: the gold its quests and
+-- vendors ask, and its materials at your auction house's prices): copper, its name ("Charger"), how many materials have
+-- no price yet. nil for a class whose class quests don't give the mount.
+function ns.ClassMountCost()
+	if not ns.ClassQuestRides(60) then return nil end
+	local cls = select(2, UnitClass("player"))
+	local m = ns.goldMethods and ns.goldMethods.classMount and ns.goldMethods.classMount[cls]
+	if not m then return nil end
+	local total, missing = m.money or 0, 0
+	for id, n in pairs(m.mats or {}) do
+		local p = ns.Price and ns.Price(id)
+		if p and p > 0 then total = total + n * p else missing = missing + 1 end
+	end
+	return math.floor(total), m.name, missing
+end
+
+-- (2026-12-08, the owner: "yes do both"): a Paladin's or Warlock's level 40 mount comes free from its class quest, so
+-- there's no mount money at 40; at 60 it's the class mount quest chain's cost, not the riding's (ns.ClassMountCost).
+-- what: the mount a class quest gives, for the words ("the Charger quest's costs").
 function ns.MountTargets()
 	local g = ns.GoalSetting and ns.GoalSetting() or {}
-	return { { level = 40, gold = (g.level == 40 and g.gold) or 1000000 },
-		{ level = 60, gold = (ns.db and ns.db.settings.goal60) or 10000000 } }
+	local out = {}
+	if not ns.ClassQuestRides(40) then
+		out[#out + 1] = { level = 40, gold = (g.level == 40 and g.gold) or 1000000 }
+	end
+	local cost, name = ns.ClassMountCost()
+	if cost then
+		out[#out + 1] = { level = 60, gold = cost, what = name }
+	elseif not ns.ClassQuestRides(60) then
+		out[#out + 1] = { level = 60, gold = (ns.db and ns.db.settings.goal60) or 10000000 }
+	end
+	return out
+end
+
+-- an item's worth for advice: v held to the price a vendor sells it at (GoldMethods.lua's caps: Black Lotus and Arcane
+-- Crystal, 50g at the Black Market), so a gatherer is never told it's worth more than anyone pays. A price shown as a
+-- price (the tooltip's Market line) stays the auction house's
+function ns.WorthCap(id, v)
+	local cap = ns.goldMethods and ns.goldMethods.caps and ns.goldMethods.caps[tonumber(id) or id]
+	if cap and v and v > cap then return cap end
+	return v
 end
 
 function ns.SetGoal60(copper)

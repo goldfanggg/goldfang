@@ -6,7 +6,7 @@ local name, RED_C, gain = P.name, P.RED_C, P.gain
 -- tables and charts, precomputed by the pipeline. Gold over time, what you hold, selling, price movers, crafting
 -- margins (click one for its profit by day), sessions, gathering and gold per /played hour.
 local function statPct(x) return string.format("%+d%%", math.floor((x or 0) * 100 + 0.5)) end
-local function statShort(c) return ns.UI.Plain(ns.MoneyShort(c or 0)) end
+local statShort = ns.UI.PlainShort
 local function statCoin(c)
 	if not c then return nil end
 	return (c < 0 and RED_C or "") .. ns.UI.Coin(c, true) .. (c < 0 and "|r" or "")
@@ -110,7 +110,7 @@ local function statsItems(me)
 		if #recent > 0 or led.total then
 			local tot = led.total
 			items[#items + 1] = { header = "Ledger", note = tot and string.format("last %d days: %s profit on %s takings", tot.days or 30,
-				ns.UI.Plain(ns.MoneyShort(tot.profit or 0)), ns.UI.Plain(ns.MoneyShort(tot.rev or 0))) or "recent transactions" }
+				ns.UI.PlainShort(tot.profit or 0), ns.UI.PlainShort(tot.rev or 0)) or "recent transactions" }
 			local KIND = { sale = { "sold", "good" }, buy = { "bought", "info" }, ["vendor sale"] = { "vendored", "mute" },
 				["vendor buy"] = { "from vendor", "info" }, expired = { "expired", "warn" }, cancelled = { "canceled", "mute" } }
 			for i, x in ipairs(recent) do
@@ -297,7 +297,7 @@ local function weekItems(me)
 	if rv.error then return { { text = "|cffe06060Review unavailable: " .. rv.error .. "|r" } } end
 	items[#items + 1] = { header = "This week", note = string.format("last %d days, %s", rv.days or 7, ns.CharactersLabel()) }
 	local per = {}
-	for char, v in pairs(ns.OnMyRuleset(rv.chars)) do per[#per + 1] = string.format("%s %s%s", char:match("^(%S+)"), v >= 0 and "+" or "-", ns.UI.Plain(ns.MoneyShort(math.abs(v)))) end
+	for char, v in pairs(ns.OnMyRuleset(rv.chars)) do per[#per + 1] = string.format("%s %s%s", char:match("^(%S+)"), v >= 0 and "+" or "-", ns.UI.PlainShort(math.abs(v))) end
 	table.sort(per)
 	items[#items + 1] = { title = "Gold change", sub = #per > 0 and table.concat(per, ", ") or nil, value = gain(rv.change or 0),
 		icon = "Interface\\Icons\\INV_Misc_Coin_02" }
@@ -312,10 +312,10 @@ local function weekItems(me)
 			end
 			local sub
 			if s.hours then
-				sub = string.format("%.1f h%s", s.hours, s.gph and string.format(" · %s/h", ns.UI.Plain(ns.MoneyShort(s.gph))) or "")
+				sub = string.format("%.1f h%s", s.hours, s.gph and string.format(" · %s/h", ns.UI.PlainShort(s.gph)) or "")
 			elseif s.n and s.profit then
 				-- resale and crafts: profit after what you paid / the mats
-				sub = string.format("%d sold for %s, cost %s", s.n, ns.UI.Plain(ns.MoneyShort(s.takings or 0)), ns.UI.Plain(ns.MoneyShort(s.cost or 0)))
+				sub = string.format("%d sold for %s, cost %s", s.n, ns.UI.PlainShort(s.takings or 0), ns.UI.PlainShort(s.cost or 0))
 			elseif s.n then
 				sub = string.format("%d sold", s.n)
 			end

@@ -240,6 +240,21 @@ def test_a_timed_quest_running_comes_first_and_a_failed_one_is_taken_again():
     L.execute("C_QuestLog.IsFailed = nil")
 
 
+def test_an_escort_under_way_comes_first():
+    """2026-12-08 in game, the owner escorting Kaya (Protect Kaya) while the guide sent him 700 yards off for Resonite
+    Crystal: "the quest guide is saying to go do something else again". An escort in your log, not done or failed, has
+    its objectives first, as a timed quest's do"""
+    quests = {**_QUESTS, 921: _q("Protect Someone", 25, 10, obj={"n": [21]}, counts={21: 1}, escort=True)}
+    db = dict(DB, maps={400: 1441, 17: 1413}, steps={"H": "z400 a100 a921 c100 t100 c921 t921"}, quests=quests, trig={})
+    L, ns = load_addon(DATA, setup=OPP_SETUP + SETUP)
+    L.eval("loadstring")(QD.render(db, 0), "@Quests.lua")("Goldfang", ns)
+    L.execute("MOCK.fire('ADDON_LOADED', 'Goldfang')")
+    asked(L, ns)
+    L.execute("MOCK.fire('PLAYER_LOGIN')")
+    _log(L, (100, False, "Galak Scout slain: 0/12"), (921, False, "Kaya escorted: 0/1"))
+    assert _steps(ns)[0] == ("c", 921)                                   # (the route had the Galak Scouts first)
+
+
 def test_an_item_a_route_quest_wants_soon_isnt_sold():
     """2026-12-05 in game, the owner: the guide sent him to hunt a Blood Shard after the vendor list had him sell every one
     he'd collected: "if there's a quest item that I need soon I shouldn't be vendoring them". An item a quest on your
@@ -307,3 +322,23 @@ def test_secret_answers_about_the_player_are_not_tested():
     L.execute("for i = 1, 3 do MOCK.gametime = MOCK.gametime + 61; for _, f in ipairs(MOCK.frames) do"
               " local s = f._scripts and f._scripts.OnUpdate; if s then s(f, 61) end end end")
     L.execute("issecretvalue = nil")
+
+
+def test_a_target_an_object_summons_is_a_step_to_use_the_object():
+    """2026-12-08 in game, the owner at Earthen Arise: "Kill Goggeroc", the arrow at Goggeroc, who only comes when you use
+    the Resonite Cask: "needed to click the stone and spawn goggeroc". The step says use the object, and points at it"""
+    npcs = {**DB["npcs"], 22: {"name": "Goggeroc", "min": 20, "max": 20, "zone": 400, "f": None, "spawns": {}}}
+    objects = {41: {"name": "Resonite Cask", "zone": 400, "spawns": {400: [(57.6, 89.5)]}}}
+    quests = {**_QUESTS, 922: _q("Earthen Arise", 20, 10, obj={"n": [22]}, counts={22: 1}, use={22: [41]})}
+    db = dict(DB, maps={400: 1441, 17: 1413}, steps={"H": "z400 a922 c922 t922"}, quests=quests, npcs=npcs,
+              objects=objects, trig={})
+    L, ns = load_addon(DATA, setup=OPP_SETUP + SETUP)
+    L.eval("loadstring")(QD.render(db, 0), "@Quests.lua")("Goldfang", ns)
+    L.execute("MOCK.fire('ADDON_LOADED', 'Goldfang')")
+    asked(L, ns)
+    L.execute("MOCK.fire('PLAYER_LOGIN')")
+    _log(L, (922, False, "Goggeroc slain: 0/1"))
+    ns.GuideInvalidate()
+    s = ns.GuideSteps(1)[1]
+    assert s.title.startswith("Use the Resonite Cask: Goggeroc appears")
+    assert abs(s.where.x - 57.6) < 0.01 and abs(s.where.y - 89.5) < 0.01

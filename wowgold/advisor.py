@@ -12,6 +12,7 @@ Facts used (verified 2026-11-11):
 from __future__ import annotations
 
 import sqlite3
+from bisect import bisect_right
 from dataclasses import asdict, dataclass, field
 
 import pandas as pd
@@ -28,6 +29,19 @@ XP_TO_NEXT = {1: 400, 2: 900, 3: 1400, 4: 2100, 5: 2800, 6: 3600, 7: 4500, 8: 54
               43: 106300, 44: 111800, 45: 117500, 46: 123200, 47: 129100, 48: 135100, 49: 141200, 50: 147500,
               51: 153900, 52: 160400, 53: 167100, 54: 173900, 55: 180800, 56: 187900, 57: 195000, 58: 202300,
               59: 209800}
+# the XP from level 1 to the start of each level (XP_AT[L], L 1-60), and the level a total is at: one table and one
+# search for everything that turns XP into a level (2026-12-08: guide, journey and killpace each had their own;
+# journey's search kept, the planner asks millions of times)
+XP_AT = [0, 0]
+for _lv in range(1, 60):
+    XP_AT.append(XP_AT[-1] + XP_TO_NEXT[_lv])
+del _lv
+_REACH = XP_AT[2:]   # (the XP that reaches levels 2-60)
+
+
+def level_of_xp(xp: float) -> int:
+    """the level a character is at with this much XP from level 1"""
+    return min(60, 1 + bisect_right(_REACH, xp))
 
 GOAL_DEFAULT = {"name": "Mount at 40", "target": 1_000_000, "level": 40}
 
@@ -61,7 +75,30 @@ class Option:
 
 
 def total_xp(level: int, xp: int) -> int:
-    return sum(XP_TO_NEXT[l] for l in range(1, level)) + xp
+    """the XP from level 1 to xp into level"""
+    return XP_AT[max(1, level)] + xp
+
+
+# a character's level now (2026-12-08): three tables record it and each place read one of them, so they could disagree
+# (character_xp is written only when DataStore has the XP; Goldfang's addon_characters only while Goldfang runs; one of
+# the owner's characters read 14 in one and 15 in another): the newest observation of any of them
+LEVEL_SOURCES = tuple(f"SELECT character, MAX({t}), level FROM {table} WHERE level IS NOT NULL GROUP BY character"
+                      for table, t in (("character_played", "observed_at"), ("character_xp", "observed_at"),
+                                       ("addon_characters", "COALESCE(t, 0)")))
+
+
+def levels(con) -> dict:
+    """{character: its level now}: the newest of the levels recorded for it (LEVEL_SOURCES)"""
+    best = {}
+    for sql in LEVEL_SOURCES:
+        try:
+            rows = con.execute(sql).fetchall()
+        except sqlite3.OperationalError:   # (a database from before the table)
+            continue
+        for c, t, lv in rows:
+            if c not in best or (t or 0) > best[c][0]:
+                best[c] = (t or 0, int(lv))
+    return {c: lv for c, (_, lv) in best.items()}
 
 
 def xp_check(con) -> list[str]:
@@ -74,19 +111,25 @@ def xp_check(con) -> list[str]:
 
 
 def leveling(con, char: str, target_level: int) -> dict:
-    """XP/hour from your sessions when the addon has logged XP, else lifetime average from /played."""
+    """XP/hour from your sessions when the addon has logged XP, else lifetime average from /played; the hours to
+    target_level by hours_rising, and "xp_left_now": the XP left weighed as hours_rising weighs it (each level's XP at
+    the share of an hour's XP it is worth at your level now), the XP activity.plan_for's modes are measured against.
+    2026-12-08: the time to level was worked two ways, here (the rate rising with level, rested XP in it) and in
+    activity's plan (flat, without rested XP); now one: the rate without rested XP (activity's: rested XP doubles a
+    kill's while it lasts, so it isn't your pace), rising as here, for both"""
     r = con.execute("SELECT level, xp, max_xp, played_seconds, observed_at FROM character_xp WHERE character=? "
                     "ORDER BY observed_at DESC LIMIT 1", (char,)).fetchone()
     if not r:
         return {}
     level, xp, _mx, played, _t = r
     if level >= target_level:
-        return {"level": level, "xp_left": 0, "hours_left": 0, "xp_per_hour": None, "source": "done"}
+        return {"level": level, "xp_left": 0, "xp_left_now": 0, "hours_left": 0, "xp_per_hour": None, "source": "done"}
     xp_left = total_xp(target_level, 0) - total_xp(level, xp)
+    xp_left_now = hours_rising(level, xp, target_level, 1.0)   # (the hours at 1 XP an hour now: the XP weighed)
     xph, source = None, None
     try:   # measured: XP per hour out in the world (Ledgerwright's activity log: not resting, not AFK), latest 10 h
-        rows = con.execute("SELECT field_secs, xp FROM addon_minutes WHERE character=? AND field_secs > 0 ORDER BY t DESC LIMIT 600",
-                           (char,)).fetchall()
+        rows = con.execute("SELECT field_secs, xp - COALESCE(rested_xp, 0) FROM addon_minutes WHERE character=? "
+                           "AND field_secs > 0 ORDER BY t DESC LIMIT 600", (char,)).fetchall()
         secs, gained = sum(r[0] for r in rows), sum(r[1] for r in rows)
         if secs >= 3600 and gained > 0:
             xph, source = gained / (secs / 3600), f"your time out in the world ({secs / 3600:.1f} h logged)"
@@ -100,6 +143,11 @@ def leveling(con, char: str, target_level: int) -> dict:
                            "ORDER BY start DESC LIMIT 10", (char,)).fetchall()
         secs = sum(b - a for a, b, _, _ in rows)
         gained = sum(y - x for _, _, x, y in rows)
+        try:   # (less the rested XP the minutes recorded in them; the lifetime average below can't tell it apart)
+            gained -= sum(con.execute("SELECT COALESCE(SUM(rested_xp), 0) FROM addon_minutes WHERE character=? "
+                                      "AND t > ? AND t <= ?", (char, a, b + 60)).fetchone()[0] for a, b, _, _ in rows)
+        except sqlite3.OperationalError:   # (a database from before rested XP was recorded)
+            pass
         if secs >= 3600 and gained > 0:
             xph, source = gained / (secs / 3600), "measured (your recent sessions)"
     except sqlite3.OperationalError:
@@ -107,7 +155,7 @@ def leveling(con, char: str, target_level: int) -> dict:
     if xph is None and played:
         # lifetime average understates later levels a little (higher levels give more XP per hour)
         xph, source = total_xp(level, xp) / (played / 3600), "lifetime average from /played"
-    return {"level": level, "xp_left": xp_left, "xp_per_hour": xph,
+    return {"level": level, "xp_left": xp_left, "xp_left_now": xp_left_now, "xp_per_hour": xph,
             "hours_left": hours_rising(level, xp, target_level, xph) if xph else None, "source": source}
 
 
@@ -156,7 +204,8 @@ def goal_status(con, char: str, goal: dict = GOAL_DEFAULT, ruleset: str | None =
     lv = leveling(con, char, goal["level"])
     left = max(0.0, goal["target"] - nw["total"])
     hours = lv.get("hours_left")
-    return {**goal, **nw, "remaining": left, "pct": min(1.0, nw["total"] / goal["target"]), "char": char,
+    return {**goal, **nw, "remaining": left, "pct": min(1.0, nw["total"] / goal["target"]) if goal["target"] > 0 else 1.0,
+            "char": char,
             "level": lv.get("level"), "hours_to_level": hours, "xp_per_hour": lv.get("xp_per_hour"),
             "xp_source": lv.get("source"), "need_gph": left / hours if hours else None}
 
@@ -165,8 +214,10 @@ def goal_status(con, char: str, goal: dict = GOAL_DEFAULT, ruleset: str | None =
 
 
 def _price_maps(con):
+    """(price, sold a day, thin, name) by item for advice: prices held to a vendor's selling price (goldmethods)"""
+    from .goldmethods import capped_prices
     p = A.current_prices(con).set_index("item_id")
-    return p["price"].to_dict(), p["DBRegionSoldPerDay"].to_dict(), p["thin_market"].to_dict(), p["name"].to_dict()
+    return capped_prices(p["price"].to_dict()), p["DBRegionSoldPerDay"].to_dict(), p["thin_market"].to_dict(), p["name"].to_dict()
 
 
 def opt_sell_inventory(con, char: str) -> Option | None:
@@ -225,7 +276,8 @@ def field_rate(con, char: str) -> dict | None:
     if secs < FIELD_HOURS_MIN * 3600:
         return None
     money = sum(r[3] or 0 for r in rows)
-    price = A.current_prices(con).set_index("item_id")["price"].to_dict()
+    from .goldmethods import capped_prices   # (held to a vendor's selling price: Black Lotus at 50g)
+    price = capped_prices(A.current_prices(con).set_index("item_id")["price"].to_dict())
     gathered = 0.0
     for start, stop, _, _ in rows:
         for iid, q in con.execute("SELECT item_id, SUM(quantity) FROM addon_gathered WHERE character=? AND t BETWEEN ? AND ? "
@@ -293,8 +345,7 @@ def opt_training(con, chars: dict, addons: str) -> list[Option]:
     T, _ = A._skillup(addons)
     from . import skillup
     line_of = {v: k for k, v in skillup.SKILL_LINES.items()}
-    levels = {c: lv for c, lv in con.execute(
-        "SELECT character, level FROM character_xp x WHERE observed_at=(SELECT MAX(observed_at) FROM character_xp y WHERE y.character=x.character)")}
+    lv_now = levels(con)
     out = []
     for char, per in chars.items():
         for prof, info in per.items():
@@ -302,24 +353,13 @@ def opt_training(con, chars: dict, addons: str) -> list[Option]:
             if cur is None or cap is None or line is None or cur < cap:
                 continue
             for new_cap, fee, req_skill, req_level in (T.get("TrainerRanks") or {}).get(line, []):
-                if new_cap > cap and cur >= req_skill and levels.get(char, 0) >= req_level:
+                if new_cap > cap and cur >= req_skill and lv_now.get(char, 0) >= req_level:
                     out.append(Option(f"train:{char}:{prof}", f"Train {prof} on {char} (cap {cap} -> {new_cap})",
                                       gold=-fee, hours=0.1, capital=fee, confidence="market", verdict="do",
                                       why=f"{char} is capped at {cur}/{cap}: no skill-ups until trained. Costs {A.money(fee)}.",
                                       steps=[f"{char}: visit the {prof} trainer ({A.money(fee)})"]))
                     break
     return out
-
-
-def skillup_chance(th, skill: int) -> float:
-    if not th:
-        return 0.0
-    _o, y, _g, gr = th
-    if skill >= gr:
-        return 0.0
-    if skill < y:
-        return 1.0
-    return (gr - skill) / (gr - y)
 
 
 def profession_investment(con, addons: str, chars: dict, char: str, prof: str) -> dict | None:
@@ -436,10 +476,36 @@ def goal_character(con, goal: dict, ruleset: str | None = None) -> str | None:
     here = lambda c: ruleset is None or known.get(c, R.NORMAL) == ruleset
     if goal.get("character") and here(goal["character"]):
         return goal["character"]
-    rows = con.execute("""SELECT character FROM character_played p
-                          WHERE observed_at=(SELECT MAX(observed_at) FROM character_played q WHERE q.character=p.character)
-                          ORDER BY level DESC""").fetchall()
-    return next((r[0] for r in rows if here(r[0])), None)
+    lv = levels(con)
+    return next((c for c in sorted(lv, key=lambda c: -lv[c]) if here(c)), None)
+
+
+CLASS_MOUNT_40 = {"PALADIN": "Warhorse", "WARLOCK": "Felsteed"}
+
+
+def class_goal(goal: dict, cls: str | None, con=None) -> dict:
+    """A mount goal at a level whose mount the goal character's class quests give (goldmethods.quest_rides: Paladins and
+    Warlocks, 2026-12-08, the owner: "yes do both"): no mount money at 40 (the Warhorse and Felsteed quests cost
+    nothing; the training on the way is still added, with_class_training), and at 60 what the class mount's quest chain
+    costs at today's prices instead of the riding (goldmethods.class_mount_cost). classQuest: the mount it gives."""
+    from .goldmethods import CLASS_MOUNT, class_mount_cost, quest_rides
+    lvl, c = goal.get("level"), str(cls or "").upper()
+    name = str(goal.get("name") or "").lower()
+    # (a mount goal, or the next-goal idea named for the class mount, "Charger at 60": its cost kept current too)
+    mount = "mount" in name or (c in CLASS_MOUNT and name.startswith(CLASS_MOUNT[c]["name"].lower()))
+    if not (lvl and mount and quest_rides(c, lvl)):
+        return goal
+    if lvl < 60:
+        return dict(goal, target=0, class_quest=CLASS_MOUNT_40.get(c, "class mount"))
+    price = lambda _i: None  # noqa: E731
+    if con is not None:
+        try:
+            col = A.current_prices(con).set_index("item_id")["price"]
+            price = lambda i: (float(col[i]) if i in col.index and col[i] == col[i] else None)  # noqa: E731
+        except Exception:  # noqa: BLE001  (no prices yet: the quests' own gold alone)
+            pass
+    cost = class_mount_cost(c, price)
+    return dict(goal, target=cost[0], class_quest=CLASS_MOUNT[c]["name"], class_quest_unpriced=len(cost[1])) if cost else goal
 
 
 def with_class_training(status: dict, addons: str | None, cls: str | None, goal: dict, con=None) -> dict:
@@ -456,7 +522,7 @@ def with_class_training(status: dict, addons: str | None, cls: str | None, goal:
     left = max(0.0, target - status["total"])
     hours = status.get("hours_to_level")
     return dict(status, cls=cls, training=req, training_optional=opt, target_total=target, remaining=left,
-                pct=min(1.0, status["total"] / target), need_gph=left / hours if hours else None)
+                pct=min(1.0, status["total"] / target) if target > 0 else 1.0, need_gph=left / hours if hours else None)
 
 
 def projection(con, owner: str, status: dict, chars: dict, addons: str) -> dict:
@@ -486,6 +552,7 @@ def advise(con, addons: str, chars: dict, char: str, goal: dict = GOAL_DEFAULT, 
     known = R.by_character(con)
     ruleset = R.of(con, char, known)
     owner = goal_character(con, goal, ruleset) or char
+    goal = class_goal(goal, (classes or {}).get(owner), con)
     status = with_class_training(dict(goal_status(con, owner, goal, ruleset), owner=owner, ruleset=ruleset), addons,
                                  (classes or {}).get(owner), goal, con)
     status.update(projection(con, owner, status, chars, addons))
@@ -494,7 +561,8 @@ def advise(con, addons: str, chars: dict, char: str, goal: dict = GOAL_DEFAULT, 
         lv = leveling(con, owner, goal["level"]) or {}
         gold_left = status.get("target_total", status["target"]) - status["total"]
         try:
-            status["plan"] = activity.plan_for(con, owner, chars, addons, lv.get("xp_left") or 0, gold_left,
+            # (the XP left weighed by level, leveling's: a mode's hours are hours_rising's at its rate)
+            status["plan"] = activity.plan_for(con, owner, chars, addons, lv.get("xp_left_now") or 0, gold_left,
                                               goal_level=goal["level"])
         except Exception as e:  # noqa: BLE001  the route is advice; never break the rest
             status["plan"] = {"error": f"{type(e).__name__}: {e}"}

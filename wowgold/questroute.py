@@ -307,9 +307,9 @@ def calibration(con, addons: str | None, char: str, values: dict, wtf: Path | No
     """How the model's quest + kill gold per XP compared with what you earned, in zones you've quested in.
 
     Measured, per zone (last `days`, out in the world, not dungeons): money gained + mob loot at what it sells for (nodes
-    and fish left out: the route counts those separately), per XP gained. Model: the same zone's sections at the levels
-    you were there, quest money + kill gold per XP (reward items left out: they're sold in town, so the measure misses
-    them). factor = measured / model over all those zones, pulled toward 1 until there are CAL_FULL_HOURS of data.
+    and fish left out: the route counts those separately), per XP gained (without the rested bonus: it doubles XP, not
+    gold). Model: the same zone's sections at the levels you were there, quest money + kill gold per XP (reward items
+    left out: they're sold in town, so the measure misses them). factor = measured / model over all those zones, pulled toward 1 until there are CAL_FULL_HOURS of data.
     """
     import time as _t
     since = (now or int(_t.time())) - days * 86400
@@ -327,7 +327,7 @@ def calibration(con, addons: str | None, char: str, values: dict, wtf: Path | No
 
     rows = []
     for zone, hours, xp, money, t_lo, t_hi in con.execute(
-            "SELECT zone, SUM(field_secs)/3600.0, SUM(xp), SUM(MAX(money, 0)), MIN(t), MAX(t) FROM addon_minutes "
+            "SELECT zone, SUM(field_secs)/3600.0, SUM(xp - COALESCE(rested_xp, 0)), SUM(MAX(money, 0)), MIN(t), MAX(t) FROM addon_minutes "
             "WHERE character=? AND t>=? AND field_secs>0 AND zone IS NOT NULL AND COALESCE(dungeon,0)=0 GROUP BY zone",
             (char, since)).fetchall():
         if not hours or hours < CAL_MIN_HOURS or not xp:

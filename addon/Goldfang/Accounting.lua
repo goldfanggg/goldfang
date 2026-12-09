@@ -8,7 +8,7 @@
 -- merchant window "merchant" (neither is a resale: ns.IsResaleBuy).
 local _, ns = ...
 
-local function secret(v) return issecretvalue and issecretvalue(v) end
+local secret = ns.Secret
 local function ok(v) return v ~= nil and not secret(v) end
 
 -- why the next purchase of an item was made (Goldfang's AH panel); else "ah"

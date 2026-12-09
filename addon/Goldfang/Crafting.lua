@@ -442,6 +442,19 @@ local function nextItems(items, me, prof, pl)
 		step({ icon = "Interface\\Icons\\INV_Misc_Food_14", title = "Keep as you go", sub = table.concat(t, ", "), pill = "drops", pillStyle = "mute",
 			tip = table.concat(tip, "\n") .. "\nMobs on your way drop these: keep them rather than sell them. The guide says so when they're around you." })
 	end
+	-- 4c. what you hold that the climb doesn't use (2026-12-08, the owner: "now I have the meat but no use for it?"):
+	-- worth more sold than the skill-ups it would give, or gray before the plan gets to it
+	local spare = ns.ProfSpare and ns.ProfSpare(pl) or {}
+	if #spare > 0 then
+		local t, tip = {}, {}
+		for _, u in ipairs(spare) do
+			t[#t + 1] = string.format("%s x%d", name(u.item), u.qty)
+			tip[#tip + 1] = u.text
+		end
+		step({ icon = "Interface\\Icons\\INV_Misc_Coin_02", title = "Not needed for the climb: sell it", sub = table.concat(t, ", "),
+			pill = "sell", pillStyle = "mute",
+			tip = table.concat(tip, "\n") .. "\nThe climb doesn't use these: worth more sold than the skill-ups they'd give, or gray before it gets to them." })
+	end
 	-- 5. the crafts, in skill order
 	local sellAH, sellV = {}, {}
 	for _, x in ipairs(nx.steps) do
@@ -579,7 +592,10 @@ local function smithingItems(me)
 		local learn, learnCost = 0, 0
 		for _, t in ipairs(pl.training or {}) do
 			if t.cap then
-				local how = (t.how == "book" and string.format("The %s, from a vendor", t.itemName or "book"))
+				local v = t.how == "book" and ns.RankBookVendor and ns.RankBookVendor(t.item)
+				local zone = v and ns.ZoneName and ns.ZoneName(v.area)
+				local how = (t.how == "book" and string.format("The %s, from %s", t.itemName or "book",
+						v and string.format("%s%s", v.who or "a vendor", zone and (", " .. zone) or "") or "a vendor"))
 					or (t.how == "quest" and "A quest") or "At the trainer"
 				local from = t.skill and string.format(", from skill %d", t.skill) or ""
 				items[#items + 1] = { title = string.format("%s (to %d)", RANK_NAME[t.cap] or "Next rank", t.cap),

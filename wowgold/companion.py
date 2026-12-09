@@ -753,12 +753,12 @@ def _version() -> str:
 def read_db(root: Path):
     """the companion's database, read-only, closed after (2026-11-29: the window's status, every 4 s, opened it read-write
     and set up its tables each time, unclosed: an update writing then failed with "database table is locked")"""
-    import sqlite3
+    from .db import connect_ro
     from .pipeline import load_config
     path = (root / load_config(root)["db_path"]).resolve()
     if not path.is_file():
         raise FileNotFoundError(path)
-    con = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=2)
+    con = connect_ro(path, timeout=2)
     try:
         yield con
     finally:

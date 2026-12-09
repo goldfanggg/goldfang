@@ -20,7 +20,7 @@ local SETTINGS = { "guide", "dungeonQuests", "groupQuests", "arrow", "questTrack
 	"mapPins", "minimapPins", "guideButtons", "bagsRow", "autoAccept", "autoTurnIn", "partySync", "guideTravel",
 	"guideTraining", "learn" }
 
-local function secret(v) return issecretvalue and issecretvalue(v) end
+local secret = ns.Secret
 local function plain(v) if type(v) == "string" and not secret(v) then return v end end
 local function num(v) if type(v) == "number" and not secret(v) then return v end end
 
@@ -49,6 +49,8 @@ local function bags()
 	local C = C_Container
 	if not (C and C.GetContainerNumSlots and C.GetContainerItemInfo) then return "", nil end
 	local count, flags, order = {}, {}, {}
+	local quest = {}   -- (the quest items: Common.lua's look, kept till a bag changes)
+	for _, x in ipairs(ns.BagQuestItems and ns.BagQuestItems() or {}) do if x.item then quest[x.item] = true end end
 	for bag = 0, 4 do
 		for slot = 1, C.GetContainerNumSlots(bag) or 0 do
 			local info = C.GetContainerItemInfo(bag, slot)
@@ -57,8 +59,7 @@ local function bags()
 				if not count[id] then
 					count[id], order[#order + 1] = 0, id
 					local f = 0
-					local q = C.GetContainerItemQuestInfo and C.GetContainerItemQuestInfo(bag, slot)
-					if q and (q.isQuestItem or q.questID) then f = f + 1 end
+					if quest[id] then f = f + 1 end
 					if ns.ItemSpell and ns.ItemSpell(id) then f = f + 2 end
 					flags[id] = f
 				end

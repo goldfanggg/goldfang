@@ -155,6 +155,24 @@ def test_a_report_keeps_what_you_wrote_and_what_goldfang_adds_without_your_name(
     assert db.reports[1].id == r.id and str(r.id).isalnum()
 
 
+def test_copy_text_only_copies_and_send_is_its_own_button():
+    # (the 2026-12-08 review: Copy text queued the report to send, the tick being on by default)
+    L, ns = _addon()
+    ns.ReportOpen("bug")
+    f = ns.reportFrame
+    companion = bool(f.send.IsShown(f.send))
+    assert companion   # (the test data is the companion's: the Send tick is offered)
+    f.what.edit.SetText(f.what.edit, "the arrow spun")
+    f.copyB.GetScript(f.copyB, "OnClick")(f.copyB)
+    db = L.eval("GoldfangDB")
+    assert db.reports[1].what == "the arrow spun" and db.reports[1].send is False
+    if companion:
+        assert f.saveB.label.GetText(f.saveB.label) == "Send"
+        f.send.SetChecked(f.send, False)
+        f.send.GetScript(f.send, "OnClick")(f.send)
+        assert f.saveB.label.GetText(f.saveB.label) == "Save"
+
+
 def test_only_the_last_30_are_kept():
     L, ns = _addon()
     for i in range(35):

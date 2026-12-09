@@ -333,6 +333,9 @@ MIGRATIONS = [
     # ...and crowding: hostile mobs on your nameplates, sampled every 10 s, and how many someone else had tagged
     ("addon_minutes", "mobs_seen", "INTEGER"), ("addon_minutes", "mobs_tapped", "INTEGER"), ("addon_minutes", "mobs_samples", "INTEGER"),
     ("addon_minutes", "players_near", "INTEGER"),   # most other players seen fighting nearby in that minute
+    # 2026-12-07 (Goldfang after 0.29.47): the rested XP used that minute (the kills' bonus), the group's size (1 solo) and in
+    # an instance the members in it with you; NULL: not recorded (older rows) or hidden by the game
+    ("addon_minutes", "rested_xp", "INTEGER"), ("addon_minutes", "party", "INTEGER"), ("addon_minutes", "party_inside", "INTEGER"),
     # 2026-11-22: an NPC or object found indoors (Goldfang's learned place "area:x,y:i"): reached by its way in
     ("learn_places", "inside", "INTEGER NOT NULL DEFAULT 0"),
     # 2026-11-27: the ruleset whose auction house it was (each ruleset has its own: wowgold.rulesets); rows from before
@@ -358,3 +361,12 @@ def connect(path: str | Path) -> sqlite3.Connection:
             con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
     con.commit()
     return con
+
+
+def connect_ro(path: str | Path, timeout: float | None = None, immutable: bool = False) -> sqlite3.Connection:
+    """A database opened read-only, no schema or migrations (2026-12-08: one copy of what five places did by hand).
+    By URI from Path.as_uri(), so a space, # or % in a folder's name is encoded (an f"file:{path}" URI cut the path at a
+    #). immutable: no -shm or -wal made beside the file (a WAL database opened plain read-only left two), for a copy
+    nothing else writes. timeout: sqlite3's default (5 s) when None."""
+    uri = Path(path).resolve().as_uri() + "?mode=ro" + ("&immutable=1" if immutable else "")
+    return sqlite3.connect(uri, uri=True) if timeout is None else sqlite3.connect(uri, uri=True, timeout=timeout)

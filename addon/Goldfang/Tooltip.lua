@@ -88,10 +88,21 @@ local function own() return ns.pricesSource == "goldfang" end
 function ns.SaleWhere() return own() and "here, est." or "region" end
 
 -- the lines for an item only Prices.lua knows (not in the plan's data)
+-- the line under Market when the AH asks more than a vendor sells it for (ns.WorthCap: Black Lotus, Arcane Crystal at the
+-- Black Market's 50g; 2026-12-08, the gold methods update): Goldfang's advice values it at that, so the tooltip says so
+local function capLine(itemID, price)
+	local cap = price and ns.WorthCap and ns.WorthCap(itemID, price)
+	if cap and cap < price then
+		return { "Worth at most", ns.Money(cap) .. GREY .. "  (a vendor sells it for that)|r" }
+	end
+end
+
 local function priceOnlyLines(pi, itemID)
 	local lines = {}
 	if pi.price then
 		table.insert(lines, { "Market", ns.Money(pi.price) .. (pi.spd and (GREY .. "  (" .. perDay(pi.spd) .. "/day " .. ns.SaleWhere() .. ")|r") or "") })
+		local c = capLine(itemID, pi.price)
+		if c then table.insert(lines, c) end
 	end
 	if pi.sale and pi.sale ~= pi.price then
 		table.insert(lines, { "Sells for", ns.Money(pi.sale) .. GREY .. (own() and "  (your AH, 7-day median)|r" or "  (region avg)|r") })
@@ -150,9 +161,7 @@ function ns.TooltipLines(itemID)
 		if not pi then   -- Goldfang on its own (no Prices.lua from the companion): your own AH scans (Scan.lua)
 			local price, at, q = ns.Live(itemID)
 			if price then
-				local ago = time() - (at or 0)
-				local when = ago < 3600 and "just now" or ago < 86400 and string.format("%dh ago", math.floor(ago / 3600))
-					or string.format("%dd ago", math.floor(ago / 86400))
+				local when = ns.Ago(at)
 				return withDrops({ { "Your AH", "from " .. ns.Money(price) .. GREY .. "  (" .. (q and (q .. " listed, ") or "") ..
 					"your scan " .. when .. ")|r" } }, itemID)
 			end
@@ -164,6 +173,8 @@ function ns.TooltipLines(itemID)
 		local right = ns.Money(it.p)
 		if it.s then right = right .. GREY .. string.format("  (%s/day %s)", perDay(it.s), ns.SaleWhere()) .. "|r" end
 		table.insert(lines, { "Market", right })
+		local c = capLine(itemID, it.p)
+		if c then table.insert(lines, c) end
 	end
 	if it.fl then
 		local right = ns.Money(it.fl)
@@ -249,8 +260,8 @@ end
 -- difference, "Mats ~1g 20s · sells ~1g 85s · +65s each"; and "Sell the mats instead" when they'd sell for more than
 -- the result. The reagents and counts are the game's (the trade skill and craft windows' own calls), read when the
 -- tooltip shows; nothing when a price or a reagent can't be read. Tooltip lines only: it changes nothing.
-local function secret(v) return issecretvalue and issecretvalue(v) end
-local AH_KEEP = 0.95   -- what the AH leaves you of a sale (its 5% cut)
+local secret = ns.Secret
+local AH_KEEP = ns.AH_KEEP   -- what the AH leaves you of a sale (its 5% cut: Core.lua)
 
 -- what one of an item fetches when you sell it: the AH's price after the cut, or a vendor's if that's more
 local function sellsFor(id)

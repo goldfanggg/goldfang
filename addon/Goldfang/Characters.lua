@@ -22,7 +22,7 @@ local function altsItems(me)
 		for p, r in pairs(c.profs or {}) do profs[#profs + 1] = p .. " " .. r end
 		table.sort(profs)
 		items[#items + 1] = { header = char .. (char == me and " (you)" or ""), note = string.format("level %s · %s", c.level or "?",
-			ns.UI.Plain(ns.MoneyShort(c.gold or 0))) }
+			ns.UI.PlainShort(c.gold or 0)) }
 		if #profs > 0 then items[#items + 1] = { text = "|cff8d8b85" .. table.concat(profs, ", ") .. "|r" } end
 		for _, t in ipairs(c.todo or {}) do
 			local row = { title = t.title, sub = t.sub, item = t.item, tipTitle = t.title }

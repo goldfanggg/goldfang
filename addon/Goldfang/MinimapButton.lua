@@ -95,10 +95,6 @@ function ns.SetMinimapButton(on)
 	ns.RefreshMinimapButton()
 end
 
-function ns.MinimapButtonShown()
-	return ns.db ~= nil and not store().hide
-end
-
 local f = CreateFrame("Frame")
 pcall(f.RegisterEvent, f, "PLAYER_LOGIN")
 f:SetScript("OnEvent", function() pcall(ns.RefreshMinimapButton) end)

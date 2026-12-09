@@ -267,6 +267,9 @@ end
 -- once you've posted it a few times, else the region's); whatever the cash doesn't cover waits for sales.
 -- Things whose auctions keep coming back and that a vendor pays more for go to `vendor` instead (ns.PostVerdict).
 -- Returns now, later (lists of {item, qty, value, deposit}), the deposit total for `now`, hold and vendor.
+-- a dip's hold only for what's worth the wait: the dips held bounced a median 14% the next day (wowgold.opportunities.dips),
+-- a few silver on a stack worth under this, not worth a second trip to the AH (2026-12-09)
+ns.DIP_HOLD_VALUE = 10000
 function ns.PostQueue(plan, cash)
 	local d, cands = ns.data, {}
 	for _, e in ipairs(plan.crafts or {}) do
@@ -291,7 +294,7 @@ function ns.PostQueue(plan, cash)
 		if ns.PostVerdict then verdict, rate = ns.PostVerdict(c.item) end
 		if ns.RaidHold(c.item) then   -- the week before raids open: kept for raid week (wowgold.raidprep.annotate)
 			raidHold[#raidHold + 1] = c
-		elseif ns.DipHold and ns.DipHold(c.item) then   -- dipped 10%+: a day off the AH for the bounce (Market.lua)
+		elseif c.value >= ns.DIP_HOLD_VALUE and ns.DipHold and ns.DipHold(c.item) then   -- dipped 10%+: a day off the AH for the bounce (Market.lua)
 			dipHold[#dipHold + 1] = c
 		elseif verdict == "vendor" then
 			vendor[#vendor + 1] = c
@@ -509,7 +512,7 @@ local function gatherLines(me, add)
 			end
 			add(string.format("  %sMine %s|r %s(Mining %d)|r: %s", WHITE, n.name, GREY, n.skill, table.concat(items, ", ")))
 			local where = (#(n.yours or {}) > 0) and ("you found it in " .. table.concat(n.yours, ", "))
-				or ("Classic spawns: " .. table.concat(n.zones or {}, ", "))
+				or ("Where to mine: " .. table.concat(n.zones or {}, ", "))   -- ("Tanaris ~22 up": nodes up at once, 2026-12-08)
 			add(GREY .. "      " .. where .. "|r")
 			any = true
 		end

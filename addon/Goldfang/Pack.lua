@@ -106,6 +106,39 @@ function ns.Packed(buckets)
 	})
 end
 
+-- a plain table of numbers by number (id -> n) as a packed one (2026-12-07 memory pass: Quests.lua's route order,
+-- ns.qdb.guide, was ~1,600 rows a table slot each, ~80 KB; packed ~18 KB). t[id] then gives the number as a string
+-- (tonumber it); ns.Rows goes through it. Anything else in it (a key or value not a whole number): t as it was
+function ns.PackNumbers(t, per)
+	if type(t) ~= "table" or getmetatable(t) then return t end
+	local n = 0
+	for k, v in pairs(t) do
+		if type(k) ~= "number" or type(v) ~= "number" or k % 1 ~= 0 or v % 1 ~= 0 then return t end
+		n = n + 1
+	end
+	if n == 0 then return t end
+	local nb = math.ceil(n / (per or 24))
+	local parts = {}
+	for i = 1, nb do parts[i] = { NL } end
+	for k, v in pairs(t) do
+		local p = parts[k % nb + 1]
+		p[#p + 1] = k .. "=" .. v .. NL
+	end
+	local buckets = {}
+	for i = 1, nb do buckets[i] = table.concat(parts[i]) end
+	return ns.Packed(buckets)
+end
+
+-- an array that's done growing, made again at its own size (2026-12-07 memory pass): Lua 5.1 grows an array by doubling,
+-- so one of 2,935 numbers had room for 4,096 (64 KB, 47 at its size). t[1..n] only (anything else in it is left out):
+-- a new table, so only for one nothing else holds yet. Small ones and very long ones (unpack's limit) as they are
+local unpack = unpack
+function ns.FitArray(t, n)
+	n = n or #t
+	if n <= 64 or n > 4000 then return t end
+	return { unpack(t, 1, n) }
+end
+
 -- Packed records (Data.lua's items, Snipe rows and mob values): each row its fields TAB-joined in the order of `fields`, and t[id] gives back the
 -- record as a table ({ p = 6, cb = "...", ns = true }), decoded when first read and kept while anything holds it (a
 -- weak cache: the same table on every read, and they don't pile up). Read-only like ns.Packed.

@@ -177,9 +177,10 @@ def ground_points(data: dict, cols: dict) -> list:
         if not i:
             continue
         tag = "c" if kind == "n" else "g"
+        main = _main_spawn(data, cols, table)
         for r in data.get(table) or ():
-            e = int(r[i[1]])
-            if ok(e) and (tag, int(r[i[0]])) not in events:
+            e = main.get(int(r[i[0]]), 0)
+            if e and ok(e) and (tag, int(r[i[0]])) not in events:
                 out.append((kind, e, int(r[i[2]]), float(r[i[3]]), float(r[i[4]]), float(r[i[5]])))
     return out
 
@@ -189,14 +190,20 @@ def all_spawns(data: dict, cols: dict) -> list:
     not a sign or a lamp hung on a wall), the things judged (events' own spawns too)"""
     oi = [cols.get("gameobject_template", []).index(n) for n in ("entry", "type")]         if all(n in cols.get("gameobject_template", []) for n in ("entry", "type")) else None
     floor_objs = {int(r[oi[0]]) for r in data.get("gameobject_template") or () if int(r[oi[1]]) in FLOOR_OBJECTS} if oi else set()
-    out = []
-    for table, kind in (("creature", "n"), ("gameobject", "o")):
-        cs = cols.get(table) or []
-        if not all(n in cs for n in ("id", "map", "position_x", "position_y", "position_z")):
-            continue
-        i = [cs.index(n) for n in ("id", "map", "position_x", "position_y", "position_z")]
-        for r in data.get(table) or ():
-            e = int(r[i[0]])
-            if kind == "n" or e in floor_objs:
-                out.append((kind, e, int(r[i[1]]), float(r[i[2]]), float(r[i[3]]), float(r[i[4]])))
+    from .classicdb import spawn_places
+    # (an NPC or object at each spawn the game may put it at: its id 0 ones too, classicdb.spawn_entries; 2026-12-07:
+    # 3,614 object spawns, the Plaguelands' Plaguebloom, the Sunken Temple's Atal'ai Artifacts, had been left out)
+    out = [("n", e, int(m), float(x), float(y), float(z))
+           for e, pts in spawn_places(data, cols, "map", "position_x", "position_y", "position_z").items()
+           for _, m, x, y, z in pts]
+    out += [("o", e, int(m), float(x), float(y), float(z))
+            for e, pts in spawn_places(data, cols, "map", "position_x", "position_y", "position_z", kind="gameobject").items()
+            if e in floor_objs for _, m, x, y, z in pts]
     return out
+
+
+def _main_spawn(data: dict, cols: dict, table: str = "creature") -> dict:
+    """{guid: the creature (or object, table "gameobject") it most often is} (classicdb.spawn_entries: an id 0 spawn's
+    pick too), a spawn being one point of ground whichever stands there"""
+    from .classicdb import spawn_entries
+    return {g: max(es, key=lambda x: (x[1], -x[0]))[0] for g, es in spawn_entries(data, cols, table).items() if es}

@@ -1,5 +1,115 @@
 # Changelog
 
+## Unreleased
+
+## 0.29.55 (2026-12-09): only dips that bounce are held, the Post tab shows what's held
+
+### Fixed
+- Only the dips that bounce are held off the AH (opportunities.dips; the owner: Sanguine Handwraps and four more held a day, "why are these not being suggested to be posted, when there's clearly profit?"). Backtested over 17 days of hourly snapshots, 44,181 dips: the next day's median was +0.0% for all of them, -1.0% for items selling under 1 a day and -5.0% where the price was already back at its 7-day median (a spike wearing off, as the Handwraps': 46% down in 2 days, 10% in 7, 3.9 sold a day). Now a dip also needs 5+ sold a day region-wide and 10%+ down over the week: +14.2% the next day (59% up 5%+; n 4,011). The tooltip's "hold a day", the raid prep and the alerts go by the same dips.
+- A dip's hold only for a stack worth 1g or more (ns.DIP_HOLD_VALUE): under that the bounce is a few silver, not worth a second trip.
+- The AH panel's Post tab lists what it holds back: "Held a day for the bounce" (how far it dipped, how long the hold has left; a click posts it anyway, ns.DipRelease) and "Kept for raid week". With nothing else to post it says so ("Nothing to post now: what's held is below"), not "Nothing left to do here".
+
+## 0.29.54 (2026-12-09): less work in fights and raids
+
+### Changed
+- In a fight, or in a raid, a battleground or an arena (ns.InBigInstance), the Next box is drawn lighter (Tracker's keptRow): the step and its counts as they come; the restock, training, gathering, profession-drop, dungeon/event and drop-a-quest rows kept from the last full redraw; the gold plan not worked out. Drawn in full once the fight's over. A fight's redraw was ~5 ms on the owner's saved state (26, Stonetalon), two thirds of it in those rows.
+- Map pin rebuilds and walking-route searches wait out a fight (the owner's Details > Speed: "Map pins" 35 ms and "Walking routes" 16 ms mid-fight); the pins also wait inside an instance, rebuilt as you leave.
+- In a raid, a battleground or an arena the guide works nothing out (no quests to route there): once you're out, it does. Dungeons as before (their quests are worked out as they change).
+- The crowd sampling (mobs and players near, every 10 s) stops in any instance: a raid's nameplates were looked through, and each sample redrew the Next box.
+
+## 0.29.53 (2026-12-08): lighter guide box, deaths count, patrols aren't camps
+
+### Fixed
+- The Next box's redraw about a third lighter on a full log (the owner's Details > Speed at 26 in Stonetalon: "Guide box" 147 ms, "still feeling laggy"): the nearest merchant and repairer looked for only when there's something to sell or mend; each kind's nearest 16 places kept as you move, all looked through again only once one not kept could be nearer (ns.NearestService: the same nearest); your auction outcomes counted by item once per change (ns.SellStats looked through all of them for each item); the gold plan worked out again for money and bag changes at most every 10 s (it was after each loot); the dungeon advice kept till you level, take, drop or hand in a quest (30 s at most); your faction kept for the moment (~10 asks a frame). The dry run on the owner's saved state: worst frame 2.1 M -> 1.4 M instructions, the box's redraws 22.4 M -> 15.1 M.
+- A Forever mob's path isn't a camp (camps.PATROL_MIN, PATROL_STEP): 20 or more spots each about 1% or less from the next are where one mob roams. Primordial Anomaly's 52 spots along the Charred Vale had made "Elite camp, level 25" under every harpy and the Gaea Dirt Mound there. 420 of Forever's 1,973 groups; Classic's own camps untouched. The play-through to 60, the same capture: Orc 147.1 -> 145.7 h, Human 139.7 -> 139.0 h (fewer false holds and ways round).
+- US spelling in two companion lines players see: the raid prep's "Leveling mats" and a node plan's "passed while leveling".
+
+### Added
+- Deaths count: when you die, the mobs on you are noted (your target, else the step's mobs in view; PLAYER_DEAD, Danger.lua's DeathNote, per character). Two deaths to one kind of mob near your level hold its quests like a camp over you, till you're two levels past the last one: "Elemental War: come back at level 27 (you died to Burning Destroyer 2 times)". A zone with nothing else left doesn't release them (the owner, dead twice to Burning Destroyers, 26-27 and not elite, at 25: "they're too strong for my level").
+
+## 0.29.52 (2026-12-08): smoother, summoned targets, gray quests by your pace
+
+### Fixed
+- Stutters (the owner's Details > Speed: "Guide: UPDATE_INVENTORY_DURABILITY" 155 ms on average, up to 225): with nothing worked out and nothing on show, a redo worked the whole route out in that frame; the first durability event after login only notes your gear now (the first pass sees it), and in a fight or on a flight it waits for a pass after it, as any event's does.
+- A target an object summons is a step to use the object: "Use the Resonite Cask: Goggeroc appears", the arrow at the cask (the owner at Earthen Arise: "needed to click the stone and spawn goggeroc"). From the Classic data's scripts (questnotes.summon_objects, classic_summon, classicdb VERSION 21: 25 such mobs), shipped as the quest's 28th field with the objects' spawns.
+- The arrow said "It's outside: head out the door" 5 yards from Goggeroc's spot in a cave: a spot you've walked indoors yourself (Paths.lua's indoor squares) counts as inside.
+- The world map's route lines sat at frame level 1990, under a layer a restyled map (another addon's) puts between: the step's number showed, no line (the owner: "no lines"). Now 2019, just under the step marks.
+- Bags full: the guide box's bags row ("Bags full: <the cheapest> · Shift-click deletes") stays on the box when no slot is free; it was in the hover list under As you go and Hand in (the owner, a grey he couldn't loot: "inventory full and no option to drop cheapest").
+
+### Changed
+- A gray quest from your log is kept while its hand-in's XP an hour beats your own pace (the XP per hour bar; the route's at your level until there is one), not a fixed 7 levels under you (GuideLowWorth, GuideLowPays). A step whose mobs give you no XP says why it's still on: "its mobs give no XP; the hand-in pays 1.2k XP (~8.7k an hour, your pace 5.9k)" (the owner at 25 on Blood Feeders, level 16 mobs: "why am I doing quests with mobs that give no exp?"). One copy of the game's XP cut (ns.QuestXPCut) and the route's pace (ns.RoutePace).
+
+### Added
+- Details > Speed names a guide pass's stretch that overran (more than 8 ms between two of its pause points, the game's own clock): "Guide pass: travel to the town visit" and the like, for the "Every frame: Guide #1" frames (~8 ms in 1,611 frames for a 4 ms share), which the speed check's count of Lua work doesn't show.
+
+## 0.29.51 (2026-12-08): the zone you're on, by where you are
+
+### Changed
+- The zone you're working on stays yours over its border (GuideChooseZone: lastZone, GuideZoneStick): handing in Protect Kaya a step into the Barrens, the guide went to Heart of Isha Awak 3,400 yards off over Stonetalon's Resonite Crystals 1,171 yards off (the owner: "my next quest should be decided by where I am in the world not where I am in the zone"). It stays while its next step is within 1,500 yards and the map you're on has none under 60% of that distance; "still on <zone>: its next steps are nearer than this zone's". Measured on the play-through to 60: Orc and Human 144.5 h, as before (with no 1,500-yard limit it pulled you back to a zone's steps left for a later visit: +1.0 h and +2.5 h).
+
+## 0.29.50 (2026-12-08): two reviews' fixes
+
+### Fixed
+- Dungeon entries: Scarlet Monastery's wings each count as an entry (one id, 189, four instances: SHARED with wings, as Dire Maul); "next free" with more than 5 counted is the entry that brings you under the limit (freeing), not the oldest; a reset message in another language matches Dire Maul by the instance's own name (c.l.n); the pickpocket lap's entries left found by instance id (db.instIds), any language.
+- Pickpocketing: "your own laps" counts only solo minutes in Blackrock Depths since the lap was first offered (db.ppSince), not questing there before 58 or group runs; the "Pick Pocket first" hint's 90 s start when the guide box shows it (ns.PickpocketPlaced), not while it waits in the hover list; the hour plan gives the lap at most 16 min per entry left, the next best way the rest.
+- Paladin/Warlock mount money under 60 said "the Warhorse quest's gold and materials": now "class training only"; the "Charger at 60"/"Dreadsteed at 60" goal's cost kept current (advisor.class_goal matched only names with "mount"); materials without a price are counted and said (classQuestUnpriced, Settings).
+- Group size inside a dungeon: you found by your raid unit or "Name-Realm" in the roster; in a raid the fallback counts raid units, not party1-4.
+- Companion: gather_nodes cached by database file and its node rows, not the connection (held up to 4 sqlite files open); a dungeon run's rested share at most half (a turn-in in minutes without rested XP sent it past 1); with_class_training guards a target of 0.
+- A rogue 58+ saw the BRD lap twice in Details > Gold (its own section and the class farm row).
+- The week's earnings (How you compare, the leaderboards: share.week_stats) took vendor sales off field money that never had them (the addon keeps a merchant window's money out of field money): the owner's week was 11% low, another character's 4%. Now as its note always said: field money, loot at its AH price after the cut, and a vendor sale only for loot the AH has no price for (greys, which were never counted).
+- An escort under way comes first, as a timed quest's clock does (GuideClockFirst; and the "right here: do it on the way" pull doesn't go ahead of it): the owner escorting Kaya was sent 700 yards off to Boulderslide Ravine. And Protect Kaya wasn't known as an escort: its completion text says "Kaya Escorted", and only the whole word "escort" was matched. The words' stems now, and the objective text's "Escort ..." (questdb.ESCORT, ESCORT_OBJ): 11 more escorts on Forever's data, every one an escort (Stinky's Escape, Wandering Shay, Torek's Assault, Get Me Out of Here!...). The planner does escorts at once once taken: the routes pick this up at their next rebuild.
+- Cooking's, First Aid's and Fishing's Expert books: every line names your side's vendor and its zone (Wulan, Desolace, for the Expert Cookbook; Old Man Heming, Stranglethorn Vale, for Expert Fishing), from the Classic vendor table shipped as services "Book<item>" (questdb RANK_BOOKS, ns.RankBookVendor); a click points the arrow there when it's on your continent. The Professions page's Fishing row pointed the arrow at the nearest fishing trainer, who can't teach Expert (the owner at Kah Mistrunner: "he cant train it").
+- Profession plans use the reagents you hold first: each recipe was priced at what its reagents cost to buy, so Cooking at 75 said "Rainbow Fin Albacore x95, need 32 Raw Rainbow Fin Albacore" with 57 Longjaw Mud Snapper's fish in the bags. Held reagents cost what they'd sell for and are used up as the climb goes; buying wins only when it clearly saves (OWN_SAVE_SHARE, as for mats made from your stock). That case: 63 Albacore then 33 Longjaw, nothing bought.
+- Profession plans: among recipes your stock covers and that are worth using (a point no dearer than the best other way, or not clearly so), the one that goes gray soonest goes first (the owner: Charred Wolf Meat and Roasted Boar Meat "should have been suggested first as they wouldnt give a skill up for much longer"). What the climb leaves unused is named to sell (the plan's `unused`, with its AH price after the cut or the vendor's): the skill-up panel's last line and Details > Crafting's "Not needed for the climb: sell it", less what the plan's steps still use (Stringy Wolf Meat at ~1s raw for a 25% recipe making 5c meat: sell it).
+- Bug reports: Copy text only copies (it had saved the report to send when the tick was on, as it is by default); the button says Send when it will.
+- AH: a flip, snipe, hold or reset checks your reserve again at the quote and at confirm (gold can change after the offer; it was checked only when the offer was made).
+- AH price scan: a page the auction house never answers ends the scan after 45 s with what it read (it sat on "Scanning: first page..."); nothing read, no empty scan saved.
+- Party sync off now also ignores what your party sends and lets go of what it had; Gold race in a party off ignores theirs too. PRIVACY.md describes Gold race in a party (on by default).
+- Read-only database URIs from Path.as_uri() everywhere (watchdog, backup check, privacy check, dungeon_runs, the server's dashboard reads): a # or % in a folder name cut the path and read an empty database.
+- gather_nodes kept by the Classic import's own marker (classic_meta "imported", written at each import), not the node rows' count and last rowid, which a re-import can end on again.
+- The player guide's screenshots link from docs/ (../site/shots), the site strips that, and the addon package's README leaves them out (release.package_readme).
+- A busy auction house's price scan saved every price in one frame (~11 ms for 30,000 listings read whole, ~7 ms by pages): now 1,500 items a frame (Scan.lua FINISH_BATCH, "Scanning: saving..."), worst ~3 ms; the scan's rows let go once saved.
+- The first learned route on a well-walked map built its graph in one frame (~22 ms for ~13,000 stretches): past 2,000 stretches it's built a frame at a time like the rebuilds (Paths.lua FIRST_AT_ONCE), the straight line meanwhile.
+
+### Changed (one copy each, 2026-12-08's sweep)
+- Companion export ~6x quicker (306 s -> 50 s on the owner's data, same output): a run cache for current prices, price trends and the house history (analytics.run_cache: keyed on the connection, the globals and the database's state); price trends one vectorized function (opportunities.trends_of, pricefeed.trends too); the weekly report rebuilt once a day; export on the pipeline's connection.
+- One Lua quoting (luapack.lua_str), one read-only open (db.connect_ro), one level-band and nodes-per-hour constant; dead code out (camps.own_lift, questdb._giv, routetime.gold_by_level/mount_hours/MOUNT_TARGETS, an unused skill-up chance helper, guide._starter_bands).
+- One XP rule set for the planner and the play-through (routetime.kill_xp_at, hand_in_xp; the route unchanged, byte-identical play-through); one level-from-XP (advisor.level_of_xp); one "level now" across the three tables (advisor.levels); time to level without rested XP, through hours_rising, the same in the plan and the advice; one dungeon table (killtime.DUNGEONS) and one run split (dungeonruns.run_ids: Deadmines, Shadowfang Keep, Deadmines within 20 min is two runs).
+- dungeon_worth breaks ties the same way every run (ns.qdb.drun changed on every build).
+- Addon: one guarded set for values Forever hides (ns.Secret/Known/Grouped/InGroup/InCombat/InstanceKind; Party's forget() and Pickpocket's combat check could throw); /gf check's leftover quest items by the bags' rule (it could say to drop what the route needs soon); ns.AHWorth; the guide box's zone line compared in your client's language (ns.CurrentZone: on other clients it showed under every step); one ns.Side(); ns.LootEarned (the brag line no longer decodes the whole loot log); the bags' quest items scanned once per bag change (ns.BagQuestItems); ns.QuestMobSet; ns.NodeRow (NodesHere took a node count for an area id); one ns.Ago ("1d ago", not "1440 min ago"; the scan's and trainer's "a while" now real times), UI.PlainShort, ns.AH_KEEP; ns.ShortName/ns.IsMe for party messages; dead code out.
+
+### Added
+- Speed check: the stress character also runs a busy auction house's price scan both ways and the first route on a well-walked map (dryrun AH_SCAN, PATHS_SETUP/PATHS_FIRST; run(heavy=True)), each frame counted.
+
+### Changed
+- Wording: the guide box's entries row names the dungeon ("Blackrock Depths: 4 of 5 entries, next free in 12 min"); "per dungeon per hour"; US date order (Nov 20); class farm rows show the place, the last nerf on the hover; "Click: hide details"; pickpocket lines capitalized, "once per camp", "these mobs"; What's new lines for 0.29.49 clearer; README, PRIVACY (members inside a dungeon).
+
+## 0.29.49 (2026-12-08): dungeon entries, pickpocketing, class farms, gathering by nodes up, class mounts
+
+### Added
+- Dungeon entry counter (Instances.lua): 5-player entries per dungeon per hour per character, saved and pruned; the same run within 30 min without a reset message counts once (run ids from GUIDs when readable); Dire Maul's wings count as one (SHARED); a guide box row from the 4th, chat at the 4th and 5th, Details > Gold, /gf check; "too many instances" recorded.
+- Rogue pickpocketing (Pickpocket.lua): a Blackrock Depths lap for rogues 58+ who know Pick Pocket (reported 45-55g/h, 70-100 with bosses; sources in the data's comment), warnings, the hour plan; "Pick Pocket first: <mob>" while leveling for mobs with pickpocket loot (classic_pickpocket, ns.qdb.pp), once a camp.
+- Farms for your class (goldmethods.py, GoldMethods.lua): player-reported level-60 farms with range, place, last nerf and risks; your measured rate once you've 0.5 h there; farms relying on broken pathing or bugged loot, or over 100g/h, left out by one rule (offered()).
+
+### Changed
+- Where to gather by nodes up at once: spawn shares times pool shares (cmangos PoolManager's rules: max_limit, chances, nested pools), the quest database's spots matched to the dump's; Forever-only spots by node averages. Mining 75-114 is sent to Tin, not Silver; Mithril Tanaris/Badlands, Iron Desolace/Thousand Needles. classicdb VERSION 20.
+- Black Lotus and Arcane Crystal valued at most 50g in advice (the Black Market vendor); tooltips keep the market price.
+- Paladin and Warlock mounts (researched 2026-12-08): no Mount money at 40 (the Warhorse and Felsteed quests cost nothing and need no riding; the Felsteed grants Apprentice Riding since the Nov 9 hotfix); at 60 the class mount quest chain's costs instead of the riding (Nov 25 hotfix: Journeyman Riding from Judgment and Redemption, Justice and Retribution, Dreadsteed of Xoroth). Charger: 362g of quest and vendor gold plus 6 Arcanite Bars, 40 Runecloth, 10 Arthas' Tears, Azerothian and Pristine Black Diamonds; Dreadsteed: 406g (Xorothian Stardust 150g, the ritual's Black Lodestone, J'eevee's Jar and Xorothian Glyphs 250g, a Shadowy Potion) plus 35 Black Dragonscale, 10 Elixirs of Shadow Power, 25 Dark Iron Ore, 6 Large Brilliant Shards, 3 Arcanite Bars; priced from your auction house (goldmethods.CLASS_MOUNT, derived from Classic's and Forever's quest data and tested against both; the Forsaken Charger chain checked to be the Alliance one's, same gold and materials).
+- The companion's mount goal for them follows (advisor.class_goal): Mount at 40 is the class training only; a 60 mount goal is the chain's cost; "Charger at 60" / "Dreadsteed at 60" replace "Epic mount at 60" in the next-goal ideas.
+- Herbs, ore, chests and fishing spots with object id 0 resolved (classicdb.object_entries); the walking map and walk ratios rebuilt with the new patrols (planner 52; routes kept).
+
+## 0.29.48 (2026-12-07): lighter, spawns resolved, rested XP and group size
+
+### Fixed
+- Spawns with creature id 0 resolved everywhere the dump's spawns are read (classicdb.spawn_entries: creature_spawn_entry, spawn groups by Chance and MaxCount); open world +1,763 spawns (+3.4%), Redridge +26%, Blasted Lands +31%. Kill model re-derived (solo elite kills at 45-60 3-17 s quicker). Planner 51: the Horde's grouped route Orc 141.7 -> 140.6 h, Undead 138.9 -> 137.1 h; the Alliance and solo routes kept.
+- GuideRoute: the ownDrop and passedOver caches were reset as globals when the route was read again.
+
+### Changed
+- Memory: a fresh install 7,434 -> 6,932 KB after login (route order packed, inGuide worked out from the steps, quest rows read a field at a time, NPC/object records at their own size, camp names as one sorted list, service places as 3 numbers, ns.FitArray); with saved data ~600 KB less. python -m wowgold.dryrun --memory.
+
+### Added
+- Each minute row records rested XP used (rx), group size (g) and, in instances, members inside (gi); XP rates leave rested XP out; wowgold/dungeonruns.py measures real runs (quest XP inside taken out: the owner's runs 1.15x the model's kill XP); shared rates rows carry the new fields (the server reads the first six as before).
+
 ## 0.29.47 (2026-12-07): one big job a frame, dungeon XP by the game's rules
 
 ### Fixed

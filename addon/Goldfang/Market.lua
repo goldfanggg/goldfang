@@ -10,7 +10,7 @@ local WARN_EVERY = 600   -- seconds between repeat warnings for the same item
 local FRESH = 2 * 3600   -- live prices older than this aren't shown
 local warned = {}
 
-local function secret(v) return issecretvalue and issecretvalue(v) end
+local secret = ns.Secret
 
 local function mine(owners)
 	for _, o in ipairs(owners or {}) do
@@ -64,7 +64,7 @@ function ns.CostFloor(itemID)
 	local it = ns.data and ns.data.items and ns.data.items[itemID]
 	local b = ns.db and ns.db.bought and ns.db.bought[itemID]
 	if b and b.unit and time() - (b.t or 0) < BOUGHT_DAYS * 86400 and not ns.Underwater(itemID) then
-		return math.ceil((b.unit + ((it and it.dp) or 0)) / 0.95)
+		return math.ceil((b.unit + ((it and it.dp) or 0)) / ns.AH_KEEP)
 	end
 end
 
@@ -94,7 +94,7 @@ function ns.Floor(itemID)
 	if rule and rule.mn and not ns.Underwater(itemID) then fl = math.max(fl or 0, rule.mn) end
 	local b = ns.db and ns.db.bought and ns.db.bought[itemID]
 	if b and b.unit and time() - (b.t or 0) < BOUGHT_DAYS * 86400 and not ns.Underwater(itemID) then
-		fl = math.max(fl or 0, math.ceil((b.unit + ((it and it.dp) or 0)) / 0.95))
+		fl = math.max(fl or 0, math.ceil((b.unit + ((it and it.dp) or 0)) / ns.AH_KEEP))
 	end
 	return fl
 end
@@ -150,16 +150,32 @@ end
 
 -- How your auctions of an item ended: tries, sold, expired. The pipeline's counts plus anything Goldfang saw
 -- in your mailbox since it ran (Outcomes.lua). Counts auctions, not units.
+-- (your outcomes since the companion's data, counted by item once per change of the list: every outcome was looked
+-- through for each item, each item of the gold plan, and the Next box worked the plan out after each loot. 2026-12-08,
+-- the owner's Details > Speed, "Guide box" 147 ms in Stonetalon)
+local byItemKey, byItem = nil, {}
+local function outcomesByItem()
+	local list = ns.db and ns.db.outcomes or {}
+	local since = (ns.data and ns.data.generated) or 0
+	local key = tostring(list) .. "|" .. #list .. "|" .. tostring(list[1]) .. "|" .. tostring(list[#list]) .. "|" .. since
+	if key == byItemKey then return byItem end
+	byItem = {}
+	for _, o in ipairs(list) do
+		if type(o) == "table" and o.i and (o.t or 0) > since then
+			local c = byItem[o.i]
+			if not c then c = { 0, 0, 0 }; byItem[o.i] = c end
+			c[1] = c[1] + 1
+			if o.r == "sold" then c[2] = c[2] + 1 elseif o.r == "expired" then c[3] = c[3] + 1 end
+		end
+	end
+	byItemKey = key
+	return byItem
+end
 function ns.SellStats(itemID)
 	local it = ns.data and ns.data.items and ns.data.items[itemID]
 	local tries, sold, expired = (it and it.tr) or 0, (it and it.ok) or 0, (it and it.ex) or 0
-	local since = (ns.data and ns.data.generated) or 0
-	for _, o in ipairs(ns.db and ns.db.outcomes or {}) do
-		if o.i == itemID and (o.t or 0) > since then
-			tries = tries + 1
-			if o.r == "sold" then sold = sold + 1 elseif o.r == "expired" then expired = expired + 1 end
-		end
-	end
+	local c = outcomesByItem()[itemID]
+	if c then tries, sold, expired = tries + c[1], sold + c[2], expired + c[3] end
 	return tries, sold, expired
 end
 
@@ -181,7 +197,7 @@ function ns.AHNet(itemID, price, rate)
 	local it = ns.data and ns.data.items and ns.data.items[itemID]
 	local dep = (it and it.dp) or 0
 	local lost = rate and dep * math.min(10, (1 - math.min(rate, 1)) / math.max(rate, 0.1)) or 0
-	return price * 0.95 - lost
+	return price * ns.AH_KEEP - lost
 end
 
 -- "vendor": your own auctions of it mostly come back and a vendor pays more than the AH nets you on average.
@@ -269,6 +285,18 @@ function ns.DipHold(itemID)
 		ns.db.dips[itemID] = first
 	end
 	return time() - first < DIP_HOLD
+end
+-- how long a dipped item's hold has left (seconds), nil when it isn't held
+function ns.DipHoldLeft(itemID)
+	local first = ns.db and ns.db.dips and ns.db.dips[itemID]
+	if not first or not ns.DipHold(itemID) then return nil end
+	return math.max(0, DIP_HOLD - (time() - first))
+end
+-- "Post anyway" (the AH panel's Post tab): the hold over now
+function ns.DipRelease(itemID)
+	if not ns.db then return end
+	ns.db.dips = ns.db.dips or {}
+	ns.db.dips[itemID] = time() - DIP_HOLD
 end
 
 function ns.FloorTag(itemID)

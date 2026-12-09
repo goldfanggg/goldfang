@@ -14,7 +14,8 @@ finding the next) from a hand-drawn curve (routetime's KILL_PACE: 25 s at 1-5, 3
 Game data (GAME below, made by derive() from the cmangos classic-db world database bundled in data/cmangos, patch
 1.12: Classic's, not Forever's, which reworked items and mobs but kept the levels, the curve and the classes):
   - the mob at your level: the median health, melee damage a second and armor of the open-world normal mobs of that
-    level, each counted as often as it's spawned (creature_template, creature);
+    level, each counted as often as it's spawned (creature_template, creature; a spawn its spawn group
+    picks, by its share: classicdb.spawn_entries);
   - you: your class's base health and mana (player_classlevelstats) and base stats (player_levelstats, the average of
     the races that can be the class);
   - your gear: the median damage a second of the uncommon (green) weapons of each kind and the median armor of the
@@ -172,8 +173,8 @@ CLASSES = {
 #   stat[L]           primary stat points on one green armor piece at L
 #   base[CLASS][L]    (health, mana, strength, agility, stamina, intellect, spirit) with nothing on
 GAME = {
-    "mob": {1: (42, 1, 20), 5: (102, 3.5, 174), 10: (198, 7.5, 512), 15: (328, 12, 677), 20: (485, 17.2, 888),
-        25: (713, 20.5, 1026), 30: (1050, 24.8, 1234), 35: (1403, 28, 1480), 40: (1829, 33.2, 2101),
+    "mob": {1: (42, 1, 20), 5: (102, 3.5, 174), 10: (198, 7.5, 512), 15: (328, 12, 677), 20: (484, 16.2, 888),
+        25: (713, 20.5, 1026), 30: (1050, 24.8, 1234), 35: (1403, 28, 1480), 40: (1828, 33.2, 2101),
         45: (2218, 41.5, 2725), 50: (2769, 47.5, 2999), 55: (3398, 53.2, 3271), 60: (4120, 59.5, 3791)},
     "weapon": {
         "1h": {1: 1.1, 5: 5.4, 10: 7.2, 15: 9, 20: 11.5, 25: 13.9, 30: 17.1, 35: 20.4, 40: 25.4, 45: 28.1, 50: 32.1,
@@ -277,12 +278,12 @@ GAME = {
     # damage stands to the class-level formula times DamageMultiplier at the same median, 1.51, for normal mobs and
     # elites alike), so not applied again. The elites' damage is the template's: many carry their own, well over the
     # formula's (a level 43 Mosh'Ogg Mauler 269-346 a hit), which is where the ~5x comes from
-    "elite": {1: (2.4, 5.43), 5: (2.4, 5.43), 10: (2.4, 5.43), 15: (2.74, 2.9), 20: (2.68, 3.61), 25: (2.62, 3.6),
-              30: (2.44, 4.18), 35: (2.73, 5.89), 40: (2.39, 4.96), 45: (2.41, 5.65), 50: (2.4, 5.15), 55: (2.31, 5.86),
-              60: (3.15, 5.87)},
+    "elite": {1: (2.4, 5.43), 5: (2.4, 5.43), 10: (2.4, 5.43), 15: (2.75, 2.9), 20: (2.85, 3.61), 25: (2.62, 3.6),
+              30: (2.44, 4.18), 35: (2.73, 5.89), 40: (2.39, 4.96), 45: (2.37, 5.65), 50: (2.4, 4.15), 55: (2.31, 5.48),
+              60: (3.15, 5.76)},
     # loot[L]: copper a kill of a normal mob of level L, its coin and its drops at the vendor's price
-    "loot": {1: 3, 5: 15, 10: 36, 15: 73, 20: 138, 25: 205, 30: 315, 35: 406, 40: 518, 45: 693, 50: 861, 55: 1080,
-             60: 1110},
+    "loot": {1: 3, 5: 15, 10: 36, 15: 73, 20: 137, 25: 205, 30: 318, 35: 407, 40: 518, 45: 694, 50: 864, 55: 1087,
+             60: 1126},
     # dungeon[area]: (hostile spawns, their middle level, the elites' share, their health summed, ((level, XP weight),
     # ...): the spawns at each level, an elite ELITE_XP of a normal mob, times its ExperienceMultiplier)
     "dungeon": {2437: (132, 14.0, 1.0, 116962,
@@ -599,10 +600,11 @@ def derive_tables(data: dict, cols: dict) -> dict:
     def rows(t):
         c = cols.get(t) or []
         return (dict(zip(c, r)) for r in data.get(t) or [])
-    spawns: dict = {}
-    for r in rows("creature"):
-        if r.get("map") in ("0", "1"):   # (Eastern Kingdoms, Kalimdor: the open world)
-            spawns[int(r["id"])] = spawns.get(int(r["id"]), 0) + 1
+    from .classicdb import spawn_counts, spawn_entries
+    # each creature's spawns in the open world (Eastern Kingdoms, Kalimdor), its id 0 ones too, each by its share
+    # (classicdb.spawn_entries; 2026-12-07: 1,763 by their shares, Westfall's coast murlocs, Stranglethorn's panthers and
+    # tigers, the Plaguelands' beasts, had been left out)
+    spawns = spawn_counts(data, cols, maps=(0, 1))
     per = {}   # level -> [(health, dps, armor, spawns)]
     eper = {}  # (the same for the elites: rank 1)
     for r in rows("creature_template"):
@@ -769,34 +771,28 @@ def derive_tables(data: dict, cols: dict) -> dict:
     # their middle level, the share that's elite and their health summed; keyed by the dungeon's area (DUNGEON_MAPS)
     # 2026-12-07 (the owner's runs gave about twice the XP an hour the model did): a spawn with no creature of its own
     # (creature.id 0) is one of creature_spawn_entry's or its spawn group's creatures (spawn_group_spawn,
-    # spawn_group_entry), each as likely (the Stockade had 28 of its 105 counted, Zul'Farrak 129 of 276, the Sunken
+    # spawn_group_entry), by its share (the Stockade had 28 of its 105 counted, Zul'Farrak 129 of 276, the Sunken
     # Temple 157 of 338); triggers (not selectable or attackable) left out; and each spawn's XP weight by its own levels
     # (spread over its level range): ELITE_XP for an elite (the game's IsElite: ranks 1-3, a rare (4) isn't) times its
     # ExperienceMultiplier (the bosses' 2, none's 0), so a run's XP is the sum of each mob's at your level, not one
     # middle level's
-    groups: dict = {}
-    for r in rows("spawn_group_spawn"):
-        groups[int(r["Guid"])] = int(r["Id"])
-    choice: dict = {}
-    for r in rows("spawn_group_entry"):
-        choice.setdefault(("g", int(r["Id"])), []).append(int(r["Entry"]))
-    for r in rows("creature_spawn_entry"):
-        choice.setdefault(("s", int(r["guid"])), []).append(int(r["entry"]))
+    # (classicdb.spawn_entries since 2026-12-07, every reader's rule: an entry's Chance and a spawn group's MaxCount
+    # count, and a gameobject group's guid isn't taken for a creature's)
+    ent = spawn_entries(data, cols)
     inside: dict = {}
     for r in rows("creature"):
-        e, guid = int(r["id"]), int(r.get("guid") or 0)
-        es = [e] if e else (choice.get(("s", guid)) or choice.get(("g", groups.get(guid))) or [])
-        inside.setdefault(int(r.get("map") or -1), []).append(es)
+        inside.setdefault(int(r.get("map") or -1), []).append(ent.get(int(r.get("guid") or 0), ()))
     tmpl = {int(r["Entry"]): r for r in rows("creature_template")}
     dung = {}
     for area, m in DUNGEON_MAPS.items():
         mobs = []
         for es in inside.get(m, []):
-            ok = [tmpl[e] for e in es if e in tmpl and dungeon_mob(tmpl[e])]
-            if not ok or len(ok) < len(es) / 2:   # (a spawn mostly of creatures that don't count: none)
+            ok = [(tmpl[e], w) for e, w in es if e in tmpl and dungeon_mob(tmpl[e])]
+            up, got = sum(w for _, w in es), sum(w for _, w in ok)
+            if not ok or got < up / 2:   # (a spawn mostly of creatures that don't count: none)
                 continue
-            for r in ok:   # (one spawn: its creatures, each a part of it)
-                mobs.append((r, 1.0 / len(ok)))
+            for r, w in ok:   # (one spawn: its creatures, each its part of it, times the share of the time it's up)
+                mobs.append((r, w / got * up))
         if not mobs:
             continue
         n = sum(w for _, w in mobs)
@@ -835,12 +831,19 @@ def dungeon_mob(r: dict) -> bool:
                 or int(r.get("Faction") or 0) == FRIENDLY_FACTION)
 
 
-# the Classic dungeons' areas (Quests.lua's dungeon ids, guide.CLASSIC_DUNGEONS) and their instance maps (the game's map
-# ids, the dump's creature.map): Ragefire Chasm, Wailing Caverns, the Deadmines, Shadowfang Keep, Blackfathom Deeps, the
-# Stockade, Gnomeregan, Razorfen Kraul, Scarlet Monastery, Razorfen Downs, Uldaman, Zul'Farrak, Maraudon, the Sunken
-# Temple, Blackrock Depths, Blackrock Spire, Dire Maul, Scholomance, Stratholme
-DUNGEON_MAPS = {2437: 389, 718: 43, 1581: 36, 209: 33, 719: 48, 717: 34, 721: 90, 491: 47, 796: 189, 722: 129,
-                1337: 70, 1176: 209, 2100: 349, 1477: 109, 1584: 230, 1583: 229, 2557: 429, 2057: 289, 2017: 329}
+# the Classic dungeons, one table (2026-12-08: dungeonruns.AREAS, DUNGEON_MAPS here, guide.CLASSIC_DUNGEONS and
+# mobfarm.INSTANCES each listed them; all four are read from this): each one's area (Quests.lua's dungeon ids), its
+# instance map (the game's map ids, the dump's creature.map) and the names the game's zone text gives it
+DUNGEONS = ((2437, 389, ("Ragefire Chasm",)), (718, 43, ("Wailing Caverns",)),
+            (1581, 36, ("The Deadmines", "Deadmines")), (209, 33, ("Shadowfang Keep",)),
+            (719, 48, ("Blackfathom Deeps",)), (717, 34, ("The Stockade", "Stormwind Stockade")),
+            (721, 90, ("Gnomeregan",)), (491, 47, ("Razorfen Kraul",)), (796, 189, ("Scarlet Monastery",)),
+            (722, 129, ("Razorfen Downs",)), (1337, 70, ("Uldaman",)), (1176, 209, ("Zul'Farrak",)),
+            (2100, 349, ("Maraudon",)), (1477, 109, ("Sunken Temple", "The Temple of Atal'Hakkar")),
+            (1584, 230, ("Blackrock Depths",)),
+            (1583, 229, ("Blackrock Spire", "Lower Blackrock Spire", "Upper Blackrock Spire")),
+            (2557, 429, ("Dire Maul",)), (2057, 289, ("Scholomance",)), (2017, 329, ("Stratholme",)))
+DUNGEON_MAPS = {area: m for area, m, _ in DUNGEONS}
 ELITE_WINDOW = 2
 
 
@@ -848,10 +851,9 @@ def derive(path=None) -> dict:
     """GAME from the cmangos dump (classicdb.dump_path's when none given)"""
     from . import classicdb as C
     path = path or C.dump_path()
-    data, cols = C._read(path, {"creature", "creature_template", "item_template", "player_classlevelstats",
-                                "player_levelstats", "creature_loot_template", "reference_loot_template",
-                                "quest_template", "npc_vendor", "creature_spawn_entry", "spawn_group_spawn",
-                                "spawn_group_entry"})
+    data, cols = C._read(path, {"creature_template", "item_template", "player_classlevelstats", "player_levelstats",
+                                "creature_loot_template", "reference_loot_template", "quest_template", "npc_vendor",
+                                *C.SPAWN_TABLES})
     return derive_tables(data, cols)
 
 

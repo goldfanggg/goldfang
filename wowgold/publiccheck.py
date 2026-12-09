@@ -89,9 +89,10 @@ ACCOUNT_DIR = re.compile(r"[\\/]WTF[\\/]Account[\\/]([^\\/]+)[\\/]", re.I)
 
 
 def _db_values(db: Path, found: dict) -> None:
+    from .db import connect_ro
     from .release import your_names
     try:
-        con = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
+        con = connect_ro(db)
     except sqlite3.Error:
         return
     try:

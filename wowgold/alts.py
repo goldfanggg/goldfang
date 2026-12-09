@@ -32,9 +32,8 @@ RANK_NAMES = {150: "Journeyman", 225: "Expert", 300: "Artisan"}
 
 
 def _levels(con) -> dict:
-    return {c: lv for c, lv in con.execute(
-        "SELECT character, level FROM character_xp p WHERE observed_at=(SELECT MAX(observed_at) FROM character_xp q "
-        "WHERE q.character=p.character)")}
+    from .advisor import levels
+    return levels(con)
 
 
 def _traders(con, days: int = TRADER_DAYS) -> set:

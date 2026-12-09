@@ -46,7 +46,6 @@ local function syncMacro()
 	if GetMacroBody and GetMacroBody(i) == macroBody then return end
 	EditMacro(i, TARGET_MACRO, nil, macroBody)
 end
-ns.TargetMacroBody = function() return macroBody end   -- (tests)
 -- the right-click: made if it isn't, brought up to date, and on your cursor
 function ns.MakeTargetMacro()
 	if InCombatLockdown and InCombatLockdown() then

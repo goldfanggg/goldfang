@@ -168,7 +168,7 @@ def test_mithril_skill_comes_from_nodes_you_pass_while_levelling(monkeypatch):
     # 40 points = 50 nodes; levelling 180k XP at 18k/h passes 10 h x 10 nodes/h = 100 nodes: no extra mining time
     p = Y.plan_for(None, "Tarn Ember", {}, "addons", xp_needed=180000, gold_needed=500000, goal_level=40)
     assert p["rates"]["gathering++"]["overhead"] == 0
-    assert "~50 more nodes, ~50 of them passed while levelling" in p["rates"]["gathering++"]["source"]
+    assert "~50 more nodes, ~50 of them passed while leveling" in p["rates"]["gathering++"]["source"]
     segs = p["route"]["segments"]
     assert [s["label"] for s in segs] == ["Quest in Iron zones", "Mine Mithril in Badlands"]
     assert segs[0]["zone"] == "Arathi Highlands" and segs[1]["skill"] == 175
@@ -241,7 +241,7 @@ def test_log_rows_are_strings_and_read_back_the_same_in_game_and_in_the_companio
     assert isinstance(row, str) and len(row) < 80
     back = ns.MinuteRow(row)
     assert {k: back[k] for k in m} == m and back.d is None and back.op is None        # (spent money: negative)
-    assert ingest.minute_row(row) == dict(m, d=None, op=None)
+    assert ingest.minute_row(row) == dict(m, d=None, op=None, rx=None, g=None, gi=None)
     loot = L.eval("function() return { t = 1795797040, c = 'Tarn Ember-Realm', k = 'mob', coin = 31, z = 'The Barrens', "
                   "items = { [2589] = 2, [4865] = 1 }, n = { [3103] = 1 } } end")()
     row = ns.LootString(loot)

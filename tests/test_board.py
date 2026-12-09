@@ -282,7 +282,8 @@ def test_week_stats_counts_the_field_and_loot_at_price_never_market_money(tmp_pa
     con = _con(tmp_path)
     w = share.week_stats(con, NOW, price=PRICE)
     loot = 4 * 100 + 2 * 50 + 1 * 1000 + 3 * 10
-    assert w["Tarn Ember"] == {"earned": 100000 + loot - 2000 - 30000, "hours": 2.0, "level": 34, "region": "us"}
+    # (+600: the looted grey sold to a vendor; the priced loot sold and the bought item sold: neither added nor taken off)
+    assert w["Tarn Ember"] == {"earned": 100000 + loot + 600, "hours": 2.0, "level": 34, "region": "us"}
     assert w["Mira Vale"]["hours"] == pytest.approx(1 / 3)
     # the upload's rows: band, earned, hours, half an hour+, no names
     assert share.week_rows(w) == [[30, w["Tarn Ember"]["earned"], 2.0]]

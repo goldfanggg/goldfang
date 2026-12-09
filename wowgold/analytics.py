@@ -10,9 +10,11 @@ Key conventions (verified, see docs/data-formats.md):
 """
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import math
 import sqlite3
+import threading
 import time
 from functools import lru_cache
 from pathlib import Path
@@ -76,6 +78,51 @@ def money(c) -> str:
 
 def _df(con, sql, params=()):
     return pd.read_sql_query(sql, con, params=params)
+
+
+# ----------------------------------------------------------------------------- the run cache
+# 2026-12-08: an hourly export asked for the current prices ~190 times and the house's price history several times, each
+# read again from the database (178 s of a 438 s export). Inside run_cache() (the addon export, the weekly report) an
+# answer is kept for the same connection, the same globals it reads (the ruleset, house, TSM and feed: priced_for swaps
+# them) and the same database: con.total_changes (this connection's writes) and PRAGMA data_version (other connections'
+# commits), so a new snapshot or import is read again. Outside one nothing is kept: each call reads as it always has.
+# Per thread (the companion's window can read prices while its pipeline exports).
+_RUN = threading.local()
+
+
+@contextlib.contextmanager
+def run_cache():
+    if getattr(_RUN, "entries", None) is not None:      # (inside one already: that one's)
+        yield
+        return
+    _RUN.entries = []
+    try:
+        yield
+    finally:
+        _RUN.entries = None
+
+
+def _same(a, b) -> bool:
+    return a is b or (type(a) is type(b) and isinstance(a, (int, float, str, type(None))) and a == b)
+
+
+def cached(name, con, deps: tuple, build):
+    """build()'s answer, kept in the run cache under name, con, the database's state and deps (what else it depends on:
+    the same objects, or equal numbers and text); build() itself outside a run cache. The answer is shared: copy it."""
+    run = getattr(_RUN, "entries", None)
+    if run is None:
+        return build()
+    try:
+        state = (con.total_changes, con.execute("PRAGMA data_version").fetchone()[0])
+    except (sqlite3.Error, AttributeError):
+        return build()
+    for e in run:
+        if e[0] == name and e[1] is con and e[2] == state and len(e[3]) == len(deps) and all(map(_same, e[3], deps)):
+            return e[4]
+    value = build()
+    run[:] = [e for e in run if not (e[0] == name and e[1] is con and e[2] != state)]   # (the database moved on)
+    run.append((name, con, state, deps, value))
+    return value
 
 
 def _local_day(ts: pd.Series) -> pd.Series:
@@ -367,8 +414,25 @@ def scan_prices(con, days: int = SCAN_DAYS) -> pd.DataFrame:
     return out.drop_duplicates("item_id", keep="first")    # a full scan beats a Snipe browse price
 
 
+# what current_prices reads besides the database (the run cache keys on them)
+_PRICE_DEPS = ("RULESET", "HOUSE_ID", "USE_TSM", "FEED", "FEED_AT", "FEED_REGION", "OWN_SPD_SCALE", "OWN_RATE_SCALE",
+               "RESET_CAP", "OVERSUPPLY_DAYS", "REALM_REGION_RATIO", "REALM_RATIO_MIN_ITEMS", "REALM_RATIO_RANGE",
+               "REALM_BUSY_SPD", "REALM_MIN_CONF", "REALM_MAX_LIFT", "EXPIRES_SHARE", "EXPIRES_MIN_SPD",
+               "own_market", "realm_sales", "scan_prices", "item_names", "feed_frame", "with_realm_sales")
+
+
 def current_prices(con) -> pd.DataFrame:
-    """One row per item: API (latest house snapshot) first, TSM realm/region values as fallback."""
+    """One row per item: API (latest house snapshot) first, TSM realm/region values as fallback. Kept in a run cache
+    (run_cache), FEED_USED set as the call that worked them out set it."""
+    global FEED_USED
+
+    def build():
+        return _current_prices(con), FEED_USED
+    df, FEED_USED = cached("current_prices", con, tuple(globals()[n] for n in _PRICE_DEPS), build)
+    return df.copy()
+
+
+def _current_prices(con) -> pd.DataFrame:
     api = _df(con, """
         SELECT s.item_id, s.market_unit AS api_market, s.min_unit AS api_min, s.quantity AS listed_qty,
                s.n_auctions AS listed_auctions, sn.last_modified AS api_ts
@@ -483,6 +547,11 @@ def snapshot_history(con) -> pd.DataFrame:
 
 
 def daily_history(con) -> pd.DataFrame:
+    """Per item and day (kept in a run cache: the house's whole history is read for it)."""
+    return cached("daily_history", con, (HOUSE_ID, snapshot_history), lambda: _daily_history(con)).copy()
+
+
+def _daily_history(con) -> pd.DataFrame:
     h = snapshot_history(con)
     if h.empty:
         return pd.DataFrame(columns=["item_id", "day", "market", "min", "listed_qty", "est_sold", "est_sold_value", "snapshots"])
@@ -497,7 +566,11 @@ def daily_history(con) -> pd.DataFrame:
 
 
 def trends(con, min_days: int = 2) -> pd.DataFrame:
-    """Per item: price change vs 1 and 3 days ago, daily log-slope, demand spike vs trailing mean."""
+    """Per item: price change vs 1 and 3 days ago, daily log-slope, demand spike vs trailing mean (kept in a run cache)."""
+    return cached("trends", con, (HOUSE_ID, min_days, daily_history, item_names), lambda: _trends(con, min_days)).copy()
+
+
+def _trends(con, min_days: int) -> pd.DataFrame:
     d = daily_history(con)
     if d.empty:
         return pd.DataFrame()
@@ -554,7 +627,8 @@ def crafting_margins(con, addons: str, characters: dict | None = None) -> pd.Dat
     scrolls = {int(k): v for k, v in (T.get("RecipeScrolls") or {}).items()}    # spell -> [recipe item, req skill]
     vbuy, vsell = vendor_prices(addons)
     prices = current_prices(con).set_index("item_id")
-    price = prices["price"].to_dict()
+    from .goldmethods import capped_prices   # (a mat a vendor sells costs no more than that: Black Lotus at 50g)
+    price = capped_prices(prices["price"].to_dict())
     thin = prices["thin_market"].to_dict()
     names = prices["name"].to_dict()
     sold_pd = prices["DBRegionSoldPerDay"].to_dict()
@@ -868,7 +942,8 @@ def gathering_value(con, addons: str, characters: dict) -> pd.DataFrame:
                 if groups_mod.GATHERING.get(v) in {p for per in characters.values() for p in per}}
     if not gathered:
         return pd.DataFrame()
-    price = current_prices(con).set_index("item_id")["price"].to_dict()
+    from .goldmethods import capped_prices
+    price = capped_prices(current_prices(con).set_index("item_id")["price"].to_dict())
     tx = tsm_transactions(con)["tsm_sales"]
     rows = {}
     if not tx.empty:
@@ -974,7 +1049,8 @@ def gathering_sessions(con) -> pd.DataFrame:
     g = _df(con, "SELECT * FROM addon_gathered")
     if s.empty or g.empty:
         return pd.DataFrame()
-    price = current_prices(con).set_index("item_id")["price"].to_dict()
+    from .goldmethods import capped_prices
+    price = capped_prices(current_prices(con).set_index("item_id")["price"].to_dict())
     g["value"] = g["item_id"].map(price).fillna(0) * g["quantity"]
     rows = []
     for r in s.itertuples():

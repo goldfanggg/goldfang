@@ -274,3 +274,31 @@ def test_hours_to_a_level_rise_with_the_xp_a_kill_gives():
     rising = hours_rising(15, 0, 40, 8330)
     assert 0.55 * flat < rising < 0.7 * flat                 # ~81 h, not ~129
     assert hours_rising(39, 0, 40, 8330) < hours_rising(15, 0, 16, 8330) * 20
+
+
+def test_a_characters_level_now_is_the_newest_record_of_it(con):  # noqa: F811
+    # 2026-12-08: character_xp, character_played and addon_characters each recorded it and each place read one; the
+    # owner's alts read 14 in one and 15 in another
+    con.execute("INSERT INTO character_played VALUES ('Tarn Ember', ?, 36000, 14)", (T0,))
+    con.execute("INSERT INTO character_xp VALUES ('Tarn Ember', ?, 14, 0, 12900, 36000)", (T0,))
+    con.execute("INSERT INTO addon_characters (character, level, t) VALUES ('Tarn Ember', 15, ?)", (T0 + 600,))
+    con.execute("INSERT INTO addon_characters (character, level, t) VALUES ('Lira Ember', 8, ?)", (T0,))
+    con.execute("INSERT INTO character_played VALUES ('Lira Ember', ?, 3600, 9)", (T0 + 60,))
+    con.execute("INSERT INTO addon_characters (character, level, t) VALUES ('Bank Ember', 1, NULL)")
+    assert V.levels(con) == {"Tarn Ember": 15, "Lira Ember": 9, "Bank Ember": 1}
+    assert V.goal_character(con, V.GOAL_DEFAULT) == "Tarn Ember"
+
+
+def test_time_to_level_leaves_rested_xp_out_and_the_plan_reckons_it_the_same_way(con):  # noqa: F811
+    # 2026-12-08: leveling's hours (the rate rising with level, rested XP in the rate) and activity's plan (flat, rested
+    # XP out) said two things; now both are hours_rising at the rate without rested XP
+    from wowgold import activity as Y
+    con.execute("INSERT INTO character_xp VALUES ('Tarn Ember', ?, 26, 0, 36400, 360000)", (T0,))
+    con.executemany("INSERT INTO addon_minutes (character, t, field_secs, xp, money, rested_xp) VALUES ('Tarn Ember', ?, 60, 400, 0, 200)",
+                    [(T0 + 60 * i,) for i in range(70)])
+    lv = V.leveling(con, "Tarn Ember", 40)
+    assert lv["xp_per_hour"] == pytest.approx(200 * 60)
+    assert lv["hours_left"] == pytest.approx(V.hours_rising(26, 0, 40, 200 * 60))
+    assert lv["xp_left_now"] < lv["xp_left"]   # (later levels' XP comes quicker)
+    rates = {"questing": {"xph": 200 * 60, "gph": 1000, "label": "Quest", "source": "measured"}}
+    assert Y.route(rates, lv["xp_left_now"], 0)["hours"] == pytest.approx(lv["hours_left"])

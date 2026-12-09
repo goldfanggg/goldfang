@@ -45,7 +45,7 @@ function ns.GuideLeaveFirst(order, nextT, tr, log, level, here)
 		local e = q and log[q]
 		if e and not t.special and st.k == "c" and not t.spread and not seen[q] and not ns.ReadyToHandIn(e) then
 			seen[q] = true
-			if ns.GuideSlice then ns.GuideSlice() end   -- (a pass's share of the frame spent: on next frame. A camp's hold is
+			if ns.GuideSlice then ns.GuideSlice("Leave's camps") end   -- (a pass's share of the frame spent: on next frame. A camp's hold is
 			-- worked out once a quest, the first time ~1 ms each: Guide.lua)
 			local Q = ns.Quest(q)
 			local lvl = ns.QuestLevelOf(q) or (Q and Q.lvl)
@@ -71,7 +71,7 @@ function ns.GuideLeaveFirst(order, nextT, tr, log, level, here)
 			local u = order[k]
 			if not mine[u] and not u.special and u.st then
 				if wh[u] == nil then
-					if ns.GuideSlice then ns.GuideSlice() end
+					if ns.GuideSlice then ns.GuideSlice("Leave's camp holds") end
 					local _, _, w = ns.GuideText(u.st, log[u.st.q])
 					wh[u] = u.where or w or false
 				end

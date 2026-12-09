@@ -236,16 +236,24 @@ def _latest(con, name):
     return Path(r[0]) if r and Path(r[0]).exists() else None
 
 
-def write_weekly(root: Path, cfg: dict, day: dt.date | None = None) -> Path:
+def write_weekly(root: Path, cfg: dict, day: dt.date | None = None, con: sqlite3.Connection | None = None,
+                 once_a_day: bool = False) -> Path:
+    """once_a_day (the pipeline's, 2026-12-08): not written again the day it was last written (each hourly run worked
+    out the crafting margins, the price history and its trends again for a page read once a week). con: the pipeline's
+    own (else one opened here)."""
     day = day or dt.date.today()
     week_start = day - dt.timedelta(days=day.weekday())
-    con = sqlite3.connect(root / cfg["db_path"])
-    addons = str(discover(cfg["install_dir"], cfg["account"]).addons)
-    chars = G.characters(con)
     iso = week_start.isocalendar()
     out = root / "reports" / f"weekly-{iso.year}-W{iso.week:02d}.html"
+    if once_a_day and out.is_file() and dt.date.fromtimestamp(out.stat().st_mtime) == dt.date.today():
+        return out
+    if con is None:
+        con = sqlite3.connect(root / cfg["db_path"])
+    addons = str(discover(cfg["install_dir"], cfg["account"]).addons)
+    chars = G.characters(con)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(build(con, addons, chars, week_start), encoding="utf-8")
+    with A.run_cache():
+        out.write_text(build(con, addons, chars, week_start), encoding="utf-8")
     return out
 
 

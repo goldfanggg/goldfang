@@ -131,3 +131,36 @@ def test_one_done_for_a_map_the_route_goes_back_to_is_kept_for_its_hand_in():
     _log(L2, (920, True))
     _steps(ns2)
     assert 920 in _drops(ns2)                            # (nothing more there: drop it)
+
+
+def test_a_gray_quest_is_kept_while_its_hand_in_beats_your_pace_and_says_why():
+    """2026-12-08 in game, the owner at 25 on Blood Feeders (a level 19 quest, gray mobs): "why am I doing quests with
+    mobs that give no exp?" Kept while its hand-in's XP an hour beats your own pace (the XP per hour bar), with why on
+    the step; not once your pace is the better"""
+    quests = {**_QUESTS, 908: _q("Blood Feeders", 19, 10, obj={"n": [20]}, counts={20: 5}, xp=1450, mins=8.0)}
+    npcs = {**DB["npcs"], 20: {**DB["npcs"][20], "min": 16, "max": 16}}   # (level 16 mobs, as Deepmoss Creepers: gray at 25)
+    L, ns = boot_with_steps("z400 a908 c908 t908", quests, npcs)
+    L.execute("MOCK.lvl = 25; MOCK.px, MOCK.py = 0.60, 0.60")
+    _log(L, (908, False))
+    # its hand-in at 25: 80% of 1,450 = 1,160 XP; the quest's minutes from its estimate
+    w = ns.GuideLowWorth(908, 25)
+    assert round(w.xp) == 1160 and w.mins and w.mins > 0
+    per_hour = w.xp / w.mins * 60
+    # your pace under it: kept on this map, and the step says why
+    ns.XPPerHour = L.eval(f"function() return {per_hour * 0.7} end")
+    assert ns.GuideLowPays(908, 25) is True
+    assert 908 not in _drops(ns)
+    ns.GuideInvalidate()
+    first = ns.GuideSteps(1)[1]
+    assert first.st.q == 908 and first.why.startswith("its mobs give no XP; the hand-in pays 1.2k XP")
+    assert "your pace" in first.why
+    # at 27 the quest itself is gray (40% of its XP, 8 under): kept while it beats your pace, offered for dropping once it isn't
+    L.execute("MOCK.lvl = 27")
+    w27 = ns.GuideLowWorth(908, 27)
+    assert round(w27.xp) == 580
+    ns.XPPerHour = L.eval(f"function() return {w27.xp / w27.mins * 60 * 0.7} end")
+    assert ns.GuideLowPays(908, 27) is True and 908 not in _drops(ns)
+    ns.XPPerHour = L.eval(f"function() return {w27.xp / w27.mins * 60 * 1.5} end")
+    ns.GuideInvalidate()                                 # (the guide's next pass: its steps no longer send you to it)
+    ns.GuideSteps(3)
+    assert ns.GuideLowPays(908, 27) is False and 908 in _drops(ns)

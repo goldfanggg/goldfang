@@ -9,8 +9,8 @@ local SEND_GAP = 3   -- seconds: at most one update this often
 ns.party = {}        -- [name] = { k, q, level, title, log = {[quest] = complete}, at }
 
 local function on() return ns.db and ns.db.settings.partySync ~= false end
-local function grouped() return IsInGroup and IsInGroup() and not (IsInRaid and IsInRaid()) end
-local function short(name) return name and name:match("^([^%-]+)") or name end
+local grouped = ns.Grouped   -- (guarded: a secret answer is no group; 2026-12-08)
+local short = ns.ShortName   -- (Core.lua)
 
 pcall(function() if C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix then C_ChatInfo.RegisterAddonMessagePrefix(PREFIX) end end)
 
@@ -76,9 +76,9 @@ end
 local refreshDue = false
 function ns.PartyReceive(prefix, msg, channel, sender)
 	if prefix ~= PREFIX or type(msg) ~= "string" then return end
+	if not on() then return end   -- (off: nothing taken in either, the 2026-12-08 review)
 	local who = short(sender)
-	local mine = ns.PlayerName and short(ns.PlayerName()) or nil
-	if not who or who == mine or (UnitName and who == UnitName("player")) then return end
+	if not who or ns.IsMe(who) then return end   -- (your own, come back: Core.lua)
 	-- (2026-11-22, checking the party route sync: a whisper from anyone was taken as a party member's step) your group's
 	-- own channel only: what comes on it is from your group. Not UnitInParty(sender) as well (2026-11-22, reviewing the
 	-- learning): nobody knows how Forever writes the sender's name here (names have surnames: ns.PlayerName), and a
@@ -148,7 +148,9 @@ end
 local function first(name) return type(name) == "string" and name:match("^([^%s%-]+)") or nil end
 local function forget()
 	if not (IsInGroup and UnitName) then return end
-	if not IsInGroup() then for who in pairs(ns.party) do ns.party[who] = nil end return end
+	local g = IsInGroup()
+	if ns.Secret(g) then return end   -- (the game won't say: nothing's forgotten; 2026-12-08)
+	if not g then for who in pairs(ns.party) do ns.party[who] = nil end return end
 	local here = {}
 	for i = 1, 4 do
 		local n = first((UnitName("party" .. i)))

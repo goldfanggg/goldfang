@@ -25,6 +25,11 @@ from wowgold import dryrun  # noqa: E402
 # 2026-12-06: 6,899 with the stutter fixes' caches (+21 KB) and the in-game timing to come; the owner: "Raise to 7,500
 # KB" (asked between 7,200, keeping 6,900 and trimming, and 7,500: room for several releases)
 OWN_KB = 7500
+# FRESH_KB (2026-12-07, the memory pass, asked for ~500 KB of headroom under OWN_KB: 7,434 -> ~6,930 KB with the route's
+# order packed, the guide's per-quest tables cut, the camps' names and the services' places kept smaller and the
+# decoded records at their size; no change in what the addon does, tests/test_memory_pass.py): the fresh install pinned
+# a little over that, so the headroom isn't spent unnoticed. Moved up with a feature that needs it, said in its commit
+FRESH_KB = 7100
 # The installed (companion-written, live) files and the owner's saved data change by the hour as they play, so these
 # are loose bounds: growth still shows (each run's figures are listed at the end of the test run: conftest's summary),
 # a normal day's prices, plan and play don't fail the suite.
@@ -44,24 +49,11 @@ def show_memory(request, what: str, limit: int, r: dict) -> None:
 @pytest.fixture(scope="module")
 def shipped_data(tmp_path_factory):
     """An installed-looking addon folder with what a release ships and nothing of anyone's own: the companion's files as
-    the source stubs (Data.lua, Prices.lua, Status.lua, Migrate.lua), release-data/'s quest data and the guide's part"""
-    rel = dryrun.ROOT / "release-data"
-    if not (rel / "Quests.lua").is_file():
+    the source stubs (Data.lua, Prices.lua, Status.lua, Migrate.lua), release-data/'s quest data and the guide's part
+    (as the CurseForge zip has it since 2026-12-07: dryrun.shipped_install)"""
+    gf = dryrun.shipped_install(tmp_path_factory.mktemp("shipped"))
+    if gf is None:
         pytest.skip("no release-data/ (run from the source)")
-    root = tmp_path_factory.mktemp("shipped")
-    gf, guide = root / "Goldfang", root / "Goldfang_Guide"
-    gf.mkdir()
-    guide.mkdir()
-    for name in dryrun.GENERATED:
-        (gf / name).write_bytes((dryrun.SRC / name).read_bytes())
-    # (as the CurseForge zip has it since 2026-12-07: the companion's Quests.lua and GuideData.lua the source's stubs,
-    # the release's data in the shipped names, wowgold.dataformat)
-    from wowgold import dataformat as DF
-    (gf / DF.SHIPPED["quests"]).write_text(DF.shipped_text((rel / "Quests.lua").read_text(encoding="utf-8"), "quests"),
-                                           encoding="utf-8")
-    (guide / "GuideData.lua").write_bytes((dryrun.SRC.parent / "Goldfang_Guide" / "GuideData.lua").read_bytes())
-    (guide / DF.SHIPPED["guide"]).write_text(DF.shipped_text((rel / "GuideData.lua").read_text(encoding="utf-8"), "guide"),
-                                             encoding="utf-8")
     return gf
 
 
@@ -169,7 +161,7 @@ def test_dry_run_in_situations_your_characters_never_play(request, name):
     for t in s.get("never", []):
         assert t not in shown, t
     assert not re.search(r"-\d+ (min|h) old", shown)   # the dry run's clock is after the data's (run())
-    limit = {"stubs": OWN_KB, "shipped": OWN_KB, "fresh": LIVE_KB}.get(s["data"], REAL_KB)
+    limit = {"stubs": OWN_KB, "shipped": FRESH_KB, "fresh": LIVE_KB}.get(s["data"], REAL_KB)
     show_memory(request, {"stubs": "no companion data", "shipped": "code and shipped data", "fresh": "live data"}.get(
         s["data"], "live data and saved data"), limit, r)
     assert r["memory_kb"]["after login"] < limit, (s["data"], limit, r["memory_kb"])

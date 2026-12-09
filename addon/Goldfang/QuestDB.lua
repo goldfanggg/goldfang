@@ -62,6 +62,18 @@ local function fields(raw)
 	end
 	return out
 end
+-- "npc:obj,obj;npc:obj" -> { [npc] = { obj, ... } } (questdb.render's 28th field: what an object summons, 2026-12-08)
+local function usesOf(s)
+	if not s or s == "" then return nil end
+	local out
+	for npc, objs in s:gmatch("(%d+):([%d,]+)") do
+		local l = {}
+		for o in objs:gmatch("%d+") do l[#l + 1] = tonumber(o) end
+		out = out or {}
+		out[tonumber(npc)] = l
+	end
+	return out
+end
 local function ids(s)
 	if type(s) ~= "string" then return s end
 	local out = {}
@@ -121,10 +133,61 @@ function ns.Quest(id)
 		skillRank = N_(q[22] and q[22]:match(":(%d+)$")), ev = N_(q[23]), timer = N_(q[24]), escort = q[25] == "1" or nil,
 		spread = q[26] == "1" or nil,   -- (its mobs spread over the zone: done as you go, Guide.lua)
 		need = ids(q[27]),   -- (the items it needs in your bags before an objective can be done, Guide.lua)
+		use = usesOf(q[28]),   -- (a target an object summons: { [npc] = { objects } }, Goldfang Guide's GuideWhere)
 		_est = tonumber(q[21]) }, minsMeta)   -- (mins: Learn.lua's, yours, else this estimate; minsMeta above)
 	qcache[id] = Q
 	return Q
 end
+-- One field of a quest's row (Quests.lua's TAB-separated string), read without decoding the rest: nil when it's empty.
+-- For what's asked of every quest on the route (2026-12-07 memory pass: the chains and the quests an item starts decoded
+-- each of the route's quests in full three times at login, ~4,000 quests, and the decoded quests' cache, though weak,
+-- kept room for all of them, ~80 KB). A table row (an older file, a test) is decoded as before
+local find, sub, TAB = string.find, string.sub, "\t"
+local function rowField(row, n)
+	local s = 1
+	for _ = 2, n do
+		local t = find(row, TAB, s, true)
+		if not t then return nil end
+		s = t + 1
+	end
+	local e = find(row, TAB, s, true)
+	local v = sub(row, s, (e or 0) - 1)
+	if v == "" then return nil end
+	return v
+end
+-- the next quest in its chain (ns.Quest(id).nxt), or nil
+function ns.QuestChainNext(id)
+	local raw = db().quests[id]
+	if type(raw) ~= "string" then
+		local Q = ns.Quest(id)
+		return Q and Q.nxt
+	end
+	return N_(rowField(raw, 9))
+end
+-- the first id in "n,n" (ids' first: the first that's a number), or nil
+local function firstId(part)
+	for v in part:gmatch("[^,]+") do
+		local n = tonumber(v)
+		if n then return n end
+	end
+	return nil
+end
+-- the item that starts a quest no NPC or object gives (from ns.Quest(id).start: no NPC, no object, an item), or nil
+function ns.QuestStartItem(id)
+	local raw = db().quests[id]
+	if type(raw) ~= "string" then
+		local Q = ns.Quest(id)
+		local st = Q and Q.start
+		if st and not (st[1] and st[1][1]) and not (st[2] and st[2][1]) and st[3] and st[3][1] then return st[3][1] end
+		return nil
+	end
+	local f = rowField(raw, 5)
+	if not f then return nil end
+	local npcs, objects, items = f:match("^([^;]*);?([^;]*);?([^;]*)")
+	if firstId(npcs) or firstId(objects) then return nil end
+	return firstId(items)
+end
+
 -- a quest's level without splitting its row (the available-quests scan looks at every quest)
 local function questLevel(raw)
 	if type(raw) == "string" then return tonumber(raw:match("^[^\t]*\t([^\t]*)")) end
@@ -216,7 +279,12 @@ end
 -- kept one is given while its row and where you found it (Learn.lua) are as they were, so it's never out of date
 local batch, batchDepth = nil, 0
 local RECS_MAX = 200
+-- (kept as the record itself, kind -> id -> rec, with what it was made from once per kind: the data's table, packed or
+-- not, and the saved data, recsFrom; where you found it (Learn.lua's, when there is one) and a plain table's row a
+-- table of their own. A table per kept one saying so was ~60 KB after login; 2026-12-07 memory pass)
 local recs, recsN = { n = {}, o = {} }, 0
+local recsFrom = { n = {}, o = {} }   -- kind -> { t, db, packed }
+local recsLearned, recsRaw = { n = {}, o = {} }, { n = {}, o = {} }
 function ns.QBatch(fn, ...)
 	batchDepth = batchDepth + 1
 	if batchDepth == 1 then batch = { n = {}, o = {} } end
@@ -235,9 +303,11 @@ local function keptRec(kind, id, t)
 	local b = batch and batch[kind][id]
 	if b then return b end
 	local c = recs[kind][id]
-	if c and c.t == t and c.db == ns.db and c.learned == learnedRaw(kind, id) and (c.packed or c.raw == t[id]) then
-		if batch then batch[kind][id] = c.rec end
-		return c.rec
+	local from = c and recsFrom[kind]
+	if c and from.t == t and from.db == ns.db and (recsLearned[kind][id] or false) == learnedRaw(kind, id)
+		and (from.packed or recsRaw[kind][id] == t[id]) then
+		if batch then batch[kind][id] = c end
+		return c
 	end
 	return nil
 end
@@ -245,8 +315,18 @@ local function keepRec(kind, id, t, raw, rec)
 	if batch then batch[kind][id] = rec end
 	if type(raw) == "string" then   -- (a table row, an older file's or a test's, may be changed in place: not kept)
 		recsN = recsN + 1
-		if recsN > RECS_MAX then recs, recsN = { n = {}, o = {} }, 1 end
-		recs[kind][id] = { t = t, packed = isPacked(t), raw = raw, learned = learnedRaw(kind, id), db = ns.db, rec = rec }
+		if recsN > RECS_MAX then
+			recs, recsN = { n = {}, o = {} }, 1
+			recsFrom, recsLearned, recsRaw = { n = {}, o = {} }, { n = {}, o = {} }, { n = {}, o = {} }
+		end
+		local from = recsFrom[kind]
+		if from.t ~= t or from.db ~= ns.db then   -- (other data: the ones kept from the last can't be given again)
+			from = { t = t, db = ns.db, packed = isPacked(t) }
+			recsFrom[kind], recs[kind], recsLearned[kind], recsRaw[kind] = from, {}, {}, {}
+		end
+		recs[kind][id] = rec
+		recsLearned[kind][id] = learnedRaw(kind, id) or nil
+		recsRaw[kind][id] = (not from.packed) and raw or nil
 	end
 	return rec
 end
@@ -259,11 +339,18 @@ function ns.QNpc(id)
 	if not n then return nil end
 	-- (learned: its places are all where players found it, not the data's: the Next box's icon, ns.WhereSure, 2026-12-07)
 	local sp, inside, last, learned = placed("n", id, n[6])
-	return keepRec("n", id, t, raw, { id = id, kind = "n", name = n[1], min = tonumber(n[2]), max = tonumber(n[3]),
-		zone = tonumber(n[4]), f = n[5], spawns = sp, inside = inside or nil, insideAt = inside and last or nil, path = pathOf(n[7]),
-		learned = learned or nil,
-		outsideAt = inside == false and last or nil,   -- (where you found it outdoors: Paths.lua's way in passes it over)
-		floor = n[8] })   -- ("d" downstairs, "u" upstairs, "i" inside its zone, a dungeon: Quests.lua's 8th field; Guide.lua's pt.floor)
+	-- (the fields most have in the table as it's made, the rest added when there: a table made with every field named
+	-- has room for them all, set or not, twice the size; 2026-12-07 memory pass)
+	local r = { id = id, kind = "n", name = n[1], min = tonumber(n[2]), max = tonumber(n[3]), zone = tonumber(n[4]), f = n[5],
+		spawns = sp }
+	-- (each set only when there is one: Lua 5.1 makes room for a key set to nil)
+	if inside then r.inside = inside; if last then r.insideAt = last end end
+	if inside == false and last then r.outsideAt = last end   -- (where you found it outdoors: Paths.lua's way in passes it over)
+	if learned then r.learned = learned end
+	local path = pathOf(n[7])
+	if path then r.path = path end
+	if n[8] then r.floor = n[8] end   -- ("d" downstairs, "u" upstairs, "i" inside its zone, a dungeon: Quests.lua's 8th field; Guide.lua's pt.floor)
+	return keepRec("n", id, t, raw, r)
 end
 function ns.QObject(id)
 	local t = db().objects
@@ -273,9 +360,12 @@ function ns.QObject(id)
 	local o = fields(raw)
 	if not o then return nil end
 	local sp, inside, last, learned = placed("o", id, o[3])
-	return keepRec("o", id, t, raw, { id = id, kind = "o", name = o[1], zone = tonumber(o[2]), spawns = sp, inside = inside or nil,
-		learned = learned or nil,
-		insideAt = inside and last or nil, outsideAt = inside == false and last or nil, floor = o[4] })   -- (as an NPC's)
+	local r = { id = id, kind = "o", name = o[1], zone = tonumber(o[2]), spawns = sp }   -- (as an NPC's)
+	if inside then r.inside = inside; if last then r.insideAt = last end end
+	if inside == false and last then r.outsideAt = last end
+	if learned then r.learned = learned end
+	if o[4] then r.floor = o[4] end
+	return keepRec("o", id, t, raw, r)
 end
 local items, itemsT, itemsN, ITEMS_MAX = {}, nil, 0, 300   -- (kept for a packed table: its rows can't change)
 function ns.QItem(id)
@@ -295,6 +385,44 @@ function ns.QItem(id)
 		items[id] = rec or false
 	end
 	return rec
+end
+-- a quest's mobs: its kill objectives' NPCs and the ones that drop its items, {[npc] = true} (empty: none), kept per
+-- quest while the quest data's the same (2026-12-08: the guide's ordering kept it; the hold's fight level, the as-you-go
+-- lines, pick pockets and the own-drop check made it again each time). Read only: the same table goes to every caller
+local mobSets, mobSetsFor, mobSetsQ = {}, nil, nil
+function ns.QuestMobSet(q)
+	local d = ns.qdb
+	local dq = d and d.quests
+	if mobSetsFor ~= d or mobSetsQ ~= dq then mobSets, mobSetsFor, mobSetsQ = {}, d, dq end
+	local m = mobSets[q]
+	if m then return m end
+	m = {}
+	local Q = q and ns.Quest(q)
+	for _, nid in ipairs(Q and Q.obj and Q.obj[1] or {}) do m[nid] = true end
+	for _, iid in ipairs(Q and Q.obj and Q.obj[3] or {}) do
+		local it = ns.QItem(iid)
+		for _, nid in ipairs(it and it.npcs or {}) do m[nid] = true end
+	end
+	mobSets[q] = m
+	return m
+end
+-- a gathering node's row in the quest data (Quests.lua's nodes, "M:175|zone:count:x,y;...": wowgold.questdb), read
+-- once: { kind = "M"|"H", need = the skill, zones = { {area, count, x, y}, ... } } (kind and need nil where the row's odd),
+-- nil for no such node. Kept by its row's text. Read only (2026-12-08: five places read the rows themselves; one
+-- matched a zone's count as an area, so a node could be listed for a zone it isn't in)
+local nodeRows = {}
+function ns.NodeRow(name)
+	local raw = ns.qdb and ns.qdb.nodes and ns.qdb.nodes[name]
+	if type(raw) ~= "string" then return nil end
+	local r = nodeRows[name]
+	if r and r.raw == raw then return r end
+	local kind, need, zones = raw:match("^(%a):(%d+)|(.*)$")
+	r = { raw = raw, kind = kind, need = tonumber(need), zones = {} }
+	for z, n, x, y in (zones or ""):gmatch("(%d+):(%d+):([%d.]+),([%d.]+)") do
+		r.zones[#r.zones + 1] = { area = tonumber(z), count = tonumber(n), x = tonumber(x), y = tonumber(y) }
+	end
+	nodeRows[name] = r
+	return r
 end
 -- ---- other languages (2026-11-30, the owner: "make Goldfang work on non-English clients": German, French, Spanish,
 -- Russian). Quests.lua's names are English; the game's quest log, units, zones and professions are in the client's
@@ -462,7 +590,8 @@ function ns.NpcTargetName(id)
 	if ns.EnglishClient() then   -- (its row's name: the NPC isn't decoded for it, 2026-12-05)
 		local c = recs.n[id]
 		local t = db().npcs
-		local n = (c and c.t == t and c.packed) and c.rec.name or rowName(t[id])
+		local from = recsFrom.n
+		local n = (c and from.t == t and from.packed) and c.name or rowName(t[id])
 		return n and n ~= "" and n or nil
 	end
 	return (ns.npcNames and ns.npcNames[id]) or (ns.db and ns.db.npcNames and ns.db.npcNames[id]) or nil
@@ -552,7 +681,7 @@ local function me()
 			-- Skyborne (Forever's new race, both sides): the quest data's bit is 2^32 for the Alliance's, 2^33 for the
 			-- Horde's, whatever id the client gives the race (2026-11-17)
 			if file == "Skyborne" then
-				race = (UnitFactionGroup and UnitFactionGroup("player") == "Alliance") and 33 or 34
+				race = ns.Side() == "A" and 33 or 34
 			end
 		end
 		if UnitClass then class = select(3, UnitClass("player")) end
@@ -808,8 +937,14 @@ local function levelColor(lvl, level)
 	return d >= 5 and RED or d >= 3 and ORANGE or d >= -2 and YELLOW or d >= -8 and GREEN or GREY
 end
 
--- its place in Goldfang's own route (Quests.lua), or nil: the guide skips it
-function ns.GuideOrder(id) return ns.qdb and ns.qdb.guide and ns.qdb.guide[id] or nil end
+-- its place in Goldfang's own route (Quests.lua), or nil: the guide skips it. (Packed as the files load, below: the
+-- route's ~1,600 quests a table slot each were ~80 KB; 2026-12-07 memory pass)
+function ns.GuideOrder(id)
+	local g = ns.qdb and ns.qdb.guide
+	local v = g and g[id]
+	return v and tonumber(v) or nil
+end
+if ns.qdb and ns.PackNumbers then ns.qdb.guide = ns.PackNumbers(ns.qdb.guide) end
 
 local function questRow(q, level, sub, rate)
 	local gold = q.gv or q.money

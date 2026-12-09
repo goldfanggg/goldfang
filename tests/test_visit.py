@@ -398,6 +398,14 @@ def test_the_bags_row_shows_when_nearly_full_and_a_shift_click_deletes():
     calls = list(L.eval("MOCK.calls").values())
     assert calls[-2:] == ["pickup 0 1", "delete 50001"]
 
+    # no slot free: on the box whatever else is there (2026-12-08 in game, the owner, a grey he couldn't loot:
+    # "inventory full and no option to drop cheapest"; it was in the hover list under the other rows)
+    ns.RestockLine = L.eval("function() return 'Sell 1 gray at Duokna' end")
+    L.execute("MOCK.free = 0")
+    ns.RefreshTracker()
+    row = L.eval("GoldfangTracker.bagsRow")
+    assert row is not None and plain(row.title.GetText(row.title)).startswith("Bags full: Linen Cloth x1")
+
 
 def test_a_click_at_a_vendor_sells_and_never_with_something_on_the_cursor():
     L, ns = _boot(_TOWN, setup=_ITEMS)

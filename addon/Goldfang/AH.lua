@@ -22,7 +22,7 @@ local lists = {}          -- tab -> tasks, built when the panel opens (Refresh r
 local busy                -- the click we're waiting on: { kind, task, at, qty }
 local ownedLoaded = false
 
-local function secret(v) return issecretvalue and issecretvalue(v) end
+local secret = ns.Secret
 local function name(item) return ns.ItemName(item) end
 local function have(item) return C_Item.GetItemCount(item, true, false, true, true) or 0 end
 local function duration()
@@ -79,11 +79,21 @@ local function capped(list)
 	return list
 end
 
+-- what the post list holds back (shown under it, so the tab never says "nothing to do" while it's holding things:
+-- 2026-12-09, the owner: five things in the bags, "Nothing left to do here", each held only in its tooltip)
+local heldPost = { dip = {}, raid = {} }
 local function buildPost()
+	heldPost = { dip = {}, raid = {} }
 	if not (ns.HasCompanion and ns.HasCompanion()) then return capped(bagsWithPrices()) end
 	local plan = ns.BuildPlan(GetMoney(), ns.PlayerName(), have)
-	local now = ns.PostQueue(plan, math.max(0, GetMoney() - (plan.spent or 0)))
+	local now, _, _, _, _, raidHold, dipHold = ns.PostQueue(plan, math.max(0, GetMoney() - (plan.spent or 0)))
 	local bags, out = ns.TradableBagCounts(), {}
+	for kind, list in pairs({ dip = dipHold or {}, raid = raidHold or {} }) do
+		for _, x in ipairs(list) do
+			local q = math.min(x.qty, bags[x.item] or 0)
+			if q > 0 then heldPost[kind][#heldPost[kind] + 1] = { item = x.item, qty = q, value = x.value } end
+		end
+	end
 	for _, x in ipairs(now) do
 		local q = math.min(x.qty, bags[x.item] or 0)   -- crafts you haven't made yet aren't in your bags
 		if q > 0 then out[#out + 1] = { kind = "post", item = x.item, qty = q, step = "scan" } end
@@ -182,7 +192,8 @@ end
 -- do something, come back and buy what I want"): each deal found plays a sound and goes on the list, and the scan
 -- carries on. You click a deal (or the button: the best one) to buy it, and auto-scan waits while you're on it. The live
 -- price is got again before every purchase and checked against the deal's max, so an old deal can't cost more.
-local SNIPE_MARGIN, SNIPE_MIN_PROFIT, CUT = 0.15, 100, 0.05   -- as FLIP_MIN_MARGIN / FLIP_MIN_PROFIT in the pipeline
+local SNIPE_MARGIN, SNIPE_MIN_PROFIT = 0.15, 100   -- as FLIP_MIN_MARGIN / FLIP_MIN_PROFIT in the pipeline
+local KEEP = ns.AH_KEEP   -- (what the AH's 5% cut leaves you: Core.lua)
 local GEAR_MIN_PROFIT = 1000   -- gear you buy and relist by hand: only listed if it makes 10s+ after the cut
 
 local ahOpen = false   -- the auctioneer window is open (the main window's steps open AH tabs only then)
@@ -215,13 +226,10 @@ local function addDeal(d)
 	end)
 end
 
-local function ago(t)
-	local m = math.floor((time() - (t or time())) / 60)
-	return m < 1 and "just now" or (m .. " min ago")
-end
+local ago = ns.Ago   -- (Core.lua)
 
 local function snipeBudget() return math.max(0, GetMoney() - (ns.Reserve and ns.Reserve() or 0)) end
-local function snipeMaxPay(x) return math.floor((x.sell * (1 - CUT) - x.dl) / (1 + SNIPE_MARGIN)) end
+local function snipeMaxPay(x) return math.floor((x.sell * KEEP - x.dl) / (1 + SNIPE_MARGIN)) end
 
 local function buildSnipe()
 	scan, lastSnipe = { sent = false, full = false, checked = 0, ids = {}, gear = {} }, nil
@@ -246,7 +254,7 @@ local function onBrowse(results)
 			local maxPay = x and snipeMaxPay({ sell = x.s, dl = x.d })
 			local known = noDeal[id] and noDeal[id].price == min and time() - noDeal[id].at < NO_DEAL_FOR
 			if maxPay and min <= maxPay and min <= budget and not known then
-				local profit = math.floor(x.s * (1 - CUT) - x.d - min)
+				local profit = math.floor(x.s * KEEP - x.d - min)
 				if x.g and (profit < GEAR_MIN_PROFIT or not ns.HoldsOn()) then
 					-- a few silver isn't worth buying and relisting by hand; and gear is paused unless /gf holds
 				elseif x.g then
@@ -303,9 +311,9 @@ function ns.ResetPlan(t, levels, floor, budget)
 		k, cost = k + qty, cost + unit * qty
 		if k > t.qty or cost > budget then break end
 		local post = levels[j + 1][1] - 1
-		if (not floor or post >= floor) and post * (1 - CUT) >= unit * 1.05 then
+		if (not floor or post >= floor) and post * KEEP >= unit * 1.05 then
 			-- what posting brings in either way (held: nothing now)
-			local gain = (t.qty + k) * post * (1 - CUT) - cost - (held and 0 or t.qty * undercut * (1 - CUT))
+			local gain = (t.qty + k) * post * KEEP - cost - (held and 0 or t.qty * undercut * KEEP)
 			if gain >= RESET_MIN_GAIN and (not best or gain > best.gain) then
 				best = { qty = k, max = unit, post = post, gain = math.floor(gain) }
 			end
@@ -324,7 +332,7 @@ function ns.SnipeDeal(t, budget)
 		if q <= 0 then break end
 		local rest = (q == qty and levels[i + 1]) and levels[i + 1][1] or unit
 		local sell = math.min(t.sell, rest - 1)
-		local net = sell * (1 - CUT) - t.dl
+		local net = sell * KEEP - t.dl
 		if net < unit * (1 + SNIPE_MARGIN) then break end
 		taken, cost = taken + q, cost + q * unit
 		local profit = taken * net - cost
@@ -469,6 +477,21 @@ local function cancel(t)
 	t.note = "canceling..."
 end
 
+-- what a buy can spend now: a flip, snipe, hold or reset never your reserve (Settings > Money and AH), checked again at the quote and
+-- at confirm, as your gold can have changed since the offer was made (the 2026-12-08 review: an 80s buy went through
+-- with 50s over the reserve); a buy for your plan, all your gold
+local function spendable(t)
+	local cash = GetMoney()
+	if t.flip or t.snipe or t.hold or t.reset then cash = math.max(0, cash - (ns.Reserve and ns.Reserve() or 0)) end
+	return cash
+end
+local function overBudget(t, total)
+	if total <= GetMoney() and total <= spendable(t) then return nil end
+	if total > GetMoney() then return "costs " .. ns.Money(total) .. ", more than you have" end
+	return string.format("costs %s: that would dip into the %s you keep back (%s)", ns.Money(total),
+		ns.Money(ns.Reserve and ns.Reserve() or 0), ns.SettingPath and ns.SettingPath("money", "Reserve") or "Settings")
+end
+
 local function quote(t)
 	C_AuctionHouse.StartCommoditiesPurchase(t.item, t.qty, t.max)
 	wait("quote", t)
@@ -476,8 +499,10 @@ local function quote(t)
 end
 
 local function confirm(t)
-	if (t.total or 0) > GetMoney() then
-		t.step, t.note = "pricey", "costs " .. ns.Money(t.total) .. ", more than you have"
+	local over = overBudget(t, t.total or 0)
+	if over then
+		t.step, t.note = "pricey", over
+		if C_AuctionHouse.CancelCommoditiesPurchase then C_AuctionHouse.CancelCommoditiesPurchase() end
 		return
 	end
 	if ns.SetBuyReason then   -- Accounting.lua logs the purchase once it goes through, with why you bought it
@@ -622,8 +647,8 @@ local function onEvent(event, ...)
 		if unit > t.max then
 			t.step, t.note = "pricey", string.format("%s each, over your max %s: skipped", ns.Money(unit), ns.Money(t.max))
 			if C_AuctionHouse.CancelCommoditiesPurchase then C_AuctionHouse.CancelCommoditiesPurchase() end
-		elseif total > GetMoney() then
-			t.step, t.note = "pricey", "costs " .. ns.Money(total) .. ", more than you have"
+		elseif overBudget(t, total) then
+			t.step, t.note = "pricey", overBudget(t, total)
 			if C_AuctionHouse.CancelCommoditiesPurchase then C_AuctionHouse.CancelCommoditiesPurchase() end
 		else
 			t.step, t.note = "confirm", nil
@@ -919,7 +944,8 @@ local function listText()
 		out[#out + 1] = line
 	end
 	if #out == 0 then
-		out[1] = GREY .. (tab == "post" and "Nothing in your bags is on the post list." or tab == "buy" and
+		out[1] = GREY .. (tab == "post" and (#heldPost.dip + #heldPost.raid > 0 and "Nothing to post now: some held for a better price."
+			or "Nothing in your bags is on the post list.") or tab == "buy" and
 			"Nothing to buy on the AH for your plan." or tab == "flip" and "No flips in the last AH data (or none fit your gold)."
 			or tab == "snipe" and "Nothing on the watch list fits your gold (after your reserve)."
 			or "No auctions listed.") .. "|r"
@@ -1057,6 +1083,31 @@ local NEEDS = {
 		"listing. Scan prices (button above) works on its own and keeps the tooltips and posting current.",
 }
 
+-- what the post list holds back: a dip held a day for the bounce ("Post anyway" ends the hold), and raid-week stock
+local function heldRows(items)
+	if #heldPost.dip > 0 then
+		items[#items + 1] = { header = "Held a day for the bounce", note = "click one to post it anyway" }
+		for _, x in ipairs(heldPost.dip) do
+			local it = ns.data and ns.data.items and ns.data.items[x.item]
+			local dip = it and it.dip and string.format("Down %d%% in 2 days", math.floor(math.abs(it.dip) * 100 + 0.5)) or "Dipped"
+			local left = ns.DipHoldLeft and ns.DipHoldLeft(x.item)
+			local sub = dip .. (left and string.format(" · held about %d h more", math.max(1, math.floor(left / 3600 + 0.5))) or "")
+			items[#items + 1] = { item = x.item, title = name(x.item) .. " x" .. x.qty, sub = sub, value = money(x.value),
+				pill = "held", pillStyle = "mute", dim = true, showItem = true,
+				tip = "Dips like this one, on things that sell often, have come back up the next day: a median 14%.",
+				click = "Click: post it anyway.",
+				onClick = function() if ns.DipRelease then ns.DipRelease(x.item) end; ns.AHRebuild() end }
+		end
+	end
+	if #heldPost.raid > 0 then
+		items[#items + 1] = { header = "Kept for raid week", note = "sells higher once raids open" }
+		for _, x in ipairs(heldPost.raid) do
+			items[#items + 1] = { item = x.item, title = name(x.item) .. " x" .. x.qty, value = money(x.value), pill = "kept",
+				pillStyle = "mute", dim = true, showItem = true, sub = "Raid week's demand: post it when raids open" }
+		end
+	end
+end
+
 local function ahItems()
 	local cur = current()
 	if NEEDS[tab] and not (ns.HasCompanion and ns.HasCompanion()) then return { { text = NEEDS[tab] } } end
@@ -1066,7 +1117,12 @@ local function ahItems()
 	end
 	local items = {}
 	for _, t in ipairs(lists[tab] or {}) do items[#items + 1] = taskItem(t, cur) end
-	if #items == 0 then items[1] = { text = EMPTY[tab] or "Nothing here." } end
+	local held = tab == "post" and (#heldPost.dip + #heldPost.raid) or 0
+	if #items == 0 then
+		items[1] = { text = held > 0 and string.format("Nothing to post now: %d held for a better price, below.", held)
+			or EMPTY[tab] or "Nothing here." }
+	end
+	if held > 0 then heldRows(items) end
 	-- when this auction house sells most (Gold.lua, from the companion's snapshots or the price feed)
 	local hours = tab == "post" and ns.PostHoursText and ns.PostHoursText()
 	if hours then items[#items + 1] = { text = GREY .. hours .. ": posts then sell before they run out more often.|r" } end
@@ -1197,7 +1253,8 @@ function ns.RefreshAH()
 	local t = current()
 	panel.status:SetText(statusText(t))
 	local label = actionLabel(t)
-	panel.actionText = label or "Nothing left to do here"
+	local held = tab == "post" and (#heldPost.dip + #heldPost.raid) or 0
+	panel.actionText = label or (held > 0 and "Nothing to post now: what's held is below") or "Nothing left to do here"
 	panel.action:SetText(panel.actionText)
 	panel.action:SetUsable(label ~= nil and not waiting())
 	panel.list:SetText(listText())
@@ -1211,7 +1268,6 @@ function ns.RefreshAH()
 end
 
 function ns.AHIsOpen() return ahOpen end
-function ns.AHPanelShown() return panel ~= nil and panel:IsShown() end
 
 function ns.ShowAH()
 	if not panel then Build() end

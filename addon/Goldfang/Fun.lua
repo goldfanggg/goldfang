@@ -3,15 +3,10 @@
 -- bounty with a streak. None of it does anything for you: it watches what you do and cheers. The race goes over the
 -- game's own addon messages to your party (as party sync does); nothing else leaves the game.
 local _, ns = ...
--- a game answer that may be secret (2026-12-05 in game: UnitIsAFK("player") came back a secret boolean, and "not" on
--- it is an error): the answer, or nil when it's secret
-local function known(v)
-	if issecretvalue and issecretvalue(v) then return nil end
-	return v
-end
+local known = ns.Known   -- (a game answer, or nil when it's secret: Core.lua)
 
 local GOLD, WHITE, GREY = "|cffffd200", "|cffffffff", "|cff8d8b85"
-local function plain(c) return ns.UI and ns.UI.Plain and ns.UI.Plain(ns.MoneyShort(c or 0)) or tostring(c) end
+local plain = ns.UI.PlainShort
 local function setting(k) return not (ns.db and ns.db.settings[k] == false) end
 local function me() return ns.CharKey and ns.CharKey() or "?" end
 local function now() return time() end
@@ -375,9 +370,9 @@ local RACE_SEND, RACE_STALE, RACE_MIN = 60, 300, 600
 local racers, raceSince, lastSent = {}, nil, 0
 pcall(function() if C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix then C_ChatInfo.RegisterAddonMessagePrefix(PREFIX) end end)
 
-local function grouped() return known(IsInGroup and IsInGroup()) and not known(IsInRaid and IsInRaid()) end
-local function inGroup() return known(IsInGroup and IsInGroup()) end   -- (a raid too: the race pauses, it doesn't end)
-local function short(name) return type(name) == "string" and (name:match("^([^%-]+)") or name) or nil end
+local grouped = ns.Grouped
+local inGroup = ns.InGroup   -- (a raid too: the race pauses, it doesn't end)
+local short = ns.ShortName   -- (Core.lua)
 
 function ns.RaceSend(force)
 	if not (setting("goldRace") and grouped()) then return end
@@ -391,18 +386,19 @@ end
 
 function ns.RaceReceive(prefix, msg, channel, sender)
 	if prefix ~= PREFIX or channel ~= "PARTY" or type(msg) ~= "string" or #msg > 40 then return end
+	if not setting("goldRace") then return end   -- (off: nothing taken in either, as Party sync; 2026-12-08)
 	local earned, secs = msg:match("^R1|(%d+)|(%d+)$")
 	if not earned then return end
 	local who = short(sender)
-	-- (your own messages come back: Forever's names have surnames, so as Party.lua: 2026-11-30 review)
-	local mine = ns.PlayerName and short(ns.PlayerName()) or nil
 	-- (the sender's shape, never the name, for /gf check: a play test shows how Forever writes it; 2026-11-30)
 	local seen = ns.raceSeen or { n = 0, own = 0 }
 	ns.raceSeen = seen
 	seen.n = seen.n + 1
 	if type(sender) == "string" then seen.realm, seen.space = sender:find("-", 1, true) ~= nil, sender:find(" ", 1, true) ~= nil end
-	if who and (who == mine or who == (UnitName and UnitName("player"))) then seen.own = seen.own + 1 end
-	if not who or who == mine or who == (UnitName and UnitName("player")) then return end
+	-- (your own messages come back: Forever's names have surnames, ns.IsMe; 2026-11-30 review)
+	local own = ns.IsMe(who)
+	if own then seen.own = seen.own + 1 end
+	if not who or own then return end
 	racers[who] = { earned = math.min(tonumber(earned), 1e9), secs = tonumber(secs), at = now() }
 	raceSince = raceSince or now()
 end
@@ -505,12 +501,7 @@ function ns.BragText()
 	for _, s in ipairs(ns.db.sessions or {}) do
 		if type(s) == "table" and s.char == mine and (s.start or 0) >= from then coin = coin + math.max(0, s.fieldMoney or 0) end
 	end
-	for _, raw in ipairs(ns.db.loot or {}) do
-		local l = ns.LootRow and ns.LootRow(raw)
-		if l and (l.t or 0) >= from and l.c == mine then
-			for id, q in pairs(l.items or {}) do loot = loot + q * ((ns.LootValue and ns.LootValue(tonumber(id) or id)) or 0) end
-		end
-	end
+	loot = ns.LootEarned(mine, from)
 	local bits = { string.format("earned %s out in the world", plain(math.floor(coin + loot))) }
 	local w = ns.WeekPaid and ns.WeekPaid()
 	if w and w.n > 0 then bits[#bits + 1] = string.format("sold %d auctions for %s", w.n, plain(w.sold)) end

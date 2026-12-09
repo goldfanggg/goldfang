@@ -141,6 +141,13 @@ def leaks(folder: Path, names: set) -> list[str]:
     return out
 
 
+def package_readme(root: Path) -> str:
+    """The player guide as the package's README, its screenshots left out: they're the website's (2.9 MB), not the
+    addon's, and a link to a file the package doesn't have is a broken picture (the 2026-12-08 review)."""
+    guide = (root / "docs" / "player-guide.md").read_text(encoding="utf-8")
+    return re.sub(r"(?m)^!\[[^\]]*\]\([^)\s]+\)[ \t]*\r?\n(?:[ \t]*\r?\n)?", "", guide)
+
+
 def build(root: Path | None = None, out: Path | None = None, addons: str | None = None) -> dict:
     from .db import connect
     from .paths import discover
@@ -175,7 +182,7 @@ def build(root: Path | None = None, out: Path | None = None, addons: str | None 
     (gpkg / SHIPPED["guide"]).write_text(shipped_text(guide_part, "guide"), encoding="utf-8")   # (the guide's part)
     for f in ("LICENSE", "CREDITS.md", "PRIVACY.md", "CHANGELOG.md"):
         shutil.copy2(root / f, pkg / f)
-    shutil.copy2(root / "docs" / "player-guide.md", pkg / "README.md")
+    (pkg / "README.md").write_text(package_readme(root), encoding="utf-8")
     # a first name that's also an ordinary word ("Bank") isn't personal: skip any the public quest data has too
     public = (pkg / SHIPPED["quests"]).read_text(encoding="utf-8")
     names = {n for n in your_names(con) if " " in n or not re.search(r"\b" + re.escape(n) + r"\b", public)}

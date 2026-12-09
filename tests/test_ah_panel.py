@@ -238,3 +238,36 @@ def test_bars_already_smelted_and_ore_in_the_bank_are_counted_and_not_sold():
     assert 2771 in sell()
     ns.SetCraftBuy("Tarn Ember", "Blacksmithing", 125)
     assert 2771 not in sell()
+
+
+def test_what_the_post_list_holds_is_shown_with_post_anyway():
+    # (2026-12-09, the owner: five things in the bags, the panel said "Nothing left to do here", each one held for a dip
+    # only in its tooltip): the held ones listed under the post list, a click posts one anyway
+    data = DATA.replace("[2836] = { p = 100,", "[2836] = { dip = -0.3, p = 100,", 1)
+    assert data != DATA
+    L, ns = load_addon(data, setup=AH)
+    L.execute("MOCK.money = 100000; MOCK.counts[2771] = 0; MOCK.counts[2836] = 200; MOCK.fire('ADDON_LOADED', 'Goldfang'); "
+              "MOCK.fire('PLAYER_LOGIN')")
+    L.execute("""local real = nil
+      MOCK.fire('PLAYER_INTERACTION_MANAGER_FRAME_SHOW', 21)
+      real = GoldfangAHFrame.rows.Set
+      GoldfangAHFrame.rows.Set = function(self, items) MOCK.ahRows = items; return real(self, items) end""")
+    ns.RefreshAH()
+    rows = lambda: [dict(r) for r in L.execute("return MOCK.ahRows").values()]
+    got = rows()
+    assert L.execute("return GoldfangAHFrame.actionText") == "Nothing to post now: what's held is below"
+    assert strip(got[0]["text"]) == "Nothing to post now: 1 held for a better price, below."
+    assert any(r.get("header") == "Held a day for the bounce" for r in got)
+    held = next(r for r in got if strip(r.get("title") or "") == "Coarse Stone x200")
+    assert held["pill"] == "held" and strip(held["sub"]).startswith("Down 30% in 2 days · held about 24 h more")
+    held["onClick"]()                                     # post it anyway
+    assert L.execute("return GoldfangAHFrame.actionText") == "Check the AH price for Coarse Stone x200"
+    assert not any(r.get("header") for r in rows())
+
+
+def test_a_dip_on_a_stack_worth_under_a_gold_isnt_held():
+    data = DATA.replace("[2836] = { p = 100,", "[2836] = { dip = -0.3, p = 100,", 1)
+    L, ns = load_addon(data, setup=AH)
+    L.execute("MOCK.money = 100000; MOCK.counts[2771] = 0; MOCK.counts[2836] = 50; MOCK.fire('ADDON_LOADED', 'Goldfang'); "
+              "MOCK.fire('PLAYER_LOGIN'); MOCK.fire('PLAYER_INTERACTION_MANAGER_FRAME_SHOW', 21)")
+    assert L.execute("return GoldfangAHFrame.actionText") == "Check the AH price for Coarse Stone x50"   # 1s x50: 50s, posted

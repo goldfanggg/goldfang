@@ -53,7 +53,12 @@ def test_kill_xp_counts_the_kills_an_objective_takes():
     assert G.kill_xp(x, {}, {}) == 10 * (2 * 5 + 45)
     drop = _q("Sting", 3, 50, obj={"i": [9]}, counts={9: 10})
     assert G.kill_xp(drop, {9: {"n": [53]}}, {9: [(0.5, 53, None)]}) == 20 * (3 * 5 + 45)
-    assert G.level_of_xp(0) == 1 and G.level_of_xp(400) == 2 and G.level_of_xp(1299) == 2 and G.level_of_xp(1300) == 3
+    from wowgold.advisor import level_of_xp, total_xp
+    assert level_of_xp(0) == 1 and level_of_xp(400) == 2 and level_of_xp(1299) == 2 and level_of_xp(1300) == 3
+    # (2026-12-08: one XP-to-level search, advisor's: below nothing is level 1, past the cap is 60, and it's total_xp's
+    # inverse at every level)
+    assert level_of_xp(-5) == 1 and level_of_xp(10 ** 9) == 60
+    assert all(level_of_xp(total_xp(lv, 0)) == lv and level_of_xp(total_xp(lv, 0) - 0.5) == lv - 1 for lv in range(2, 61))
 
 
 def test_forevers_own_quests_are_filed_with_the_giver_beside_them():

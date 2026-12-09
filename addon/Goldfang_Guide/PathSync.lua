@@ -53,11 +53,8 @@ local function on()
 	local s = ns.db and ns.db.settings
 	return s and s.partySync ~= false and s.learn ~= false
 end
-local function grouped() return IsInGroup and IsInGroup() and not (IsInRaid and IsInRaid()) end
-local function fighting()
-	return (InCombatLockdown and InCombatLockdown()) or (UnitAffectingCombat and UnitAffectingCombat("player")) or false
-end
-local function short(name) return type(name) == "string" and name:match("^([^%-]+)") or nil end
+local grouped, fighting = ns.Grouped, ns.InCombat   -- (guarded against secret answers: Core.lua; 2026-12-08)
+local short = ns.ShortName   -- (Core.lua)
 local function now() return GetTime and GetTime() or 0 end
 local function curMap() return C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player") or nil end
 
@@ -339,8 +336,7 @@ function ns.PathSyncReceive(prefix, msg, channel, sender)
 	if prefix ~= PREFIX or type(msg) ~= "string" or msg:sub(1, 3) ~= "P1|" then return end
 	if channel ~= "PARTY" or not (ns.db and on()) then return end   -- not a whisper from anyone else
 	local who = short(sender)
-	local mine = ns.PlayerName and short(ns.PlayerName()) or nil
-	if not who or who == mine or (UnitName and who == UnitName("player")) then return end
+	if not who or ns.IsMe(who) then return end   -- (your own, come back: Core.lua)
 	pcall(receive, msg, who)
 end
 

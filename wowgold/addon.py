@@ -24,7 +24,7 @@ from . import analytics as A
 from . import dataformat as DF
 from . import groups as G
 from . import skillup
-from .luapack import packed, packed_records
+from .luapack import lua_str, packed, packed_records
 from .paths import discover, project_root
 
 ADDON = "Goldfang"
@@ -190,7 +190,7 @@ def to_lua(v, indent=0) -> str:
             return str(int(v))
         return f"{v:.4f}".rstrip("0").rstrip(".") if abs(v) >= 1 else f"{v:.4g}"   # 123456.5 copper stays exact
     if isinstance(v, str):
-        return '"' + v.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "") + '"'
+        return lua_str(v.replace("\r", ""))   # (a \r dropped, as Data.lua always has)
     if isinstance(v, (list, tuple)):
         if not v:
             return "{}"
@@ -218,6 +218,16 @@ def _num(x, nd=None):
     return round(float(x), nd) if nd is not None else int(round(float(x)))
 
 
+def _price_of(prices):
+    """item id -> its price (copper) from current_prices' frame (indexed by item), None where it has none"""
+    col = prices["price"] if prices is not None and "price" in getattr(prices, "columns", ()) else None
+
+    def price(i):
+        v = col.get(i) if col is not None else None
+        return _num(v) if v is not None else None
+    return price
+
+
 def character_classes(con) -> dict:
     try:
         from .pipeline import latest_copy
@@ -231,8 +241,8 @@ def class_training_by_level(con, addons: str) -> dict:
     """Per character: class and required/optional spell cost for each level above the current one (wowgold.gamedata:
     cmangos trainer data, with a local guide reader's optional marks where there is one)."""
     from . import gamedata as G
-    levels = {c: lv for c, lv in con.execute(
-        "SELECT character, level FROM character_played p WHERE observed_at=(SELECT MAX(observed_at) FROM character_played q WHERE q.character=p.character)")}
+    from .advisor import levels as levels_now
+    levels = levels_now(con)
     out = {}
     for char, cls in character_classes(con).items():
         per = {}
@@ -353,14 +363,14 @@ def profession_plans(con, addons: str, chars: dict, inv=None, known: dict | None
         except Exception:  # noqa: BLE001  (the game's record only adds)
             pass
     drops = None
+    from .advisor import levels as levels_now
+    lv_now = levels_now(con)
     for char, per in chars.items():
         for prof in per:
             if prof in GATHERING_PROFS:
                 continue
             try:
-                row = con.execute("SELECT level FROM character_xp WHERE character=? ORDER BY observed_at DESC LIMIT 1",
-                                  (char,)).fetchone()
-                level = row[0] if row else None
+                level = lv_now.get(char)
                 alts = {i: {c: q for c, q in v.items() if c != char} for i, v in held.items()}
                 kw = {}
                 if prof == "Cooking":   # (the meats mobs drop: keep them as you go)
@@ -407,7 +417,7 @@ def build_advice(con, addons: str, chars: dict, goal: dict | None, goals: dict |
         out[char] = {
             "goal": {"name": g["name"], "owner": g.get("owner"), "target": _num(g.get("target_total", g["target"])),
                      "mount": _num(g["target"]), "training": _num(g.get("training")), "trainingOptional": _num(g.get("training_optional")),
-                     "cls": g.get("cls"), "total": _num(g["total"]), "gold": _num(g["gold"]),
+                     "cls": g.get("cls"), "classQuest": g.get("class_quest"), "classQuestUnpriced": g.get("class_quest_unpriced") or None, "total": _num(g["total"]), "gold": _num(g["gold"]),
                      "rate": _num(g.get("rate")), "rateHours": _num(g.get("rate_hours"), 1), "projected": _num(g.get("projected")),
                      "short": _num(g.get("short")), "topupHours": _num(g.get("topup_hours"), 1), "farmGph": _num(g.get("farm_gph")),
                      "route": _route_out(g.get("plan")), "rates": _rates_out(g.get("plan")),
@@ -568,6 +578,16 @@ def build_data(con: sqlite3.Connection, addons: str, chars: dict, share: float =
     def item_row(i):
         return {"item": i, "price": _num(prices["price"].get(i)), "spd": _num(spd.get(i), 0)}
 
+    def node_where(node, skill, char):
+        """the zones with most of a node up at once for the character's side ("Tanaris ~22 up"), 2026-12-08 (was
+        MINING_ZONES, a Classic list by hand: Silver and Gold "rare spawn among ..."); that list without the game's data"""
+        try:
+            from .gamedata import character_faction, node_zones
+            top = node_zones(con, addons, node, skill, character_faction(con, char), 4)
+        except Exception:  # noqa: BLE001  (the list by hand)
+            top = []
+        return [f"{z} ~{max(1, round(n))} up" for z, _lv, n in top] or MINING_ZONES.get(node, [])
+
     gathering = {}
     for char, per in chars.items():
         g = {}
@@ -581,7 +601,7 @@ def build_data(con: sqlite3.Connection, addons: str, chars: dict, share: float =
                 rows = [item_row(i) for i in ids if prices["price"].get(i) == prices["price"].get(i)]
                 mine_zones = sorted({z for i in ids for z in yours.get(i, [])})
                 nodes.append({"name": node, "skill": skill, "can": skill <= rank, "items": rows,
-                              "zones": MINING_ZONES.get(node, []), "yours": mine_zones})
+                              "zones": node_where(node, skill, char), "yours": mine_zones})
             nodes.sort(key=lambda n: n["skill"])
             g["Mining"] = {"rank": rank, "max": per["Mining"].get("max"), "nodes": nodes}
         for prof in ("Skinning", "Fishing", "Herbalism"):
@@ -619,8 +639,8 @@ def build_data(con: sqlite3.Connection, addons: str, chars: dict, share: float =
                          f"({A.money(r.profit)} per bar). Sell it raw.")
         # training: you're at (or near) your rank cap and qualify for the next rank (Forever TrainerRanks)
         line_of = {v: k for k, v in skillup.SKILL_LINES.items()}
-        levels = {c: lv for c, lv in con.execute(
-            "SELECT character, level FROM character_played p WHERE observed_at=(SELECT MAX(observed_at) FROM character_played q WHERE q.character=p.character)")}
+        from .advisor import levels as levels_now
+        levels = levels_now(con)
         rank_names = {150: "Journeyman", 225: "Expert", 300: "Artisan"}
         for char, per in chars.items():
             for prof, info in per.items():
@@ -717,6 +737,7 @@ def build_data(con: sqlite3.Connection, addons: str, chars: dict, share: float =
                     for r in ow.get("recipes") or []:
                         ids |= {j["item"] for j in r["inputs"]}
             ids |= {k["item"] for k in pl.get("keep") or []}
+            ids |= {u["item"] for u in pl.get("unused") or []}   # (the stock the climb leaves: named to sell)
             ids |= {t["item"] for t in pl.get("training") or [] if t.get("item")}
     ids |= {i["item"] for i in results.get("items", [])}
     from . import gamedata as _G
@@ -777,8 +798,8 @@ def build_data(con: sqlite3.Connection, addons: str, chars: dict, share: float =
     # mob farms (wowgold.mobfarm): your own kills, and mobs near each character's level worth trying (Questie, Forever)
     mob_farms, quest_route = {}, {}
     from . import mobfarm as MF
-    for char, level in con.execute("""SELECT character, level FROM character_xp c WHERE observed_at =
-                                      (SELECT MAX(observed_at) FROM character_xp d WHERE d.character = c.character)"""):
+    from .advisor import levels as levels_now
+    for char, level in sorted(levels_now(con).items()):
         if keep is not None and not keep(char):
             continue
         try:
@@ -822,9 +843,10 @@ def build_data(con: sqlite3.Connection, addons: str, chars: dict, share: float =
         # what to aim for next once this goal is reached (wowgold.nextgoals)
         try:
             from . import nextgoals as NG
-            row = con.execute("SELECT level FROM character_xp WHERE character=? ORDER BY observed_at DESC LIMIT 1", (ow,)).fetchone()
+            from .advisor import levels as levels_now
             goal_ideas_sets[rs] = NG.ideas(dict(g, character=ow), class_training_by_level(con, addons), prof_plans,
-                                           raid if isinstance(raid, dict) else {}, int(row[0]) if row and row[0] else None)
+                                           raid if isinstance(raid, dict) else {}, levels_now(con).get(ow) or None,
+                                           character_classes(con).get(ow), price=_price_of(prices))
         except Exception as e:  # noqa: BLE001
             goal_ideas_sets[rs] = {"error": f"{type(e).__name__}: {e}"}
     goal_ideas = goal_ideas_sets[RS.NORMAL]
@@ -1093,10 +1115,9 @@ def resolve_goal(con, goal: dict, ruleset: str | None = None) -> dict:
     nothing to level for."""
     if goal.get("level"):
         return goal
-    from .advisor import goal_character
+    from .advisor import goal_character, levels
     who = goal_character(con, goal, ruleset)
-    row = con.execute("SELECT level FROM character_xp WHERE character=? ORDER BY observed_at DESC LIMIT 1", (who,)).fetchone()
-    return dict(goal, level=int(row[0]) if row and row[0] else 1, noLevel=True)
+    return dict(goal, level=levels(con).get(who) or 1, noLevel=True)
 
 
 def _save_file(con):
@@ -1537,12 +1558,20 @@ class priced_for:
         return False
 
 
-def export(root: Path, cfg: dict) -> Path | None:
+def export(root: Path, cfg: dict, con=None) -> Path | None:
+    """con: the pipeline's (2026-12-08: a second connection of its own read the database while the pipeline held one);
+    else one opened here, with the schema migrations, as the pipeline opens it"""
     dst = addon_dir(cfg)
     if not dst.is_dir():
         return None
-    from .db import connect
-    con = connect(root / cfg["db_path"])   # with the schema migrations, as the pipeline opens it
+    if con is None:
+        from .db import connect
+        con = connect(root / cfg["db_path"])
+    with A.run_cache():
+        return _export(root, cfg, con, dst)
+
+
+def _export(root: Path, cfg: dict, con, dst: Path) -> Path:
     from .pipeline import latest_copy
     chars = G.characters(con)   # newest DataStore copy, with missing profession ranks from earlier ones
     goals = current_goals(con, cfg)   # (2026-11-27: one per ruleset; Normal's is also every ruleset's fallback)

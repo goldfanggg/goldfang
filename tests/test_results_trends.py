@@ -84,9 +84,13 @@ def test_trend_in_the_tooltip_and_on_the_post_list():
     assert ns.TrendText(2836) == "down 18% in 2 days" and ns.Falling(2836)
     lines = {l[1]: strip(l[2]) for l in ns.TooltipLines(2836).values()}
     assert lines["AH price"] == "down 18% in 2 days: dipped, tends to bounce: hold a day"
-    # held off the post list for a day, for the bounce; after that it posts
+    # a stack worth under ns.DIP_HOLD_VALUE (1g) posts: the bounce is a few silver (2026-12-09)
     s = strip(ns.SummaryText("Tarn Ember", 100000))
-    assert "Holding a day, dipped" in s and "Coarse Stone x10 (down 18% in 2 days)" in s
+    assert "Holding a day" not in s and "Coarse Stone x10" in s
+    # held off the post list for a day, for the bounce; after that it posts
+    L.execute("MOCK.counts[2836] = 200")
+    s = strip(ns.SummaryText("Tarn Ember", 100000))
+    assert "Holding a day, dipped" in s and "Coarse Stone x200 (down 18% in 2 days)" in s
     L.execute("MOCK.now = MOCK.now + 25 * 3600")
     s = strip(ns.SummaryText("Tarn Ember", 100000))
     assert "Holding a day" not in s and "(AH price down 18% in 2 days, held a day: post it)" in s

@@ -49,7 +49,7 @@ FRAME_PCT, FRAME_MIN_K, FRAME_MAX_K = 25, 50, 800
 MEM_PCT, MEM_MIN_KB = 4, 400
 BUSY_PCT, BUSY_MIN = 25, 10
 # coverage sweeps, not play: every map's pins at once, a tooltip for all ~15,000 items, the saved data's size
-NOT_GATED = ("SavedVariables", "pins on every mapped zone", "tooltip every item")
+NOT_GATED = ("SavedVariables", "pins on every mapped zone", "tooltip every item", "well-walked map (setup)")
 
 
 def scenarios(sv: Path | None) -> dict[str, dict]:
@@ -62,8 +62,10 @@ def scenarios(sv: Path | None) -> dict[str, dict]:
             # (2026-12-06, the owner's profiler at 23 round Camp Taurajo, "getting stutters": quest items in the bags,
             # the item button showing, Dungeon quests on with Wailing Caverns planned; the camp and the run have them all)
             "Tauren, The Barrens, level 23": dict(main, zone="The Barrens", level=23, race="Tauren"),
-            # (the worst case, everything at once: dryrun.STRESS)
-            "stress: full log, everything on": dict(main, zone="The Barrens", level=23, race="Tauren", play=D.STRESS)}
+            # (the worst case, everything at once: dryrun.STRESS; and (2026-12-08, the review's guesses measured) a busy
+            # auction house's price scan both ways and the first route on a well-walked map: dryrun.AH_SCAN)
+            "stress: full log, everything on": dict(main, zone="The Barrens", level=23, race="Tauren", play=D.STRESS,
+                                                    heavy=True)}
 
 
 def measure(src: Path, addon_dir: Path, sv: Path | None) -> dict:

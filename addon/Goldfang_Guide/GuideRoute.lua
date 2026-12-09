@@ -39,7 +39,28 @@ end
 local CLASS_AHEAD, CLASS_AHEAD_LOW, CLASS_LOW_UNDER = 2, 3, 10
 
 GS.before = {}   -- quest -> the quests before it in its chain that the guide has (the data's "next in chain")
-GS.inGuide = {}  -- quest -> true: the guide has a step for it
+-- whether the guide has a step for a quest: its first step is kept as you go down the route (steps.acceptAt for an
+-- accept, steps.firstK for another kind), so a quest has one iff it has either (2026-12-07 memory pass: a table of its
+-- own, inGuide, was ~80 KB)
+function GS.InGuide(q)
+	local S = GS.steps
+	return S ~= nil and q ~= nil and (S.acceptAt[q] ~= nil or S.firstK[q] ~= nil)
+end
+-- for q in GS.EachInGuide(): every quest the guide has a step for (in no particular order)
+function GS.EachInGuide()
+	local S = GS.steps or { acceptAt = {}, firstK = {} }
+	local a, f = S.acceptAt, S.firstK
+	local k, second = nil, false
+	return function()
+		if not second then
+			k = next(a, k)
+			if k ~= nil then return k end
+			second = true
+		end
+		repeat k = next(f, k) until k == nil or a[k] == nil
+		return k
+	end
+end
 GS.inClass = {}  -- quest -> true: it has a step in a class leg (state(): a class quest is never "low", grey or not)
 GS.partCache = {}   -- quest -> its part in a chain of quests of one name, or false (chainPart, below)
 -- (steps, legArea, legRace and legClass: GS.steps and so on, as the guide's other files read them)
@@ -104,9 +125,13 @@ function trigOf(q)
 	local t = ns.qdb and ns.qdb.trig
 	if not t then return nil end
 	if trigData ~= t then trigCache, trigData = {}, t end
+	-- (a quest with none isn't kept: one look in the data's table says so, and the route's ~1,500 others kept as false
+	-- were ~50 KB; 2026-12-07 memory pass)
+	local raw = t[q]
+	if raw == nil then return nil end
 	local v = trigCache[q]
 	if v == nil then
-		local a, x, y = tostring(t[q] or ""):match("^(%d+),([%d.]+),([%d.]+)$")
+		local a, x, y = tostring(raw):match("^(%d+),([%d.]+),([%d.]+)$")
 		v = a and { area = tonumber(a), x = tonumber(x), y = tonumber(y) } or false
 		trigCache[q] = v
 	end
@@ -115,10 +140,12 @@ end
 end
 ns.GuideTrigOf = trigOf   -- (the play-through, tests)
 
+-- (declared before parse(), which empties them when the route's read again: declared after it, parse() set two
+-- globals and the real caches kept the old route's answers; 2026-12-07, the memory pass)
+local ownDropCache, passedCache = {}, {}
 local function parse()
-	local f = UnitFactionGroup and UnitFactionGroup("player")
 	local path = ns.GuidePath()
-	local s = (f == "Alliance" and "A" or "H")
+	local s = ns.Side() or "H"
 	local all = ns.qdb and ns.qdb.steps or {}
 	local key = path == "all" and (s .. ".all") or s
 	-- Group quests off: the levelling route planned without group and elite quests (2026-12-01, the owner: "yes build
@@ -129,14 +156,17 @@ local function parse()
 	local tail = path ~= "all" and ns.MountMoney() and all[s .. ".money"] or nil
 	local id = key .. (tail and "+money" or "")
 	if GS.steps and side == id then return GS.steps end
-	side, GS.legArea, GS.legRace, GS.legClass, GS.before, GS.inGuide, GS.inClass = id, {}, {}, {}, {}, {}, {}
+	side, GS.legArea, GS.legRace, GS.legClass, GS.before, GS.inClass = id, {}, {}, {}, {}, {}
 	GS.partCache, ownDropCache, passedCache = {}, {}, {}   -- (chainPart, ownDrop, passedOver: by the data just read)
 	-- (acceptAt: quest -> its accept step, for the part of a chain a hand-in opens at the same NPC: talkGroup, below)
-	GS.steps = { n = 0, kq = {}, grp = {}, alts = {}, later = {}, doneIn = {}, spare = {}, acceptAt = {}, firstK = {} }
+	-- (itemStart: the route's quests an item starts, quest -> the item, read once here from each quest's row: the guide
+	-- asks of every quest on the route each pass; 2026-12-07 memory pass, startItem)
+	GS.steps = { n = 0, kq = {}, grp = {}, alts = {}, later = {}, doneIn = {}, spare = {}, acceptAt = {}, firstK = {},
+		itemStart = {} }
 	local seenK = {}   -- (quests with a step so far, this parse only)
 	-- another race's starting zone and another class's quests: no steps kept (2026-12-03 memory pass, the owner: "yes go
 	-- ahead"; a quarter of the route, every pass skipped them). What the guide knows of their quests stays as it was:
-	-- inGuide, inClass, firstK, the chains, and acceptAt false where the first accept was one of them (not yours)
+	-- GS.InGuide, inClass, firstK, the chains, and acceptAt false where the first accept was one of them (not yours)
 	local drop = false
 	local hasC = {}   -- (quests with an objectives step so far: a place objective's own goes before its hand-in, trigOf)
 	local function add(k, q, leg, grp, alts)
@@ -149,25 +179,30 @@ local function parse()
 			GS.steps.n, GS.steps.kq[i], GS.steps.grp[i], GS.steps.alts[i] = i, q * 8192 + leg * 4 + KIND[k], grp, alts
 		end
 		for _, one in ipairs(alts or { q }) do
-			GS.inGuide[one] = true
 			if GS.legClass[leg] then GS.inClass[one] = true end
 			if k == "a" and GS.steps.acceptAt[one] == nil then GS.steps.acceptAt[one] = i end
-			-- (a quest an item starts: startItemStep below. Kept only where it isn't the accept, as most are: inGuide
+			-- (a quest an item starts: startItemStep below. Kept only where it isn't the accept, as most are: acceptAt
 			-- says the rest, 2026-12-03 memory pass, ~2,000 quests)
-			if not seenK[one] then seenK[one] = true; if k ~= "a" then GS.steps.firstK[one] = k end end
+			if not seenK[one] then
+				seenK[one] = true
+				if k ~= "a" then GS.steps.firstK[one] = k end
+				local si = ns.QuestStartItem(one)
+				if si then GS.steps.itemStart[one] = si end   -- (only when there is one: a key set to nil takes a slot)
+			end
 		end
 	end
 	local raw = all[key]
 	if tail then raw = (raw or "") .. " " .. tail end
 	local leg, grp = 1, 0
 	local function chain(id)
-		local Q = ns.Quest(id)
-		if Q and Q.nxt and Q.nxt ~= Q.id then
+		-- (its next quest read from its row, the quest not decoded: ns.QuestChainNext, 2026-12-07 memory pass)
+		local nxt = ns.QuestChainNext(id)
+		if nxt and nxt ~= id then
 			-- (one quest before it: a number; several: a list. 2026-11-21 memory pass, a table each was ~150 KB)
-			local b = GS.before[Q.nxt]
-			if not b then GS.before[Q.nxt] = Q.id
-			elseif type(b) == "number" then GS.before[Q.nxt] = { b, Q.id }
-			else b[#b + 1] = Q.id end
+			local b = GS.before[nxt]
+			if not b then GS.before[nxt] = id
+			elseif type(b) == "number" then GS.before[nxt] = { b, id }
+			else b[#b + 1] = id end
 		end
 	end
 	for k, q in (raw or ""):gmatch("(%a)([%d%+|]+)") do
@@ -207,6 +242,7 @@ local function parse()
 			end
 		end
 	end
+	GS.steps.kq = ns.FitArray(GS.steps.kq, GS.steps.n)   -- (at its own size: a levelling route's ~3,700 steps had room for 4,096)
 	return GS.steps
 end
 
@@ -316,7 +352,7 @@ function ns.GuideHas(q)
 	if not q then return false end
 	parse()
 	if skips()[q] then return false end
-	return GS.inGuide[q] or inPlan(q) ~= nil
+	return GS.InGuide(q) or inPlan(q) ~= nil
 end
 
 -- ...and one the guide has you take now (auto-accept's: 2026-12-03 in game, the owner at level 18 with Arugal Must Die,
@@ -328,7 +364,7 @@ function ns.GuideTakesNow(q)
 	local p = inPlan(q)
 	if p == true then return true end
 	-- (a run that's over: its quests you carry are handed in, a new one of it isn't taken unless the route has it)
-	if p == "left" and not GS.inGuide[q] then return false end
+	if p == "left" and not GS.InGuide(q) then return false end
 	-- (taken on a later visit, or with its dungeon's run: ns.GuideLoopFilter)
 	if (GS.loopWait and GS.loopWait[q]) or (GS.dungeonWaits and GS.dungeonWaits(q, UnitLevel and UnitLevel("player") or 1)) then
 		return false
@@ -372,20 +408,20 @@ local SPARE_UNDER = 2   -- levels: a spare quest this far under you or more isn'
 -- is, or false. Its objectives step is offered before it's in your log: killing them gets you the item (2026-11-25, the
 -- play-through: The Offering Stone's Note Scrap from the Ravenclaws it's for, The Giant in the Den's Wristguards from
 -- the Goliaths; the step waited for the quest to be in your log and nothing sent you to them, so they were passed over)
-local ownDropCache = {}
+-- (kept for the quests an item starts only: the rest are told from their row, ns.QuestStartItem, and the route's ~1,000
+-- others kept as false were ~40 KB; 2026-12-07 memory pass)
+local startItem
 local function ownDrop(q)
+	if not startItem(q) then return false end
 	local c = ownDropCache[q]
 	if c ~= nil then return c end
 	c = false
 	local Q = ns.Quest(q)
 	local st = Q and Q.start
 	if st and not (st[1] and st[1][1]) and not (st[2] and st[2][1]) and st[3] and st[3][1] and Q.obj then
-		local mobs = {}
-		for _, n in ipairs(Q.obj[1] or {}) do mobs[n] = true end
+		local mobs = ns.QuestMobSet(q)
 		for _, i in ipairs(Q.obj[3] or {}) do
 			if i == st[3][1] then c = i end
-			local it = ns.QItem(i)
-			for _, n in ipairs(it and it.npcs or {}) do mobs[n] = true end
 		end
 		local it = not c and ns.QItem(st[3][1])
 		for _, n in ipairs(it and it.npcs or {}) do if mobs[n] then c = st[3][1]; break end end
@@ -394,11 +430,16 @@ local function ownDrop(q)
 	return c
 end
 
--- the item that starts a quest with no giver, or nil
-local function startItem(q)
-	local Q = ns.Quest(q)
-	local st = Q and Q.start
-	if st and not (st[1] and st[1][1]) and not (st[2] and st[2][1]) and st[3] and st[3][1] then return st[3][1] end
+-- the item that starts a quest with no giver, or nil (a route quest's as parse() read it, another's from its row:
+-- ns.QuestStartItem; it was the quest decoded, each pass)
+function startItem(q)
+	local S = GS.steps
+	if S then
+		local si = S.itemStart[q]
+		if si ~= nil then return si end
+		if S.acceptAt[q] ~= nil or S.firstK[q] ~= nil then return nil end   -- (on the route: GS.InGuide, inline)
+	end
+	return ns.QuestStartItem(q)
 end
 ns.GuideStartItem = startItem
 local function haveItem(id)
@@ -411,7 +452,7 @@ end
 -- in the Barrens: "why dont we pick this quest up?": nothing sent you to the item, and a hand-in step waited for a quest
 -- not in your log)
 local function startItemStep(st, e)
-	if e or not (st and st.q and GS.steps and GS.inGuide[st.q] and (GS.steps.firstK[st.q] or "a") == st.k) then return nil end
+	if e or not (st and st.q and GS.steps and GS.InGuide(st.q) and (GS.steps.firstK[st.q] or "a") == st.k) then return nil end
 	local id = startItem(st.q)
 	if not id or ownDrop(st.q) then return nil end
 	local it = ns.QItem(id)
@@ -426,7 +467,6 @@ ns.GuideStartItemStep = startItemStep
 -- route's quests by 35 and ground 14 levels with the route's spare quests, there for that, all off). The quest, or nil
 -- (each quest's XP and the quests it rules out, not the quest: 2026-11-27, the owner: "look into the 2 MB built at
 -- login"; it held every decoded quest under your level, ~1.1 MB at 60, the quest cache's weak entries kept alive)
-local passedCache = {}
 local function passedOver(q, level, log)
 	local lvl = ns.QuestLevelOf(q)
 	if not lvl or lvl > ns.GreyLevel(level) or log[q] then return nil end
@@ -455,9 +495,53 @@ local LOW_NEAR = 150   -- yards: a grey quest's objectives this near are still d
 -- Hearts, a level 11 quest in Silverpine taken at 16 and gone from his log by 17, its objectives on the map he was on)
 do
 local LOW_PAYS = 7
+-- (2026-12-08 in game, the owner at 25 on Blood Feeders, a level 19 quest: "why am I doing quests with mobs that give no
+-- exp?" Its hand-in, 1,160 XP for ~7-11 minutes, beat his ~5.9k an hour; at 26 its 870 wouldn't. So: kept while its
+-- hand-in's XP a minute is at least your own pace (the XP per hour bar, ns.XPPerHour: the last hour, 5 minutes of it at
+-- least), else the route's at your level (ns.RoutePace); with neither, LOW_PAYS levels as before)
+-- what a gray quest pays: its hand-in at your level, the minutes it takes, that an hour and the pace it beat or not
+function ns.GuideLowWorth(q, level)
+	local lvl, Q = ns.QuestLevelOf(q), ns.Quest(q)
+	if not (lvl and Q and Q.xp and Q.xp > 0 and ns.QuestXPCut) then return nil end
+	local xp = ns.QuestXPCut(Q.xp, level, lvl)
+	local mins = Q.mins
+	local pace, own = ns.XPPerHour and ns.XPPerHour() or nil, true
+	if not pace then pace, own = ns.RoutePace and ns.RoutePace(level) or nil, false end
+	if not (mins and mins > 0 and pace and pace > 0) then return { xp = xp, lvl = lvl, mins = mins } end
+	local perHour = xp / mins * 60
+	return { xp = xp, lvl = lvl, mins = mins, perHour = perHour, pace = pace, own = own, pays = perHour >= pace }
+end
 function ns.GuideLowPays(q, level)
+	local w = ns.GuideLowWorth(q, level)
+	if w and w.pays ~= nil then return w.pays end
 	local lvl = ns.QuestLevelOf(q)
 	return lvl ~= nil and level - lvl <= LOW_PAYS
+end
+-- are a quest's mobs gray for you (no XP each kill)? true when every one it kills or loots from is at GreyLevel or under
+function ns.QuestMobsGray(q, level)
+	local any = false
+	for nid in pairs(ns.QuestMobSet and ns.QuestMobSet(q) or {}) do
+		local n = ns.QNpc(nid)
+		local top = n and (n.max or n.min)
+		if not top then return false end
+		if top > ns.GreyLevel(level) then return false end
+		any = true
+	end
+	return any
+end
+-- the step's words for a quest whose mobs give you no XP (a gray quest's, or a green one's over-leveled mobs):
+-- "its mobs give no XP; the hand-in pays 1.2k XP (~8k an hour, your pace 5.9k)". nil when its mobs do give XP
+function ns.GuideLowWords(q, level)
+	if not ns.QuestMobsGray(q, level) then return nil end
+	local w = ns.GuideLowWorth(q, level)
+	if not w then return nil end
+	local k = function(n) return n >= 1000 and string.format("%.1fk", n / 1000) or tostring(math.floor(n + 0.5)) end
+	local s = string.format("its mobs give no XP; the hand-in pays %s XP", k(w.xp))
+	if w.perHour then
+		s = s .. string.format(" (~%s an hour, %s %s)", k(w.perHour), w.own and "your pace" or "the route's",
+			k(w.pace))
+	end
+	return s
 end
 end
 -- Only quests still to come you'd do count: a gray one the levelling route leaves (not a class quest, not the
@@ -493,7 +577,7 @@ local function neededLater(level)
 	-- (each of the route's quests looked at, ~10 ms in all after a quest's taken or handed in: in a guide pass, a share a
 	-- frame, Guide.lua's GuideSlice; 2026-12-07, Details > Speed's "Guide: working out the steps")
 	local slice = ns.GuideSlice
-	for id in pairs(GS.inGuide or {}) do
+	for id in GS.EachInGuide() do
 		if slice then slice() end
 		if counts(id) then needsOf(id) end
 	end
@@ -668,13 +752,8 @@ local FIGHT_POP = 5
 local FIGHT_TOP = 63    -- levels: an NPC over this isn't a mob (Forever's 9999)
 local FIGHT_NEAR = 3    -- levels over the quest's: a kind at most this far over it is one it's done on
 local OWN_OVER = 2      -- levels: objectives whose fight is more than this over you wait (wowgold.journey: HARD_OVER - 1)
-local function fightLevel(Q)
-	local kinds = {}
-	for _, nid in ipairs(Q.obj and Q.obj[1] or {}) do kinds[nid] = true end
-	for _, iid in ipairs(Q.obj and Q.obj[3] or {}) do
-		local it = ns.QItem(iid)
-		for _, nid in ipairs(it and it.npcs or {}) do kinds[nid] = true end
-	end
+local function fightLevel(Q, q)
+	local kinds = ns.QuestMobSet(q)
 	local rows, common = {}, false
 	for nid in pairs(kinds) do
 		local n = ns.QNpc(nid)
@@ -705,7 +784,6 @@ local function fightLevel(Q)
 	if w == 0 then return nil end
 	return sum / w, lo, hi, top.name
 end
-ns.GuideFightLevel = fightLevel   -- (tests)
 
 local function holdOf(q)
 	if holdFor ~= ns.qdb then holdCache, holdFor = {}, ns.qdb end
@@ -759,7 +837,7 @@ local function holdOf(q)
 		-- (its own mobs: its objectives, not taking it, wait till you're within OWN_OVER of the level you'd fight at, or of
 		-- the quest's, the higher; wowgold.journey's olvl)
 		local own_, ownc = 0, nil
-		local fl, flo, fhi, fname = fightLevel(Q)
+		local fl, flo, fhi, fname = fightLevel(Q, q)
 		if fl then
 			own_ = math.max(qlvl or 0, math.floor(fl)) - OWN_OVER
 			ownc = { name = fname, lo = flo, hi = fhi, f = "", own = true }
@@ -780,6 +858,16 @@ local function heldAt(st, level)
 	end
 	-- (its own mobs over you: the objectives, every quest)
 	if st.k == "c" and (h.own or 0) > level then return h.own, h.ownc, "objectives" end
+	return nil
+end
+-- (and the mobs you've died to twice: its steps held till you're past them, Danger.lua's DeathLift; 2026-12-08)
+local campHeldAt = heldAt
+heldAt = function(st, level)
+	local l, c, at = campHeldAt(st, level)
+	if l then return l, c, at end
+	if st.dungeon or (st.k ~= "a" and st.k ~= "c") or not ns.DeathLift then return nil end
+	local dl, dc = ns.DeathLift(st.q)
+	if dl > level then return dl, dc, "objectives" end
 	return nil
 end
 ns.GuideHeldAt = function(q, k, level)   -- (tests, the play-through's count)

@@ -22,7 +22,7 @@ from __future__ import annotations
 import sys
 
 from . import guide as G
-from .advisor import XP_TO_NEXT
+from .advisor import XP_AT, level_of_xp
 
 BACK_FAR = 12.0   # map percent: going this far from a camp and back is a trip back
 SHOW = 12         # worst legs listed
@@ -107,9 +107,9 @@ def audit(db: dict, f: str, key: str | None = None) -> dict:
         # your level at each step: the XP of what's handed in before it, kills included, from the leg's lowest level
         # (at an objectives step, by its end: its kills counted, as the build does)
         kxp = lambda q: (quests.get(q) or {}).get("kxp") or G.kill_xp(quests.get(q) or {}, items, db.get("drops") or {})
-        level_at, earned = {}, sum(XP_TO_NEXT.get(lv, 0) for lv in range(1, max(lo, 1)))
+        level_at, earned = {}, XP_AT[min(max(lo, 1), 60)]
         for i, s, p in path:
-            level_at[i] = G.level_of_xp(earned + (sum(kxp(q) for q in _ids(s)) if s.startswith("c") else 0))
+            level_at[i] = level_of_xp(earned + (sum(kxp(q) for q in _ids(s)) if s.startswith("c") else 0))
             if s.startswith("t"):
                 for q in _ids(s):
                     earned += ((quests.get(q) or {}).get("xp") or (quests.get(q) or {}).get("xpe") or 0) + kxp(q)

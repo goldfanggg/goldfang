@@ -6,7 +6,7 @@
 -- From Quests.lua (ns.qdb.events, ns.qdb.esteps: wowgold.events and guide.event_guides).
 local _, ns = ...
 
-local function side() return (UnitFactionGroup and UnitFactionGroup("player") == "Alliance") and "A" or "H" end
+local function side() return ns.Side() or "H" end   -- (the Horde's when the game won't say)
 local function me() return ns.PlayerName and ns.PlayerName() or "?" end
 local function refresh() if ns.RefreshDetails then ns.RefreshDetails() end end
 

@@ -149,8 +149,8 @@ def _live(r) -> tuple[int | None, int | None]:
     return None, None
 
 
-def _fields(s: str) -> list:
-    return (s.split(";") + [""] * 11)[:11]
+def _fields(s: str, n: int = 14) -> list:
+    return (s.split(";") + [""] * n)[:n]
 
 
 def _num(v):
@@ -175,12 +175,15 @@ def _counts(v: str) -> dict:
 
 def minute_row(r):
     """the addon's per-minute row: a string "t;c;f;x;m;z;d;s;tp;sn;op" since 2026-11-27 (Core.lua ns.MinuteString: a
-    table each was ~650 bytes in the game), a table before; as a dict"""
+    table each was ~650 bytes in the game), a table before; as a dict. 2026-12-07: ";rx;g;gi" after it (the rested XP
+    used that minute, the group's size, in an instance the members in it with you; None where the row has none or the
+    game hid it), and the empty fields at the end left off"""
     if not isinstance(r, str):
         return r
     f = _fields(r)
     return {"t": _num(f[0]), "c": f[1] or None, "f": _num(f[2]), "x": _num(f[3]), "m": _num(f[4]), "z": f[5] or None,
-            "d": _num(f[6]), "s": _num(f[7]), "tp": _num(f[8]), "sn": _num(f[9]), "op": _num(f[10])}
+            "d": _num(f[6]), "s": _num(f[7]), "tp": _num(f[8]), "sn": _num(f[9]), "op": _num(f[10]),
+            "rx": _num(f[11]), "g": _num(f[12]), "gi": _num(f[13])}
 
 
 def loot_row(r):
@@ -251,10 +254,12 @@ def ingest_addon(con, path: Path) -> dict:
         r = minute_row(r)
         if isinstance(r, dict) and r.get("t"):
             stats["minutes"] += con.execute("INSERT OR IGNORE INTO addon_minutes (character, t, field_secs, xp, money, zone, "
-                                            "dungeon, mobs_seen, mobs_tapped, mobs_samples, players_near) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                                            "dungeon, mobs_seen, mobs_tapped, mobs_samples, players_near, rested_xp, party, "
+                                            "party_inside) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                                             (char(r.get("c")), int(r["t"]), int(r.get("f") or 0), int(r.get("x") or 0),
                                              int(r.get("m") or 0), r.get("z"), 1 if r.get("d") else 0,
-                                             r.get("s"), r.get("tp"), r.get("sn"), r.get("op"))).rowcount
+                                             r.get("s"), r.get("tp"), r.get("sn"), r.get("op"),
+                                             r.get("rx"), r.get("g"), r.get("gi"))).rowcount
     for r in rows(db.get("quests")):
         if isinstance(r, dict) and r.get("q"):
             stats["quests"] += con.execute("INSERT OR IGNORE INTO addon_quests VALUES (?,?,?,?,?)",

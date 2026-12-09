@@ -16,10 +16,11 @@ A problem is announced once, again every REPEAT_H hours while it lasts, and "bac
 from __future__ import annotations
 
 import json
-import sqlite3
 import subprocess
 import time
 from pathlib import Path
+
+from .db import connect_ro
 
 STALE_H = 3
 FAIL_RUNS = 3
@@ -42,7 +43,7 @@ def problems(db: Path, now: int | None = None) -> list[dict]:
     now = int(now or time.time())
     if not db.is_file():
         return [{"key": "nodb", "title": "WoWGold: no database", "text": f"{db} is missing."}]
-    con = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
+    con = connect_ro(db)
     try:
         # scheduled runs read the game files first; one-off runs (python -m wowgold.pipeline --steps addon) don't
         runs = con.execute("SELECT started_at, status, notes FROM runs WHERE notes LIKE '%''files''%' ORDER BY run_id DESC LIMIT ?",

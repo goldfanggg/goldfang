@@ -2,9 +2,10 @@
 
 * Skill requirements come from FOREVER data at runtime (SkillUpForever NodeSkills, read from the client's
   Lock DB2). Iron Deposit = 125, Tin Vein = 65, Silver Vein = 75, etc.
-* Yields and zones below are CLASSIC (1.x) reference knowledge. Forever has added zones and may move
-  spawns, so the addon labels them "Classic spawns" and also shows where YOU have gathered each item
-  (from Ledgerwright's own gathering log), which is Forever-accurate by construction.
+* Yields below are CLASSIC (1.x) reference knowledge. Where to gather: the zones with most of a node up at once
+  (wowgold.gamedata.node_zones, 2026-12-08: the quest data's spots, the Classic dump's spawn shares and pools); the
+  addon also shows where YOU have gathered each item (from Ledgerwright's own gathering log), which is
+  Forever-accurate by construction. MINING_ZONES, by hand, only without the game's data.
 """
 
 # node -> primary yields (item ids), most valuable/common first
@@ -54,11 +55,10 @@ MINING_ZONES = {
 
 
 HERB_YIELD = 1.6     # herbs a node, about (Classic gives 1 to 3)
-NODES_PER_HOUR = 25  # a gathering route's pace (advisor.NODES_PER_HOUR_DEDICATED)
 
 
 def node_gph(con, names: list) -> dict:
-    """{node: copper an hour gathering it at NODES_PER_HOUR}: ores by the advisor's yields, herbs by the herb's own
+    """{node: copper an hour gathering it at a route's pace (advisor.NODES_PER_HOUR_DEDICATED)}: ores by the advisor's yields, herbs by the herb's own
     auction price at HERB_YIELD a node, after the auction house's cut (2026-11-24, the owner: "add gathering to the farm
     stops")."""
     from . import advisor as AD
@@ -78,7 +78,7 @@ def node_gph(con, names: list) -> dict:
             p = price.get(iid) if iid else None
             v = (p or 0) * HERB_YIELD * (1 - AH_CUT) if p == p else 0
         if v and v > 0:
-            out[n] = v * NODES_PER_HOUR
+            out[n] = v * AD.NODES_PER_HOUR_DEDICATED
     return out
 
 

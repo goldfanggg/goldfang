@@ -46,7 +46,7 @@ local KNOWN = { Alchemy = true, Blacksmithing = true, Enchanting = true, Enginee
 -- (2026-11-23 in game: a warlock with Skinning and Mining was sent to Pa'zula for an enchanters' quest: Goldfang read no
 -- professions and took that as "can't tell". The skills list first, else the newer professions call (GetProfessions,
 -- GetProfessionInfo) where the client has it instead)
-local function readable(v) return v ~= nil and not (issecretvalue and issecretvalue(v)) end
+local readable = ns.Readable
 -- a profession's English name, Goldfang's key for it everywhere (the companion's plans, Quests.lua's trainers, the
 -- gathering and crafting pages): by its skill line, GetProfessionInfo's 7th value, on any client language; else the
 -- game's name when it's the English one (2026-11-30: a German client's "Bergbau" and "Kürschnerei" were no profession
@@ -92,10 +92,7 @@ function ns.CanReadProfessions()
 	return (GetNumSkillLines ~= nil and GetSkillLineInfo ~= nil) or (GetProfessions ~= nil and GetProfessionInfo ~= nil)
 end
 
-local function mySide()
-	local f = UnitFactionGroup and UnitFactionGroup("player")
-	return f == "Alliance" and "A" or "H"
-end
+local function mySide() return ns.Side() or "H" end
 
 -- the next rank of a profession {name, rank, max}: { name, cap (the new one), skill (trainable from), level, how
 -- ("trainer", "book", "quest"), book, item, quest, due (your skill is there), ready (and your level) }, or nil at the top
@@ -123,6 +120,21 @@ function ns.ProfessionRankDue(p)
 	return info
 end
 
+-- who sells a rank's book, your side's (Quests.lua's svc "Book<item>", the Classic vendor table; 2026-12-08, the owner
+-- sent to the fishing trainer for Expert Fishing, "he cant train it"; "what vendor?"): the nearest on your continent
+-- (yards: the arrow can point there), else the first one there is. { who, area, x, y }, yards or nil
+function ns.RankBookVendor(item)
+	if not item then return nil end
+	local t, yards = nil, nil
+	if ns.NearestService then t, yards = ns.NearestService("Book" .. item, true) end
+	if t then return t, yards end
+	local v = ns.ServiceList and ns.ServiceList("Book" .. item)[1]
+	for area, pts in pairs(v and v.spawns or {}) do
+		return { who = v.name, area = area, x = pts[1], y = pts[2] }, nil
+	end
+	return nil
+end
+
 -- The coach's line for the next rank: "Expert at 125: Zamja, Orgrimmar", or "Train Expert now: ..." once you can;
 -- a book's and a quest's say what to get. { text, tip, onClick, ready, due } or nil (at the top, or a cap the data
 -- doesn't know). A click points the arrow at the nearest trainer, or opens the quest
@@ -134,9 +146,17 @@ function ns.ProfessionTrainerLine(p)
 		and string.format(" (level %d)", r.level) or ""
 	local prof = p.name
 	if r.how == "book" then
-		return { text = string.format("%s%s: the %s, from a vendor", r.ready and string.format("Get %s now", r.name) or head, lvl, r.book or "book"),
-			tip = string.format("%s %s takes %s to %d: the book is sold by a vendor (not the trainer). Read it to learn it.",
-				r.name, prof, r.book or "a book", r.cap), ready = r.ready, due = r.due, item = r.item }
+		local v, yards = ns.RankBookVendor(r.item)
+		local zone = v and ns.ZoneName and ns.ZoneName(v.area)
+		local who = v and string.format("%s%s", v.who or "a vendor", zone and (", " .. zone) or "") or "a vendor"
+		return { text = string.format("%s%s: the %s, from %s", r.ready and string.format("Get %s now", r.name) or head, lvl,
+				r.book or "book", who), ready = r.ready, due = r.due, item = r.item, yards = yards,
+			tip = string.format("%s %s takes %s to %d: %s sells it (not the trainer). Read it to learn it.%s", r.name, prof,
+				r.book or "a book", r.cap, v and string.format("%s%s", v.who or "a vendor", zone and (" in " .. zone) or "") or "a vendor",
+				(v and yards) and "\nClick: the arrow to " .. (v.who or "the vendor") .. "." or (v and "\nIt's on another continent from here." or "")),
+			onClick = (v and yards) and function()
+				if ns.ArrowOverride then ns.ArrowOverride(v, v.who or "the vendor", "the " .. (r.book or "book"), "arrive") end
+			end or nil }
 	elseif r.how == "quest" then
 		local q = r.quest
 		return { text = string.format("%s%s: a quest", head, lvl), ready = r.ready, due = r.due,
@@ -182,22 +202,26 @@ end
 
 -- the gathering node that still levels you (orange or yellow: under 50 points past what it needs), and its zones on
 -- your continent: { name, skill, zones = {{area, count, x, y}} }
+-- (2026-12-08: the one with most up at once in its best zone there, an orange one, under 25 points past it, counting
+-- twice a yellow one; it was the highest that still levels you: Silver Vein at Mining 75-114, up at about 1 in 6 of its
+-- spots. The counts are nodes up at once since 2026-12-08, wowgold.gamedata.gather_nodes)
 function ns.GatherNode(kind, rank)
 	local best
-	for name, raw in pairs(ns.qdb and ns.qdb.nodes or {}) do
-		local k, skill, zones = raw:match("^(%a):(%d+)|(.*)$")
-		skill = tonumber(skill)
-		if k == kind and skill and skill <= rank and rank < skill + 50 and (not best or skill > best.skill) then
-			best = { name = name, skill = skill, raw = zones }
-		end
-	end
-	if not best then return nil end
-	best.zones = {}
 	local pc = ns.PlayerWorld and ns.PlayerWorld()
-	for z, n, x, y in best.raw:gmatch("(%d+):(%d+):([%d.]+),([%d.]+)") do
-		local t = { area = tonumber(z), count = tonumber(n), x = tonumber(x), y = tonumber(y) }
-		local c = ns.WorldPos and ns.WorldPos(t)
-		if not pc or not c or c == pc then best.zones[#best.zones + 1] = t end
+	for name in pairs(ns.qdb and ns.qdb.nodes or {}) do
+		local row = ns.NodeRow(name)   -- (QuestDB.lua)
+		local skill = row.need
+		if row.kind == kind and skill and skill <= rank and rank < skill + 50 then
+			local t = { name = name, skill = skill, zones = {} }
+			for _, z in ipairs(row.zones) do
+				local c = { area = z.area, count = z.count, x = z.x, y = z.y }
+				local w = ns.WorldPos and ns.WorldPos(c)
+				if not pc or not w or w == pc then t.zones[#t.zones + 1] = c end
+			end
+			table.sort(t.zones, function(a, b) return a.count > b.count end)
+			t.score = (t.zones[1] and t.zones[1].count or 0) * ((rank < skill + 25) and 2 or 1)
+			if not best or t.score > best.score or (t.score == best.score and skill > best.skill) then best = t end
+		end
 	end
 	return best
 end
@@ -227,6 +251,12 @@ function ns.ProfessionItems()
 			pill = ready and "train" or nil, pillStyle = "warn",
 			click = ready and gather and ("Click: the arrow to the nearest " .. pname:lower() .. " trainer.") or nil,
 			onClick = ready and gather and function() if ns.Near then ns.Near(pname:lower()) end end or nil }
+		-- (a rank that's a book or a quest: its own click, never the trainer's; 2026-12-08, Fishing's Expert)
+		if ready and gather and due.how ~= "trainer" then
+			local tl = ns.ProfessionTrainerLine(p)
+			row.click = tl and tl.onClick and (tl.tip and tl.tip:match("Click: [^\n]+$")) or nil
+			row.onClick = tl and tl.onClick or nil
+		end
 		if not gather then
 			row.click = "Click: its own page, the next steps, mats and trainer."
 			row.onClick = function() ns.ShowProfession(pname) end
@@ -246,7 +276,7 @@ function ns.ProfessionItems()
 				for i, z in ipairs(node.zones) do
 					if i > 3 then break end
 					items[#items + 1] = { title = string.format("%s%s: %s|r", GREY, node.name, ns.ZoneName(z.area) or "?"),
-						sub = string.format("%d nodes · gives skill to %d", z.count, node.skill + 50), click = "Click: the arrow to it.",
+						sub = string.format("~%d up at once · gives skill to %d", z.count, node.skill + 50), click = "Click: the arrow to it.",
 						onClick = function()
 							if ns.ArrowOverride then ns.ArrowOverride({ area = z.area, x = z.x, y = z.y }, node.name .. ", " .. (ns.ZoneName(z.area) or ""),
 								"where they're thickest", "arrive") end
@@ -283,7 +313,10 @@ function ns.ProfessionLine()
 		local due = ns.ProfessionRankDue(p)
 		if due and due.ready then
 			if due.how == "book" then
-				return string.format("%sGet the %s: %s %s (%d/%d) (Details > Professions)|r", GREY, due.book or "book", due.name, p.name, p.rank, p.max)
+				local v = ns.RankBookVendor(due.item)
+				local zone = v and ns.ZoneName and ns.ZoneName(v.area)
+				return string.format("%sGet the %s%s: %s %s (%d/%d) (Details > Professions)|r", GREY, due.book or "book",
+					v and string.format(" from %s%s", v.who or "a vendor", zone and (", " .. zone) or "") or "", due.name, p.name, p.rank, p.max)
 			elseif due.how == "quest" then
 				return string.format("%s%s %s (%d/%d) comes from a quest (Details > Professions)|r", GREY, due.name, p.name, p.rank, p.max)
 			end

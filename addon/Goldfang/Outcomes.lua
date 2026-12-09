@@ -7,7 +7,7 @@ local _, ns = ...
 
 local KEEP_SEEN = 40 * 86400   -- mail lasts 30 days
 
-local function secret(v) return issecretvalue and issecretvalue(v) end
+local secret = ns.Secret
 
 -- "Auction expired: %s" -> "^Auction expired: (.+)$" (the game's own localized subjects)
 local function pattern(fmt)

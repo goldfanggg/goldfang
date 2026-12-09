@@ -10,6 +10,8 @@ local _, ns = ...
 
 local GREY, GREEN = "|cff8d8b85", "|cff5fbf5f"
 local PAGE_GAP = 2            -- seconds between browse pages (the Snipe auto-scan's pace)
+local PAGE_WAIT = 45          -- a page the AH hasn't answered in this long: the scan ends with what it has (the 2026-12-08
+                              -- review: an unanswered page left it on "Scanning: first page..." for good)
 local REPLICATE_EVERY = 15 * 60
 local KEEP_SCANS = 4          -- saved scans (each ~5,000 items as one string); older ones go (the companion reads them
                                -- hourly into its history: 12 were ~530 KB of saved data, 2026-11-29 memory pass)
@@ -19,7 +21,7 @@ local scan = nil              -- { mode, t, n, rows = {[item] = {min, qty}}, don
 -- feedback?"): the Scan prices button shows it while it runs
 local function progress() if ns.OnScanProgress then ns.OnScanProgress() end end
 
-local function secret(v) return issecretvalue and issecretvalue(v) end
+local secret = ns.Secret
 local function AH() return C_AuctionHouse end
 function ns.ScanCanReplicate() return AH() and AH().ReplicateItems and AH().GetNumReplicateItems and AH().GetReplicateItemInfo and true or false end
 
@@ -36,28 +38,46 @@ local function add(item, unit, qty)
 	r.qty = r.qty + (qty or 1)
 end
 
--- the finished scan: live prices for everything seen, and one compact row per scan ("item:min:qty;...")
-local function finish(stopped)
-	if not (scan and ns.db) then return end
-	scan.done = true
-	ns.db.scans = ns.db.scans or {}
-	local parts = {}
-	for item, r in pairs(scan.rows) do
-		ns.SetLive(item, math.floor(r.min), scan.t, r.qty)
-		parts[#parts + 1] = item .. ":" .. math.floor(r.min) .. ":" .. r.qty
+-- the finished scan: live prices for everything seen, and one compact row per scan ("item:min:qty;..."). FINISH_BATCH
+-- items a frame (the 2026-12-08 speed check: all ~9,000 of a busy auction house at once was an 11 ms frame); the
+-- scan's rows let go once saved
+local FINISH_BATCH = 1500
+local function finish(stopped, why)
+	if not (scan and ns.db) or scan.finishing then return end
+	local this = scan
+	this.finishing = true
+	local items, parts, i = {}, {}, 0
+	for item in pairs(this.rows) do items[#items + 1] = item end
+	local function step()
+		local to = math.min(#items, i + FINISH_BATCH)
+		for j = i + 1, to do
+			local item = items[j]
+			local r = this.rows[item]
+			ns.SetLive(item, math.floor(r.min), this.t, r.qty)
+			parts[#parts + 1] = item .. ":" .. math.floor(r.min) .. ":" .. r.qty
+		end
+		i = to
+		if i < #items then
+			C_Timer.After(0, step)
+			return
+		end
+		this.done, this.rows = true, {}
+		ns.db.scans = ns.db.scans or {}
+		-- (r: the ruleset whose auction house it was, when not Normal; 2026-11-27, each ruleset has its own)
+		local rs = ns.Ruleset and ns.Ruleset()
+		table.insert(ns.db.scans, { t = this.t, mode = this.mode, n = this.n, d = table.concat(parts, ";"),
+			r = rs and rs ~= "Normal" and rs or nil })
+		while #ns.db.scans > KEEP_SCANS do table.remove(ns.db.scans, 1) end
+		ns.db.lastScan = { t = this.t, mode = this.mode, n = this.n, r = rs and rs ~= "Normal" and rs or nil }
+		if ns.Print then
+			ns.Print(stopped and string.format("AH scan stopped (%s): kept the %d items it had priced. Scan again for the rest.",
+					why or "auction house closed", this.n)
+				or string.format("AH scan done: %d items priced (%s). /reload or log out to save it for the companion.", this.n,
+					this.mode == "dump" and "whole-market scan" or "browse"))
+		end
+		progress()
 	end
-	-- (r: the ruleset whose auction house it was, when not Normal; 2026-11-27, each ruleset has its own)
-	local rs = ns.Ruleset and ns.Ruleset()
-	table.insert(ns.db.scans, { t = scan.t, mode = scan.mode, n = scan.n, d = table.concat(parts, ";"),
-		r = rs and rs ~= "Normal" and rs or nil })
-	while #ns.db.scans > KEEP_SCANS do table.remove(ns.db.scans, 1) end
-	ns.db.lastScan = { t = scan.t, mode = scan.mode, n = scan.n, r = rs and rs ~= "Normal" and rs or nil }
-	if ns.Print then
-		ns.Print(stopped and string.format("AH scan stopped (auction house closed): kept the %d items it had priced. Scan again for the rest.", scan.n)
-			or string.format("AH scan done: %d items priced (%s). /reload or log out to save it for the companion.", scan.n,
-				scan.mode == "dump" and "full dump" or "browse"))
-	end
-	progress()
+	step()
 end
 
 -- the dump, DUMP_BATCH rows a frame (2026-11-15 review: all at once froze the client on a busy realm)
@@ -84,6 +104,23 @@ end
 
 local startBrowse
 
+-- a browse page asked for: if no answer comes in PAGE_WAIT, the scan ends with what it has (only this scan, this page)
+local function armPage()
+	local this, page = scan, scan.pages or 0
+	C_Timer.After(PAGE_WAIT, function()
+		if scan == this and not this.done and this.pending and (this.pages or 0) == page then
+			this.pending = false
+			if this.n > 0 then
+				finish(true, "the auction house stopped answering")
+			else   -- (nothing read: no empty scan saved)
+				this.done = true
+				if ns.Print then ns.Print("AH scan: the auction house didn't answer. Try Scan prices again in a minute.") end
+				progress()
+			end
+		end
+	end)
+end
+
 -- browse pages: only the ones this scan asked for (one request out at a time), not Snipe's pages or your own searches
 local function onBrowse(results)
 	if not scan.pending then return end
@@ -103,6 +140,7 @@ local function onBrowse(results)
 			if scan and not scan.done and not scan.pending and ns.AHIsOpen and ns.AHIsOpen() then
 				scan.pending = true
 				A.RequestMoreBrowseResults()
+				armPage()
 			end
 		end)
 	end
@@ -145,6 +183,7 @@ startBrowse = function()
 	end
 	A.SendBrowseQuery({ searchString = "", sorts = { { sortOrder = S and S.Price or 0, reverseSort = false },
 		{ sortOrder = S and S.Name or 1, reverseSort = false } }, filters = filters, itemClassFilters = {} })
+	armPage()
 end
 
 -- the last full scan, if it was of the auction house of the ruleset you're on (r: none = Normal)
@@ -158,7 +197,7 @@ end
 function ns.ScanStatus()
 	if not scan then
 		local l = ns.LastScan()
-		return l and string.format("%sLast scan: %d items, %s ago|r", GREY, l.n or 0, ns.Ago and ns.Ago(l.t) or "a while") or (GREY .. "Not scanned yet|r")
+		return l and string.format("%sLast scan: %d items, %s|r", GREY, l.n or 0, ns.Ago(l.t)) or (GREY .. "Not scanned yet|r")
 	end
 	if scan.done then return string.format("%sScanned %d items|r", GREEN, scan.n) end
 	return string.format("%sScanning (%s): %d items so far|r", GREY, scan.mode == "dump" and "full dump" or "page by page", scan.n)
@@ -169,6 +208,7 @@ function ns.ScanRunning() return scan ~= nil and not scan.done end
 local function thousands(n) return (tostring(math.floor(n)):reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")) end
 function ns.ScanLabel()
 	if not ns.ScanRunning() then return "Scan prices" end
+	if scan.finishing then return "Scanning: saving..." end
 	if scan.mode == "dump" then
 		if not scan.total or scan.total == 0 then return "Scanning: waiting for the AH..." end
 		return string.format("Scanning: %d%%", math.floor(100 * (scan.read or 0) / scan.total))
@@ -183,7 +223,7 @@ for _, e in ipairs({ "REPLICATE_ITEM_LIST_UPDATE", "AUCTION_HOUSE_BROWSE_RESULTS
 	pcall(f.RegisterEvent, f, e)
 end
 f:SetScript("OnEvent", function(_, event, a1)
-	if not scan or scan.done then return end
+	if not scan or scan.done or scan.finishing then return end   -- (finishing: being saved, a frame at a time)
 	if event == "REPLICATE_ITEM_LIST_UPDATE" and scan.mode == "dump" and not scan.dumping then
 		scan.dumping = true
 		readDump(0)

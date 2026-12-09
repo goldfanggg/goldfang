@@ -7,9 +7,9 @@
 --     the items that reached your bags, the coin and the zone (for your best gathering zone)
 local _, ns = ...
 
-local function secret(v) return issecretvalue and issecretvalue(v) end
+local secret = ns.Secret
 -- a value an addon may read (Midnight-era clients hide some unit values in combat as "secret")
-local function readable(v) return v ~= nil and not secret(v) end
+local readable = ns.Readable
 
 -- ---------------------------------------------------------------- XP as a running total
 
@@ -27,6 +27,63 @@ local function XPGained()
 	end
 	lastLevel, lastXP, lastMax = lvl, xp, max
 	return gained
+end
+
+-- rested XP (2026-12-07: a dungeon run's XP apart from the game's rates): the pool left (GetXPExhaustion, nil: none);
+-- its drop over a minute is the bonus the minute's kills got, at most the XP gained. nil: not known (a secret value)
+local lastRested
+local function RestedUsed(xp)
+	local r
+	if GetXPExhaustion then
+		r = GetXPExhaustion()
+		if secret(r) then r = nil else r = tonumber(r) or 0 end
+	end
+	local used = (r and lastRested) and math.min(math.max(0, lastRested - r), xp or 0) or nil
+	lastRested = r
+	return used
+end
+
+-- the group: its size (1 solo), and in an instance how many of it are in there with you (the roster's zones; else
+-- those the game shows you). nil: not known
+local function GroupNow(inside)
+	local n
+	if GetNumGroupMembers then n = GetNumGroupMembers()
+	elseif GetNumPartyMembers then
+		n = GetNumRaidMembers and GetNumRaidMembers() or 0
+		if readable(n) and n == 0 then n = GetNumPartyMembers(); n = readable(n) and n + 1 or nil end
+	end
+	if not readable(n) or type(n) ~= "number" then return nil end
+	n = math.max(1, n)
+	if not inside or n == 1 then return n, inside and 1 or nil end
+	local zones, mine, me = {}, nil, UnitName and UnitName("player")
+	for i = 1, GetRaidRosterInfo and n or 0 do
+		local name, _, _, _, _, _, z, online = GetRaidRosterInfo(i)
+		if readable(name) and readable(z) then
+			zones[#zones + 1] = (secret(online) or online ~= false) and z or false
+			-- (you: by your unit in a raid, else by name; a roster name can carry the realm or a surname your
+			-- UnitName doesn't, "Name-Realm": the review, 2026-12-08)
+			local raid = IsInRaid and IsInRaid() and UnitIsUnit and UnitIsUnit("raid" .. i, "player")
+			if (readable(raid) and raid) or name == me or (me and name:sub(1, #me + 1) == me .. "-") or (me and name:sub(1, #me + 1) == me .. " ") then
+				mine = z
+			end
+		end
+	end
+	local here = 0
+	if mine then
+		for _, z in ipairs(zones) do if z == mine then here = here + 1 end end
+		return n, math.max(1, here)
+	end
+	if not (UnitExists and UnitIsVisible) then return n, nil end
+	-- (in a raid: the raid's units, you among them; else your party's four)
+	local raid = IsInRaid and IsInRaid()
+	raid = readable(raid) and raid
+	here = raid and 0 or 1
+	for i = 1, raid and 40 or 4 do
+		local u = (raid and "raid" or "party") .. i
+		local v = UnitExists(u) and UnitIsVisible(u)
+		if readable(v) and v then here = here + 1 end
+	end
+	return n, here
 end
 
 -- ---------------------------------------------------------------- minute buckets
@@ -109,6 +166,9 @@ end
 
 function ns.SampleCrowd()
 	if not (ns.IsOutInWorld and ns.IsOutInWorld()) then return end
+	-- (not in a dungeon, raid or battleground: no one to share mobs with there, and a raid's 40 nameplates looked through
+	-- every 10 s, each one redrawing the Next box. 2026-12-09)
+	if ns.InstanceKind and ns.InstanceKind() then return end
 	local seen, tapped, near = 0, 0, 0
 	for _, unit in ipairs(plateUnits()) do
 		local mob, denied = plateInfo(unit)
@@ -267,14 +327,18 @@ local function Tick()
 	end
 	lastTick = now
 	bucket.xp = bucket.xp + XPGained()
+	local rx = RestedUsed(bucket.xp)
 	if ns.db and (bucket.secs > 0 or bucket.xp > 0 or bucket.money ~= 0) then
 		-- d = 1: in a dungeon or raid (a 5-man run is its own way of earning; the zone is the instance's name)
-		local inInstance, kind = false, nil
-		if IsInInstance then inInstance, kind = IsInInstance() end
+		local kind = ns.InstanceKind()
+		local d = (kind == "party" or kind == "raid") and 1 or nil
+		local ok, g, gi = pcall(GroupNow, d)   -- (a unit value the game hides where it wasn't expected: not known, the minute kept)
+		if not ok then g, gi = nil, nil end
 		table.insert(ns.db.minutes, ns.MinuteString({ t = time(), c = ns.CharKey(), f = math.floor(bucket.secs + 0.5), x = bucket.xp, m = bucket.money,
-			z = ns.CurrentZone() or nil, d = (inInstance and (kind == "party" or kind == "raid")) and 1 or nil,
+			z = ns.CurrentZone() or nil, d = d,
 			s = bucket.samples > 0 and bucket.seen or nil, tp = bucket.samples > 0 and bucket.tapped or nil,
-			sn = bucket.samples > 0 and bucket.samples or nil, op = (bucket.others or 0) > 0 and bucket.others or nil }))
+			sn = bucket.samples > 0 and bucket.samples or nil, op = (bucket.others or 0) > 0 and bucket.others or nil,
+			rx = rx, g = g, gi = gi }))
 	end
 	bucket = { secs = 0, xp = 0, money = 0, seen = 0, tapped = 0, samples = 0 }
 end
@@ -412,7 +476,7 @@ if f.RegisterUnitEvent then pcall(f.RegisterUnitEvent, f, "UNIT_SPELLCAST_SUCCEE
 else pcall(f.RegisterEvent, f, "UNIT_SPELLCAST_SUCCEEDED") end
 f:SetScript("OnEvent", function(_, event, ...)
 	if event == "PLAYER_LOGIN" then
-		XPGained()                     -- baseline
+		XPGained(); RestedUsed()       -- baselines
 		lastTick = GetTime()
 		C_Timer.NewTicker(10, function()
 			local ok, err = pcall(ns.SampleCrowd)

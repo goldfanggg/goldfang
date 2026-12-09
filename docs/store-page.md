@@ -1,6 +1,6 @@
 # Goldfang: the store page (CurseForge and Wago)
 
-A draft for the day testing is done: nothing is submitted until the owner says so. Updated 2026-11-30 for 0.29.0.
+A draft for the day testing is done: nothing is submitted until the owner says so. Updated 2026-12-08 for 0.29.52.
 
 | Field | Value |
 |---|---|
@@ -25,16 +25,28 @@ The description says where to get it.
 have, puts your next steps on screen, and keeps track of what actually paid.
 
 **Your gold, on screen**
-- The Next box and Today lead with your gold: what this session has earned, your mount money and the next quick win.
+- The guide box and Today lead with your gold: what this session has earned, your mount money and the next quick win.
 - Loot that sells well gets a chat line, so it doesn't end up at a vendor by mistake.
 - Item tooltips show what an item sells for, how fast, and its last 7 days' low and high.
 
 **The Gold page**
 - **Got an hour?** plans a session that fits your time: post what's in your bags, work your flips, make your crafts,
   then the best farm or gathering for your level.
-- **Mount money**: what you have, what you're short, and where to farm the rest.
+- **Mount money**: what you have, what you're short, and where to farm the rest. Paladins and Warlocks save for their
+  class mount quest's gold and materials instead.
+- **Farms for your class** at 60, with what players report and your own rate once you've run one. Rogues get a
+  Blackrock Depths pickpocket lap from level 58.
+- **Dungeon entries**: how many of the hour's five you've used, and when the next is free.
 - **Gathering that pays** in the levels ahead, **when to sell**, **what's cheap now**, and **Did it pay?**
 - **How you compare**: your gold an hour against other Goldfang players at your level.
+
+**Professions**
+- A skill-up plan for every crafting profession, and for Cooking and First Aid: what to make next, what it costs, and
+  when to train.
+- It uses what you already hold first (your bags, your bank, your other characters), and says what to sell when the
+  climb doesn't need it.
+- A small panel beside your profession window says what to craft next. Expert ranks that come from a book name the
+  vendor who sells it.
 
 **At the auction house, mailbox and vendors**
 - Post, Cancel, Buy, Flip and Snipe tabs, and Scan prices. It won't post under your floor price, holds your stock
@@ -48,9 +60,10 @@ have, puts your next steps on screen, and keeps track of what actually paid.
 - Opt-in leaderboards on goldfang.gg, under a name you pick.
 
 **The leveling guide is optional**
-Goldfang Guide comes in the same download: step by step along a route built from Forever's quests, with
-town visits in order, and dungeon, event and reputation guides. Untick it in the AddOns list to keep your usual
-guide; the gold side works the same.
+Goldfang Guide comes in the same download: step by step along a route built from Forever's quests, picking up from
+your quest log wherever you are. Town visits come in order, escorts and timed quests come first once they've started,
+and a mob you have to summon says how. Dungeon, event and reputation guides too. Untick it in the AddOns list to keep
+your usual guide; the gold side works the same.
 
 **The companion (optional, Windows, recommended)**
 A small app from goldfang.gg that turns Goldfang into a planner. Every hour it brings in your auction house's prices
@@ -65,4 +78,5 @@ to share. Exactly what's sent: https://goldfang.gg/privacy.html
 Works on English, German, French, Spanish and Russian game clients (Goldfang's own text is in English). GPLv3. Not
 affiliated with Blizzard Entertainment.
 
-Help: type `/gf check` in game first. Questions and bugs: the Goldfang Discord, https://discord.gg/FWYU4E5hZf
+Help: in game, **Details > Settings > Help > Check everything works**. Questions and bugs: the Goldfang Discord,
+https://discord.gg/FWYU4E5hZf

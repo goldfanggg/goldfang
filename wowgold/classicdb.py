@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import gzip
 import re
+import time
 from pathlib import Path
 
 def _dump_dir() -> Path:
@@ -27,7 +28,7 @@ def _dump_dir() -> Path:
 
 DUMP_DIR = _dump_dir()
 MIN_PER_KILL = 0.0005     # drops rarer than 1 in 2000 aren't kept
-VERSION = 16              # bump when the import changes (16: quest notes, wowgold.questnotes; 15: downstairs and upstairs, and the routes NPCs walk; 11: a quest's time limit, the guide's timed quests; 12: the
+VERSION = 21              # bump when the import changes (21: what an object summons, classic_summon; 20: the NPCs with pickpocket loot, classic_pickpocket; 19: the gathering nodes and how often each is up, classic_node; 18: an id 0 spawn's objects too, object_entries; 17: an id 0 spawn's creatures, spawn_entries; 16: quest notes, wowgold.questnotes; 15: downstairs and upstairs, and the routes NPCs walk; 11: a quest's time limit, the guide's timed quests; 12: the
                           # lowest level of the mobs each skinned item comes from; 13, 14: cloth left out of it) (2: creature type; 3: quests; 4: items; 5: trainers, vendors;
                           # 6: quest type and suggested players, the guide's group quests; 7: a quest's classes and the
                           # profession skill it needs, for the quests the Forever data leaves unmarked; 8: the world event
@@ -72,6 +73,9 @@ CREATE TABLE IF NOT EXISTS classic_quest_events (quest INTEGER NOT NULL, event T
 -- what a quest needs that its objectives don't say (wowgold.questnotes, 2026-12-01): one note a row, in order
 CREATE TABLE IF NOT EXISTS classic_quest_notes (quest INTEGER NOT NULL, n INTEGER NOT NULL, note TEXT NOT NULL,
                                                 PRIMARY KEY (quest, n)) WITHOUT ROWID;
+-- a creature with no spawn of its own that using an object summons (wowgold.questnotes.summon_objects, 2026-12-08):
+-- Goggeroc by the Resonite Cask; the guide says use the object, and points at it
+CREATE TABLE IF NOT EXISTS classic_summon (npc INTEGER NOT NULL, go INTEGER NOT NULL, PRIMARY KEY (npc, go)) WITHOUT ROWID;
 -- 2026-11-27 (the guide's arrow): an NPC ("n") or object ("o") downstairs (-1: a cellar, a lower floor) or upstairs (1),
 -- by its height against the ground round it (wowgold.floors), with its name (the quest data's must match)
 CREATE TABLE IF NOT EXISTS classic_floor (kind TEXT NOT NULL, id INTEGER NOT NULL, floor INTEGER NOT NULL, name TEXT,
@@ -82,6 +86,12 @@ CREATE TABLE IF NOT EXISTS classic_walk (npc INTEGER PRIMARY KEY, map INTEGER NO
                                          pts TEXT NOT NULL, name TEXT);
 -- every NPC with one spawn: where it stands (questdb lines the quest data's map coordinates up with world yards by them)
 CREATE TABLE IF NOT EXISTS classic_spawn1 (npc INTEGER PRIMARY KEY, map INTEGER NOT NULL, x REAL NOT NULL, y REAL NOT NULL);
+-- 2026-12-08 (where to gather): each gathering node spawn (a vein's, a herb's) and the share of the time it's up as that
+-- node (node_spawns: its object's share of the spawn times its pools'), where it stands in world yards
+CREATE TABLE IF NOT EXISTS classic_node (guid INTEGER NOT NULL, name TEXT NOT NULL, map INTEGER NOT NULL, x REAL NOT NULL,
+                                         y REAL NOT NULL, up REAL NOT NULL, PRIMARY KEY (guid, name)) WITHOUT ROWID;
+-- 2026-12-08 (a rogue's "Pick Pocket first", Pickpocket.lua): the NPCs Classic gives pickpocket loot (PickpocketLootId)
+CREATE TABLE IF NOT EXISTS classic_pickpocket (npc INTEGER PRIMARY KEY);
 """
 
 
@@ -192,7 +202,7 @@ def ensure(con) -> bool:
     data, cols = _read(path, {"creature_template", "creature_loot_template", "reference_loot_template", "quest_template",
                               "skinning_loot_template",
                               "item_template", "npc_trainer", "npc_trainer_template", "npc_vendor", "npc_vendor_template",
-                              *EVENT_TABLES, "spell_chain", *PLACE_TABLES, *NOTE_TABLES})
+                              *EVENT_TABLES, "spell_chain", *PLACE_TABLES, *NOTE_TABLES, *NODE_TABLES})
     it = cols.get("item_template") or []
     ii = {c: it.index(c) for c in ("entry", "SellPrice", "Quality", "class", "bonding")} if it else {}
     con.execute("DELETE FROM classic_items")
@@ -225,6 +235,11 @@ def ensure(con) -> bool:
                 if q >= MIN_PER_KILL:
                     drops.append((npc, item, round(q, 5)))
     con.executemany("INSERT OR REPLACE INTO classic_npc VALUES (?,?,?,?,?,?,?)", npcs)
+    con.execute("DELETE FROM classic_pickpocket")
+    if "PickpocketLootId" in ct:   # (VERSION 19)
+        pi = ct.index("PickpocketLootId")
+        con.executemany("INSERT OR REPLACE INTO classic_pickpocket VALUES (?)",
+                        [(int(r[ix["Entry"]]),) for r in data["creature_template"] if int(r[pi] or 0)])
     con.executemany("INSERT OR REPLACE INTO classic_drops VALUES (?,?,?)", drops)
     # quest items: who drops them, and how often (for players on the quest)
     by_loot = {}
@@ -293,15 +308,292 @@ def ensure(con) -> bool:
     con.execute("DELETE FROM classic_quest_events")
     con.executemany("INSERT OR IGNORE INTO classic_quest_events VALUES (?,?)", sorted(quest_events(data, cols)))
     _places(con, data, cols)
+    con.execute("DELETE FROM classic_node")
+    con.executemany("INSERT OR REPLACE INTO classic_node VALUES (?,?,?,?,?,?)", node_spawns(data, cols))
     con.execute("DELETE FROM classic_quest_notes")
     con.executemany("INSERT OR REPLACE INTO classic_quest_notes VALUES (?,?,?)",
                     [(q, i, n) for q, ns in derive_notes(data, cols).items() for i, n in enumerate(ns)])
+    from .questnotes import summon_objects
+    con.execute("DELETE FROM classic_summon")
+    con.executemany("INSERT OR IGNORE INTO classic_summon VALUES (?,?)",
+                    [(n, g) for n, gs in summon_objects(data, cols).items() for g in gs])
     con.execute("INSERT OR REPLACE INTO classic_meta VALUES ('dump', ?)", (f"{path.name} v{VERSION}",))
+    # (when: what's kept from this import knows it's this one, gamedata.gather_nodes)
+    con.execute("INSERT OR REPLACE INTO classic_meta VALUES ('imported', ?)", (str(time.time_ns()),))
     con.commit()
     return True
 
 
-PLACE_TABLES = ("gameobject_template", "creature_movement", "creature_movement_template")
+# 2026-12-07: a spawn's creature. A creature row whose id is 0 has no creature of its own: the game picks one when it
+# spawns, from creature_spawn_entry (that spawn's list, each as likely) or else from its spawn group's
+# (spawn_group_spawn -> spawn_group_entry: the entries' Chance percents, the zero-chance ones sharing what's left equally,
+# as a loot group's). A spawn group with a MaxCount under its spawns has only MaxCount of them up at once (Hogger's 6
+# spots, 1 Hogger; a rare's), so each of its spawns stands MaxCount / spawns of the time, an own-id spawn's too. Every
+# reader of the dump's creature spawns goes through spawn_entries (2026-12-07: killtime had counted the Stockade's mobs as
+# 28 of its 105; 1,797 open-world spawns, 1,763 by their shares, 3%, were missing from its tables the same way). Spawn
+# groups of gameobjects (spawn_group.Type 1) are left out: their Guid is a gameobject's (creature spawns sharing a guid
+# with ore nodes in Silithus and Tanaris had come out as a Truesilver Deposit, an Iron Deposit).
+# Gameobjects by the same rule (2026-12-07, object_entries: gameobject_spawn_entry and the Type 1 groups): 3,614 of the
+# dump's 47,827 object spawns have id 0, every one resolved by one or the other (ore and herb nodes, chests and supply
+# crates, fishing schools, quest objects: the Plaguelands' Plaguebloom, the Sunken Temple's Atal'ai Artifacts, Felwood's
+# Warpwood Pods). Pools (pool_gameobject, pool_template.max_limit: how many of a pool's nodes are up at once): pool_up,
+# 2026-12-08, for the gathering nodes (node_spawns); the other readers of objects want where they stand, not how many.
+SPAWN_TABLES = ("creature", "creature_spawn_entry", "spawn_group", "spawn_group_spawn", "spawn_group_entry")
+OBJECT_SPAWN_TABLES = ("gameobject", "gameobject_spawn_entry", "spawn_group", "spawn_group_spawn", "spawn_group_entry")
+GROUP_OF_CREATURES = 0   # (spawn_group.Type: 0 creatures, 1 gameobjects)
+GROUP_OF_OBJECTS = 1
+# kind: (its spawn table, its spawn entry table, its spawn groups' Type, the Type a group with no spawn_group row is
+# taken as: a creature group's, as before the table was read; never an object group's)
+_SPAWN_KINDS = {"creature": ("creature", "creature_spawn_entry", GROUP_OF_CREATURES, GROUP_OF_CREATURES),
+                "gameobject": ("gameobject", "gameobject_spawn_entry", GROUP_OF_OBJECTS, None)}
+
+
+def spawn_entries(data: dict, cols: dict, kind: str = "creature") -> dict[int, tuple[tuple[int, float], ...]]:
+    """{creature guid: ((creature entry, share), ...)} for every spawn in the dump's creature table: an own-id spawn its
+    id; an id 0 spawn the creatures its creature_spawn_entry or spawn group picks from, each with its share; times the
+    share of the time it's up when its spawn group caps how many are (MaxCount). A spawn that resolves to nothing: ().
+    kind "gameobject": the same for the gameobject table (object_entries)."""
+    table, listing, gtype, unknown = _SPAWN_KINDS[kind]
+
+    def rows(t, *names):   # (a name ending "?" may be missing: 0)
+        cs = cols.get(t) or []
+        if not all(n.rstrip("?") in cs for n in names if not n.endswith("?")):
+            return []
+        ii = [cs.index(n.rstrip("?")) if n.rstrip("?") in cs else None for n in names]
+        return [tuple(r[i] if i is not None else 0 for i in ii) for r in data.get(t) or ()]
+
+    def num(v) -> int:
+        try:
+            return int(float(v or 0))
+        except ValueError:
+            return 0
+    kinds = {num(i): (num(t), num(m)) for i, t, m in rows("spawn_group", "Id", "Type?", "MaxCount?")}
+    own = {num(g): num(e) for g, e in rows(table, "guid", "id")}
+
+    def of_kind(gid) -> bool:   # (a group of this kind's spawns: _SPAWN_KINDS)
+        return kinds.get(gid, (unknown, 0))[0] == gtype
+    group = {num(g): num(i) for i, g in rows("spawn_group_spawn", "Id", "Guid") if of_kind(num(i)) and num(g) in own}
+    members: dict = {}
+    for g, gid in group.items():
+        members[gid] = members.get(gid, 0) + 1
+    picks: dict = {}
+    for i, e, c in rows("spawn_group_entry", "Id", "Entry", "Chance?"):
+        if of_kind(num(i)):
+            picks.setdefault(num(i), []).append((num(e), max(0, num(c))))
+    listed: dict = {}
+    for g, e in rows(listing, "guid", "entry"):
+        listed.setdefault(num(g), []).append(num(e))
+
+    def shares(es: list) -> tuple:   # [(entry, chance %)] -> ((entry, share), ...), the shares summing to 1
+        fixed = sum(c for _, c in es)
+        free = [e for e, c in es if not c]
+        rest = max(0.0, 100.0 - fixed) / len(free) if free else 0.0
+        got = [(e, float(c) if c else rest) for e, c in es]
+        tot = sum(w for _, w in got)
+        if tot <= 0:   # (every chance spent by the fixed ones, the free ones get none: share them all alike)
+            got, tot = [(e, 1.0) for e, _ in es], float(len(es))
+        out: dict = {}
+        for e, w in got:
+            if w > 0:
+                out[e] = out.get(e, 0.0) + w / tot
+        return tuple(out.items())
+    group_picks = {gid: shares(es) for gid, es in picks.items()}
+    out = {}
+    for g, e in own.items():
+        gid = group.get(g)
+        if e:
+            es = ((e, 1.0),)
+        elif g in listed:
+            es = shares([(x, 0) for x in listed[g]])
+        else:
+            es = group_picks.get(gid, ()) if gid is not None else ()
+        cap = kinds.get(gid, (0, 0))[1] if gid is not None else 0
+        up = min(1.0, cap / members[gid]) if cap > 0 else 1.0
+        out[g] = tuple((x, w * up) for x, w in es) if up < 1.0 else es
+    return out
+
+
+def object_entries(data: dict, cols: dict) -> dict[int, tuple[tuple[int, float], ...]]:
+    """{gameobject guid: ((object entry, share), ...)}: spawn_entries' rule for the dump's gameobject table (an id 0
+    spawn's gameobject_spawn_entry list, else its spawn group's: Type 1)"""
+    return spawn_entries(data, cols, "gameobject")
+
+
+def creature_spawns(data: dict, cols: dict, kind: str = "creature"):
+    """(creature row, ((entry, share), ...)) for each row of the dump's creature table, as spawn_entries resolves it (a
+    table read without its guid column: each row its own id). kind "gameobject": the gameobject table's rows"""
+    table = _SPAWN_KINDS[kind][0]
+    cs = cols.get(table) or []
+    if "guid" in cs:
+        gi, ent = cs.index("guid"), spawn_entries(data, cols, kind)
+        for r in data.get(table) or ():
+            yield r, ent.get(int(r[gi]), ())
+    elif "id" in cs:
+        ii = cs.index("id")
+        for r in data.get(table) or ():
+            yield r, (((int(r[ii]), 1.0),) if int(r[ii]) else ())
+
+
+def spawn_counts(data: dict, cols: dict, maps=None) -> dict[int, float]:
+    """{creature entry: its spawns, each by its share (spawn_entries)}, on the maps given (instance map ids; None: all)"""
+    cs = cols.get("creature") or []
+    if maps is not None and "map" not in cs:
+        return {}
+    mi = cs.index("map") if "map" in cs else None
+    want = None if maps is None else {int(m) for m in maps}
+    out: dict = {}
+    for r, es in creature_spawns(data, cols):
+        if want is not None and int(r[mi]) not in want:
+            continue
+        for e, w in es:
+            out[e] = out.get(e, 0.0) + w
+    return out
+
+
+def spawn_places(data: dict, cols: dict, *fields: str, kind: str = "creature") -> dict[int, list[tuple]]:
+    """{creature entry: [(share, the spawn row's fields...), ...]}: every spawn each creature can stand at (an id 0
+    spawn under each of its creatures, with its share), the creature table's columns asked for (all present, else {}).
+    kind "gameobject": each object's, from the gameobject table"""
+    cs = cols.get(_SPAWN_KINDS[kind][0]) or []
+    if not all(n in cs for n in fields):
+        return {}
+    fi = [cs.index(n) for n in fields]
+    out: dict = {}
+    for r, es in creature_spawns(data, cols, kind):
+        for e, w in es:
+            out.setdefault(e, []).append((w, *(r[i] for i in fi)))
+    return out
+
+
+# 2026-12-08: pools, how many of a set of spawns are up at once. A pool (pool_template) has members, spawns
+# (pool_gameobject by guid, pool_gameobject_template every spawn of an object) or other pools (pool_pool: a mother pool's
+# members are pools), and max_limit of them are up at once. A gathering spot is a pool of the nodes it can become (the
+# Hinterlands' "multinodes": Mithril, Truesilver or a Gold Vein at one spot, one up), and an area a mother pool of its spots,
+# some of them up at once. Questie lists a spot under every node it can become, so counting its spots made rare nodes look
+# common (Silver Vein 2,032 spots to Tin's 1,518); the share of the time each spawn is up as each node (node_spawns) is
+# what's there to gather. cmangos' rule (mangos-classic Pools/PoolManager.cpp): a pool of max_limit 1 rolls 0-100 once
+# against its members' chances (a member wins when the roll is under its chance; several do: one of them at random), none
+# winning: one of its no-chance members at random, else one of the chanced ones; max_limit over 1 takes that many of its
+# members at random, chances aside (cmangos keeps them for max_limit 1 pools only); max_limit 0 none (the column's note says
+# "no limit", but SpawnObject spawns max_limit less those up: none). A pool id with no pool_template row, under the
+# highest one, is a pool of max_limit 0 (cmangos' default): 4 of the Eastern Plaguelands' Plaguebloom pools (191 spawns),
+# 3 Mithril and Truesilver ones, never up in Classic; on Forever the quest data has them, so they count as Forever's own
+# spots there (gamedata.expected_nodes). One over the highest isn't a pool (cmangos skips the row: up as any other).
+POOL_TABLES = ("pool_template", "pool_gameobject", "pool_gameobject_template", "pool_pool")
+NODE_TABLES = ("gameobject", "gameobject_template", *OBJECT_SPAWN_TABLES, *POOL_TABLES)
+
+
+def pick_shares(members: list, limit: int) -> dict:
+    """{member: the share of the time it's up} for a pool's members [(member, chance %), ...] at max_limit `limit`
+    (cmangos' rule above)"""
+    if not members:
+        return {}
+    if limit != 1:
+        up = 0.0 if limit <= 0 else min(1.0, limit / len(members))
+        return {k: up for k, _ in members}
+    chanced = [(k, min(100.0, float(c))) for k, c in members if c > 0]
+    plain = [k for k, c in members if c <= 0]
+    out = {k: 0.0 for k, _ in members}
+    if not chanced:
+        for k in plain:
+            out[k] += 1.0 / len(plain)
+        return out
+    cuts = sorted({0.0, 100.0, *(c for _, c in chanced)})
+    miss = 0.0
+    for a, b in zip(cuts, cuts[1:]):   # (a roll from a to b: the members whose chance is b or more win, one at random)
+        win = [k for k, c in chanced if c >= b]
+        if win:
+            for k in win:
+                out[k] += (b - a) / 100.0 / len(win)
+        else:
+            miss += (b - a) / 100.0
+    rest = plain or [k for k, _ in chanced]
+    for k in rest:
+        out[k] += miss / len(rest)
+    return out
+
+
+def pool_up(data: dict, cols: dict) -> dict[int, float]:
+    """{gameobject guid: the share of the time its pools have it up}: its share in its pool (pick_shares) times its pool's
+    share in the pool above it, and so on up (pool_pool). A spawn in no pool isn't listed (up all the time)"""
+    def rows(t, *names):
+        cs = cols.get(t) or []
+        if not all(n in cs for n in names):
+            return []
+        ii = [cs.index(n) for n in names]
+        return [tuple(r[i] for i in ii) for r in data.get(t) or ()]
+
+    def num(v) -> float:
+        try:
+            return float(v or 0)
+        except ValueError:
+            return 0.0
+    limit = {int(num(e)): int(num(m)) for e, m in rows("pool_template", "entry", "max_limit")}
+    top = max(limit, default=-1)
+    members: dict = {}
+    for g, p, c in rows("pool_gameobject", "guid", "pool_entry", "chance"):
+        if 0 <= int(num(p)) <= top:
+            members.setdefault(int(num(p)), {})[("g", int(num(g)))] = num(c)
+    listed = {k[1] for ms in members.values() for k in ms}
+    by_id: dict = {}
+    for g, e in rows("gameobject", "guid", "id"):
+        by_id.setdefault(int(num(e)), []).append(int(num(g)))
+    for e, p, c in rows("pool_gameobject_template", "id", "pool_entry", "chance"):
+        if 0 <= int(num(p)) <= top:
+            for g in by_id.get(int(num(e)), ()):
+                if g not in listed:   # (a spawn's own pool_gameobject row comes first)
+                    members.setdefault(int(num(p)), {})[("g", g)] = num(c)
+    mother = {}
+    for p, m, c in rows("pool_pool", "pool_id", "mother_pool", "chance"):
+        p, m = int(num(p)), int(num(m))
+        if 0 <= p <= top and 0 <= m <= top and p != m:
+            members.setdefault(m, {})[("p", p)] = num(c)
+            mother[p] = m
+    within = {p: pick_shares(list(ms.items()), limit.get(p, 0)) for p, ms in members.items()}
+    active: dict = {}
+
+    def on(p, depth=0) -> float:   # (the share of the time pool p is up: its mother's share of it, and so on)
+        if p not in active:
+            m = mother.get(p)
+            active[p] = 1.0 if m is None or depth > 8 else within[m].get(("p", p), 0.0) * on(m, depth + 1)
+        return active[p]
+    out = {}
+    for p, sh in within.items():
+        for (kind, g), w in sh.items():
+            if kind == "g":
+                out[g] = w * on(p)
+    return out
+
+
+def node_spawns(data: dict, cols: dict, names=None) -> list[tuple]:
+    """[(guid, node name, map, world x, world y, up), ...]: every spawn of a gathering node (gathering_ref's node_skills
+    and MINING_NODES, Classic's names, or the names given) and the share of the time it's up as that node: the node's share of the spawn
+    (object_entries: an id 0 spawn's list, its spawn group's cap) times its pools' (pool_up). A multinode spot's three
+    spawns, one up at a time, come to one node between them. Spawns never up (a pool of max_limit 0) are left out"""
+    if names is None:
+        from .gathering_ref import MINING_NODES, node_skills
+        names = set(node_skills()) | set(MINING_NODES)
+    gt = cols.get("gameobject_template") or []
+    cs = cols.get("gameobject") or []
+    if not all(c in gt for c in ("entry", "name")) or not all(c in cs for c in ("guid", "map", "position_x", "position_y")):
+        return []
+    ei, ni = gt.index("entry"), gt.index("name")
+    node = {int(r[ei]): r[ni] for r in data.get("gameobject_template") or () if r[ni] in names}
+    gi, mi, xi, yi = (cs.index(c) for c in ("guid", "map", "position_x", "position_y"))
+    pooled = pool_up(data, cols)
+    out: dict = {}
+    for r, es in creature_spawns(data, cols, "gameobject"):
+        g = int(r[gi])
+        for e, w in es:
+            if e in node:
+                k = (g, node[e])
+                up = w * pooled.get(g, 1.0) + (out[k][5] if k in out else 0.0)
+                out[k] = (g, node[e], int(r[mi]), float(r[xi]), float(r[yi]), up)
+    return [v for _, v in sorted(out.items()) if v[5] > 0]   # (one never up isn't a spawn to gather)
+
+
+PLACE_TABLES = ("gameobject_template", "creature_movement", "creature_movement_template", *SPAWN_TABLES,
+                *OBJECT_SPAWN_TABLES)
 WALK_MIN_YARDS = 15.0    # a route that spans less than this isn't walking anywhere (an NPC pacing by its stall)
 
 
@@ -311,12 +603,11 @@ def walks(data: dict, cols: dict) -> dict:
     def ix(table, *names):
         cs = cols.get(table) or []
         return [cs.index(n) for n in names] if all(n in cs for n in names) else None
-    ci = ix("creature", "guid", "id", "map", "position_x", "position_y", "MovementType")
-    if not ci:
+    # (each creature's spawns, its id 0 ones too (spawn_entries): one with another spawn the game may put it at isn't one
+    # spawn; one whose only spawn is shared with other creatures isn't always there)
+    spawns = spawn_places(data, cols, "guid", "map", "position_x", "position_y", "MovementType")
+    if not spawns:
         return {}
-    spawns = {}
-    for r in data.get("creature") or ():
-        spawns.setdefault(int(r[ci[1]]), []).append(r)
     by_guid, by_entry = {}, {}
     mi = ix("creature_movement", "Id", "Point", "PositionX", "PositionY")
     for r in data.get("creature_movement") or () if mi else ():
@@ -327,17 +618,17 @@ def walks(data: dict, cols: dict) -> dict:
             by_entry.setdefault(int(r[ti[0]]), []).append((int(r[ti[2]]), float(r[ti[3]]), float(r[ti[4]])))
     out = {}
     for e, rows in spawns.items():
-        if len(rows) != 1 or int(rows[0][ci[5]]) != 2:
+        if len(rows) != 1 or rows[0][0] < 1.0 or int(rows[0][5]) != 2:
             continue
-        r = rows[0]
-        pts = by_guid.get(int(r[ci[0]])) or by_entry.get(e)
+        _, guid, m, x, y, _ = rows[0]
+        pts = by_guid.get(int(guid)) or by_entry.get(e)
         if not pts or len(pts) < 2:
             continue
         pts = [(x, y) for _, x, y in sorted(pts)]
         xs, ys = [p[0] for p in pts], [p[1] for p in pts]
         if max(max(xs) - min(xs), max(ys) - min(ys)) < WALK_MIN_YARDS:
             continue
-        out[e] = (int(r[ci[2]]), float(r[ci[3]]), float(r[ci[4]]), pts)
+        out[e] = (int(m), float(x), float(y), pts)
     return out
 
 
@@ -356,19 +647,21 @@ def _places(con, data: dict, cols: dict) -> None:
     con.executemany("INSERT OR REPLACE INTO classic_walk VALUES (?,?,?,?,?,?)",
                     [(e, m, x, y, ";".join(f"{a:.1f},{b:.1f}" for a, b in pts), names["n"].get(e))
                      for e, (m, x, y, pts) in sorted(walks(data, cols).items())])
-    cs = cols.get("creature") or []
-    one = {}
-    if all(n in cs for n in ("id", "map", "position_x", "position_y")):
-        i = [cs.index(n) for n in ("id", "map", "position_x", "position_y")]
-        for r in data.get("creature") or ():
-            one.setdefault(int(r[i[0]]), []).append((int(r[i[1]]), float(r[i[2]]), float(r[i[3]])))
     con.execute("DELETE FROM classic_spawn1")
     con.executemany("INSERT OR REPLACE INTO classic_spawn1 VALUES (?,?,?,?)",
-                    [(e, *v[0]) for e, v in sorted(one.items()) if len(v) == 1])
+                    [(e, *v) for e, v in sorted(spawn1(data, cols).items())])
+
+
+def spawn1(data: dict, cols: dict) -> dict:
+    """{npc: (map, x, y)}: every NPC with one spawn, always it (an id 0 spawn the game may put it at counts as another;
+    one shared with other creatures isn't its alone)"""
+    return {e: (int(v[0][1]), float(v[0][2]), float(v[0][3]))
+            for e, v in spawn_places(data, cols, "map", "position_x", "position_y").items()
+            if len(v) == 1 and v[0][0] >= 1.0}
 
 
 EVENT_TABLES = ("game_event", "game_event_quest", "game_event_creature", "game_event_gameobject", "creature", "gameobject",
-                "creature_questrelation", "gameobject_questrelation")
+                "creature_questrelation", "gameobject_questrelation", *SPAWN_TABLES, *OBJECT_SPAWN_TABLES)
 
 
 def quest_events(data: dict, cols: dict) -> set:
@@ -384,17 +677,19 @@ def quest_events(data: dict, cols: dict) -> set:
     out = {(q, name[e]) for q, e in col("game_event_quest", "quest", "event") if e in name}
     for spawns, adds, givers in (("creature", "game_event_creature", "creature_questrelation"),
                                  ("gameobject", "game_event_gameobject", "gameobject_questrelation")):
-        of = dict(col(spawns, "guid", "id"))
+        # (a spawn's creatures or objects: its id 0 ones' too, spawn_entries)
+        of = {g: [e for e, _ in es] for g, es in spawn_entries(data, cols, spawns).items()}
         added, always = {}, set()
         by_event = {}
         for g, e in col(adds, "guid", "event"):
             by_event.setdefault(g, set()).add(e)
-        for g, i in of.items():
+        for g, ids in of.items():
             evs = {e for e in by_event.get(g, ()) if e > 0}
-            if evs:
-                added.setdefault(i, set()).update(evs)
-            else:
-                always.add(i)
+            for i in ids:
+                if evs:
+                    added.setdefault(i, set()).update(evs)
+                else:
+                    always.add(i)
         for i, q in col(givers, "id", "quest"):
             if i not in always:
                 out |= {(q, name[e]) for e in added.get(i, ()) if e in name}

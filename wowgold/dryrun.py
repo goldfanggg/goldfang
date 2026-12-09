@@ -438,15 +438,15 @@ def play_learning(step, L, ns, coverage: dict, texts: dict) -> None:
 # os.execute, io and lupa's python bridge, so a "name" another addon wrote could run commands on the PC every hour)
 # 2026-11-30, the second security pass: the globals alone weren't enough. debug.getregistry()._LOADED still held os, io
 # and python, and loadstring took Lua bytecode (which can break out of any Lua sandbox). So the loaded modules go too,
-# debug keeps only traceback (the profiler's hook and getinfo are handed back privately), string.dump and load go, and
-# loadstring refuses bytecode.
+# debug keeps only traceback (the profiler's hook and getinfo, and the memory walk's getupvalue, are handed back privately
+# to Python), string.dump and load go, and loadstring refuses bytecode.
 SANDBOX = """
 local reg = debug.getregistry()
 local loaded = reg and reg._LOADED
 if type(loaded) == "table" then
   for _, k in ipairs({ "os", "io", "package", "debug", "python" }) do loaded[k] = nil end
 end
-local private = { sethook = debug.sethook, getinfo = debug.getinfo }
+local private = { sethook = debug.sethook, getinfo = debug.getinfo, getupvalue = debug.getupvalue }
 os = { time = os.time, date = os.date, clock = os.clock, difftime = os.difftime }
 io, package, require, dofile, loadfile, python, load = nil, nil, nil, nil, nil, nil, nil
 string.dump = nil
@@ -469,7 +469,8 @@ def _no_private_attributes(obj, name, is_setting):
 
 def runtime(with_debug: bool = False):
     """the test client, sandboxed: no eval or builtins from Python, no files, programs or Python from Lua.
-    with_debug: also hand back the debug hook and getinfo the profiler needs, which Lua itself no longer has"""
+    with_debug: also hand back the debug hook and getinfo the profiler needs (and getupvalue, run(attribute=True)'s
+    walk), which Lua itself no longer has"""
     L = lupa.LuaRuntime(unpack_returned_tuples=True, register_eval=False, register_builtins=False,
                         attribute_filter=_no_private_attributes)
     L.execute((ROOT / "tests" / "wow_mock.lua").read_text(encoding="utf-8"))
@@ -520,6 +521,81 @@ COUNT_HOOK = """function(debug)
   coroutine.create = function(f) local co = create(f); debug.sethook(co, hook, "", 1000); return co end
   debugprofilestop = function() return m.k / %d end
 end""" % COUNT_PER_MS
+# The heavy moments the 2026-12-08 review guessed at, measured (run(heavy=True); the speed check's stress character):
+# a price scan of a busy auction house, page by page (AH_BROWSE: 12 pages of 500) and as the whole-AH read (AH_DUMP:
+# 30,000 listings), each frame (a page's answer, a timer) counted, the worst kept; and the first route on a map you've
+# walked a lot (PATHS_SETUP lays ~13,000 walked stretches on it, not gated; PATHS_FIRST asks for the route once: the
+# first graph on a map is built at once)
+AH_SCAN = """local ns = GOLDFANG_NS
+local A = C_AuctionHouse
+local keep = {}
+for _, k in ipairs({ "SendBrowseQuery", "RequestMoreBrowseResults", "HasFullBrowseResults", "GetBrowseResults",
+  "ReplicateItems", "GetNumReplicateItems", "GetReplicateItemInfo" }) do keep[k] = A[k] end
+local pages, per, listings = 12, 500, 30000
+local function page(n)
+  local out = {}
+  for i = 1, per do out[i] = { itemKey = { itemID = 100000 + n * per + i }, minPrice = 100 + i, totalQuantity = 1 + math.fmod(i, 20) } end
+  return out
+end
+MOCK.scanPage, MOCK.scanAsk = 0, false
+A.SendBrowseQuery = function() MOCK.scanAsk = true end
+A.RequestMoreBrowseResults = function() MOCK.scanAsk = true end
+A.HasFullBrowseResults = function() return MOCK.scanPage >= pages end
+A.GetBrowseResults = function() return page(1) end
+if %s then
+  A.ReplicateItems = function() MOCK.scanDump = true end
+  A.GetNumReplicateItems = function() return listings end
+  A.GetReplicateItemInfo = function(i)
+    return "x", nil, 1 + math.fmod(i, 5), 1, true, 1, 0, 0, 0, 1000 + math.fmod(i, 977), 0, false, nil, "o", "o", 0, 2000 + math.fmod(i, 9000), true
+  end
+  if ns.db then ns.db.lastDump = 0 end
+else
+  A.ReplicateItems, A.GetNumReplicateItems, A.GetReplicateItemInfo = nil, nil, nil
+end
+local queued, after = {}, C_Timer.After
+C_Timer.After = function(_, fn) queued[#queued + 1] = fn end
+local open = ns.AHIsOpen
+ns.AHIsOpen = function() return true end
+MOCK.worstFrame = 0
+local function frame(fn) local k = MOCK.k or 0; fn(); MOCK.worstFrame = math.max(MOCK.worstFrame, (MOCK.k or 0) - k) end
+frame(function() ns.ScanStart() end)
+for _ = 1, 400 do
+  if MOCK.scanDump then
+    MOCK.scanDump = false
+    frame(function() MOCK.fire('REPLICATE_ITEM_LIST_UPDATE') end)
+  elseif MOCK.scanAsk then
+    MOCK.scanAsk = false
+    MOCK.scanPage = MOCK.scanPage + 1
+    local n = MOCK.scanPage
+    frame(function()
+      if n == 1 then MOCK.fire('AUCTION_HOUSE_BROWSE_RESULTS_UPDATED') else MOCK.fire('AUCTION_HOUSE_BROWSE_RESULTS_ADDED', page(n)) end
+    end)
+  elseif #queued > 0 then
+    frame(table.remove(queued, 1))
+  else
+    break
+  end
+end
+MOCK.scanItems = ns.LastScan and ns.LastScan() and ns.LastScan().n or 0
+C_Timer.After, ns.AHIsOpen = after, open
+for k, v in pairs(keep) do A[k] = v end"""
+AH_BROWSE, AH_DUMP = AH_SCAN % "false", AH_SCAN % "true"
+PATHS_MAP = 1441   # (Thousand Needles: not where the test characters stand, so nothing asks for its routes first)
+PATHS_SETUP = """local ns = GOLDFANG_NS
+for r = 20, 180, 2 do
+  for c = 20, 180 do ns.PathSample(%d, (c + 0.5) / 200, (r + 0.5) / 200, false) end
+  ns.PathSample(%d, 0.01, 0.01, false)   -- (a jump: the next row starts fresh)
+end
+for c = 20, 180, 8 do
+  for r = 20, 180 do ns.PathSample(%d, (c + 0.5) / 200, (r + 0.5) / 200, false) end
+  ns.PathSample(%d, 0.01, 0.01, false)
+end""" % ((PATHS_MAP,) * 4)
+PATHS_FIRST = """local ns = GOLDFANG_NS
+MOCK.worstFrame = 0
+local k = MOCK.k or 0
+MOCK.pathFound = ns.PathRoute(%d, 10.25, 10.25, 85.25, 85.25) ~= nil
+MOCK.worstFrame = (MOCK.k or 0) - k""" % PATHS_MAP
+
 # walking (run(walk=True)): 120 frames, a quarter second each, moving ~0.0005 of the map a frame; the worst frame's kept
 WALK_FRAMES = """MOCK.px, MOCK.py = MOCK.px or 0.40, MOCK.py or 0.45
 C_Map.GetPlayerMapPosition = function() return { x = MOCK.px, y = MOCK.py, GetXY = function() return MOCK.px, MOCK.py end } end
@@ -966,6 +1042,9 @@ if P.usableObjectives then   -- (every quest item in the bags with a use)
 end
 -- (the world map open the whole time: the stress character fights and loots with it up)
 if P.mapOpen then WorldMapFrame:Show(); if WorldMapFrame._scripts.OnShow then WorldMapFrame._scripts.OnShow(WorldMapFrame) end end
+-- (a rogue, the stress character: every mob in the log has pockets, so the Next box's "Pick Pocket first" looks at each
+-- redraw: Pickpocket.lua, 2026-12-08)
+if M.rogue and ns.qdb then local t = {}; for _, k in ipairs(kills) do t[#t + 1] = k.id end; ns.qdb.pp = table.concat(t, ',') end
 M.qlog = log
 if M.playProgress then M.playProgress(log) end   -- (the log's own progress, P.log's: PLAY_SETUP)
 M.campLog = #log
@@ -1107,11 +1186,13 @@ AROUND_LOG, AROUND_SECS, AROUND_FPS = 35, 180, 30
 #   (default: the one nearest your level)   mapOpen: the world map open the whole time   map, x, y: where you stand (the
 #   map, percent)   cap: the log's size the game allows   path, money: your guide route and Mount money   group:
 #   {quest: choice} (GoldfangDB.groupChoice)
+#   rogue: a rogue who knows Pick Pocket, every mob in the log with pockets (the Next box's "Pick Pocket first")
 # Your log, bags, settings, spot and choices are there from login (PLAY_SETUP, before the addon's files load), as a
 # character logs in with them; the rest is the play's (the camp and the run round the zone). Without it the play's own:
 # quest items from the log, its quests' given items with a use, a run planned
 PLAY_STATE = ("log", "logSize", "gray", "special", "bags", "questItems", "usable", "usableObjectives", "leftover",
-              "settings", "dungeon", "dungeonLeft", "mapOpen", "free", "map", "x", "y", "cap", "path", "money", "group")
+              "settings", "dungeon", "dungeonLeft", "mapOpen", "free", "map", "x", "y", "cap", "path", "money", "group",
+              "rogue")
 PLAY_LOG = ("id", "done", "failed", "timed", "title", "level", "objectives")
 PLAY_OBJECTIVE = ("have", "need", "done", "type", "text")
 
@@ -1260,6 +1341,12 @@ if tab(P.bags) or num(P.free) then
   C.GetContainerNumFreeSlots = function(bag) return bag == 0 and free or 0, 0 end
   CalculateTotalNumberOfFreeBagSlots = function() return free end
 end
+-- a rogue who knows Pick Pocket (the stress character: Pickpocket.lua's row looked at each redraw, 2026-12-08)
+if P.rogue == true then
+  M.rogue = true
+  UnitClass = function() return 'Rogue', 'ROGUE', 4 end
+  IsPlayerSpell = function(id) return id == 921 end
+end
 -- the map and the spot
 if num(P.map) then M.mapID = P.map end
 if num(P.x) and num(P.y) then
@@ -1293,7 +1380,7 @@ end
 """
 # (the keys PLAY_SETUP sets the client up from: with none of them it isn't run, and the client is the dry run's own)
 PLAY_CLIENT = ("log", "bags", "questItems", "usable", "free", "settings", "map", "x", "y", "cap", "path", "money",
-               "dungeon", "dungeonLeft", "group")
+               "dungeon", "dungeonLeft", "group", "rogue")
 
 
 def setup_play(L, play: dict) -> None:
@@ -1310,7 +1397,8 @@ def setup_play(L, play: dict) -> None:
 STRESS = {"logSize": 40, "gray": 6, "special": True, "usableObjectives": True, "leftover": 12, "mapOpen": True,
           "settings": {"minimapPins": True, "mapPins": True, "routeLines": True, "arrow": True, "guideButtons": True,
                        "guideTargetRow": True, "guideMark": True, "bagsRow": True, "questTracker": True,
-                       "trackerCollapsed": False, "dungeonQuests": True}}
+                       "trackerCollapsed": False, "dungeonQuests": True},
+          "rogue": True}   # (2026-12-08: a rogue, so the "Pick Pocket first" row is looked at too)
 AROUND = (PLAY + """
 local SECS, FPS = %d, %d
 local function mobAt(n) return kills[(n %% math.max(1, #kills)) + 1] end
@@ -1450,11 +1538,76 @@ M.runTimers()
 """) % (AROUND_LOG, 0, repr(1 / AROUND_FPS), AROUND_SECS, AROUND_FPS)
 
 
+# run(attribute=True) (2026-12-07, the memory pass: "measure first"): where the memory is, at load and after login. Each
+# file's load (the heap after it, collected: the result's attribution["files"]), and the heap walked from the quest
+# database, the guide's and Goldfang's tables and the globals, in that order, breadth first ("held at load", "held"):
+# each table, string and function counted once, under the first top-level key it's reached from, or under the file's
+# local it's reached through ("upv File.lua:name"); attribute="deep": a level further ("upv Services.lua:placed/repair").
+# Sizes are estimates (a 64-bit Lua 5.1's: a table 56 bytes, 16 an array slot and 40 a hash slot, each part a power of 2;
+# a string 25 and its length; a closure 40 and 8 an upvalue); the code itself isn't counted: the files' loads have it.
+# python -m wowgold.dryrun --memory prints it for a fresh install (shipped_install)
+HEAPWALK = """function(dbg, ns, gns, deep)
+  local seen, size, queue, head, tail = {}, {}, {}, 1, 0
+  local function pow2(n) if n == 0 then return 0 end local p = 1 while p < n do p = p * 2 end return p end
+  local function push(v, label, top)
+    local tv = type(v)
+    if tv == 'string' then
+      if not seen[v] then seen[v] = true; size[label] = (size[label] or 0) + 25 + #v end
+    elseif (tv == 'table' or tv == 'function') and not seen[v] then
+      seen[v] = true; tail = tail + 1; queue[tail] = { v, label, top }
+    end
+  end
+  push(ns.qdb or {}, 'qdb')
+  for k, v in pairs(ns.qdb or {}) do push(v, 'qdb.' .. tostring(k), true) end
+  for k, v in pairs(gns) do push(v, 'gns.' .. tostring(k), true) end
+  for k, v in pairs(ns) do push(v, 'ns.' .. tostring(k), true) end
+  for k, v in pairs(_G) do push(v, 'G.' .. tostring(k), true) end
+  while queue[head] do
+    local v, label, top = queue[head][1], queue[head][2], queue[head][3]
+    queue[head] = nil; head = head + 1
+    local bytes
+    if type(v) == 'table' then
+      local n = 0
+      while rawget(v, n + 1) ~= nil do n = n + 1 end
+      local h = 0
+      for k, x in next, v do
+        if not (type(k) == 'number' and k >= 1 and k <= n and k % 1 == 0) then h = h + 1 end
+        push(k, label); push(x, (deep and top and type(k) ~= 'table') and (label .. '/' .. tostring(k)) or label)
+      end
+      bytes = 56 + 16 * pow2(n) + 40 * pow2(h)
+      local mt = getmetatable(v)
+      if type(mt) == 'table' then push(mt, label) end
+    else
+      local info = dbg.getinfo(v, 'S')
+      local src = info and info.short_src or '?'
+      local i, nups = 1, 0
+      while true do
+        local name, x = dbg.getupvalue(v, i)
+        if name == nil then break end
+        nups = nups + 1
+        if src ~= '[C]' and (type(x) == 'table' or type(x) == 'function') and not seen[x] then
+          push(x, 'upv ' .. src:match('[^/]*$') .. ':' .. name, true)
+        else
+          push(x, label)
+        end
+        i = i + 1
+      end
+      bytes = 40 + 8 * nups
+    end
+    size[label] = (size[label] or 0) + bytes
+  end
+  local out = {}
+  for k, b in pairs(size) do if b > (deep and 1024 or 4096) then out[k] = b / 1024 end end
+  return out
+end"""
+
+
 def run(addon_dir: Path, sv: Path | None, char: tuple[str, str] = ("Tarn", "Ember"), zone: str = "Thousand Needles",
         tsm: bool = False, src: Path = SRC, plain: bool = False, level: int = 30, race: str = "Orc", new: bool = False,
         clock: int | None = None, profile: str | None = None, guide: bool = True, real_map: bool = True,
         count: bool = False, walk: bool = False, camp: bool = False, camp_quests: list[int] | None = None,
-        camp_detail: bool = False, unsliced: bool = False, around: bool = False, play: dict | None = None) -> dict:
+        camp_detail: bool = False, unsliced: bool = False, around: bool = False, play: dict | None = None,
+        attribute: bool | str = False, heavy: bool = False) -> dict:
     """Load, play, measure. Returns {errors, missing, memory_kb, timings_ms, views}. plain: the packed and lazy
     tables made plain tables first (UNPACK). 2026-11-22: level, race (RACES: the faction follows) and new (a
     character made today: no quests in the log, no professions, no money, no XP); the addon-only install is
@@ -1576,11 +1729,15 @@ def run(addon_dir: Path, sv: Path | None, char: tuple[str, str] = ("Tarn", "Embe
     load = L.eval("function(src, name, ns) local f, e = loadstring(src, '@' .. name); if not f then error(e) end; f('Goldfang', ns) end")
     t = time.perf_counter()
     k_load = counted()
+    by_file: dict[str, float] = {}
+    loaded_from = mem() if attribute else 0
     for name in toc_files(src):
         code = gen.get(name) or (src / name).read_text(encoding="utf-8")
         ok, err = pcall(load, code, name, ns)
         if not ok:
             errors.append(f"load {name}: {err}")
+        if attribute:
+            by_file[name] = mem()
         if plain and name == "Migrate.lua":   # the last generated file (Goldfang.toc)
             ok, err = pcall(L.eval("function(src, ns) return assert(loadstring(src, '=unpack'))(ns) end"), UNPACK, ns)
             if not ok:
@@ -1588,8 +1745,8 @@ def run(addon_dir: Path, sv: Path | None, char: tuple[str, str] = ("Tarn", "Embe
     # the levelling guide, its own addon (2026-11-29, the split): loaded after Goldfang, as the game does when it's ticked,
     # with its own table that its Link.lua ties to Goldfang's. guide=False: unticked
     gdir = src.parent / "Goldfang_Guide"
+    gns = L.table()
     if guide and (gdir / "Goldfang_Guide.toc").is_file():
-        gns = L.table()
         gload = L.eval("function(src, name, ns) local f, e = loadstring(src, '@' .. name); if not f then error(e) end; f('Goldfang_Guide', ns) end")
         installed = addon_dir.parent / "Goldfang_Guide"   # (its generated and shipped parts: what the client loads)
         for name in toc_files(gdir, "Goldfang_Guide.toc"):
@@ -1597,6 +1754,8 @@ def run(addon_dir: Path, sv: Path | None, char: tuple[str, str] = ("Tarn", "Embe
             ok, err = pcall(gload, path.read_text(encoding="utf-8"), name, gns)
             if not ok:
                 errors.append(f"load {name}: {err}")
+            if attribute:
+                by_file["Goldfang_Guide/" + name] = mem()
     timings["load files"] = round((time.perf_counter() - t) * 1000, 1)
     if count:
         work["load files"] = int(counted() - k_load)
@@ -1607,8 +1766,17 @@ def run(addon_dir: Path, sv: Path | None, char: tuple[str, str] = ("Tarn", "Embe
     if clock:
         L.execute(f"MOCK.now = {int(clock)}")
     loaded = mem()
+    held_at_load = L.eval(HEAPWALK)(dbg, ns, gns, attribute == "deep") if attribute else None
     step("ADDON_LOADED + PLAYER_LOGIN", "MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN'); MOCK.fire('PLAYER_ENTERING_WORLD', true, false); MOCK.runTimers()")
     logged_in = mem()   # after Goldfang's own prune of the saved data
+    if attribute:   # (where the memory is: each file's load, and what each table holds after login)
+        files, last = {}, loaded_from
+        for name, kb in by_file.items():
+            files[name] = round(kb - last)
+            last = kb
+        held = L.eval(HEAPWALK)(dbg, ns, gns, attribute == "deep")
+        attribution = {"files": files, "held": {str(k): round(v) for k, v in held.items()},
+                       "held at load": {str(k): round(v) for k, v in held_at_load.items()}}
     # every view
     views, texts = {}, {}
     # (the Settings, in the Details window by category since 2026-11-27: each category is a view)
@@ -1666,6 +1834,13 @@ def run(addon_dir: Path, sv: Path | None, char: tuple[str, str] = ("Tarn", "Embe
         for label, open_map in (("walk, minimap", False), ("walk, map open", True)):
             step(label, WALK_FRAMES % ("WorldMapFrame:Show();" if open_map else ""))
             worst[label] = int(L.execute("return MOCK.worstFrame or 0"))
+    if heavy:   # (a busy auction house's price scan, both ways, and the first route on a well-walked map: AH_SCAN)
+        for label, lua in (("AH price scan, page by page", AH_BROWSE), ("AH price scan, whole AH", AH_DUMP)):
+            if step(label, lua):
+                worst[label] = int(L.execute("return MOCK.worstFrame or 0"))
+        step("well-walked map (setup)", PATHS_SETUP)
+        if step("first route on a well-walked map", PATHS_FIRST):
+            worst["first route on a well-walked map"] = int(L.execute("return MOCK.worstFrame or 0"))
     camp_out, around_out, busy_frames = {}, {}, {}
     files = {n: "core" for n in toc_files(src)}
     if (src.parent / "Goldfang_Guide" / "Goldfang_Guide.toc").is_file():
@@ -1793,7 +1968,7 @@ def run(addon_dir: Path, sv: Path | None, char: tuple[str, str] = ("Tarn", "Embe
     return {"work_k": work, "worst_frame_k": worst, "busy_frames": busy_frames, "speed": speed, "camp": camp_out, "around": around_out, "profile": prof, "errors": errors, "coverage": coverage, "calls": calls, "texts": texts, "odd": odd(texts), "panels": panels, "missing": missing, "timings_ms": timings, "views": views, "chat": chat,
             "memory_kb": {"mock": round(base), "after load": round(loaded - base), "after login": round(logged_in - base),
                           "after session": round(end - base)},
-            "sv": str(svp) if svp else None}
+            "sv": str(svp) if svp else None, "attribution": attribution if attribute else None}
 
 
 def discover(install_dir=None, account=None) -> tuple[Path, Path | None]:
@@ -1870,7 +2045,54 @@ def check(addon_dir: Path, sv: Path | None, before: dict[str, bytes]) -> tuple[b
     return False, f"dry run FAILED ({kept}): {errs[0][:300]}" + (f" (+{len(errs) - 1} more)" if len(errs) > 1 else "")
 
 
+def shipped_install(root: Path) -> Path | None:
+    """An installed-looking addon folder (root/Goldfang, root/Goldfang_Guide) with what a release ships and nothing of
+    anyone's own: the companion's files as the source stubs (Data.lua, Prices.lua, Status.lua, Migrate.lua), release-data/'s
+    quest data and the guide's part in the shipped names (wowgold.dataformat), as the CurseForge zip has them since
+    2026-12-07. Its Goldfang folder; None without release-data/ (not run from the source). The memory budget's install
+    (tests/test_dryrun.py's OWN_KB)"""
+    from . import dataformat as DF
+    rel = ROOT / "release-data"
+    if not (rel / "Quests.lua").is_file():
+        return None
+    gf, guide = Path(root) / "Goldfang", Path(root) / "Goldfang_Guide"
+    gf.mkdir(parents=True, exist_ok=True)
+    guide.mkdir(parents=True, exist_ok=True)
+    for name in GENERATED:
+        (gf / name).write_bytes((SRC / name).read_bytes())
+    (gf / DF.SHIPPED["quests"]).write_text(DF.shipped_text((rel / "Quests.lua").read_text(encoding="utf-8"), "quests"),
+                                           encoding="utf-8")
+    (guide / "GuideData.lua").write_bytes((SRC.parent / "Goldfang_Guide" / "GuideData.lua").read_bytes())
+    (guide / DF.SHIPPED["guide"]).write_text(DF.shipped_text((rel / "GuideData.lua").read_text(encoding="utf-8"), "guide"),
+                                             encoding="utf-8")
+    return gf
+
+
+def memory_report(r: dict, top: int = 40) -> None:
+    """run(attribute=True)'s attribution, the biggest first"""
+    a = r["attribution"]
+    print(f"  memory: {r['memory_kb']} KB")
+    print("  each file's load (KB):")
+    for k, v in sorted(a["files"].items(), key=lambda kv: -kv[1])[:top]:
+        print(f"    {v:6,} {k}")
+    held, was = a["held"], a["held at load"]
+    print("  held after login (KB, estimated; growth since load):")
+    for k, v in sorted(held.items(), key=lambda kv: -kv[1])[:top]:
+        print(f"    {v:6,} {k}" + (f"  (+{v - was.get(k, 0):,})" if v != was.get(k, 0) else ""))
+
+
 def main(argv=None) -> int:
+    argv = list(argv or [])
+    if "--memory" in argv or "--memory-deep" in argv:   # where a fresh install's memory goes (run(attribute=True))
+        import tempfile
+        gf = shipped_install(Path(tempfile.mkdtemp(prefix="gfmem")))
+        if gf is None:
+            print("no release-data/: run from the source")
+            return 1
+        r = run(gf, None, char=("Newbie", ""), zone="Durotar", level=1, new=True,
+                attribute="deep" if "--memory-deep" in argv else True)
+        memory_report(r)
+        return 1 if r["errors"] else 0
     addon_dir, sv = discover()
     bad = 0
     for label, kw in runs_for(sv).items():

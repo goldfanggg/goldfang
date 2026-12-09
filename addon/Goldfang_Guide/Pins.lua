@@ -225,7 +225,6 @@ local function walkLeg(mapID, a, b)
 	out[#out + 1] = { x = b.x, y = b.y }
 	return out
 end
-ns.GuideMapWalkLegs = function() return walkLegs end   -- (tests)
 local found = 0   -- (how many of the arrow's searches from you have finished)
 ns.WayFound = function() walkStale = true; found = found + 1 end   -- (the arrow's search from you found its way: Arrow.lua)
 -- the guide's steps changed (Guide.lua's GuideChanged: a pass ended, a skip, a setting): the open world map's way is
@@ -366,7 +365,10 @@ function ns.GuideWayReset() legKeep, legN, yourLeg = {}, 0, {} end   -- (tests)
 -- and layers are frames on that canvas, drawn over its textures, so they hid every line (the minimap, which draws its
 -- picture itself, showed them). A frame of ours on the canvas, over the map's layers and under Goldfang's marks and pins
 -- (2000+), holds them. Kept by canvas here, never written into the game's frame (a Blizzard table written to is tainted)
-local LINE_LEVEL = 1990
+-- (2019, just under the marks: at 1990 a map restyled by another addon, a layer of its own between, hid the lines while
+-- the marks at 2020 showed; 2026-12-08 in game, the owner: "no lines", the step's "5" on the map. Anything over them now
+-- would be over the marks too)
+local LINE_LEVEL = 2019
 local lineHosts = setmetatable({}, { __mode = "k" })
 local function lineHost(canvas)
 	if not (canvas and canvas.CreateLine) then return nil end
@@ -666,7 +668,7 @@ local function drawMinimap()
 	local n, routed = 0, false
 	local M = Minimap
 	local pinsOn = ns.db.settings.minimapPins ~= false   -- (the route line is its own setting: 2026-12-05, the review)
-	if M and (pinsOn or ns.db.settings.routeLines ~= false) and not (IsInInstance and IsInInstance()) and C_Map
+	if M and (pinsOn or ns.db.settings.routeLines ~= false) and not ns.InstanceKind() and C_Map
 			and C_Map.GetBestMapForUnit then
 		local mapID = C_Map.GetBestMapForUnit("player")
 		local pos = mapID and C_Map.GetPlayerMapPosition and C_Map.GetPlayerMapPosition(mapID, "player")
@@ -735,7 +737,9 @@ ticker:SetScript("OnUpdate", function(_, elapsed)
 	acc = 0
 	-- kill credit (QUEST_LOG_UPDATE) waits REBUILD_GAP; accepting, turning in or zoning redraws at once (2026-11-15 review:
 	-- a rebuild every second while questing)
-	if dirty and (urgent or GetTime() - lastBuild >= REBUILD_GAP) then
+	-- (not in a fight or inside an instance: the pins as they were till it's over or you're out, where a zone change
+	-- rebuilds them. 2026-12-09, the owner's Details > Speed: "Map pins" 35 ms mid-fight)
+	if dirty and (urgent or GetTime() - lastBuild >= REBUILD_GAP) and not ns.InCombat() and not ns.InstanceKind() then
 		-- (not in a frame Goldfang's other big jobs already took, the guide's pass or the Next box: the next one,
 		-- ns.FrameUsed. 2026-12-07, the speed check: the pins and a pass's share in one frame, ~11 ms)
 		-- (three frames at most: then whatever the frame holds. Each wait claims the next frame, which the guide's pass

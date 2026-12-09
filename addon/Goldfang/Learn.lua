@@ -242,12 +242,7 @@ end
 -- back as a ghost, and the longest was kept for good): "pause the clock while you're AFK or in a city, and use the
 -- typical stall rather than the longest". So the clock counts only while you're not AFK, not resting (cities and inns)
 -- and not dead; each stall goes into the last STALL_KEEP, and the middle one counts (ns.LearnedStall)
--- a game answer that may be secret (2026-12-05 in game: UnitIsAFK("player") came back a secret boolean, and "not" on
--- it is an error): the answer, or nil when it's secret
-local function known(v)
-	if issecretvalue and issecretvalue(v) then return nil end
-	return v
-end
+local known = ns.Known   -- (a game answer, or nil when it's secret: Core.lua)
 local first, active = nil, 0
 local function away()
 	return known(UnitIsAFK and UnitIsAFK("player")) or known(IsResting and IsResting()) or known(UnitIsDeadOrGhost and UnitIsDeadOrGhost("player"))

@@ -362,6 +362,31 @@ def test_your_starting_zone_is_finished_first_when_a_class_quest_took_you_out_of
     assert ns.GuideSteps(3)[1].title == "Accept Out There"
 
 
+def test_the_zone_you_are_working_on_stays_yours_over_its_border():
+    # 2026-12-08 in game, the owner: a step over the line into the Barrens to hand in Protect Kaya, and the guide went
+    # to Heart of Isha Awak 3,400 yards off over Stonetalon's Resonite Crystals 1,100 yards off: "my next quest should be
+    # decided by where I am in the world not where I am in the zone". The zone you were on stays yours unless the map
+    # you're on has a step clearly nearer (GuideZoneStick: under 60% of the distance)
+    quests = {**DB["quests"], 610: _q("Stay Here", 20, 10), 611: _q("Over There", 20, 11, zone=17)}
+    db = dict(DB, quests=quests, maps={400: 1441, 17: 1413}, steps={"H": "z400 a610 t610 z17 a611 t611"})
+    L, ns = load_addon(DATA, setup=OPP_SETUP + SETUP)
+    L.eval("loadstring")(QD.render(db, 0), "@Quests.lua")("Goldfang", ns)
+    L.execute("MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')")
+    L.execute("MOCK.lvl = 20; MOCK.yards = { [400] = 300, [17] = 3400 }")
+    ns.ArrowBearing = L.eval("function(w) return w and MOCK.yards[w.area] end")
+    ns.GuideInvalidate()
+    assert ns.GuideSteps(2)[1].title == "Accept Stay Here"                # (in its zone, working on it)
+    # over the border, its giver 1,100 yards behind you, the Barrens' 3,400 ahead: still the zone you were on
+    L.execute("C_Map.GetBestMapForUnit = function() return 1413 end; MOCK.yards = { [400] = 1100, [17] = 3400 }")
+    ns.GuideInvalidate()
+    first = ns.GuideSteps(2)[1]
+    assert first.title == "Accept Stay Here" and first.why.startswith("still on")
+    # a step here clearly nearer (under 60%): this zone now
+    L.execute("MOCK.yards = { [400] = 1100, [17] = 500 }")
+    ns.GuideInvalidate()
+    assert ns.GuideSteps(2)[1].title == "Accept Over There"
+
+
 # ---------------------------------------------------------------- 2026-11-17, the whole route: overlapping objectives
 # merged into one step (the owner asked), camps, givers where you quest, chains
 
@@ -1834,6 +1859,17 @@ def test_professions_say_when_a_rank_is_due_and_where_to_gather():
     node = ns.GatherNode("M", 75)
     assert node.name == "Tin Vein" and node.zones[1].area == 17                # 75: tin gives skill, copper's gone yellow
     assert ns.GatherNode("M", 40).name == "Copper Vein"
+    # (2026-12-08: the counts are nodes up at once; the node with most up where you are, an orange one counting twice,
+    # not the highest: Silver Vein, 75, is up at about 1 in 6 of its spots)
+    ns.qdb.nodes["Silver Vein"] = "M:75|17:3:60,60"
+    node = ns.GatherNode("M", 80)
+    assert node.name == "Tin Vein" and node.zones[1].count == 200
+    ns.qdb.nodes["Silver Vein"] = "M:75|17:150:60,60"
+    assert ns.GatherNode("M", 95).name == "Silver Vein"   # (Tin yellow at 95: 200; Silver orange: 2 x 150)
+    assert ns.GatherNode("M", 75).name == "Tin Vein"      # (both orange at 75: 200 to 150)
+    ns.qdb.nodes["Silver Vein"] = "M:75|17:250:60,60"
+    rows = [i for i in ns.ProfessionItems().values() if (i.title or "").find("Silver Vein") >= 0]
+    assert rows and rows[0].sub.startswith("~250 up at once")
     items = list(ns.ProfessionItems().values())
     assert any("beasts up to level 24" in (i.sub or "") for i in items)        # skinning 120
 

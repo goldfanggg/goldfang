@@ -39,7 +39,6 @@ local LATER_ON = true
 -- extra pick-ups shifting when you travel (a hearth or zeppelin taken at another time); at the stops' own NPCs, no
 -- race slower
 local LATER_NEARBY = false
-ns.VisitLaterOn = function(on) LATER_ON = on and true or false end   -- (tests, the play-through's comparison)
 local BAGS_AT, REPAIR_AT = ns.BAGS_AT, ns.REPAIR_AT   -- (Common.lua)
 local HOLD, HOLD_MORE = 2, 200   -- a step a "near you" rule put first stays first until you're this many times its yards
 -- off (at most HOLD_MORE yards past them)...
@@ -49,7 +48,7 @@ local MERCHANTS = { "repair", "general", "food", "reagent", "ammo", "poison" }
 local SPECIAL_STOPS = { train = true, getfp = true, home = true }
 
 
-local function secret(v) return issecretvalue and issecretvalue(v) end
+local secret = ns.Secret
 local function dist(a, b) return ns.YardsBetween and a and b and ns.YardsBetween(a, b) or nil end
 
 -- ---------------------------------------------------------------- bags and gear
@@ -58,10 +57,7 @@ local function dist(a, b) return ns.YardsBetween and a and b and ns.YardsBetween
 
 -- ---------------------------------------------------------------- where things are
 
-local function mySide()
-	local f = UnitFactionGroup and UnitFactionGroup("player")
-	return f == "Alliance" and "A" or "H"
-end
+local function mySide() return ns.Side() or "H" end
 
 -- the vendors you can use within VISIT_R of one of pts (all on map area): { {who, area, x, y, repair}, ... }, nearest to
 -- `from` first
@@ -338,7 +334,7 @@ end
 local function ahStep(a, head)
 	local what = ns.BagsForAHText and ns.BagsForAHText() or ""
 	local _, total = ns.BagsForAH()
-	local worth = ns.UI and ns.UI.Plain(ns.MoneyShort(total or 0)) or tostring(total)
+	local worth = ns.UI and ns.UI.PlainShort(total or 0) or tostring(total)
 	local bank = a.kind == "mail" and ns.BankCharacter and ns.BankCharacter()
 	return { st = { k = "ah", q = 0 }, key = "ah", visit = true, special = {
 		title = bank and string.format("Mail your AH goods to %s: about %s", bank, worth) or ("Post on the AH: about " .. worth),
@@ -380,7 +376,7 @@ local function profWanted()
 				if profAsked()["learn:" .. g.name] then return nil end
 				return { prof = g.name, key = "learn:" .. g.name, title = "Learn " .. g.name,
 					why = string.format("for gold while you level: ~%s an hour of %s in the levels ahead",
-						ns.UI and ns.UI.Plain(ns.MoneyShort(g.gph)) or tostring(g.gph), g.what or g.name:lower()) }
+						ns.UI and ns.UI.PlainShort(g.gph) or tostring(g.gph), g.what or g.name:lower()) }
 			end
 		end
 	end
@@ -778,11 +774,13 @@ local function npcId()
 	if not ok or type(guid) ~= "string" or (issecretvalue and issecretvalue(guid)) then return nil end
 	return tonumber(guid:match("^%a+%-%d+%-%d+%-%d+%-%d+%-(%d+)"))   -- (Creature-0-server-instance-zone-ID-spawn)
 end
-ns.VisitTrainerOpen = function(t) trainerOpen = t end   -- (tests)
 local wasWorn
 f:SetScript("OnEvent", function(_, event, kind)
 	if event == "UPDATE_INVENTORY_DURABILITY" then
 		local worn = ns.RepairDue and ns.RepairDue() or false
+		-- (the first after login only notes it: the first pass sees your gear anyway. It was a whole pass at once,
+		-- 155-225 ms in Details > Speed, 2026-12-08)
+		if wasWorn == nil then wasWorn = worn; return end
 		if worn ~= wasWorn then
 			wasWorn = worn
 			if ns.db and ns.GuideRedo then ns.GuideRedo() end   -- (a frame at a time, the steps on show meanwhile: Guide.lua)

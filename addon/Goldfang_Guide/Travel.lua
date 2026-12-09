@@ -66,7 +66,7 @@ local TRANSPORT = {
 	{ side = "A", what = "the boat to Menethil Harbor", from = { 148, 32.4, 43.8 }, to = { 11, 5.0, 63.4 } },
 }
 
-local function side() return (UnitFactionGroup and UnitFactionGroup("player") == "Alliance") and "A" or "H" end
+local function side() return ns.Side() or "H" end   -- (the Horde's when the game won't say)
 local NONE = {}   -- (an empty list, never written to)
 local function pt(t) return { area = t[1], x = t[2], y = t[3] } end
 -- a crossing's two docks as places and their continents, worked out once (the clock looks at the crossings on your

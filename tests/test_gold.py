@@ -312,7 +312,7 @@ def test_the_last_session_line():
       table.insert(ns.db.sessions, 1, { char = ns.CharKey(), start = 1000, stop = 1000 + 5400, fieldMoney = 11000,
         marketMoney = 12000, startMoney = 0, stopMoney = 23000 })""", ns)
     s = ns.LastSessionText()
-    assert s == "last session (1 h 30 min): earned +1g 10s (coin 1g 10s, loot ~0c) · AH, mail and trades +1g 20s · ~73s 33c an hour."
+    assert s == "last session (1 h 30 m): earned +1g 10s (coin 1g 10s, loot ~0c) · AH, mail and trades +1g 20s · ~73s 33c an hour."
 
 
 def test_a_purchase_says_what_it_does_to_your_mount_money():

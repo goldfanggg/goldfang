@@ -15,7 +15,7 @@ local W, PAD = 240, 8
 local panel
 local open = nil   -- { prof, rank, max } while a profession window is open
 
-local function readable(v) return v ~= nil and not (issecretvalue and issecretvalue(v)) end
+local readable = ns.Readable
 
 -- the window that's open: the newer Professions window, the classic trade skill one, or the craft one (Enchanting)
 local function windowFrame()
@@ -108,6 +108,29 @@ local function windowPick()
 		index = best.index, spell = best.spell, recipeName = best.name }
 end
 
+-- what you hold that the climb leaves unused (the plan's `unused`, 2026-12-08): { item, qty, text } for those still in
+-- your bags, at most the plan's count. "Sell 20 Stringy Wolf Meat on the AH: ~96c each"
+function ns.ProfSpare(pl)
+	local out = {}
+	-- (what the plan's steps still use of it stays: the bags' count less that, at most the plan's spare)
+	local use = {}
+	for _, m in ipairs(pl and pl.milestones or {}) do
+		for _, st in ipairs(m.steps or {}) do
+			for _, r in ipairs(st.reagents or {}) do use[r.item] = (use[r.item] or 0) + (r.qty or 1) * (st.n or 0) end
+		end
+	end
+	for _, u in ipairs(pl and pl.unused or {}) do
+		local n = math.min(u.qty or 0, inBags(u.item) - (use[u.item] or 0))
+		if n > 0 then
+			local where = (u.ah and u.ah > 0) and string.format("on the AH: ~%s each", ns.UI.Plain(ns.MoneyShort(u.ah)))
+				or (u.vendor and u.vendor > 0) and string.format("to a vendor: %s each", ns.UI.Plain(ns.MoneyShort(u.vendor))) or "or keep it"
+			out[#out + 1] = { item = u.item, qty = n,
+				text = string.format("Sell %d %s %s", n, ns.ItemName(u.item) or ("item " .. u.item), where) }
+		end
+	end
+	return out
+end
+
 -- What the panel says for a profession at rank/max: { title, sub, spell, item, recipeName, trainer = {text, tip,
 -- onClick} } or nil when there's nothing to advise
 function ns.ProfCoachAdvice(prof, rank, max)
@@ -131,6 +154,12 @@ function ns.ProfCoachAdvice(prof, rank, max)
 		end
 	end
 	if not out and ns.windowOpen then out = windowPick() end
+	-- (the stock the climb leaves unused: the panel's last line when there's no rank to train, else its hover)
+	local spare = pl and ns.ProfSpare(pl) or {}
+	if #spare > 0 then
+		out = out or {}
+		out.spare = spare[1].text .. (#spare > 1 and string.format(" (+%d more: Details > Crafting)", #spare - 1) or "")
+	end
 	local tl = ns.ProfessionTrainerLine and ns.ProfessionTrainerLine({ name = prof, rank = rank, max = max })
 	if tl and tl.due then
 		out = out or {}
@@ -215,6 +244,7 @@ local function Build()
 		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 		GameTooltip:AddLine(panel.nextText or "")
 		if panel.subText then GameTooltip:AddLine(panel.subText, 0.8, 0.8, 0.8, true) end
+		if panel.sellText and panel.trainText then GameTooltip:AddLine(panel.sellText, 0.8, 0.8, 0.8, true) end
 		GameTooltip:AddLine("Click: pick it in the window. The counts are your bags'.", 0.6, 0.6, 0.6, true)
 		GameTooltip:Show()
 	end)
@@ -247,7 +277,7 @@ function ns.ProfCoachRefresh()
 		return
 	end
 	local adv = ns.ProfCoachAdvice(open.prof, open.rank, open.max)
-	if not (adv and (adv.title or adv.trainer)) then
+	if not (adv and (adv.title or adv.trainer or adv.spare)) then
 		if panel then panel:Hide() end
 		return
 	end
@@ -258,9 +288,12 @@ function ns.ProfCoachRefresh()
 	panel.t2:SetText(adv.sub and (GREY .. adv.sub .. "|r") or "")
 	local tl = adv.trainer
 	panel.trainText, panel.trainTip, panel.trainClick = tl and tl.text, tl and tl.tip, tl and tl.onClick
-	panel.t3:SetText(tl and (GOLD .. tl.text .. "|r") or "")
-	panel.trainB:SetShown(tl ~= nil)
-	panel:SetHeight(tl and 74 or 60)
+	-- (the bottom line: the rank to train, else what to sell; with both, what to sell is in the hover)
+	panel.sellText = adv.spare
+	panel.t3:SetText(tl and (GOLD .. tl.text .. "|r") or adv.spare and (GREY .. adv.spare .. "|r") or "")
+	if not tl and adv.spare then panel.trainTip, panel.trainClick = adv.spare .. ": the climb doesn't need it.", nil end
+	panel.trainB:SetShown(tl ~= nil or adv.spare ~= nil)
+	panel:SetHeight((tl or adv.spare) and 74 or 60)
 	panel:ClearAllPoints()
 	local win = windowFrame()
 	if win then

@@ -70,7 +70,7 @@ ns.GuideGoldToCome = goldToCome   -- (Gold.lua: mount progress)
 -- farming: its clock starts when you're at the spot (FARM_NEAR), and it's done after FARM_SECS there or an hour's worth
 -- of gold made, whichever comes first. One a level before 40; at 60, one a day)
 local FARM_SECS, FARM_NEAR = 3600, 400
-local function money(c) return ns.UI and ns.UI.Plain(ns.MoneyShort(c)) or tostring(c) end
+local money = ns.UI.PlainShort
 local function farmDone()
 	if not ns.db then return {} end
 	ns.db.farmDone = ns.db.farmDone or {}
@@ -168,7 +168,7 @@ function ns.GrindDue(level, here, held)
 	local farm = ns.BestFarm and ns.BestFarm(me)
 	local where, what
 	if farm and farm.name then
-		what = string.format("%s in %s, ~%s an hour", farm.name, farm.zone or "?", ns.UI and ns.UI.Plain(ns.MoneyShort(farm.gph or 0)) or "")
+		what = string.format("%s in %s, ~%s an hour", farm.name, farm.zone or "?", ns.UI and ns.UI.PlainShort(farm.gph or 0) or "")
 		local n = farm.npc and ns.QNpc(farm.npc)
 		if n then
 			for area, pts in pairs(n.spawns or {}) do where = where or { area = area, x = pts[1], y = pts[2], who = n.name, npc = true, whoId = n.id } end

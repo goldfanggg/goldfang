@@ -24,27 +24,10 @@ from __future__ import annotations
 import bisect
 import statistics
 
+from .share import _band   # (the sharing's 5-level bands: one copy, 2026-12-08)
+
 GAP_MAX = 120     # seconds: a longer gap isn't one kill to the next
 MIN_KILLS = 10    # a class and band with fewer isn't sent (one pull's worth says nothing)
-LEVEL_BAND = 5
-
-
-def _band(level) -> int | None:
-    return int(level) // LEVEL_BAND * LEVEL_BAND if level else None
-
-
-def _levels():
-    """the XP from level 1 to the start of each level (the game's: advisor.XP_TO_NEXT)"""
-    from .advisor import XP_TO_NEXT
-    at, x = [0, 0], 0
-    for lv in range(1, 60):
-        x += XP_TO_NEXT[lv]
-        at.append(x)
-    return at   # at[L]: the XP total at the start of level L
-
-
-def _level_of(total: float, at: list) -> int:
-    return max(1, min(60, bisect.bisect_right(at, total) - 1))
 
 
 def _dungeon_zones(con) -> set:
@@ -82,7 +65,7 @@ def gaps_by_character(con) -> dict:
     except Exception:  # noqa: BLE001
         minutes = {}
     dungeons = _dungeon_zones(con)
-    at = None
+    from .advisor import level_of_xp
 
     def xp_until(c, t0, t):
         """the XP the minutes recorded from t0 to t"""
@@ -93,13 +76,11 @@ def gaps_by_character(con) -> dict:
         return cum[i1 - 1] - (cum[i0 - 1] if i0 else 0)
 
     def level(c, t):
-        nonlocal at
         for s, e, lv, x0 in sess.get(c, ()):
             if s <= t <= e:
                 if x0 is None or c not in minutes:
                     return lv
-                at = at or _levels()
-                return max(int(lv), _level_of(x0 + xp_until(c, s, t), at))
+                return max(int(lv), level_of_xp(x0 + xp_until(c, s, t)))
         return None
     out, prev = {}, {}
     for c, t, zone in loot:

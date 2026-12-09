@@ -24,6 +24,7 @@ import itertools
 import pandas as pd
 
 from . import analytics as A
+from .dungeonruns import RUN_GAP, run_ids
 
 MIN_HOURS = 0.5
 RECENT_HOURS = 5.0           # each mode's rate comes from your latest this-many hours of it
@@ -40,8 +41,10 @@ def _df(con, sql, params=()):
 
 
 def item_values(con, addons: str | None) -> dict:
-    """Copper per unit you'd realistically get: AH price after the cut for liquid markets, else the vendor price."""
-    p = A.current_prices(con).set_index("item_id")
+    """Copper per unit you'd realistically get: AH price after the cut for liquid markets, else the vendor price. The AH
+    price is held to what a vendor sells the item for (goldmethods.VENDOR_CAPS: Black Lotus at 50g)."""
+    from .goldmethods import cap_frame
+    p = cap_frame(A.current_prices(con)).set_index("item_id")
     _, vsell = A.vendor_prices(addons)
     api_sell = {int(r[0]): r[1] for r in con.execute("SELECT item_id, sell_price FROM items WHERE status=200 AND sell_price IS NOT NULL")}
     out = {}
@@ -55,7 +58,9 @@ def item_values(con, addons: str | None) -> dict:
 
 
 def classify(con, char: str) -> pd.DataFrame:
-    m = _df(con, "SELECT t, field_secs, xp, money, zone, COALESCE(dungeon, 0) AS dungeon FROM addon_minutes "
+    # (xp without the rested bonus, 2026-12-07: rested XP doubles kills' XP while it lasts, so a mode played rested
+    # isn't faster; rested is what Goldfang after 0.29.47 records each minute, 0 before)
+    m = _df(con, "SELECT t, field_secs, xp - COALESCE(rested_xp, 0) AS xp, money, zone, COALESCE(dungeon, 0) AS dungeon FROM addon_minutes "
                  "WHERE character=? AND field_secs > 0 ORDER BY t", (char,))
     if m.empty:
         return m.assign(mode=pd.Series(dtype=str))
@@ -144,19 +149,18 @@ def measured(con, char: str, addons: str | None) -> dict:
     return out
 
 
-RUN_GAP = 20 * 60    # minutes in the same instance with less than this between them are one run
-
-
 def _instances(g: pd.DataFrame, lv) -> list:
-    """Per instance (the minute's zone, inside the instance only): hours, runs, gold/h and XP/h, most time first.
-    The walk there counts toward dungeons overall, not toward an instance."""
+    """Per instance (the minute's zone, inside the instance only): hours, runs (dungeonruns.run_ids' splitting),
+    gold/h and XP/h, most time first. The walk there counts toward dungeons overall, not toward an instance."""
     g = g[g["dungeon"] == 1].sort_values("t")
+    zones = g["zone"].fillna("?")
+    g = g.assign(run=run_ids(zip(itertools.repeat(None), g["t"], zones)))
     out = []
-    for zone, z in g.groupby(g["zone"].fillna("?")):
+    for zone, z in g.groupby(zones):
         hours = z["field_secs"].sum() / 3600
         if hours <= 0:
             continue
-        runs = int((z["t"].diff().fillna(RUN_GAP + 1) > RUN_GAP).sum())
+        runs = int(z["run"].nunique())
         loot = float(lv[lv["bt"].isin(z["t"])]["value"].sum()) if lv is not None else 0.0
         out.append({"zone": zone, "hours": hours, "runs": runs, "gph": (float(z["money"].sum()) + loot) / hours,
                     "xph": float(z["xp"].sum()) / hours})
@@ -178,7 +182,8 @@ def _nodes(con, addons: str) -> list:
     T, _ = A._skillup(addons)
     from .gathering_ref import node_skills
     need = {k: v[1] for k, v in node_skills(T).items()}
-    price = A.current_prices(con).set_index("item_id")["price"].to_dict()
+    from .goldmethods import capped_prices
+    price = capped_prices(A.current_prices(con).set_index("item_id")["price"].to_dict())
     return sorted(((n, node_value(n, price), need[n]) for n in MINING_NODES if n in COMMON_NODES and n in need),
                   key=lambda x: x[2])
 
@@ -353,6 +358,8 @@ def route(rates: dict, xp_needed: float, gold_needed: float) -> dict | None:
 
 def plan_for(con, char: str, chars: dict, addons: str, xp_needed: float, gold_needed: float,
              goal_level: int | None = None) -> dict:
+    """the rates and the route to the goal. xp_needed: the XP left as advisor.leveling weighs it ("xp_left_now", each
+    level's XP at what an hour's XP is worth now), so a mode's hours are hours_rising's at its rate (2026-12-08)"""
     r = rates(con, char, chars, addons)
     late = r.get("gathering++")
     if late:
@@ -367,14 +374,14 @@ def plan_for(con, char: str, chars: dict, addons: str, xp_needed: float, gold_ne
             pace = r.get("gathering", {}).get("nph") or NODES_PER_HOUR_DEDICATED
             late["overhead"] = max(0.0, nodes_needed - passed) / pace
             late["source"] += (f"; Mining {late['skill']} needs ~{nodes_needed:.0f} more nodes"
-                               + (f", ~{min(passed, nodes_needed):.0f} of them passed while levelling" if passed else ""))
+                               + (f", ~{min(passed, nodes_needed):.0f} of them passed while leveling" if passed else ""))
     # questing gold from the best-paying quest sections to the goal (wowgold.questroute), at your questing XP/hour
     q = r.get("questing")
     if q and q.get("xph") and goal_level:
         try:
             from . import questroute as QR
-            row = con.execute("SELECT level FROM character_xp WHERE character=? ORDER BY observed_at DESC LIMIT 1", (char,)).fetchone()
-            lvl = int(row[0]) if row and row[0] else None
+            from .advisor import levels
+            lvl = levels(con).get(char) or None
             br = QR.best_rate(QR.for_char(con, addons, char, lvl, q["xph"]), lvl, goal_level) if lvl else None
             if br and br[1] >= 0.5 and br[0] > 0:
                 q["gphMeasured"] = q.get("gph")

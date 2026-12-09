@@ -17,12 +17,7 @@
 -- Setting: Settings > Learn from your play (on; Learn.lua).
 -- In a group with Party sync on, your party's Goldfang sends its own (PathSync.lua): kept apart (.pe, .pd), used with yours.
 local _, ns = ...
--- a game answer that may be secret (2026-12-05 in game: UnitIsAFK("player") came back a secret boolean, and "not" on
--- it is an error): the answer, or nil when it's secret
-local function known(v)
-	if issecretvalue and issecretvalue(v) then return nil end
-	return v
-end
+local known = ns.Known   -- (a game answer, or nil when it's secret: Core.lua)
 
 local GRID = 200          -- squares per map side (0.5% each: ~25 yards on a zone map)
 local MAX_JUMP = 4        -- squares: a bigger step between samples is a hearth, a portal or a loading screen
@@ -303,6 +298,8 @@ end
 local graphs, graphOrder, GRAPHS_KEPT = {}, {}, 2
 local routes = {}   -- map -> { g, n, r = { "s:t" -> out | false } }: route searches kept as long as their map's graph
 local REBUILD, PARTY_QUIET = 60, 3
+local FIRST_AT_ONCE = 2000   -- walked stretches: a map's first graph with more is built a frame at a time
+local bigAt = {}             -- map -> { v, big }: whether its first graph waits, by its version
 local partyAt = {}  -- map -> when your party's routes there last changed
 local builds = 0    -- (tests)
 -- (pause: a build a frame at a time, ns.WalkPause)
@@ -341,13 +338,29 @@ local function graph(map)
 	-- built again a frame at a time while the last one serves (ns.WalkLater; it's a minute behind what you walk anyway):
 	-- at once it was ~5 ms each minute you walked a map you know well, in whatever asked first, most often the arrow;
 	-- 2026-12-07, Details > Speed. (As it's built the version it was built for is kept: a stretch walked meanwhile is
-	-- in the next one.) The first on a map is built at once
-	if g and ns.WalkLater and ns.WalkPause then
+	-- in the next one.) The first on a map too, past FIRST_AT_ONCE stretches (the 2026-12-08 speed check: ~13,000 at once
+	-- were a 22 ms frame): until it's ready there's no learned route there, and the straight line serves, as on a map not
+	-- walked yet; a map walked less is built at once (~3 ms at most)
+	local big = g ~= nil
+	if not g then
+		-- (its first build under way: nothing to count again; counted once per map version, not on every ask)
+		if ns.WalkBusy and ns.WalkBusy("graph:" .. map) then return nil end
+		local seen = bigAt[map]
+		if seen and seen.v == v then
+			big = seen.big
+		else
+			local n = 0
+			for _ in both(m.e, m.pe) do n = n + 1; if n > FIRST_AT_ONCE then big = true; break end end
+			bigAt[map] = { v = v, big = big }
+		end
+	end
+	if big and ns.WalkLater and ns.WalkPause then
 		local job = "graph:" .. map
 		if not ns.WalkBusy(job) then
 			builds = builds + 1
+			local first = g == nil
 			ns.WalkLater(job, function() return build(m, v, now, ns.WalkPause) end, function(ng)
-				if ng and graphs[map] then keep(map, ng) end
+				if ng and (first or graphs[map]) then keep(map, ng) end
 			end)
 		end
 		return g
@@ -766,7 +779,6 @@ function ns.SpawnAside(area, x, y, secs)
 	local now = GetTime and GetTime() or 0
 	aside[#aside + 1] = { area, x, y, now + (secs or ASIDE_FOR) }
 end
-function ns.SpawnAsideClear() aside = {} end   -- (tests)
 
 -- the group of spawn points on your map (x, y in percent) worth going to: the most spawns for the walk (n / (1 + d /
 -- GROUP_D); 2026-11-23 in game: the arrow went to 3 Scorpid Worker spawns by the Den while the valley had 7),

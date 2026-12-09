@@ -349,7 +349,7 @@ On your main, under level 60.
 | Guide | With a plan on | Its quests first. Hover: "Why: your <faction> reputation plan". A row "Following: <faction> reputation plan · click to stop" |
 | Chat | `/gf rep stop` | "Reputation plan: off (Details > Reputation lists them)." |
 | Professions | Details > Professions | "<Profession>  rank/max"; "train <rank> now" with a "train" pill when due. Click it: the arrow to the nearest trainer of it |
-| Professions | Mining or Herbalism rows | "Node: Zone", "N nodes · gives skill to N". Click: the arrow goes there |
+| Professions | Mining or Herbalism rows | "Node: Zone", "~N up at once · gives skill to N" (the node with most up where you are, an orange one counting twice). Click: the arrow goes there |
 | Professions | A skinner | "Skin what you kill": "beasts up to level N" |
 | Professions | A crafter | "Your climb": click opens Details > Crafting |
 | Guide box | A rank is due | On the status line's hover, under "Right now:": "Train <rank> <profession> (rank/max) (Details > Professions)" |
@@ -572,6 +572,23 @@ what to look at. A screenshot of the panel beside the window helps.
 | Guide box | Stand by your Cooking trainer with Journeyman due | A row "Cooking: train Journeyman here". Click: the arrow to the trainer |
 | Guide box | Quest where the Cooking plan's meat drops, while short of it | A gray row "As you go: keep <meat> (Cooking)" when there's room for it; else on the status line's hover |
 | Speed | Craft 20 in a row with the panel open | No hitch; Details > Settings > Help > Speed has no "ProfCoach" entry over 5 ms |
+
+## 18. Dungeon entries and pickpocketing (2026-12-08)
+
+The tests can't tell what Forever's client gives addons inside a dungeon. `/gf check`'s "Dungeon entries" line says
+what Goldfang saw: send it from inside a dungeon.
+
+| Where | Try | Should happen |
+|---|---|---|
+| /gf check | Inside any dungeon | "Dungeon entries: <dungeon> 1 this hour (limit 5 a dungeon an hour); here: <dungeon>, instance id <number>". "not given" or no "here" part means the game hid it: send the line |
+| /gf check | Inside, after targeting a mob | The line ends "run ids readable" or "run ids secret". Either is fine; send which |
+| Counting | Enter a dungeon, leave, reset it (right-click your portrait: Reset all instances), enter again | 2 entries (Details > Gold, "Dungeon entries"). Die and run back in without a reset: still 2 |
+| Counting | A 4th entry in one dungeon within the hour | Chat: "<dungeon>: entry 4 of 5 this hour. One more, then wait till <time>." The Next box: "Dungeons: 4 of 5 this hour, next free in N min"; its hover lists the times |
+| Counting | `/reload` inside, and log out and back in inside | The count doesn't go up |
+| Dire Maul | Enter East, then North | One "Dire Maul" count of 2. If the game lets you in more than 5 times an hour across wings, say so |
+| The limit | If the game ever says "You have entered too many instances recently" | The Next box: "Dungeons: the game says too many, try again in N min". Note what Goldfang had counted then (Details > Gold) and whether another character of yours had been in |
+| Rogue, leveling | A rogue with Pick Pocket, on a step to kill humanoids (after the companion's next run) | Near them, out of combat, a row "Pick Pocket first: <mob>"; it goes after a Pick Pocket or 90 s, and doesn't come back for that camp |
+| Rogue, 58+ | Details > Gold | "Pick pockets in Blackrock Depths": the reported rate, 7 steps, the warnings. "1. Get there" click points the arrow at the entrance |
 
 ## Dropped from the last list
 

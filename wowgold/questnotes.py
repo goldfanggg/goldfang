@@ -20,7 +20,8 @@ from __future__ import annotations
 
 SCRIPT_TABLES = ("dbscripts_on_relay", "dbscripts_on_event", "dbscripts_on_quest_start", "dbscripts_on_go_template_use",
                  "dbscripts_on_go_use", "dbscripts_on_creature_death", "dbscripts_on_spell")
-NOTE_TABLES = ("quest_template", "creature_template", "creature", "creature_spawn_entry", "creature_ai_scripts",
+NOTE_TABLES = ("quest_template", "creature_template", "creature", "creature_spawn_entry", "spawn_group", "spawn_group_spawn",
+               "spawn_group_entry", "creature_ai_scripts",
                "creature_loot_template", "gameobject_loot_template", "gameobject_template", "gameobject",
                "item_template", "script_waypoint", "creature_questrelation", *SCRIPT_TABLES)
 SUMMON = "10"                       # dbscripts: summon a creature (datalong = its entry)
@@ -58,12 +59,33 @@ def _same(a: str, b: str) -> bool:
     return norm(a) == norm(b)
 
 
+def summon_objects(data: dict, cols: dict) -> dict[int, list[int]]:
+    """{npc: [object entries]} for a creature with no spawn of its own that using an object summons (the server's
+    dbscripts_on_go_template_use by the object's entry, dbscripts_on_go_use by one spawn of it). 2026-12-08 in game, the
+    owner at Earthen Arise: "Kill Goggeroc" while Goggeroc comes only from the Resonite Cask: "needed to click the stone
+    and spawn goggeroc". The guide's step says use the object, and points at it"""
+    from .classicdb import spawn_entries
+    spawned = {e for es in spawn_entries(data, cols).values() for e, _ in es}
+    go_of_guid = {_int(d["guid"]): _int(d["id"]) for d in _rows(data, cols, "gameobject") if d.get("guid") and d.get("id")}
+    out: dict[int, set] = {}
+    for table in ("dbscripts_on_go_template_use", "dbscripts_on_go_use"):
+        for d in _rows(data, cols, table):
+            if d.get("command") != SUMMON:
+                continue
+            npc, sid = _int(d["datalong"]), _int(d["id"])
+            go = sid if table == "dbscripts_on_go_template_use" else go_of_guid.get(sid)
+            if npc and go and npc not in spawned:
+                out.setdefault(npc, set()).add(go)
+    return {n: sorted(g) for n, g in out.items()}
+
 def derive(data: dict, cols: dict) -> dict[int, list[str]]:
     npc_name = {_int(d["Entry"]): d["Name"] for d in _rows(data, cols, "creature_template")}
     go_name = {_int(d["entry"]): d["name"] for d in _rows(data, cols, "gameobject_template")}
     item_name = {_int(d["entry"]): d["name"] for d in _rows(data, cols, "item_template")}
     quest_item = {_int(d["entry"]) for d in _rows(data, cols, "item_template") if d.get("class") == QUEST_ITEM_CLASS}
-    spawned = {_int(d["id"]) for d in _rows(data, cols, "creature")} | {_int(d["entry"]) for d in _rows(data, cols, "creature_spawn_entry")}
+    # (every creature the game spawns somewhere: an id 0 spawn's picks too, creature_spawn_entry's and its spawn group's)
+    from .classicdb import spawn_entries
+    spawned = {e for es in spawn_entries(data, cols).values() for e, _ in es}
 
     # who summons whom: {summoned npc: [how]}, how = ("kill", [npcs], chance) | ("object", name) | ("quest", quest) |
     # ("event", None)

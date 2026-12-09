@@ -16,6 +16,55 @@ local addonName, ns = ...
 
 -- the lines for players, newest first; the version's own (Goldfang.toc) shows
 ns.WHATS_NEW = {
+	["0.29.55"] = {
+		"Items are held off the AH only when the price usually bounces back",
+		"The Post tab shows what's held for a better price, with a click to post it anyway",
+	},
+	["0.29.54"] = {
+		"Smoother fights: the guide's heavier work waits until the fight is over",
+		"In raids and battlegrounds the leveling guide rests and uses almost nothing",
+	},
+	["0.29.53"] = {
+		"Smoother questing: the guide box redraws with about a third less work",
+		"Die twice to one kind of mob and its quests wait till you're 2 levels up",
+		"A roaming elite's path no longer shows as an elite camp",
+	},
+	["0.29.52"] = {
+		"Fewer stutters in fights and at login; Details > Speed now names the slow part",
+		"Bags full: the drop-the-cheapest row stays on the guide box",
+		"Mobs you summon say so: Use the Resonite Cask, Goggeroc appears",
+		"Gray quests stay only while their hand-in beats your XP pace, and say why",
+		"Route lines show on a restyled world map",
+	},
+	["0.29.51"] = {
+		"Stepping over a zone's border no longer switches the guide to that zone's quests",
+	},
+	["0.29.50"] = {
+		"Dungeon entries: Scarlet Monastery's wings each count, and the guide box names the dungeon",
+		"Pickpocketing: your own rate counts only your solo laps",
+		"Bug reports: Copy text only copies; Send is its own button",
+		"Flips and snipes never spend the gold you keep back, even if your gold changed",
+		"A price scan the auction house stops answering ends with what it has",
+		"Party sync and Gold race off now ignore what your party sends too",
+		"Profession plans use the materials you already hold before telling you to buy more",
+		"Profession plans use stock that goes gray first, and say what to sell when it isn't needed",
+		"Expert Cooking, First Aid and Fishing: the book's vendor named, the arrow to them",
+		"An escort you're on stays the guide's step until it's done",
+	},
+	["0.29.49"] = {
+		"Dungeon entry counter: entries used per dungeon this hour, and when the next is free",
+		"Rogues 58+: a Blackrock Depths pickpocket lap in Details > Gold",
+		"Rogues leveling: a quiet hint to Pick Pocket mobs that carry coin",
+		"Farms for your class in Details > Gold, with player-reported rates",
+		"Where to gather: zones ranked by how many nodes are up at once",
+		"Black Lotus and Arcane Crystal: advice values them at most 50g, a vendor's price",
+		"Paladins and Warlocks: no mount money at 40; at 60 it saves for the class mount chain",
+	},
+	["0.29.48"] = {
+		"Lighter: about 500 KB less memory",
+		"A slightly quicker Horde leveling route",
+		"Rested XP and group size noted, for better dungeon and leveling advice",
+	},
 	["0.29.47"] = {
 		"Smoother play: big jobs no longer land in the same frame",
 		"Dungeon runs judged on each mob's real XP, bosses and all",
@@ -433,7 +482,7 @@ function ns.WelcomeOpen()
 		local y = -78
 		local function head(s) text(f, y, s, "GameFontNormalSmall", UI.GOLD); y = y - 16 end
 		f.pick = {}
-		local h
+		local _, h
 		if guided then
 			head("Your route")
 			_, h = choices(f, y, { { key = "levelling", label = "Fastest: the best quests for your time, to 60" },

@@ -54,3 +54,17 @@ def test_text_is_cut_without_splitting_a_letter():
     s = "é" * 50                                                            # (2 bytes each)
     out = ns.PartyCut(s, 81)
     assert len(out) <= 81 and len(out) % 2 == 0
+
+
+def test_party_sync_off_takes_nothing_in_and_lets_go_of_what_it_had():
+    # (the 2026-12-08 review: with Party sync off, updates were still stored and redrew the guide)
+    L, ns = boot()
+    _grouped(L)
+    party = lambda: L.eval("function(ns) local n = 0; for _ in pairs(ns.party) do n = n + 1 end; return n end")(ns)
+    ns.PartyReceive("Goldfang", "G1|a|103|24|5001c|Accept Elsewhere", "PARTY", "Ayla-Realm")
+    assert party() == 1
+    row = next(r for r in ns.SettingsItems("quests").values() if r.title == "Party sync")
+    row.onClick()                                   # (turned off)
+    assert L.eval("GoldfangDB.settings.partySync") is False and party() == 0
+    ns.PartyReceive("Goldfang", "G1|a|104|25|5001c|Accept Elsewhere", "PARTY", "Ayla-Realm")
+    assert party() == 0

@@ -25,8 +25,7 @@ local cache = {}
 function ns.ServiceList(kind)
 	if cache[kind] then return cache[kind] end
 	local out = {}
-	local fac = UnitFactionGroup and UnitFactionGroup("player")
-	local side = (fac == "Alliance" and "A") or (fac == "Horde" and "H") or nil
+	local side = ns.Side()
 	if type(kind) == "string" and kind:find("^Class") then side = nil end
 	for entry in ((ns.qdb and ns.qdb.svc and ns.qdb.svc[kind]) or ""):gmatch("[^#]+") do
 		local id, f, name, raw = entry:match("^(%d+)@([^@]*)@([^@]*)@(.*)$")
@@ -45,10 +44,7 @@ function ns.ServiceList(kind)
 	return out
 end
 
-local function mine()
-	local f = UnitFactionGroup and UnitFactionGroup("player")
-	return f == "Alliance" and "A" or "H"
-end
+local function mine() return ns.Side() or "H" end
 
 -- the nearest of a kind you can use: { area, x, y, who }, yards (same continent only: the arrow's reach), or nil
 -- the nearest on foot (2026-12-01 in game, the owner, at the Barrens' edge, sent to Frang in the Valley of Trials, 848
@@ -58,33 +54,55 @@ end
 local WALK_FEW, UNWALKED = 8, 2
 local WALK_AGAIN, WALK_FOR = 100, 30   -- yards moved, seconds: worked out again (2026-12-02: 25 and 10, the stutter)
 local walkCache = {}   -- kind -> { at, cx, cy, best, by }
--- each kind's spawns you can use on your continent, where they are in the world, worked out once ({ north, west, area,
--- x, y, thing } in turn; again on another continent, or if the game's map call isn't the one they came from: the tests
--- swap it). (Every continent's and both sides' were 424 KB after login: 2026-12-04, the owner: "trim and optimize")
-local PLACE = 6
+-- each kind's spawns you can use on your continent, where they are in the world, worked out once ({ north, west, which }
+-- in turn, which: the thing's place in ns.ServiceList's list, the area and the spawn's number there, in one number:
+-- placeOf; again on another continent, or if the game's map call isn't the one they came from: the tests swap it).
+-- (Every continent's and both sides' were 424 KB after login: 2026-12-04, the owner: "trim and optimize"; the area, x,
+-- y and thing of each in the list too were ~25 KB more, 2026-12-07 memory pass)
+local PLACE = 3
 local placed = {}
+local AREAS, SPOTS = 262144, 4096   -- (an area id and a spawn's number under these: a which)
 local function placesOf(kind, cont, side)
 	local fn = C_Map and C_Map.GetWorldPosFromMapPos
 	local p = placed[kind]
 	if p and p.fn == fn and p.cont == cont and p.side == side then return p end
-	p = { fn = fn, cont = cont, side = side }
-	for _, thing in ipairs(ns.ServiceList(kind)) do
+	local list = ns.ServiceList(kind)
+	p = { fn = fn, cont = cont, side = side, list = list }
+	for idx, thing in ipairs(list) do
 		if not thing.f or thing.f:find(side, 1, true) then
 			for area, pts in pairs(thing.spawns) do
 				for i = 1, #pts - 1, 2 do
-					local c, n, w = ns.WorldPos({ area = area, x = pts[i], y = pts[i + 1] })
-					if c == cont then
-						local k = #p
-						p[k + 1], p[k + 2], p[k + 3], p[k + 4], p[k + 5], p[k + 6] = n, w, area, pts[i], pts[i + 1], thing
+					local j = (i + 1) / 2
+					if area >= 0 and area < AREAS and area % 1 == 0 and j < SPOTS then
+						local c, n, w = ns.WorldPos({ area = area, x = pts[i], y = pts[i + 1] })
+						if c == cont then
+							local k = #p
+							p[k + 1], p[k + 2], p[k + 3] = n, w, (idx * AREAS + area) * SPOTS + j
+						end
 					end
 				end
 			end
 		end
 	end
-	placed[kind] = p
-	return p
+	-- (the list at its own size, ns.FitArray, with what it's for)
+	local fit = ns.FitArray(p, #p)
+	if fit ~= p then fit.fn, fit.cont, fit.side, fit.list = fn, cont, side, list end
+	placed[kind] = fit
+	return fit
 end
-function ns.ServicePlacesReset() placed = {}; walkCache = {} end
+-- the place at k in placesOf's list: area, x, y, thing
+local function placeOf(p, k)
+	local which = p[k + 2]
+	local j = which % SPOTS
+	local rest = (which - j) / SPOTS
+	local area = rest % AREAS
+	local thing = p.list[(rest - area) / AREAS]
+	local pts = thing.spawns[area]
+	return area, pts[2 * j - 1], pts[2 * j], thing
+end
+local NEAR_KEEP = 16   -- each kind's nearest places kept (twice WALK_FEW: the nearest still among them after a walk)
+local nearKept = {}    -- kind -> { p, n, w (where looked from), cut (yards to the nearest not kept), ks }
+function ns.ServicePlacesReset() placed = {}; walkCache = {}; cache = {}; nearKept = {} end   -- (tests: the lists read again too)
 -- straight: the nearest by the straight line only, no walk worked out (GuideTrain's skipped step, asked often)
 function ns.NearestService(kind, straight)
 	local side = mine()
@@ -104,26 +122,54 @@ function ns.NearestService(kind, straight)
 	end
 	if mc then
 		local p = placesOf(kind, mc, side)
-		-- (squared distances to pass over the far ones, the root only for one that's kept: every place of each kind
-		-- was a root and two powers, the Next box's merchants, repairer and mailbox; 2026-12-07, Details > Speed)
+		-- (the NEAR_KEEP nearest places kept, with how far the nearest one not kept was: as you move, those kept are
+		-- measured again, and all looked through again only once one not kept could be nearer than the last of them.
+		-- Every place of the kind was gone through at each look, and the Next box looks for six kinds. 2026-12-08, the
+		-- owner's Details > Speed, "Guide box" 147 ms in Stonetalon)
 		local sqrt = math.sqrt
-		for k = 1, #p, PLACE do
-			local dn, dw = p[k] - mn, p[k + 1] - mw
-			local d2 = dn * dn + dw * dw
-			local n = #cands
-			local full = n >= WALK_FEW
-			if not full or d2 <= cands[n].d2 then
-				local yards = sqrt(d2)
+		local function measure(ks)
+			for i = #cands, 1, -1 do cands[i] = nil end
+			for _, k in ipairs(ks) do
+				local dn, dw = p[k] - mn, p[k + 1] - mw
+				local yards = sqrt(dn * dn + dw * dw)
+				local n = #cands
+				local full = n >= WALK_FEW
 				if not full or yards < cands[n].yards then
 					local at = full and n or n + 1
 					while at > 1 and cands[at - 1].yards > yards do cands[at] = cands[at - 1]; at = at - 1 end
-					cands[at] = { yards = yards, d2 = d2, k = k }
+					cands[at] = { yards = yards, k = k }
 				end
 			end
 		end
+		local near = nearKept[kind]
+		local fresh = not (near and near.p == p)
+		if not fresh then
+			measure(near.ks)
+			local moved = sqrt((mn - near.n) ^ 2 + (mw - near.w) ^ 2)
+			fresh = #cands > 0 and cands[#cands].yards > near.cut - moved
+		end
+		if fresh then
+			local ks, d2s, cut = {}, {}, math.huge
+			for k = 1, #p, PLACE do   -- (squared distances: no root for the far ones)
+				local dn, dw = p[k] - mn, p[k + 1] - mw
+				local d2 = dn * dn + dw * dw
+				local n = #ks
+				local full = n >= NEAR_KEEP
+				if not full or d2 < d2s[n] then
+					if full and d2s[n] < cut then cut = d2s[n] end   -- (the last one, pushed out)
+					local at = full and n or n + 1
+					while at > 1 and d2s[at - 1] > d2 do ks[at], d2s[at] = ks[at - 1], d2s[at - 1]; at = at - 1 end
+					ks[at], d2s[at] = k, d2
+				elseif d2 < cut then
+					cut = d2
+				end
+			end
+			nearKept[kind] = { p = p, n = mn, w = mw, cut = sqrt(cut), ks = ks }
+			measure(ks)
+		end
 		for _, cand in ipairs(cands) do
-			local k, thing = cand.k, p[cand.k + 5]
-			cand.t = { area = p[k + 2], x = p[k + 3], y = p[k + 4], who = thing.name, npc = kind ~= "mail" or nil,
+			local area, x, y, thing = placeOf(p, cand.k)
+			cand.t = { area = area, x = x, y = y, who = thing.name, npc = kind ~= "mail" or nil,
 				whoId = kind ~= "mail" and thing.id or nil }   -- (2026-11-22: mailboxes aren't NPCs: no target button)
 		end
 	else
@@ -344,10 +390,16 @@ end
 local function townLine()
 	local free, greys, value = ns.BagState()
 	local worn = ns.WornShare()
-	local m, my, mk = nearestMerchant()
-	local r, ry = ns.NearestService("repair")
-	local sell = free and m and my <= RESTOCK_NEAR and greys > 0 and (greys >= GREYS_MIN or free <= BAGS_LOW)
-	local fix = worn < REPAIR_AT and r and ry <= RESTOCK_NEAR
+	-- (the nearest merchant and repairer looked for only when there's something to sell or mend: six searches through
+	-- every spawn on the continent each time the Next box asked, nothing to do there or not. 2026-12-08, the owner's
+	-- Details > Speed, "Guide box" 147 ms)
+	local wantSell = free and greys and greys > 0 and (greys >= GREYS_MIN or free <= BAGS_LOW)
+	local wantFix = worn < REPAIR_AT
+	local m, my, mk, r, ry
+	if wantSell then m, my, mk = nearestMerchant() end
+	if wantFix then r, ry = ns.NearestService("repair") end
+	local sell = wantSell and m and my <= RESTOCK_NEAR
+	local fix = wantFix and r and ry <= RESTOCK_NEAR
 	if fix and (sell or (greys > 0 and free and free <= BAGS_LOW)) then   -- (a repairer buys greys too)
 		return string.format("Repair (gear at %d%%) and sell %d gray%s (%s) at %s, %d yd", math.floor(worn * 100), greys,
 			greys == 1 and "" or "s", ns.UI.Plain(ns.Money(value)), r.who or "?", math.floor(ry + 0.5)), r, "repair"

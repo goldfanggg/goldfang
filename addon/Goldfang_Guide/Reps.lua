@@ -14,7 +14,7 @@ local NAMES = { [21] = "Booty Bay", [47] = "Ironforge", [54] = "Gnomeregan Exile
 	[2586] = "Azeroth Commerce Authority", [2587] = "Durotar Supply and Logistics" }
 local function plural(n, word) return n .. " " .. word .. (n == 1 and "" or "s") end
 
-local function side() return (UnitFactionGroup and UnitFactionGroup("player") == "Alliance") and "A" or "H" end
+local function side() return ns.Side() or "H" end   -- (the Horde's when the game won't say)
 local function me() return ns.PlayerName and ns.PlayerName() or "?" end
 
 -- a faction's name and your standing: name, standing label or nil, value into it, its size

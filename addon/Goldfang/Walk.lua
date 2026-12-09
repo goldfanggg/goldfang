@@ -564,7 +564,6 @@ smoothPath = function(g, path)
 	out[1], out[#out] = path[1], path[n]   -- (the ends exactly)
 	return out
 end
-ns.WalkSmooth = function(cont, path) local g = grid(cont); return g and smoothPath(g, path) or path end   -- (tests)
 -- the straight line from one world point to another over ground you can walk or swim, every cell it touches (the walked
 -- routes' lines, Paths.lua); nil with no walking map
 function ns.WalkLineClear(cont, wx, wy, tx, ty)
@@ -594,17 +593,6 @@ function ns.WalkNearestPiece(path, pn, pw)
 	end
 	if atEnd and bk == n - 1 then return n end
 	return bk
-end
-
--- yards on foot between two points ({area, x, y} or {map, x, y}), nil when it can't be told (another continent, no
--- walking map, or no way within limit)
-function ns.WalkYards(a, b, limit)
-	if not ns.WorldPos then return nil end
-	local ca, xa, ya = ns.WorldPos(a)
-	local cb, xb, yb = ns.WorldPos(b)
-	if not (ca and cb) or ca ~= cb then return nil end
-	local r = ns.WalkFrom(ca, xa, ya, { { xb, yb } }, limit)
-	return r and r[1] or nil
 end
 
 -- a search a frame at a time: run() (a function doing ns.WalkFrom or ns.WalkPath) runs BUDGET_MS each frame, done(its
@@ -642,7 +630,9 @@ if CreateFrame then
 	local pump = CreateFrame("Frame")
 	pump:SetScript("OnUpdate", function()
 		-- (its time noted as the frame's, ns.FrameNote: the guide's pass takes that much less of the frame)
-		if queue[1] then
+		-- (not in a fight: the arrow keeps its last way meanwhile, and the searches go on once it's over. 2026-12-09, the
+		-- owner's Details > Speed: "Walking routes" 16 ms mid-fight)
+		if queue[1] and not (ns.InCombat and ns.InCombat()) then
 			local t0 = clockMs()
 			ns.WalkPump()
 			if ns.FrameNote then ns.FrameNote(clockMs() - t0) end

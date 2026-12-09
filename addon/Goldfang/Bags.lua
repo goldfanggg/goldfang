@@ -18,7 +18,7 @@
 -- click away from a vendor does nothing but say so.
 local _, ns = ...
 
-local function secret(v) return issecretvalue and issecretvalue(v) end
+local secret = ns.Secret
 local CONFIRM_SECS, armed = 5, nil   -- (a delete of anything better than grey: the second shift-click, BagsClick)
 
 -- profession tools and the like, kept whatever they're worth (Classic's ids)
@@ -144,14 +144,9 @@ local function wornLevel(slots)
 	return low
 end
 
--- what one sells for on the AH, after the cut, where it really sells (a sale a day or more), else 0
-local function ahUnit(id)
-	local it = ns.data and ns.data.items and ns.data.items[id]
-	if it and it.p and (it.s or 0) >= 1 and not it.xp then return it.p * 0.95 end
-	local p = ns.PriceInfo and ns.PriceInfo(id)
-	if p and p.price and (p.spd or 0) >= 1 and p.xp ~= 1 then return p.price * 0.95 end
-	return 0
-end
+-- what one sells for on the AH, after the cut, where it really sells (a sale a day or more), else 0 (held to a vendor's
+-- selling price: ns.WorthCap)
+local function ahUnit(id) return (ns.AHWorth(id)) or 0 end
 
 -- a quest item no quest needs any more (2026-12-06 in game, the owner: "anything in my bags I can drop and are no longer
 -- needed for quests?", after "I have a lot of quest items stacking"): none in your log or on the guide's route soon
@@ -213,20 +208,25 @@ end
 -- (LEFT_PER_FRAME new items looked up a frame at most: the rest are kept as quest items till a later look, leftPending)
 local LEFT_PER_FRAME = 1
 local leftFrame, leftDone, leftPending = nil, 0, false
-local function leftover(id, quest)
+-- (full: no limit a frame, for a one-off report: /gf check's, Check.lua)
+local function leftover(id, quest, full)
 	if quest[id] then return false end
 	local v = leftCache[id]
 	if v == nil then
-		local now = GetTime and GetTime() or 0
-		if now ~= leftFrame then leftFrame, leftDone = now, 0 end
-		if leftDone >= LEFT_PER_FRAME then leftPending = true; return nil end
-		leftDone = leftDone + 1
+		if not full then
+			local now = GetTime and GetTime() or 0
+			if now ~= leftFrame then leftFrame, leftDone = now, 0 end
+			if leftDone >= LEFT_PER_FRAME then leftPending = true; return nil end
+			leftDone = leftDone + 1
+		end
 		v = not stillUsed(id)
 		leftCache[id] = v
 	end
 	return v
 end
-function ns.BagsLeftover(id) return leftover(id, questNeeds()) end   -- (tests)
+-- a quest item no quest needs any more, the one rule for it (2026-12-08: /gf check had its own, the quests in your log
+-- only, and could list an item the guide's route wants soon); nil: not looked at yet (full: looked at now)
+function ns.BagsLeftover(id, full) return leftover(id, questNeeds(), full) end
 
 -- why an item in your bags is kept whatever it's worth, or nil (it can be suggested)
 local function kept(bag, slot, c, quest, plan)
@@ -334,7 +334,7 @@ function ns.BagsForAHText(maxNames)
 		names[#names + 1] = string.format("%s x%d", (ns.ItemName and ns.ItemName(x.item)) or ("item " .. x.item), x.qty)
 	end
 	return string.format("%d item%s, about %s (%s%s)", #list, #list == 1 and "" or "s",
-		ns.UI and ns.UI.Plain(ns.MoneyShort(total)) or tostring(total), table.concat(names, ", "),
+		ns.UI and ns.UI.PlainShort(total) or tostring(total), table.concat(names, ", "),
 		#list > #names and ", ..." or "")
 end
 
@@ -385,7 +385,9 @@ function ns.BagsRow()
 		"Shift-click: delete it",
 		(ns.SettingPath and ns.SettingPath("display", "Bags row always") or "Details > Settings > Display") ..
 			": show this row always, or only when your bags are nearly full" }
-	return text, tip, x
+	-- (no slot free: urgent, on the box whatever else is there. 2026-12-08 in game, the owner, a grey he couldn't loot:
+	-- "inventory full and no option to drop cheapest"; the row was there, in the hover list under As you go and Hand in)
+	return text, tip, x, free ~= nil and free <= 0
 end
 
 -- the row's click: at a vendor, sell; shift-click, delete; else say how. The slot must still hold what was shown

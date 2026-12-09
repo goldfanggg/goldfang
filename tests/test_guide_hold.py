@@ -163,7 +163,9 @@ def test_one_open_now_in_a_zone_the_route_has_left_isnt_gone_back_for():
     L.execute("MOCK.done[301] = true; C_Map.GetBestMapForUnit = function() return 1413 end")
     ns.GuideInvalidate()
     assert first(ns) == "Accept Elsewhere"
-    L.execute("C_Map.GetBestMapForUnit = function() return 1441 end")
+    # (back in its zone, by its giver: the zone you're working on now. 2026-12-08: a zone's border alone no longer
+    # switches it, the nearer step does)
+    L.execute("C_Map.GetBestMapForUnit = function() return 1441 end; MOCK.px, MOCK.py = 0.32, 0.464")
     ns.GuideInvalidate()
     assert first(ns).startswith("Accept Seeking Refuge")
 
@@ -209,3 +211,40 @@ def test_the_planner_takes_a_held_quest_from_the_level_its_clear_from():
         assert JY.hold_reqs(J, db, pool) == 1 and (J.Q[300].req, J.Q[303].req) == (8, 5)
     finally:
         JY.CAMP_HOLD = False
+
+
+def test_two_deaths_to_a_quests_mobs_hold_it_till_two_levels_on():
+    """2026-12-08 in game, the owner, dead twice to Burning Destroyers (26-27, not elite) at 25: "I've died twice to
+    these, they're too strong for my level". Two deaths to one kind of mob near your level hold its quests, as a camp
+    over you does, till you're two levels past the last one"""
+    from tests.test_guide import boot_with_steps
+    from tests.test_quests import DB
+    L, ns = boot_with_steps("z400 a100 c100 t100", DB["quests"])
+    L.execute("MOCK.lvl = 25")
+    L.execute("MOCK.log = { { id = 100, title = 'Pacify the Centaur', complete = false, objs = { { text = 'Galak Scout slain: 0/12', finished = false } } } }")
+    ns.GuideInvalidate()
+    assert ns.GuideSteps(1)[1].st.q == 100
+    ns.DeathNote(L.eval("{ [20] = true }"), 25)
+    assert ns.GuideHeldAt(100, "c", 25) is None                   # (one death: not yet)
+    ns.DeathNote(L.eval("{ [20] = true }"), 25)
+    lift = ns.GuideHeldAt(100, "c", 25)
+    assert lift[0] == 27 and lift[2] == "objectives"
+    words = ns.GuideHeldWords(L.eval("function(ns) local l, c, at = ns.GuideHeldAt(100, 'c', 25); return { st = { q = 100 }, lift = l, camp = c, at = at } end")(ns))
+    assert words.startswith("Pacify the Centaur: come back at level 27 (you died to Galak Scout 2 times)")
+    ns.GuideInvalidate()
+    assert all(s.st.q != 100 or s.st.k == "t" for s in ns.GuideSteps(4).values())   # (its objectives held)
+    assert ns.GuideHeldAt(100, "c", 27) is None                   # (two levels on: back)
+    # a death long ago doesn't count toward a new one: the count starts again
+    ns.DeathNote(L.eval("{ [20] = true }"), 30)
+    assert ns.GuideHeldAt(100, "c", 30) is None
+
+
+def test_dying_with_a_mob_targeted_counts_it():
+    from tests.test_guide import boot_with_steps
+    from tests.test_quests import DB
+    L, ns = boot_with_steps("z400 a100 c100 t100", DB["quests"])
+    L.execute("MOCK.lvl = 25; UnitGUID = function(u) if u == 'target' then return 'Creature-0-1-1-1-20-00001' end end")
+    L.execute("MOCK.fire('PLAYER_DEAD'); MOCK.fire('PLAYER_DEAD')")
+    d = L.eval("function(ns) return ns.db.deaths[ns.CharKey()][20] end")(ns)
+    assert d.n == 2 and d.lv == 25
+    assert ns.GuideHeldAt(100, "c", 25)[0] == 27

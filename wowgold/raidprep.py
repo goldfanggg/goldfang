@@ -306,7 +306,7 @@ def supply_who(prof: str | None, skill: int | None, how: str | None, note: str, 
         parts.append(note)
     return ": ".join(parts) if len(parts) == 2 and not note.startswith("has") else "; ".join(parts)
 SUPPLY_NOTES = (A.event("raids") or {}).get("notes", []) + [   # the raid notes are in wowgold/events.json
-    "Levelling mats (Iron, Heavy Stone, Heavy Leather) fall as players pass those levels: sell as you go, don't hoard.",
+    "Leveling mats (Iron, Heavy Stone, Heavy Leather) fall as players pass those levels: sell as you go, don't hoard.",
     "History is thin: the hourly AH snapshots from now to late December are the real evidence; this list tracks them.",
 ]
 

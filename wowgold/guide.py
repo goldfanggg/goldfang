@@ -14,6 +14,8 @@ from __future__ import annotations
 import os
 import re
 
+from .killtime import DUNGEONS
+
 HUB_DIST = 4.0      # map percent: givers this close together are one hub
 # each faction's capitals and starting zones: a quest whose giver stands only in the other side's is never yours
 # (2026-11-16 in game: a Tauren was sent to Darnassus for an Alliance quest the data didn't mark with a faction)
@@ -74,7 +76,6 @@ STARTERS = {"H": {"Durotar": 2 | 128, "Mulgore": 32, "Tirisfal Glades": 16, "Zep
 STARTER_AREAS = {"Valley of Trials": "Durotar", "Red Cloud Mesa": "Mulgore", "Camp Narache": "Mulgore",
                  "Deathknell": "Tirisfal Glades", "Northshire Valley": "Elwynn Forest", "Coldridge Valley": "Dun Morogh",
                  "Shadowglen": "Teldrassil"}
-STARTER_BANDS = ((0, 5), (6, 9), (10, STARTER_MAX))
 # where each starting area puts you (map percent): its first camp is walked from there (2026-11-22 in game: a new Orc was
 # sent into Gornek's cave first, then back out to Kaltunk, who stands where you appear, then into the cave again).
 # Classic's; Zephras Isle's isn't known, so its walk starts at its busiest giver
@@ -315,12 +316,11 @@ def leg_map_steps(qids: list, zone: int, quests: dict, npcs: dict, objects: dict
     lvl = lambda q: quests[q].get("lvl") or 0
     # (start: the level the route has you arriving at, else the leg's lowest quest; then the XP you've earned: KILL_SHARE)
     est = max(min((lvl(q) for q in leg), default=0), int(start or 0))
-    from .advisor import XP_TO_NEXT
-    earned = sum(XP_TO_NEXT.get(lv, 0) for lv in range(1, max(est, 1)))
+    from .advisor import XP_AT, level_of_xp as level_of
+    earned = XP_AT[min(max(est, 1), 60)]
     # (a quest taken here for later: once the game lets you take it)
     fits = lambda q: lvl(q) <= est + LEVEL_AHEAD or (q in pickups and (quests[q].get("req") or 0) <= est)
 
-    level_of = level_of_xp
     if state and state.get("earned"):
         earned = max(earned, state["earned"])
         est = max(est, level_of(earned))
@@ -867,7 +867,8 @@ def kill_xp(x: dict, items: dict, drops: dict) -> int:
             kills += need / UNKNOWN_DROP
     # (no more kills than fit in the quest's time, quest_minutes' cap: 2026-11-24, a few rare drops read as 173,600 XP)
     kills = min(kills, MAX_QUEST_MIN / KILL_MIN)
-    return int(kills * ((x.get("lvl") or 1) * 5 + 45))
+    from .routetime import kill_xp_at
+    return int(kills * kill_xp_at(x.get("lvl") or 1))
 
 
 GATHER_OVER = 0.1   # an item that's also picked up from objects is gathered, unless it drops this often or more
@@ -1051,8 +1052,7 @@ def fast_pool(quests: dict) -> dict:
 # when to run them optimally"): Classic's five-player dungeons, each with its quests for your side, the levels it's
 # worth most at (the most XP from its quests you can take and that aren't grey), and the steps for a run: pick-ups,
 # the dungeon, hand-ins
-CLASSIC_DUNGEONS = (2437, 718, 1581, 209, 719, 717, 721, 491, 796, 722, 1337, 1176, 2100, 1477, 1584, 1583, 2557, 2057,
-                    2017)
+CLASSIC_DUNGEONS = tuple(area for area, _, _ in DUNGEONS)   # (killtime's table of them, 2026-12-08)
 # WoW Forever's own (mobfarm.FOREVER_INSTANCES; their entrances from QuestieDB 1.1.9's dungeon table, 2026-12-02): the
 # Hall of Thanes, Ruins of Lordaeron, Excavation Site: Wetlands, City of Dalaran, the Drowned City, Krol'dok Stronghold,
 # Alcaz Prison, Blackmaw Hold, the Shaper's Terrace
@@ -1611,37 +1611,6 @@ def estimate_xp(quests: dict) -> int:
             x["xpe"] = near
             n += 1
     return n
-
-
-def level_of_xp(xp: float) -> int:
-    """The level a character is at with this much XP from level 1 (advisor.XP_TO_NEXT)."""
-    from .advisor import XP_TO_NEXT
-    lv = 1
-    while lv < 60 and xp >= XP_TO_NEXT.get(lv, 10 ** 9):
-        xp -= XP_TO_NEXT[lv]
-        lv += 1
-    return lv
-
-
-def _starter_bands(qs: list, zone, quests: dict, npcs: dict, objects: dict) -> list[list]:
-    """A starting zone's quests in STARTER_BANDS by level, except that a quest you can take by the end of a band, whose
-    giver stands at one of that band's camps (within HUB_DIST), goes with it (2026-11-23 in game: The Adventurer, level
-    6 from level 4, has its journal beside the Den, but went with Razor Hill's quests and was never picked up there)."""
-    lvl = lambda q: quests[q].get("lvl") or 0
-    bands = [[q for q in qs if lo <= lvl(q) <= hi] for lo, hi in STARTER_BANDS]
-
-    def spot(q):
-        pts = ((_who(quests[q].get("start") or {}, npcs, objects) or {}).get("spawns") or {}).get(zone)
-        return tuple(pts[0]) if pts else None
-    for i in range(1, len(bands)):
-        hi = STARTER_BANDS[i - 1][1]
-        camps = [p for p in (spot(q) for q in bands[i - 1]) if p]
-        move = [q for q in bands[i] if (quests[q].get("req") or 0) <= hi and spot(q)
-                and any(_dist(spot(q), c) <= HUB_DIST for c in camps)]
-        for q in move:
-            bands[i].remove(q)
-            bands[i - 1].append(q)
-    return bands
 
 
 def plan_minutes(db: dict) -> None:

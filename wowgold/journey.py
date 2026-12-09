@@ -33,15 +33,18 @@ from . import camps as CM
 from . import walkratio as WR
 from . import guide as G
 from . import routetime as RT
+from .advisor import XP_AT, level_of_xp as level_of   # (2026-12-08: one XP-to-level search for everything, advisor's)
 
-VERSION = 50   # bump when the journey changes (questdb's cache of the built route goes by it; the release refuses a
+VERSION = 52   # bump when the journey changes (questdb's cache of the built route goes by it; the release refuses a
                # route a planner of another version built: 2026-12-01, 0.29.9's solo route, sweep and item steps never
                # reached a game, the cached route of before still matching. 43: no_group, sweep, Quest.objstart;
                # 44: the builder's measure with mobs' levels and the guide's hold, routetime.hours;
                # 45: walks over the terrain, walkratio; 48: picks that don't go by a set's order, the solo route's
                # removal-walk selection, EXTRA_PICKS; 49: the zones' sizes in any process (guide.build_steps),
                # early_keep, each side's EARLY_TRIM and the Alliance's ZONE_WAIT in FACTION_SETTINGS); 50: a kill's
-               # time with the quests' gear (killtime.green_share, weapon_dps: whites to 9, greens in by 20)
+               # time with the quests' gear (killtime.green_share, weapon_dps: whites to 9, greens in by 20);
+               # 51: the open world's mobs with their id 0 spawns (classicdb.spawn_entries: killtime's tables);
+               # 52: the walking map and walk ratios rebuilt with the id 0 spawns' patrols (Thousand Needles, Feralas)
 
 LOG_CAP = G.LOG_CAP
 LEVEL_AHEAD = 3      # a quest up to this many levels over you is taken (orange: guides take them)
@@ -525,28 +528,10 @@ class State:
         return level_of(self.xp)
 
 
-_CUM = []   # the XP from level 1 to each level (level_of)
-
-
-def level_of(xp: float) -> int:
-    """guide.level_of_xp, by a search of the levels' XP (the planner asks millions of times: 60% of its time)."""
-    if not _CUM:
-        from .advisor import XP_TO_NEXT
-        total = 0.0
-        for lv in range(1, 60):
-            total += XP_TO_NEXT.get(lv, 10 ** 9)
-            _CUM.append(total)
-    from bisect import bisect_right
-    return min(60, 1 + bisect_right(_CUM, xp))
-
-
 def quest_xp(Q: Quest, level: int) -> float:
-    """A quest's XP handed in at your level: full up to 5 levels under you, then less (Classic's falls by a fifth a
-    level, to a tenth)."""
-    gap = level - Q.lvl
-    if gap <= 5:
-        return Q.xp
-    return Q.xp * max(0.1, 1.0 - 0.2 * (gap - 5))
+    """A quest's XP handed in at your level: routetime.hand_in_xp's cut (2026-12-08: one definition for the planner
+    and the play-through)."""
+    return RT.hand_in_xp(Q.xp, level, Q.lvl)
 
 
 def _level_counts():
@@ -1423,8 +1408,7 @@ class Journey:
 
 
 def xp_at(level: int) -> float:
-    from .advisor import XP_TO_NEXT
-    return float(sum(XP_TO_NEXT.get(lv, 0) for lv in range(1, level)))
+    return float(XP_AT[min(max(level, 1), 60)])
 
 
 def steps_of(visits: list, quests: dict, races: int | None = None, spare: set | None = None) -> list[str]:
@@ -2186,8 +2170,8 @@ def level_tail(J: Journey, visits: list, pool: set, solo: set, home) -> list:
 
 
 def grind_xpm(level: int) -> float:
-    """XP a minute killing mobs of a level (Classic's level * 5 + 45 a kill, guide.KILL_MIN a kill)."""
-    return (level * 5 + 45) / G.KILL_MIN
+    """XP a minute killing mobs of a level (routetime.kill_xp_at a kill, guide.KILL_MIN a kill)."""
+    return RT.kill_xp_at(level) / G.KILL_MIN
 
 
 GRIND_SHARE = 0.6   # grinding as you really do it (finding mobs, resting): this share of a kill every KILL_MIN

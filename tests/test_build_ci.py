@@ -37,3 +37,17 @@ def test_no_release_folder_in_the_project():
     # run from source, resource_root()/release is what wowgold.addon installs as the companion's packaged data (Quests.lua,
     # GuideData.lua, the route): a committed release/ there put the snapshot over the owner's own each run (2026-12-05)
     assert not (ROOT / "release").exists() and (ROOT / "release-data" / "Quests.lua").is_file()
+
+
+def test_the_signing_workflow_pins_its_actions_and_gives_the_token_to_its_job_only():
+    # (the 2026-12-08 review: a moved tag could change what runs with the signing token; and at the workflow's level the
+    # token would reach any job added later)
+    import re
+    import yaml
+    wf = yaml.safe_load((ROOT / ".github" / "workflows" / "build-companion.yml").read_text(encoding="utf-8"))
+    assert wf["permissions"] == {}
+    for name, job in wf["jobs"].items():
+        for step in job["steps"]:
+            if "uses" in step:
+                assert re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", step["uses"]), (name, step["uses"])
+    assert wf["jobs"]["build"]["permissions"] == {"contents": "read", "id-token": "write"}

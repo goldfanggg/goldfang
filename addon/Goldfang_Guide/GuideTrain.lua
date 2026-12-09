@@ -321,12 +321,12 @@ function ns.TrainReport()
 	end
 	local others = string.format("your other characters' trainer list (%s, %s)", UnitClass and UnitClass("player") or "?",
 		UnitRace and UnitRace("player") or "?")
-	local ago = rec and (ns.Ago and ns.Ago(rec.at) or "a while")
+	local ago = rec and ns.Ago(rec.at)
 	if rec and mineRec(rec) then
-		ns.Print(string.format("Training: your trainer's list, %d spells, recorded %s ago%s.", n, ago,
+		ns.Print(string.format("Training: your trainer's list, %d spells, recorded %s%s.", n, ago,
 			more > 0 and string.format("; %d more from %s", more, others) or ""))
 	elseif rec then
-		ns.Print(string.format("Training: %s, %d spells, recorded %s ago.", others, n + more, ago))
+		ns.Print(string.format("Training: %s, %d spells, recorded %s.", others, n + more, ago))
 	elseif shipped then
 		ns.Print(string.format("Training: %s, %d spells (open your class trainer once for your own).", others, more))
 	else
@@ -347,8 +347,8 @@ function ns.TrainReport()
 	if skip then ns.Print(string.format("Put off until a level past %d (Skip, or the trainer had nothing).", skip)) end
 	local r = ns.db.trainerRead
 	if r then
-		ns.Print(string.format("Last trainer window: %s ago, %d lines, %d spells read, %s, available ones %s.",
-			ns.Ago and ns.Ago(r.at) or "?", r.n or 0, r.rows or 0, (r.ours or r.here) and "your class trainer" or "not taken for your class trainer",
+		ns.Print(string.format("Last trainer window: %s, %d lines, %d spells read, %s, available ones %s.",
+			ns.Ago(r.at), r.n or 0, r.rows or 0, (r.ours or r.here) and "your class trainer" or "not taken for your class trainer",
 			r.available and "shown" or "hidden by its filter"))
 	else
 		ns.Print("No trainer window read yet.")
@@ -423,11 +423,11 @@ function ns.TrainDue()
 		back = ns.db.trainAway[me] == true and yards ~= nil and yards <= TRAIN_BACK
 		if not back then return nil end
 	end
-	local money = ns.UI and ns.UI.Plain(ns.MoneyShort(cost)) or tostring(cost)
+	local money = ns.UI and ns.UI.PlainShort(cost) or tostring(cost)
 	local what = #names > 0 and (table.concat(names, ", ") .. (n > #names and string.format(" and %d more", n - #names) or ""))
 		or (missing and string.format("%d new spell%s", n, n == 1 and "" or "s")) or string.format("new spells since level %d", t[me])
 	local rest = later > 0 and string.format("; %d more for %s once you have it", later,
-		ns.UI and ns.UI.Plain(ns.MoneyShort(laterCost)) or tostring(laterCost)) or ""
+		ns.UI and ns.UI.PlainShort(laterCost) or tostring(laterCost)) or ""
 	-- ("Learn", not "Train": "train" reads as grinding; 2026-12-07, the text audit)
 	return { title = "Learn new spells at your class trainer", where = where,
 		sub = where and string.format("%s · %s %.1f, %.1f", where.who or "", ns.ZoneName(where.area) or "", where.x, where.y) or "your capital",

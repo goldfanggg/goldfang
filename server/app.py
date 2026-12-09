@@ -598,7 +598,7 @@ class Store:
         """your dashboard, read on a connection of its own with the lock let go (WAL: uploads write meanwhile; 2026-12-02,
         the security review: under the lock, a few dozen callers in a loop held every upload and login up)"""
         now = int(now or time.time())
-        ro = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True, timeout=BUSY_MS / 1000)
+        ro = sqlite3.connect(f"{Path(self.path).resolve().as_uri()}?mode=ro", uri=True, timeout=BUSY_MS / 1000)
         try:
             ro.execute(f"PRAGMA busy_timeout = {int(BUSY_MS)}")
             account = dash.session_account(ro, auth, now, key=self.ip_key)
@@ -611,7 +611,7 @@ class Store:
     def me_paths(self, auth: str, map_id: int, now: int | None = None) -> tuple[int, dict]:
         """your dashboard's map: the stretches the account's installs have walked on one map (as me(): its own connection)"""
         now = int(now or time.time())
-        ro = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True, timeout=BUSY_MS / 1000)
+        ro = sqlite3.connect(f"{Path(self.path).resolve().as_uri()}?mode=ro", uri=True, timeout=BUSY_MS / 1000)
         try:
             ro.execute(f"PRAGMA busy_timeout = {int(BUSY_MS)}")
             account = dash.session_account(ro, auth, now, key=self.ip_key)

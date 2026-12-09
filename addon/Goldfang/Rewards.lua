@@ -60,7 +60,7 @@ function ns.MarkRewards()
 				fs:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", -4, 2)
 				marks[r.i] = fs
 			end
-			fs:SetText((r.best and (GREEN .. "best · ") or GREY) .. ns.UI.Plain(ns.MoneyShort(r.value)) ..
+			fs:SetText((r.best and (GREEN .. "best · ") or GREY) .. ns.UI.PlainShort(r.value) ..
 				(r.where == "AH" and " AH" or "") .. "|r")
 			fs:Show()
 		end
@@ -69,7 +69,7 @@ function ns.MarkRewards()
 	for _, r in ipairs(list) do
 		if r.best and ns.Print then
 			said = true
-			ns.Print(string.format("Rewards: %s sells for the most, %s (%s).", r.link or "?", ns.UI.Plain(ns.MoneyShort(r.value)),
+			ns.Print(string.format("Rewards: %s sells for the most, %s (%s).", r.link or "?", ns.UI.PlainShort(r.value),
 				r.where == "AH" and "auction house" or "vendor"))
 		end
 	end

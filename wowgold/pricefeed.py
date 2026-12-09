@@ -115,25 +115,11 @@ def record_daily(con, house: int, now: int | None = None) -> int:
 
 def trends(rows, days: int) -> dict:
     """{item: (change, hours)} as opportunities.price_trends works them out, over rows (item_id, t, market_unit) of one
-    house, all at once (that one goes item by item: ~7,000 items x 24 houses an hour)"""
+    house, all at once (2026-12-08: the same code, opportunities.trends_of)"""
     from . import opportunities as O
     if rows.empty:
         return {}
-    g = rows[rows["t"] >= rows["t"].max() - days * 86400]
-    by = g.groupby("item_id")["t"]
-    t0, t1, n = by.transform("min"), by.transform("max"), by.transform("size")
-    edge = O.TREND_EDGE_HOURS * 3600
-    first = g[g["t"] <= t0 + edge].groupby("item_id")["market_unit"].median()
-    last = g[g["t"] >= t1 - edge].groupby("item_id")["market_unit"].median()
-    span = ((by.max() - by.min()) / 3600)
-    count = by.size()
-    out = {}
-    for iid, f in first.items():
-        h = float(span[iid])
-        if h < O.TREND_MIN_HOURS or count[iid] < 6 or not f or f <= 0:
-            continue
-        out[int(iid)] = (float(last[iid] / f - 1), h)
-    return out
+    return O.trends_of(rows, rows["t"].max() - days * 86400)
 
 
 def house_hist(con, house: int, now: int | None = None) -> dict:

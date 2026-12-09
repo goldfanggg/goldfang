@@ -45,7 +45,7 @@ local GREEN, GREY, WHITE, YELLOW = "|cff7fd17f", "|cff8d8b85", "|cffffffff", "|c
 
 local function me() return ns.PlayerName and ns.PlayerName() or "?" end
 local function now() return time and time() or 0 end
-local function secret(v) return issecretvalue and issecretvalue(v) end
+local secret = ns.Secret
 
 -- this character's record (make: one made if there's none)
 local function rec(make)

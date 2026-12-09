@@ -22,7 +22,13 @@ which guide steps you skip or stall on. It's kept in the same file and used by G
 
 **Party sync**: in a party, Goldfang tells your party members' Goldfang your leveling guide step, your level and the
 quest IDs in your log (done or not), over the game's own addon messages, so each of you sees where the other is. Only
-your party gets it, nothing is stored, and nothing leaves the game. Details > Settings > Quests and party > Party sync turns it off.
+your party gets it, nothing is stored, and nothing leaves the game. Details > Settings > Quests and party > Party sync turns it off,
+for what you send and what you take in.
+
+**Gold race in a party**: in a party, Goldfang tells your party members' Goldfang how much gold you've earned this
+session and how long the session has run, over the game's own addon messages, so the guide box can show who's ahead.
+Only your party gets it, nothing is stored, and nothing leaves the game. It's on unless you turn it off: Details >
+Settings > Money and AH > Gold race in a party.
 
 With Learn from your play on as well, Party sync also sends your party members' Goldfang, only within your party, the
 walking routes you've learned on the map you're on (squares about 25 yards across, and how often you walked between
@@ -73,7 +79,7 @@ Every upload, whatever's ticked, also says which region it's from (US or EU), yo
 |---|---|
 | Auction prices you scan | AH prices you scanned (hour, item, cheapest price, quantity) and your auction house's id |
 | How your auctions sold | how your auctions ended (day, item, price to 3 figures, sold / expired / canceled) |
-| Leveling | quests: id, gold, XP, your level band (5 levels); time out in the world per zone and level band, gold and XP; kill pace: per class and level band, how many kills and the typical seconds from one to the next; what Goldfang learned from your play: squares walked between (counts, no times or order), ways out of caves, where mobs were looted and NPCs stood (to half a percent of the map), quest minutes, skips and stalls |
+| Leveling | quests: id, gold, XP, your level band (5 levels); time out in the world per zone and level band, gold and XP (and how much of it was rested XP, your group's size and, in dungeons, how many of the group were inside); kill pace: per class and level band, how many kills and the typical seconds from one to the next; what Goldfang learned from your play: squares walked between (counts, no times or order), ways out of caves, where mobs were looted and NPCs stood (to half a percent of the map), quest minutes, skips and stalls |
 | Drops and gathering | mobs you looted: corpses and what dropped; gathering: zone, item, count; how you compare: for each character, its level band and the last 7 days' gold earned out in the world and hours |
 | Error reports and slow moments | Goldfang's own error messages, with names and folder paths removed; Goldfang's slow moments: the version, what was slow, the worst time and how many times, and at the worst only your level band (5 levels), the zone, whether you were in a fight, the guide step's kind, and how many quests and quest items you had. No times, and any of your characters' names taken out. Kept for the Goldfang team, never published |
 

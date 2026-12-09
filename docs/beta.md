@@ -24,7 +24,7 @@ The companion keeps itself and the addon up to date. After an update, `/reload` 
 1. After logging in: **Details > Settings > Help > Check everything works**. Lines marked `x` or `!` are worth a post
    in #bug-reports.
 2. A new character: answer the welcome window's questions.
-3. Leveling: follow the Next box and the arrow for an evening, and open the world map to see the route line. Try
+3. Leveling: follow the guide box and the arrow for an evening, and open the world map to see the route line. Try
    **Details > Class quests** and **Details > Dungeons**.
 4. Auction house: **Scan prices**, hover a few items, post something from the Post tab.
 5. Mailbox: **Take all gold**. A merchant: sell junk from the vendor panel.

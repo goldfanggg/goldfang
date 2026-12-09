@@ -145,6 +145,9 @@ def test_profession_plans_cover_cooking_and_first_aid_with_your_stock(monkeypatc
             class R:
                 def fetchone(self):
                     return (6,)
+
+                def fetchall(self):   # (advisor.levels: Mira at 6)
+                    return [("Mira Ember", 1, 6)]
             return R()
     inv = pd.DataFrame([{"character": "Mira Ember", "item_id": MEAT, "location": "bank", "quantity": 5},
                         {"character": "Bank Ember", "item_id": MEAT, "location": "bags", "quantity": 7},
@@ -383,3 +386,54 @@ def test_data_without_the_new_fields_still_works():
     assert ns.ProfKeepHere() is None
     L.execute("MOCK.trade.name = 'Blacksmithing'; MOCK.trade.rank = 112; TradeSkillFrame:Show(); MOCK.fire('TRADE_SKILL_SHOW')")
     assert L.eval("GoldfangProfCoachFrame").nextText.startswith("Next: ")
+
+
+def test_stock_the_climb_leaves_is_named_to_sell_in_the_panel_and_the_crafting_page():
+    # 2026-12-08, the owner: "now I have the meat but no use for it?" The plan's `unused`: what you hold that the climb
+    # doesn't use, with what it sells for; the panel's last line (no rank due here) and Details > Crafting
+    plan = COOK_PLAN.replace("keep = {", 'unused = { { item = 2672, qty = 20, ah = 96, vendor = 4 } },\n    keep = {', 1)
+    plan = plan.replace('training = { { cap = 225, fee = 10000, level = 0, how = "book", item = 16072, itemName = "Expert Cookbook", skill = 125 } },', "training = {},", 1)
+    L, ns = boot(plan)
+    L.execute("""MOCK.counts[2672] = 12; MOCK.counts[2678] = 5
+      MOCK.trade.list = { { name = 'Spiced Wolf Meat', kind = 'optimal', item = 2680, avail = 5 } }
+      TradeSkillFrame:Show(); MOCK.fire('TRADE_SKILL_SHOW')""")
+    p = L.eval("GoldfangProfCoachFrame")
+    # (12 in the bags now, not 20; the plan's next step still uses 5 of them)
+    assert p.IsShown(p) and p.sellText == "Sell 7 Stringy Wolf Meat on the AH: ~96c each"
+    rows = crafting_rows(L)
+    sell = next(r for r in rows if "Not needed for the climb" in (r.get("title") or ""))
+    assert sell["sub"] == "Stringy Wolf Meat x7" and "worth more sold" in sell["tip"]
+    # none left in the bags: nothing to say
+    L.execute("MOCK.counts[2672] = 0; MOCK.fire('BAG_UPDATE_DELAYED')")
+    assert p.sellText is None
+
+
+def test_a_rank_that_is_a_book_names_its_vendor_and_never_sends_you_to_the_trainer():
+    # 2026-12-08, the owner at Kah Mistrunner for Expert Fishing: "he cant train it"; at "Get Expert now: the Expert
+    # Cookbook, from a vendor": "what vendor?". The vendors ship as services "Book<item>" (the Classic vendor table)
+    L, ns = boot(setup="""
+      GetProfessions = function() return nil, nil, nil, 3 end
+      GetProfessionInfo = function(i) return 'Fishing', 136245, 150, 150, 0, 0, 356 end
+      MOCK.level = 24""")
+    L.execute("""local ns = ...; ns.qdb.svc = ns.qdb.svc or {}
+      ns.qdb.svc.Book16083 = '2626@AH@Old Man Heming@33:27.42,77.16'
+      ns.qdb.svc.Book16072 = '12033@H@Wulan@405:26.17,69.65#3955@A@Shandrina@331:49.48,67.09'
+      ns.ServicePlacesReset()""", ns)
+    ns.ZoneName = L.eval("function(a) return ({ [33] = 'Stranglethorn Vale', [405] = 'Desolace' })[a] end")
+    # Booty Bay is on the other continent: named, no arrow
+    ns.NearestService = L.eval("function(kind) MOCK.asked = kind; return nil end")
+    fish = ns.ProfessionTrainerLine(L.eval("{ name = 'Fishing', rank = 150, max = 150 }"))
+    assert fish.text == "Get Expert now: the Expert Fishing - The Bass and You, from Old Man Heming, Stranglethorn Vale"
+    assert "not the trainer" in fish.tip and fish.onClick is None
+    # the Professions page's Fishing row: never the arrow to a fishing trainer
+    ns.Near = L.eval("function(what) MOCK.near = what end")
+    row = next(r for r in ns.ProfessionItems().values() if (r.title or "").startswith("Fishing"))
+    assert row.onClick is None and L.eval("MOCK.near") is None
+    # Cooking's book on your continent: your side's vendor (Wulan, not the Alliance's Shandrina), and the arrow
+    ns.NearestService = L.eval("function(kind) if kind == 'Book16072' then return { area = 405, x = 26.17, y = 69.65, who = 'Wulan' }, 900 end end")
+    ns.ArrowOverride = L.eval("function(t, who) MOCK.arrowTo = who end")
+    cook = ns.ProfessionTrainerLine(L.eval("{ name = 'Cooking', rank = 150, max = 150 }"))
+    assert cook.text == "Get Expert now: the Expert Cookbook, from Wulan, Desolace" and "Click: the arrow to Wulan." in cook.tip
+    cook.onClick()
+    assert L.eval("MOCK.arrowTo") == "Wulan"
+    assert "from Wulan, Desolace" in ns.ProfessionLine() or "Cooking" not in ns.ProfessionLine()

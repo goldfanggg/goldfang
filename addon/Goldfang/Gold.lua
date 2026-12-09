@@ -18,7 +18,7 @@ local _, ns = ...
 
 local GREY, WHITE, GOLD, GREEN = "|cff8d8b85", "|cffffffff", "|cffd9aa45", "|cff5fbf5f"
 
-local function plain(c) return ns.UI and ns.UI.Plain(ns.MoneyShort(c or 0)) or tostring(c) end
+local plain = ns.UI.PlainShort
 local function wholeGold(c)   -- "30g" from 1g up, else as plain (the status line has little room)
 	c = c or 0
 	return c >= 10000 and (math.floor(c / 10000) .. "g") or plain(c)
@@ -28,7 +28,7 @@ local function roundGold(c)
 	c = c or 0
 	return c >= 10000 and (math.floor(c / 10000 + 0.5) .. "g") or plain(c)
 end
-local function secret(v) return issecretvalue and issecretvalue(v) end
+local secret = ns.Secret
 
 -- ---------------------------------------------------------------- nodes
 -- what each node yields (Classic's; wowgold.gathering_ref and advisor.NODE_YIELD): ores 2 a node, stones 0.6, gems
@@ -53,19 +53,15 @@ local HERBS = {
 	Gromsblood = 8846, ["Golden Sansam"] = 13464, Dreamfoil = 13463, ["Mountain Silversage"] = 13465,
 	Plaguebloom = 13466, Icecap = 13467, ["Black Lotus"] = 13468,
 }
+-- the rare ones: they spawn in place of a common node, so nobody farms them (the gathering pick and the farm stops)
+local RARE_NODES = { ["Silver Vein"] = true, ["Gold Vein"] = true, ["Truesilver Deposit"] = true, ["Black Lotus"] = true }
 local NODES_PER_HOUR = 25   -- a gathering run's pace (wowgold.gathering_ref): the companion's nodeGph is a node x this
 local STOP_SECS = 30        -- a node a little off your way: there, gather, back
 
--- one unit's worth on the AH where it sells (a sale a day or more), after the cut, else its vendor price
+-- one unit's worth on the AH where it sells (a sale a day or more), after the cut, else its vendor price (the AH's held
+-- to a vendor's selling price: ns.WorthCap, Black Lotus at 50g)
 local function unitWorth(id)
-	local it = ns.data and ns.data.items and ns.data.items[id]
-	local ah
-	if it and it.p and (it.s or 0) >= 1 and not it.xp then ah = it.p * 0.95 end
-	if not ah then
-		local p = ns.PriceInfo and ns.PriceInfo(id)
-		if p and p.price and (p.spd or 0) >= 1 and p.xp ~= 1 then ah = p.price * 0.95 end
-	end
-	return math.max(ah or 0, (ns.VendorPrice and ns.VendorPrice(id)) or 0)
+	return math.max(ns.AHWorth(id) or 0, (ns.VendorPrice and ns.VendorPrice(id)) or 0)
 end
 
 local function skills()
@@ -77,9 +73,8 @@ end
 -- a node's worth to you: copper a node, its profession ("Mining" or "Herbalism"), the skill it needs; nil if it isn't one
 function ns.NodeValue(name)
 	if type(name) ~= "string" then return nil end
-	local raw = ns.qdb and ns.qdb.nodes and ns.qdb.nodes[name]
-	local kind, need = nil, nil
-	if raw then kind, need = raw:match("^(%a):(%d+)|") end
+	local row = ns.NodeRow(name)   -- (QuestDB.lua)
+	local kind, need = row and row.kind, row and row.need
 	local v = 0
 	if MINING[name] then
 		kind = "M"
@@ -89,14 +84,14 @@ function ns.NodeValue(name)
 	elseif HERBS[name] then
 		kind = "H"
 		v = unitWorth(HERBS[name]) * HERB_YIELD
-	elseif not raw then
+	elseif not row then
 		return nil
 	end
 	if v <= 0 then   -- (no price for it: the companion's figure, from when the route was built)
 		local gph = ns.qdb and ns.qdb.nodeGph and ns.qdb.nodeGph[name]
 		v = gph and gph / NODES_PER_HOUR or 0
 	end
-	return math.floor(v + 0.5), kind == "M" and "Mining" or kind == "H" and "Herbalism" or nil, tonumber(need)
+	return math.floor(v + 0.5), kind == "M" and "Mining" or kind == "H" and "Herbalism" or nil, need
 end
 
 -- what your time is worth gathering while you level: the best farm's gold an hour at your level (Guide.lua's FarmFor),
@@ -162,12 +157,12 @@ function ns.NodesHere(area)
 	local out = {}
 	if not area then return out end
 	local sk = skills()
-	for name, raw in pairs(ns.qdb and ns.qdb.nodes or {}) do
-		local kind, need, zones = raw:match("^(%a):(%d+)|(.*)$")
-		local prof = kind == "M" and "Mining" or kind == "H" and "Herbalism" or nil
-		if prof and sk[prof] and sk[prof] >= tonumber(need) then
-			for z in (zones or ""):gmatch("(%d+):") do
-				if tonumber(z) == area then
+	for name in pairs(ns.qdb and ns.qdb.nodes or {}) do
+		local row = ns.NodeRow(name)
+		local prof = row.kind == "M" and "Mining" or row.kind == "H" and "Herbalism" or nil
+		if prof and sk[prof] and row.need and sk[prof] >= row.need then
+			for _, z in ipairs(row.zones) do
+				if z.area == area then
 					local v = ns.NodeValue(name)
 					if v and v > 0 then out[#out + 1] = { name = name, value = v } end
 					break
@@ -243,7 +238,7 @@ function ns.MountProgress()
 		local d = (ns.session and ns.session.startMoney) and (have - ns.session.startMoney) or 0
 		local short = math.max(0, (g.short or 0) - d)
 		local f = short > 0 and ns.FarmFor and ns.FarmFor(level) or nil
-		return { level = g.goalLevel, target = g.target, have = g.total + d,
+		return { level = g.goalLevel, target = g.target, have = g.total + d, what = g.classQuest,
 			toCome = math.max(0, (g.projected or g.total) - g.total), short = short, farm = f, measured = true,
 			hours = (f and f.gph and f.gph > 0) and short / f.gph or nil }
 	end
@@ -252,7 +247,7 @@ function ns.MountProgress()
 			local toCome = ns.GuideGoldToCome and ns.GuideGoldToCome(m.level == 60 and 61 or m.level) or 0
 			local short = math.max(0, m.gold - have - toCome)
 			local f = short > 0 and ns.FarmFor and ns.FarmFor(level) or nil
-			return { level = m.level, target = m.gold, have = have, toCome = toCome, short = short, farm = f,
+			return { level = m.level, target = m.gold, have = have, toCome = toCome, short = short, farm = f, what = m.what,
 				hours = (f and f.gph and f.gph > 0) and short / f.gph or nil }
 		end
 	end
@@ -294,7 +289,9 @@ function ns.MountLine()
 	if not (ns.MountMoney and ns.MountMoney()) then return nil end
 	local m = ns.MountProgress()
 	if not m then return nil end
-	local tip = { string.format("Mount money: %s of %s by level %d", roundGold(m.have), roundGold(m.target), m.level),
+	local tip = { string.format("Mount money: %s of %s by level %d", roundGold(m.have), roundGold(m.target), m.level)
+			.. (m.what and (m.level >= 60 and string.format(" (the %s quest chain's gold and materials; it gives the riding)", m.what)
+				or string.format(" (class training only; your class quest gives the %s)", m.what)) or ""),
 		m.measured and string.format("You'll earn ~%s more on the way, after training", roundGold(m.toCome))
 			or string.format("The route's quests pay ~%s more on the way", roundGold(m.toCome)) }
 	if m.short > 0 then
@@ -312,6 +309,7 @@ end
 -- today's prices: { {name, gph, what}, ... } best first; nil without the data
 local LOOK_AHEAD = 15
 local function nodeLevel(skill) return math.floor(skill / 5 + 10) end   -- (wowgold.gamedata.node_level)
+-- skinning a beast of a level: Classic's skill for it
 local function skinSkill(level)
 	if level <= 10 then return 1 elseif level <= 20 then return (level - 10) * 10 end
 	return level * 5
@@ -320,19 +318,18 @@ function ns.GatherPick(level)
 	if not (ns.qdb and ns.qdb.nodes) then return nil end
 	level = level or (UnitLevel and UnitLevel("player") or 1)
 	local best = { Mining = { 0 }, Herbalism = { 0 } }
-	for name, raw in pairs(ns.qdb.nodes) do
-		local kind, need = raw:match("^(%a):(%d+)|")
-		local prof = kind == "M" and "Mining" or kind == "H" and "Herbalism" or nil
-		local nl = need and nodeLevel(tonumber(need))
+	for name in pairs(ns.qdb.nodes) do
+		local row = ns.NodeRow(name)
+		local prof = row.kind == "M" and "Mining" or row.kind == "H" and "Herbalism" or nil
+		local nl = row.need and nodeLevel(row.need)
 		-- (the nodes of the zones you'll level in: from about your level to LOOK_AHEAD past it; rare ones aren't counted)
-		if prof and nl >= level - 5 and nl <= level + LOOK_AHEAD and name ~= "Silver Vein" and name ~= "Gold Vein"
-			and name ~= "Truesilver Deposit" and name ~= "Black Lotus" then
+		if prof and nl >= level - 5 and nl <= level + LOOK_AHEAD and not RARE_NODES[name] then
 			local v = ns.NodeValue(name) or 0
 			if v * NODES_PER_HOUR > best[prof][1] then best[prof] = { v * NODES_PER_HOUR, name } end
 		end
 	end
 	-- skinning: the most a beast farm's skins pay an hour at the levels ahead (Quests.lua's farms)
-	local side = (UnitFactionGroup and UnitFactionGroup("player") == "Alliance") and "A" or "H"
+	local side = ns.Side() or "H"
 	local per = ns.qdb.farms and ns.qdb.farms[side]
 	local skin = { 0 }
 	for lv = level, math.min(60, level + LOOK_AHEAD) do
@@ -608,11 +605,19 @@ function ns.HourPlan(mins)
 		cands[#cands + 1] = { title = verb .. (f.name or "") .. (zone ~= "" and (" in " .. zone) or ""), gph = f.gph,
 			sub = f.kind == "mob" and (f.skin and "kill and skin them" or "kill them for their drops") or "a gathering run" }
 	end
+	-- (a rogue's pickpocket lap at 58+, while this hour's entries there last: Pickpocket.lua)
+	local pp = ns.PickpocketHour and ns.PickpocketHour()
+	if pp then cands[#cands + 1] = pp end
 	table.sort(cands, function(x, y) return x.gph > y.gph end)
 	local best = cands[1]
 	if best and left > 0 then
-		local m = left
+		local m = math.min(left, best.maxMins or left)
 		add(best.title, best.sub or "", m, math.floor(best.gph * m / 60), { gph = best.gph })
+		-- (a way with only so many minutes, the pickpocket lap's entries: the next best fills the rest)
+		if left > 0 and cands[2] then
+			add(cands[2].title, cands[2].sub or "", left, math.floor(cands[2].gph * left / 60), { gph = cands[2].gph })
+			return { steps = steps, total = total, mins = mins, others = { cands[3], cands[4] } }
+		end
 	end
 	return { steps = steps, total = total, mins = mins, others = { cands[2], cands[3] } }
 end
@@ -629,6 +634,86 @@ function ns.HourPrint(mins)
 	for i, s in ipairs(p.steps) do
 		ns.Print(string.format("  %d. %s (%d min, ~%s)%s", i, s.title, s.mins, plain(s.gold or 0),
 			(s.sub and s.sub ~= "") and (": " .. s.sub) or ""))
+	end
+end
+
+-- ---------------------------------------------------------------- class farms
+-- Level 60 farms players report for your class (2026-12-08, the gold methods update, approved by the owner: optional
+-- suggestions, "reported by players, not measured", with the last nerf; GoldMethods.lua, from wowgold/goldmethods.py,
+-- which leaves out any that pay by broken pathing or bugged loot). Where you've run that dungeon yourself, your own
+-- measured gold an hour there (the companion's dungeon runs, per instance) is shown instead, and says so.
+local FARM_FIELDS = { "cls", "level", "low", "high", "zone", "title", "where", "needs", "nerf", "risk", "more" }
+local FARM_SOON = 5            -- shown from this many levels before the farm's
+local FARM_MEASURED_H = 0.5    -- your own hours in the dungeon before your rate is shown (wowgold.activity.MIN_HOURS)
+local function farmRow(s)
+	local f, i = {}, 0
+	for v in (s .. "|"):gmatch("([^|]*)|") do
+		i = i + 1
+		local k = FARM_FIELDS[i]
+		if k then f[k] = (k == "level" or k == "low" or k == "high") and tonumber(v) or v end
+	end
+	return f
+end
+
+-- the farms for a class (your own by default) at a level (yours): { {cls, level, low, high, zone, title, ...}, ... }
+function ns.ClassFarms(cls, level)
+	cls = cls or (UnitClass and select(2, UnitClass("player")))
+	level = level or (UnitLevel and UnitLevel("player") or 1)
+	local out = {}
+	for _, s in ipairs(ns.goldMethods and ns.goldMethods.farms or {}) do
+		local f = farmRow(s)
+		if f.cls == cls and level >= (f.level or 60) - FARM_SOON then out[#out + 1] = f end
+	end
+	return out
+end
+
+-- your own rate in a dungeon (its zone, lower case): { gph, hours, runs } from the companion's measured dungeon runs
+function ns.ClassFarmMeasured(zone)
+	local me = ns.PlayerName and ns.PlayerName()
+	local a = me and ns.data and ns.data.plan and ns.data.plan.advice and ns.data.plan.advice[me]
+	for _, r in ipairs(a and a.goal and a.goal.rates or {}) do
+		for _, i in ipairs(r.instances or {}) do
+			if type(i.zone) == "string" and i.zone:lower() == zone and (i.hours or 0) >= FARM_MEASURED_H and (i.gph or 0) > 0 then
+				return { gph = i.gph, hours = i.hours, runs = i.runs or 0 }
+			end
+		end
+	end
+	return nil
+end
+
+local farmOpen = {}
+local function range(f)
+	return (f.low == f.high or not f.high) and string.format("%dg", f.low or 0) or string.format("%d-%dg", f.low, f.high)
+end
+function ns.ClassFarmItems(items)
+	local farms = ns.ClassFarms()
+	-- (a rogue's BRD lap has its own section, Pickpocket.lua's: not listed twice)
+	if ns.PickpocketBRD and ns.PickpocketBRD() then
+		for i = #farms, 1, -1 do if farms[i].zone == "blackrock depths" then table.remove(farms, i) end end
+	end
+	if #farms == 0 then return end
+	items[#items + 1] = { header = "Farms for your class", note = "reported by players; your own rate once measured" }
+	for _, f in ipairs(farms) do
+		local key = f.cls .. ":" .. f.title
+		local m = ns.ClassFarmMeasured(f.zone)
+		local said = string.format("Players report ~%s an hour", range(f))
+		local lines = { f.where, "Needs: " .. f.needs, "Last nerf: " .. f.nerf, "Risk: " .. f.risk }
+		if f.more ~= "" then lines[#lines + 1] = f.more end
+		lines[#lines + 1] = m and string.format("Your own runs: ~%s an hour (measured, %d run%s, %.1f h). %s", plain(m.gph),
+			m.runs, m.runs == 1 and "" or "s", m.hours, said) or (said .. ", not measured")
+		items[#items + 1] = { title = f.title,
+			sub = m and string.format("Your own runs: %d, %.1f h (measured) · players report ~%s/h", m.runs, m.hours, range(f))
+				or f.where,
+			value = m and ("~" .. ns.UI.Coin(m.gph, true) .. "/h") or ("~" .. range(f) .. "/h"),
+			pill = m and "measured" or "reported", pillStyle = m and "good" or "mute",
+			tip = table.concat(lines, "\n"), tipTitle = f.title,
+			click = farmOpen[key] and "Click: hide details" or "Click: what it needs and the risks", onClick = function()
+				farmOpen[key] = not farmOpen[key]
+				if ns.RefreshDetails then ns.RefreshDetails() end
+			end }
+		if farmOpen[key] then
+			for i = 2, #lines do items[#items + 1] = { title = "   " .. lines[i], dim = true } end
+		end
 	end
 end
 
@@ -676,11 +761,15 @@ function ns.GoldItems()
 	for _, o in ipairs(p.others or {}) do
 		items[#items + 1] = { title = "Or: " .. o.title, sub = o.sub, value = "~" .. ns.UI.Coin(o.gph, true) .. "/h", dim = true }
 	end
+	-- a rogue's pickpocket lap, and this hour's dungeon entries (Pickpocket.lua, Instances.lua)
+	if ns.PickpocketItems then ns.PickpocketItems(items) end
+	if ns.DungeonEntryItems then ns.DungeonEntryItems(items) end
 	-- mount money and gathering: not for a bank character (/gf bank)
 	local bank = ns.IsBank and ns.IsBank(ns.PlayerName and ns.PlayerName())
 	local m = not bank and ns.MountProgress() or nil
 	if m then
-		items[#items + 1] = { header = "Mount money", note = "level " .. m.level }
+		items[#items + 1] = { header = "Mount money", note = "level " .. m.level .. (m.what and (m.level >= 60 and (" · the " .. m.what .. " quest chain")
+			or " · class training only") or "") }
 		items[#items + 1] = { title = string.format("%s of %s by level %d", roundGold(m.have), roundGold(m.target), m.level),
 			sub = m.measured and string.format("You'll earn ~%s more on the way, after training", roundGold(m.toCome))
 				or string.format("The route's quests pay ~%s more on the way", roundGold(m.toCome)),
@@ -709,6 +798,7 @@ function ns.GoldItems()
 				pill = have[g.name] and "yours" or nil, pillStyle = "good" }
 		end
 	end
+	if not bank then ns.ClassFarmItems(items) end
 	local here = ns.NodesHere()
 	if #here > 0 then
 		items[#items + 1] = { header = "Worth gathering here" }
@@ -779,13 +869,9 @@ end
 -- once a session per item, so it isn't sold to a vendor by mistake.
 local LOOT_ALERT_MIN, LOOT_ALERT_LEVEL = 5000, 1000   -- 50s, or 10s a level (2g at 20)
 local lootSaid = {}
-local function ahWorth(id)
-	local it = ns.data and ns.data.items and ns.data.items[id]
-	if it and it.p and (it.s or 0) >= 0.1 and not it.xp then return it.p * 0.95, it.s end
-	local p = ns.PriceInfo and ns.PriceInfo(id)
-	if p and p.price and (p.spd or 0) >= 0.1 and p.xp ~= 1 then return p.price * 0.95, p.spd end
-	return nil
-end
+-- (down to a sale every ten days on purpose: the line says when it sells slowly, "about N a week")
+local LOOT_MIN_SOLD = 0.1
+local function ahWorth(id) return ns.AHWorth(id, LOOT_MIN_SOLD) end
 local jackpotSaid = {}
 function ns.OnLooted(items)
 	if not (ns.db and ns.Print) then return end
@@ -817,7 +903,6 @@ function ns.OnLooted(items)
 		end
 	end
 end
-ns.LootSaidReset = function() lootSaid, jackpotSaid = {}, {} end   -- (tests)
 
 -- ---------------------------------------------------------------- your last session
 -- at login, a line on your last session on this character (2026-11-29, "Do all" of "a last-session summary at
@@ -832,14 +917,7 @@ function ns.LastSession()
 		if type(s) == "table" and s ~= ns.session and s.char == me and s.stop and s.start then
 			local secs = s.stop - s.start
 			if secs < LAST_MIN then return nil end
-			local loot = 0
-			for j = #(ns.db.loot or {}), 1, -1 do
-				local l = ns.LootRow(ns.db.loot[j])
-				if (l.t or 0) >= s.start and (l.t or 0) <= s.stop and l.c == s.char then
-					for id, q in pairs(l.items or {}) do loot = loot + q * ns.LootValue(tonumber(id) or id) end
-				end
-				if (l.t or 0) < s.start - 86400 then break end   -- (well before it: the rest are older)
-			end
+			local loot = ns.LootEarned(s.char, s.start, s.stop)
 			local coin = math.max(0, s.fieldMoney or 0)
 			loot = math.floor(loot)
 			return { secs = secs, coin = coin, loot = loot, earned = coin + loot, market = s.marketMoney or 0,
@@ -847,11 +925,6 @@ function ns.LastSession()
 		end
 	end
 	return nil
-end
-local function durText(secs)
-	local m = math.floor(secs / 60 + 0.5)
-	if m < 60 then return m .. " min" end
-	return string.format("%d h%s", math.floor(m / 60), m % 60 > 0 and string.format(" %d min", m % 60) or "")
 end
 function ns.LastSessionText()
 	local l = ns.LastSession()
@@ -866,7 +939,7 @@ function ns.LastSessionText()
 	if l.earned > 0 then
 		bits[#bits + 1] = string.format("~%s an hour", plain(math.floor(l.earned / math.max(l.secs / 3600, 1 / 60))))
 	end
-	return string.format("last session (%s): %s.", durText(l.secs), table.concat(bits, " · "))
+	return string.format("last session (%s): %s.", ns.HoursMinutes(l.secs), table.concat(bits, " · "))
 end
 do
 	local f = CreateFrame("Frame")
@@ -984,18 +1057,12 @@ end
 
 -- ---------------------------------------------------------------- what to farm
 -- (from the guide's Guide.lua, 2026-11-29: the split; the route's zones count when the guide is loaded)
--- skinning a beast of a level: Classic's skill for it
-local function skinSkill(level)
-	if level <= 10 then return 1 elseif level <= 20 then return (level - 10) * 10 end
-	return level * 5
-end
 
 -- what to farm at a level (2026-11-24, the owner: "add gathering to the farm stops"; and skinning): the best of the mob
 -- farms for it (Quests.lua's farms, "npc@name@copper an hour@skinning's@area:x,y,..."; the skinning counted if you skin
 -- and can skin them), and of the nodes your Mining or Herbalism can gather (nodeGph) in a zone of about your level or
 -- under (zoneLevel). { kind = "mob"|"M"|"H", name, gph, area, x, y, npc, skin } or nil
 local OFF_ROUTE = 0.6   -- a farm or node zone the route doesn't go through: this share of its worth
-local RARE_NODES = { ["Silver Vein"] = true, ["Gold Vein"] = true, ["Truesilver Deposit"] = true, ["Black Lotus"] = true }
 local farmFor, farmAt = {}, 0
 function ns.FarmFor(level)
 	-- (kept 10 s, by level and where you are: vendor and trainer tooltips ask on every hover; 2026-12-05, the review)
@@ -1007,7 +1074,7 @@ function ns.FarmFor(level)
 	return farmFor[key] or nil
 end
 function ns.FarmForNow(level)
-	local side = (UnitFactionGroup and UnitFactionGroup("player") == "Alliance") and "A" or "H"
+	local side = ns.Side() or "H"
 	local per = ns.qdb and ns.qdb.farms and ns.qdb.farms[side]
 	local skills = {}
 	for _, p in ipairs(ns.MyProfessions and ns.MyProfessions() or {}) do skills[p.name] = p.rank end
@@ -1038,21 +1105,23 @@ function ns.FarmForNow(level)
 		end
 	end
 	local zl = ns.qdb and ns.qdb.zoneLevel or {}
-	for node, raw in pairs(ns.qdb and ns.qdb.nodes or {}) do
-		local prof, need, zones = raw:match("^(%a):(%d+)|(.*)$")
+	for node in pairs(ns.qdb and ns.qdb.nodes or {}) do
+		local row = ns.NodeRow(node)
+		local prof = row.kind
 		local have = prof == "M" and skills.Mining or prof == "H" and skills.Herbalism or nil
 		local gph = ns.qdb.nodeGph and ns.qdb.nodeGph[node]
 		-- (never a rare one: they spawn in place of a common node and can't be farmed. 2026-11-29, the gold plan's dry
 		-- run: "Mine Silver Vein in Westfall")
-		if have and gph and have >= tonumber(need) and not RARE_NODES[node] then
+		if have and gph and row.need and have >= row.need and not RARE_NODES[node] then
 			local pick
-			for z, n, x, y in (zones or ""):gmatch("(%d+):(%d+):([%d.]+),([%d.]+)") do
-				local zlv = zl[tonumber(z)]
+			for _, zr in ipairs(row.zones) do
+				local z, n = zr.area, zr.count
+				local zlv = zl[z]
 				-- (the zone you're in counts HERE_FIRST times: 2026-11-29, the owner's screenshot, "Gather Earthroot in
 				-- Durotar" for a character in the Barrens, which has it too)
-				local w = tonumber(n) * (onRoute[tonumber(z)] and 1 or OFF_ROUTE) * (tonumber(z) == here and HERE_FIRST or 1)
+				local w = n * (onRoute[z] and 1 or OFF_ROUTE) * (z == here and HERE_FIRST or 1)
 				if zlv and zlv <= level + 2 and zlv >= level - 15 and (not pick or w > pick.w) then
-					pick = { area = tonumber(z), n = tonumber(n), w = w, x = tonumber(x), y = tonumber(y) }
+					pick = { area = z, n = n, w = w, x = zr.x, y = zr.y }
 				end
 			end
 			if pick then

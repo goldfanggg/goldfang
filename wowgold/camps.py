@@ -28,6 +28,11 @@ FOREVER_ID, ODD_OVER = 200000, 20
 # not a camp (2026-12-01 in game, the owner in the Barrens, the arrow to Thunder Bluff's trainer: "camp, level 47 (Sky
 # Earthtotem)", a Forever NPC on Thunder Bluff's mesas among the Bluffwatchers)
 TOWN_NEAR = 6.0
+# a Forever NPC's spots PATROL_MIN or more, each about PATROL_STEP map percent or less from the next: where one mob
+# roams, not a camp (2026-12-08 in game, the owner in the Charred Vale: "Elite camp, level 25" under every harpy and the
+# Gaea Dirt Mound, from Primordial Anomaly's 52 spots strung 0.7% apart along a path: one roaming elite, a circle over
+# the vale). 420 of Forever's 1,973 groups; Classic's own camps aren't touched
+PATROL_MIN, PATROL_STEP = 20, 1.0
 
 
 def _clusters(pts: list) -> list[list]:
@@ -46,6 +51,14 @@ def _clusters(pts: list) -> list[list]:
             i += 1
         out.append(group)
     return out
+
+
+def _patrol(g: list) -> bool:
+    """a roaming mob's path, not a camp: PATROL_MIN spots or more, each PATROL_STEP or less from its nearest (median)"""
+    if len(g) < PATROL_MIN:
+        return False
+    nn = sorted(min(((x - a) ** 2 + (y - b) ** 2) ** 0.5 for (a, b) in g if (a, b) != (x, y)) for (x, y) in g)
+    return nn[len(nn) // 2] <= PATROL_STEP
 
 
 def build(addons: str) -> dict[int, str]:
@@ -84,6 +97,8 @@ def build(addons: str) -> dict[int, str]:
                 towns[area].extend(xy)
             for g in _clusters(sorted(xy)):
                 if len(g) < MIN_SPAWNS:
+                    continue
+                if nid >= FOREVER_ID and _patrol(g):
                     continue
                 cx, cy = sum(p[0] for p in g) / len(g), sum(p[1] for p in g) / len(g)
                 rad = max(((p[0] - cx) ** 2 + (p[1] - cy) ** 2) ** 0.5 for p in g)
@@ -257,7 +272,6 @@ def lift_of(spawns: dict, escort, own: set, qlvl, camps: dict, mobs: dict, yards
 FIGHT_TOP = 63  # levels: an NPC over this isn't a mob (Forever's 9999; Danger.lua's HOLD_TOP)
 FIGHT_NEAR = 3  # levels over the quest's: a kind at most this far over it is one it's done on (Guide.lua's FIGHT_NEAR)
 FIGHT_POP = 5   # spawns: a kind with fewer is a named one, counted only when there's nothing else (Guide.lua's fightLevel)
-OWN_OVER = 2    # levels: objectives whose fight is more than this over you wait (journey.HARD_OVER - 1)
 
 
 def fight_level(x: dict, npcs: dict, items: dict):
@@ -287,15 +301,6 @@ def fight_level(x: dict, npcs: dict, items: dict):
     lvl = sum(c * (m["min"] + min(m["max"], m["min"] + 2)) / 2 for m, c in use) / w   # (a spread of 2 at most: 16-60)
     top = max(use, key=lambda r: r[1])[0]
     return lvl, min(m["min"] for m, _ in use), max(m["max"] for m, _ in use), top.get("name")
-
-
-def own_lift(x: dict, npcs: dict, items: dict) -> int:
-    """the level a quest's objectives are offered from for its own mobs: within OWN_OVER of the fight's level, or of the
-    quest's own, the higher (Guide.lua's holdOf); 0 with no mobs"""
-    f = fight_level(x, npcs, items)
-    if not f:
-        return 0
-    return max(int(x.get("lvl") or 0), math.floor(f[0])) - OWN_OVER
 
 
 def hold_lifts(db: dict, quests: dict | None = None) -> dict[int, int]:

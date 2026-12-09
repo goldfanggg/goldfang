@@ -305,6 +305,22 @@ def test_flips_never_spend_the_reserve():
     assert L.execute("return GoldfangAHFrame.actionText") == "Nothing left to do here"
 
 
+def test_a_flip_checks_the_reserve_again_at_the_quote_and_at_confirm():
+    # (the 2026-12-08 review: the reserve was checked when the offer was made, only your gold at confirm)
+    L, ns, calls = boot()
+    L.execute("MOCK.fire('PLAYER_INTERACTION_MANAGER_FRAME_SHOW', 21)")
+    ns.AHTab("flip")
+    label = lambda: L.execute("return GoldfangAHFrame.actionText")
+    ns.AHClick()
+    L.execute("MOCK.fire('COMMODITY_PRICE_UPDATED', 240, 1200)")
+    assert label() == "Buy Tin Ore x5 for 12s 00c (2s 40c each)"
+    # your gold changed since (a repair, mail): 12s more would now dip into what you keep back
+    money = L.execute("return GetMoney()")
+    L.execute(f"SlashCmdList.GOLDFANG('reserve {(money - 1100) // 100}s')")
+    ns.AHClick()
+    assert "buy 2771 5" not in calls() and not label().startswith("Buy Tin Ore")
+
+
 def test_merchant_panel_buys_vendor_flips_and_sells_only_what_the_ah_wont_pay_for():
     L, ns, calls = boot()
     L.execute("MOCK.fire('PLAYER_INTERACTION_MANAGER_FRAME_SHOW', 5)")
@@ -562,3 +578,13 @@ def test_vendor_flips_follow_your_faction(con, addons, monkeypatch):  # noqa: F8
     _region(con, RECIPE, DBMarket=50000, DBRegionMarketAvg=50000, DBRegionSaleAvg=50000, DBRegionSoldPerDay=1.6, DBRegionSaleRate=0.6)
     where = lambda f: [w["npc"] for w in O.vendor_flips(con, addons, 0.2, faction=f)[0]["where"]]
     assert where("A") == [5001] and where("H") == [5002] and sorted(where("B")) == [5001, 5002]
+
+
+def test_only_the_dips_that_bounce_are_dips(monkeypatch):
+    # (2026-12-09, the backtest of 44,181 dips: those that sell 5+ a day region-wide and are down 10%+ over the week too
+    # came back a median 14% the next day; the rest didn't: a spike wearing off, or a thin market)
+    two = {1: (-0.3, 48), 2: (-0.3, 48), 3: (-0.3, 48), 4: (-0.05, 48)}
+    week = {1: (-0.2, 167), 2: (-0.02, 167), 3: (-0.2, 167), 4: (-0.3, 167)}
+    monkeypatch.setattr(O, "price_trends", lambda con, days=O.TREND_DAYS: two if days == O.DIP_DAYS else week)
+    monkeypatch.setattr(O, "_region_sold", lambda con: {1: 12.0, 2: 40.0, 3: 3.9, 4: 50.0})
+    assert O.dips(None) == {1: -0.3}     # 2: at its usual price again; 3: sells 3.9 a day; 4: no 2-day dip

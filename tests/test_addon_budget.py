@@ -193,7 +193,7 @@ def test_do_now_best_gold_and_skill_aware_hints():
     assert "mine Iron Deposit at Mining 125 (you: 118)" in t                                  # skill-aware hint
     best = t[t.index("Best gold for your time"):]
     assert best.index("Mine Silver Vein") < best.index("Mine Tin Vein")                       # most valuable first
-    assert "you found it in The Barrens" in best and "Classic spawns: Hillsbrad Foothills" in best
+    assert "you found it in The Barrens" in best and "Where to mine: Hillsbrad Foothills" in best
     assert "Next: Iron Deposit at Mining 125 (you: 118)" in best
 
 

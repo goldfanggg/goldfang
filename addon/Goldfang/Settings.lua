@@ -236,7 +236,7 @@ local function goalItems(me)
 		end }
 	items[#items + 1] = { title = "Gold", sub = plain(g.gold or DEFAULT_GOAL.gold) .. " (class training to the level is added for you)",
 		icon = "Interface\\Icons\\INV_Misc_Coin_02", click = "Click: set it (e.g. 1000g).",
-		onClick = function() ns.Prompt("Gold to reach (e.g. 100g, 1000g, 50g 50s):", g.gold and ns.UI.Plain(ns.MoneyShort(g.gold)) or "100g",
+		onClick = function() ns.Prompt("Gold to reach (e.g. 100g, 1000g, 50g 50s):", g.gold and ns.UI.PlainShort(g.gold) or "100g",
 			function(t) local v = ns.ParseMoney(t); if v and v > 0 then ns.SetGoalField("gold", v) end end) end }
 	items[#items + 1] = { title = "Level", sub = g.level and tostring(g.level) or "none: gold only, no leveling",
 		icon = "Interface\\Icons\\Spell_Holy_SurgeOfLight", click = "Click: set it (empty = gold only).",
@@ -262,6 +262,30 @@ local function goalItems(me)
 	return items
 end
 
+-- Mount money's target at 60 (2026-11-24, the owner: "1000g (Classic)", settable; "yes do both"). A Paladin's or
+-- Warlock's class quest gives the riding and mount at 60 (ns.ClassQuestRides, 2026-12-08), so theirs is the quest's own
+-- costs (ns.ClassMountCost): the row says so, and still sets the target for your other characters
+local function goal60Row(s, extra)
+	local g60 = s.goal60 or 10000000
+	local rides = ns.ClassQuestRides and ns.ClassQuestRides(60)
+	local cost, name, missing
+	if ns.ClassMountCost then cost, name, missing = ns.ClassMountCost() end
+	local unpriced = tonumber(missing) or 0
+	return { title = "Gold at 60", sub = rides and ("Your class quests give Journeyman Riding and the " .. (name or "class mount") ..
+			" at 60, so Mount money aims for " .. (cost and string.format("the chain's gold and materials (~%s today%s)",
+				ns.MoneyApprox and ns.MoneyApprox(cost) or ns.UI.PlainShort(cost),
+				unpriced > 0 and string.format(", %d material%s not priced", unpriced, unpriced == 1 and "" or "s") or "")
+				or "the chain's costs"))
+			or ("What Mount money aims for at 60, the epic mount (Classic: ~1,000g with riding)" .. (extra or "")),
+		pill = rides and "class quest" or ns.UI.PlainShort(g60), pillStyle = rides and "info" or "good",
+		click = rides and "Click: set the target for your other characters." or "Click: set it.", onClick = function()
+			ns.Prompt("Gold to have at 60 (e.g. 1000g, 800g):", ns.UI.PlainShort(g60), function(t)
+				local v = ns.ParseMoney(t)
+				if v and v > 0 then ns.SetGoal60(v) end
+			end)
+		end }
+end
+
 -- Levelling guide: the guide itself, the route it takes and what goes in it
 local function guideItems()
 	local items, s = {}, ns.db.settings
@@ -273,14 +297,7 @@ local function guideItems()
 		items[#items + 1] = toggleRow("Mount money", ns.MountMoney and ns.MountMoney() or false, "Your mount money on Today " ..
 			"and the Gold page, what nodes here are worth, and what a vendor's or trainer's price does to it (this character)",
 			function() if ns.SetMountMoney then ns.SetMountMoney(not ns.MountMoney()) end end)
-		local g60 = s.goal60 or 10000000
-		items[#items + 1] = { title = "Gold at 60", sub = "What Mount money aims for at 60, the epic mount (Classic: ~1,000g " ..
-			"with riding)", pill = ns.UI.Plain(ns.MoneyShort(g60)), pillStyle = "good", click = "Click: set it.", onClick = function()
-				ns.Prompt("Gold to have at 60 (e.g. 1000g, 800g):", ns.UI.Plain(ns.MoneyShort(g60)), function(t)
-					local v = ns.ParseMoney(t)
-					if v and v > 0 then ns.SetGoal60(v) end
-				end)
-			end }
+		items[#items + 1] = goal60Row(s)
 		items[#items + 1] = toggleRow("Learn from your play", s.learn ~= false, "Where you walk, where you find mobs and NPCs, " ..
 			"how long quests take you: kept on your PC, and shared if you share leveling data, whichever guide you follow",
 			function() s.learn = s.learn == false end)
@@ -308,16 +325,7 @@ local function guideItems()
 		"you're behind for the level 40 and 60 mounts, an AH stop in town when your bags hold enough to sell, what nodes " ..
 		"here are worth, and after 60 the quests that pay well (this character)",
 		function() if ns.SetMountMoney then ns.SetMountMoney(not ns.MountMoney()) end end)
-	-- Mount money's target at 60 (2026-11-24, the owner: "1000g (Classic)", settable; "yes do both")
-	local g60 = s.goal60 or 10000000
-	items[#items + 1] = { title = "Gold at 60", sub = "What Mount money aims for at 60, the epic mount (Classic: ~1,000g " ..
-		"with riding); the farm stops go by it", pill = ns.UI.Plain(ns.MoneyShort(g60)), pillStyle = "good",
-		click = "Click: set it.", onClick = function()
-			ns.Prompt("Gold to have at 60 (e.g. 1000g, 800g):", ns.UI.Plain(ns.MoneyShort(g60)), function(t)
-				local v = ns.ParseMoney(t)
-				if v and v > 0 then ns.SetGoal60(v) end
-			end)
-		end }
+	items[#items + 1] = goal60Row(s, "; the farm stops go by it")
 	items[#items + 1] = toggleRow("Travel steps", s.guideTravel ~= false, "Flight paths to learn and fly, your hearth, " ..
 		"boats and zeppelins, an inn to make home", function()
 			s.guideTravel = s.guideTravel == false
@@ -372,6 +380,8 @@ local function questItems()
 		"party's Goldfang (the game's addon messages) and theirs show in the guide box; with Learn from your play on, " ..
 		"so do the routes you've walked, for the arrow and the map's line", function()
 			s.partySync = s.partySync == false
+			-- (off: what your party's Goldfang sent is let go too)
+			if s.partySync == false and type(ns.party) == "table" then for k in pairs(ns.party) do ns.party[k] = nil end end
 			if ns.RefreshTracker then ns.RefreshTracker() end
 		end)
 	return items
@@ -384,7 +394,7 @@ local function moneyItems()
 	items[#items + 1] = { header = "Money" }
 	items[#items + 1] = { title = "Reserve", sub = "Kept out of every budget (crafts, flips, mats): " .. plain(ns.Reserve()),
 		icon = "Interface\\Icons\\INV_Misc_Bag_10", click = "Click: set it.",
-		onClick = function() ns.Prompt("Gold to keep back (e.g. 10s, 1g):", ns.UI.Plain(ns.MoneyShort(ns.Reserve())), function(t)
+		onClick = function() ns.Prompt("Gold to keep back (e.g. 10s, 1g):", ns.UI.PlainShort(ns.Reserve()), function(t)
 			local v = ns.ParseMoney(t); if v then s.reserve = v; if ns.RefreshPlan then ns.RefreshPlan() end end end) end }
 	items[#items + 1] = { title = "Max AH price", sub = string.format("Buy tab: up to %d%% of the plan's price", ns.MaxPricePct()),
 		icon = "Interface\\Icons\\INV_Misc_Coin_01", click = "Click: set it.",

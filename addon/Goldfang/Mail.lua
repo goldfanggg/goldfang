@@ -11,7 +11,7 @@ local TITLE_H = 24
 local POSTAGE = 30                 -- copper per mail
 local MAX_ATTACH = ATTACHMENTS_MAX_SEND or 12
 
-local function secret(v) return issecretvalue and issecretvalue(v) end
+local secret = ns.Secret
 local function name(id) return ns.ItemName and ns.ItemName(id) or ("item " .. tostring(id)) end
 
 local panel, tasks, mailOpen, sending = nil, {}, false, nil

@@ -116,7 +116,7 @@ function ns.GuideWhere(st, entry)
 		end
 		-- (goal: which objective a candidate is for: a camp's target, below; gname: that objective's name, the mob, object
 		-- or item, for pt.here)
-		local cands, isNpc, goal, gname, buy = {}, {}, {}, {}, {}
+		local cands, isNpc, goal, gname, buy, summon = {}, {}, {}, {}, {}, {}
 		local function npcCand(n, g, nm) cands[#cands + 1] = n; isNpc[#cands] = true; goal[#cands] = g; gname[#cands] = nm end
 		-- (an item it needs first that you haven't got: where to get it, and nothing else of it yet, needFirst)
 		local need = getItem or needFirst(Q, entry)
@@ -132,7 +132,19 @@ function ns.GuideWhere(st, entry)
 		for pass = 1, 2 do
 		if pass == 2 then loose = #cands == 0 and #open > 0 end
 		if #cands == 0 and (pass == 1 or loose) then
-		for _, nid in ipairs(Q.obj and Q.obj[1] or {}) do local n = ns.QNpc(nid); if n and wanted("n" .. nid, n.name) and not tool("n" .. nid) then npcCand(n, "n" .. nid, n.name) end end
+		for _, nid in ipairs(Q.obj and Q.obj[1] or {}) do
+			local n = ns.QNpc(nid)
+			local nm = n and n.name or nil
+			-- (one an object summons: the object, "Use the Resonite Cask: Goggeroc appears"; 2026-12-08 in game, the owner
+			-- sent to "Kill Goggeroc", who only comes from the cask: "needed to click the stone and spawn goggeroc")
+			local objs = Q.use and Q.use[nid]
+			if objs and wanted("n" .. nid, nm) and not tool("n" .. nid) then
+				for _, oid in ipairs(objs) do
+					local o = ns.QObject(oid)
+					if o then cands[#cands + 1] = o; goal[#cands] = "n" .. nid; gname[#cands] = nm or o.name; summon[#cands] = nm or "it" end
+				end
+			elseif n and wanted("n" .. nid, n.name) and not tool("n" .. nid) then npcCand(n, "n" .. nid, n.name) end
+		end
 		for _, oid in ipairs(Q.obj and Q.obj[2] or {}) do local o = ns.QObject(oid); if o and not tool("o" .. oid) then cands[#cands + 1] = o; goal[#cands] = "o" .. oid; gname[#cands] = o.name end end
 		for _, iid in ipairs(Q.obj and Q.obj[3] or {}) do
 			local it = ns.QItem(iid)
@@ -141,7 +153,7 @@ function ns.GuideWhere(st, entry)
 				for _, oid in ipairs(it.objects or {}) do local o = ns.QObject(oid); if o then cands[#cands + 1] = o; goal[#cands] = "i" .. iid; gname[#cands] = it.name end end
 				-- (one nothing drops: a vendor of your faction's that sells it, "Buy Coarse Thread": 2026-11-28 in game)
 				if #(it.npcs or {}) == 0 and #(it.objects or {}) == 0 then
-					local mine = UnitFactionGroup and UnitFactionGroup("player") == "Alliance" and "A" or "H"
+					local mine = ns.Side() or "H"
 					for _, nid in ipairs(it.vendors or {}) do
 						local n = ns.QNpc(nid)
 						if n and type(n.f) == "string" and n.f:find(mine, 1, true) then
@@ -168,7 +180,7 @@ function ns.GuideWhere(st, entry)
 			end
 			if p then
 				local d = (p.area == area and px) and ((p.x - px) ^ 2 + (p.y - py) ^ 2) or 1e9
-				if not bd or d < bd then pt, who, bd, npc = p, c, d, isNpc[i]; if pt then pt.buy, pt.goal = buy[i], goal[i] end end
+				if not bd or d < bd then pt, who, bd, npc = p, c, d, isNpc[i]; if pt then pt.buy, pt.goal, pt.summons = buy[i], goal[i], summon[i] end end
 				-- (l: where players found it, not the data's: Learn.lua's spawns, or a record of only those)
 				local l = (pts ~= nil and pts ~= (c.spawns or {})[area]) or c.learned == true
 				seen[#seen + 1] = { p = p, c = c, d = d, npc = isNpc[i], n = math.floor(#(pts or {}) / 2), g = goal[i], nm = gname[i], i = i, l = l }
@@ -191,7 +203,7 @@ function ns.GuideWhere(st, entry)
 			if cur and rare(cur) then
 				local alt
 				for _, s in ipairs(seen) do if not rare(s) and (not alt or s.d < alt.d) then alt = s end end
-				if alt then pt, who, bd, npc = alt.p, alt.c, alt.d, alt.npc; pt.buy, pt.goal = buy[alt.i], alt.g end
+				if alt then pt, who, bd, npc = alt.p, alt.c, alt.d, alt.npc; pt.buy, pt.goal, pt.summons = buy[alt.i], alt.g, summon[alt.i] end
 			end
 		end
 		local spot, via = nil, {}
@@ -386,8 +398,7 @@ ns.GuideOwnVerb = ownVerb   -- (tests)
 
 -- an NPC objective's verb: one friendly to you is found (talked to, escorted), the rest killed
 local function npcVerb(n)
-	local mine = UnitFactionGroup and UnitFactionGroup("player")
-	local side = (mine == "Alliance" and "A") or (mine == "Horde" and "H") or nil
+	local side = ns.Side()
 	if n and side and type(n.f) == "string" and n.f:find(side, 1, true) then return "Find" end
 	return "Kill"
 end
@@ -615,6 +626,9 @@ function ns.GuideText(st, entry)
 		title, lines, whom = needWords(need, where) .. tags, nil, (where and where.who or "") .. " · for " .. (label or name)
 	elseif where and where.buy then   -- (an item a vendor sells and nothing drops: buy it)
 		title, lines, whom = "Buy " .. where.buy .. tags, nil, (where.who or "a vendor") .. " · for " .. (label or name)
+	elseif where and where.summons then   -- (a target an object summons: the object first, GuideWhere)
+		title, lines = "Use the " .. (where.who or "object") .. ": " .. where.summons .. " appears" .. tags, nil
+		whom = "then kill " .. where.summons .. " · for " .. (label or name)
 	end
 	local item = not entry and ownDrop(st.q)
 	if item then   -- (not in your log yet: what drops the item that starts it, ownDrop)
@@ -1028,14 +1042,9 @@ function ns.GuideAsYouGo()
 		for _, e in ipairs(entries) do
 			local Q = not e.complete and not skip[e.id] and ns.Quest(e.id)
 			if Q and Q.obj then
-				local ids = {}
-				for _, nid in ipairs(Q.obj[1] or {}) do ids[#ids + 1] = nid end
-				for _, iid in ipairs(Q.obj[3] or {}) do
-					local it = ns.QItem and ns.QItem(iid)
-					for _, nid in ipairs(it and it.npcs or {}) do ids[#ids + 1] = nid end
-				end
+				-- (each mob once: one both killed and dropping an item was counted twice till 2026-12-08)
 				local lists, onMap = {}, false
-				for _, nid in ipairs(ids) do
+				for nid in pairs(ns.QuestMobSet(e.id)) do
 					local n = ns.QNpc(nid)
 					local pts = n and n.spawns and n.spawns[area]
 					if pts and #pts > 0 then onMap = true end

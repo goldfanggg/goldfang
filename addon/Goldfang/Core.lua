@@ -52,15 +52,18 @@ local function countsOf(v)
 	for id, n in v:gmatch("(%d+):([%d.]+)") do t[tonumber(id)] = tonumber(n) end
 	return t
 end
+-- 2026-12-07 (dungeon runs: rested XP and group size apart from the game's rates): rx the rested XP used (the pool's
+-- drop: the kills' bonus), g the group's size (1 solo), gi in an instance the members in it with you; added at the end,
+-- empty when unknown, and the empty ones at the end left off (older readers ignore what's after their last field)
 function ns.MinuteString(r)
-	return table.concat({ field(r.t), field(r.c), field(r.f), field(r.x), field(r.m), field(r.z), field(r.d), field(r.s),
-		field(r.tp), field(r.sn), field(r.op) }, ";")
+	return (table.concat({ field(r.t), field(r.c), field(r.f), field(r.x), field(r.m), field(r.z), field(r.d), field(r.s),
+		field(r.tp), field(r.sn), field(r.op), field(r.rx), field(r.g), field(r.gi) }, ";"):gsub(";+$", ""))
 end
 function ns.MinuteRow(r)
 	if type(r) ~= "string" then return r end
 	local f = splitRow(r)
 	return { t = num(f[1]), c = text(f[2]), f = num(f[3]), x = num(f[4]), m = num(f[5]), z = text(f[6]), d = num(f[7]),
-		s = num(f[8]), tp = num(f[9]), sn = num(f[10]), op = num(f[11]) }
+		s = num(f[8]), tp = num(f[9]), sn = num(f[10]), op = num(f[11]), rx = num(f[12]), g = num(f[13]), gi = num(f[14]) }
 end
 function ns.LootString(r)
 	return table.concat({ field(r.t), field(r.c), field(r.k), field(r.coin), field(r.z), idCounts(r.items), idCounts(r.n) }, ";")
@@ -171,6 +174,18 @@ function ns.MoneyShort(copper)
 	local sign = copper < 0 and "-" or ""
 	local s = floor(math.abs(copper) / 100 + 0.5)
 	return string.format("%s%dg %02ds", sign, floor(s / 100), s % 100)
+end
+
+-- how long ago a time was: "just now" (under a minute, or a PC clock behind it), "12 min ago", "3h ago", "2d ago"; "a while
+-- ago" for no time (2026-12-08: four ways, one in minutes only, "1440 min ago" for a day; two callers asked for this
+-- one before it was here and always said "a while")
+function ns.Ago(t)
+	if not t then return "a while ago" end
+	local s = time() - t
+	if s < 60 then return "just now" end
+	if s >= 86400 then return floor(s / 86400) .. "d ago" end
+	if s >= 3600 then return floor(s / 3600) .. "h ago" end
+	return floor(s / 60) .. " min ago"
 end
 
 -- "1g 20s", "50s", "75c", "2g", "0" -> copper (nil if unreadable)
@@ -490,10 +505,59 @@ local function StartSession()
 end
 
 -- a game answer that may be secret (2026-12-05 in game: UnitIsAFK("player") came back a secret boolean, and "not" on
--- it is an error): the answer, or nil when it's secret
+-- it is an error, as are comparing it and arithmetic): ns.Secret(v) says so; ns.Known(v) is the answer, or nil when it's
+-- secret; ns.Readable(v) is true for a value there that isn't secret. One set for every file (2026-12-08: ~25 files
+-- had their own copy, and some tested a value before asking whether it was secret); a file keeps a local alias
+local function secret(v) return issecretvalue and issecretvalue(v) end
 local function known(v)
 	if issecretvalue and issecretvalue(v) then return nil end
 	return v
+end
+ns.Secret, ns.Known = secret, known
+function ns.Readable(v) return v ~= nil and not secret(v) end
+-- the group, combat and instance answers, each guarded (2026-12-08: grouped() and the combat checks were guarded in
+-- some files and not others). Grouped: a party, not a raid; InGroup: either
+function ns.Grouped() return known(IsInGroup and IsInGroup()) and not known(IsInRaid and IsInRaid()) end
+function ns.InGroup() return known(IsInGroup and IsInGroup()) end
+-- in a fight: the game's lockdown or the player's own combat flag (each read on its own: "a or b" tests a)
+function ns.InCombat()
+	return known(InCombatLockdown and InCombatLockdown()) or known(UnitAffectingCombat and UnitAffectingCombat("player")) or false
+end
+-- party messages (party sync, its walked paths, the gold race): a sender's name without its realm ("Name-Realm"), and
+-- whether it's you: your own messages come back to you, and Forever's names have surnames, so both your full name
+-- (ns.PlayerName) and the game's first name count (2026-12-08: each file had its own copy of both)
+function ns.ShortName(name) return type(name) == "string" and (name:match("^([^%-]+)") or name) or nil end
+function ns.IsMe(who)
+	if who == nil then return false end
+	local mine = ns.PlayerName and ns.ShortName(ns.PlayerName()) or nil
+	return who == mine or who == known(UnitName and UnitName("player"))
+end
+-- your side as the quest data spells it: "A", "H", or nil when the game won't say (2026-12-08: ~15 copies, most making
+-- anything but the Alliance the Horde); a caller that wants a side whatever says so at the call (ns.Side() or "H")
+-- (kept for the moment, ns.KeptKey: ~10 asks a frame, the guide's, the arrow's and the pins'. 2026-12-08)
+local sideKey, sideKept = nil, nil
+function ns.Side()
+	local kk = ns.keptKey
+	if kk and kk == sideKey then return sideKept end
+	local f = known(UnitFactionGroup and UnitFactionGroup("player"))
+	local s = (f == "Alliance" and "A") or (f == "Horde" and "H") or nil
+	sideKey, sideKept = kk, s
+	return s
+end
+-- the kind of instance you're in ("party", "raid", "pvp", "arena", ...; "instance" when the game won't say), nil outside
+function ns.InstanceKind()
+	if not IsInInstance then return nil end
+	local ok, inside, kind = pcall(IsInInstance)
+	if not ok or not known(inside) then return nil end
+	if type(kind) ~= "string" or secret(kind) or kind == "none" then return "instance" end
+	return kind
+end
+-- a raid, a battleground or an arena: no quests to route and nothing to plan there, so the guide's work-outs and the
+-- crowd sampling stop, and the Next box keeps its heavier rows as they were (2026-12-09, the owner: "reduced usage
+-- during raids")
+function ns.InBigInstance()
+	local k = ns.InstanceKind()
+	return k == "raid" or k == "pvp" or k == "arena"
 end
 -- Time out in the world: not resting (cities and inns are rest areas) and not AFK where the client says so.
 -- fieldSecs / fieldMoney measure what playing out in the world earns; marketMoney is AH, mail, bank and trade.
@@ -539,13 +603,52 @@ function ns.SessionStats()
 	return delta, delta / hours, time() - s.start
 end
 
+-- what the AH leaves you of a sale (its 5% cut; 2026-12-08: a bare 0.95 in ~15 places)
+local AH_KEEP = 0.95
+ns.AH_KEEP = AH_KEEP
+
+-- one unit's worth on the AH, after the cut, where it really sells (minSold sales a day or more: 1 unless given), held to
+-- a vendor's selling price (ns.WorthCap); not an item your posts of mostly come back unsold (xp). The companion's price
+-- first, then the feed's or your own scans' (ns.PriceInfo). nil where it doesn't sell; and its sales a day.
+-- (2026-12-08: the gold plan's, the bags' and the loot alert's each had their own copy)
+function ns.AHWorth(id, minSold)
+	minSold = minSold or 1
+	local it = ns.data and ns.data.items and ns.data.items[id]
+	if it and it.p and (it.s or 0) >= minSold and not it.xp then return ns.WorthCap(id, it.p) * AH_KEEP, it.s end
+	local p = ns.PriceInfo and ns.PriceInfo(id)
+	if p and p.price and (p.spd or 0) >= minSold and p.xp ~= 1 then return ns.WorthCap(id, p.price) * AH_KEEP, p.spd end
+	return nil
+end
+
 -- What one looted item is worth, as the pipeline values loot (wowgold.activity.item_values): the AH price after the cut
--- where the item sells every day, else what a vendor pays; the better of the two.
+-- where the item sells every day, else what a vendor pays; the better of the two. (The AH's held to a vendor's selling
+-- price, as the pipeline's is: ns.WorthCap.) Kept apart from ns.AHWorth on purpose (2026-12-08): session earnings, the
+-- last session and the brag line match what the companion counts for the same loot, which neither skips items that
+-- expire unsold nor reads the price feed
 function ns.LootValue(itemID)
 	local it = ns.data and ns.data.items and ns.data.items[itemID]
 	local vendor = (ns.VendorPrice and ns.VendorPrice(itemID)) or 0
-	local ah = (it and it.p and (it.s or 0) >= 1) and it.p * 0.95 or 0
+	local ah = (it and it.p and (it.s or 0) >= 1) and (ns.WorthCap and ns.WorthCap(itemID, it.p) or it.p) * AH_KEEP or 0
 	return math.max(vendor, ah)
+end
+
+-- what char's loot from `from` to `to` (nil: now) sells for (ns.LootValue), copper. The log's rows go in as you loot, so
+-- they're in time order: the look goes back from the newest, reads only a row's time till it's in the window, and stops
+-- at the first older than it (2026-12-08: the session's earnings, the last session and the brag line each had their
+-- own; the brag line decoded the whole log every time)
+function ns.LootEarned(char, from, to)
+	local loot, log = 0, ns.db and ns.db.loot or {}
+	for i = #log, 1, -1 do
+		local t = ns.RowTime(log[i]) or 0
+		if t < from then break end
+		if not to or t <= to then
+			local l = ns.LootRow(log[i])
+			if l.c == char then
+				for id, q in pairs(l.items or {}) do loot = loot + q * ns.LootValue(tonumber(id) or id) end
+			end
+		end
+	end
+	return loot
 end
 
 -- What this session earned out in the world (2026-11-14: "mail things to my bank ... tracked as profit from that
@@ -555,14 +658,7 @@ end
 function ns.SessionEarned()
 	local s = ns.session
 	if not s or not ns.db then return nil end
-	local loot, log = 0, ns.db.loot or {}
-	for i = #log, 1, -1 do
-		local l = ns.LootRow(log[i])
-		if (l.t or 0) < s.start then break end
-		if l.c == s.char then
-			for id, q in pairs(l.items or {}) do loot = loot + q * ns.LootValue(tonumber(id) or id) end
-		end
-	end
+	local loot = ns.LootEarned(s.char, s.start)
 	local coin = math.max(0, s.fieldMoney or 0)
 	local hours = math.max((time() - s.start) / 3600, 1 / 60)
 	return coin + loot, coin, loot, (coin + loot) / hours
@@ -1062,9 +1158,9 @@ SlashCmdList.GOLDFANG = function(msg)
 	elseif msg == "goal60" or msg:match("^goal60 ") then   -- Mount money's target at 60
 		local v = ns.ParseMoney and ns.ParseMoney(msg:match("^goal60%s+(.+)$") or "")
 		if v and v > 0 and ns.SetGoal60(v) then
-			ns.Print("Gold at 60: " .. ns.UI.Plain(ns.MoneyShort(v)) .. " (Mount money aims for it).")
+			ns.Print("Gold at 60: " .. ns.UI.PlainShort(v) .. " (Mount money aims for it).")
 		else
-			ns.Print("Gold at 60: " .. ns.UI.Plain(ns.MoneyShort(ns.db.settings.goal60 or 10000000)) .. " (/gf goal60 1000g)")
+			ns.Print("Gold at 60: " .. ns.UI.PlainShort(ns.db.settings.goal60 or 10000000) .. " (/gf goal60 1000g)")
 		end
 	elseif msg == "dungeons" then   -- dungeon quests in the route, or solo questing only
 		ns.db.settings.dungeonQuests = ns.db.settings.dungeonQuests == false

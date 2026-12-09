@@ -37,6 +37,9 @@ local function campsOf(area)
 		A.e[n], A.f[n], A.name[n] = e == "1", f, name
 	end
 	A.n = n
+	-- (each list at its own size: ns.FitArray)
+	A.x, A.y, A.r, A.lo, A.hi = ns.FitArray(A.x, n), ns.FitArray(A.y, n), ns.FitArray(A.r, n), ns.FitArray(A.lo, n), ns.FitArray(A.hi, n)
+	A.e, A.f, A.name = ns.FitArray(A.e, n), ns.FitArray(A.f, n), ns.FitArray(A.name, n)
 	parsed[area] = A
 	return A
 end
@@ -81,10 +84,7 @@ local function mapYards(map)
 	return w, h
 end
 
-local function mine()
-	local f = UnitFactionGroup and UnitFactionGroup("player")
-	return f == "Horde" and "H" or (f == "Alliance" and "A" or nil)
-end
+local mine = ns.Side
 
 -- an area's camps with their places in yards on its map (w, h its size): A, or nil (no size)
 local function withYards(A, w, h)
@@ -94,6 +94,7 @@ local function withYards(A, w, h)
 		for k = 1, A.n do
 			A.X[k], A.Y[k], A.R[k] = A.x[k] * w / 100, A.y[k] * h / 100, A.r[k] * (w + h) / 200 + PAD
 		end
+		A.X, A.Y, A.R = ns.FitArray(A.X, A.n), ns.FitArray(A.Y, A.n), ns.FitArray(A.R, A.n)
 	end
 	return A
 end
@@ -243,37 +244,81 @@ end
 -- the spawns on an area of each camp's mob, in yards: { [name] = { x, y, x, y, ... } } (false: the quest data hasn't
 -- that mob); the last HOLD_AREAS areas asked about
 local mobPts, mobOrder = {}, {}
--- every camp's mob name -> its NPC id (a number), or ids ({...}: a name several NPCs share), from one look through the
--- quest data's NPCs (2026-12-04, the owner's stutter: each area not among the last HOLD_AREAS looked through all of them
--- again, and a route goes back and forth between areas: three quarters of the guide's first pass at login)
-local idsByName, idsFor = nil, nil
+-- every camp's mob name -> its NPC ids, from one look through the quest data's NPCs (2026-12-04, the owner's stutter: each
+-- area not among the last HOLD_AREAS looked through all of them again, and a route goes back and forth between areas:
+-- three quarters of the guide's first pass at login). Kept as one sorted list of numbers, each a number made from the
+-- name (nameKey) and the id (key * ID_SPAN + id), looked up by halves (idsOf): a table by name was ~155 KB, the names
+-- kept only as its keys (2026-12-07 memory pass; an id past ID_SPAN goes in a table of its own, over). Two names with
+-- one number share their ids; mobsOf takes an NPC only when its name is the camp's
+local campList, campOver, campFor = nil, nil, nil
+local ID_SPAN, KEY_MOD = 2097152, 4294967291
+local byte = string.byte
+local function nameKey(s)   -- (its length and first and last four letters: enough to tell nearly all apart)
+	local n = #s
+	local a, b, c, d = byte(s, 1, 4)
+	local e, f, g, h = byte(s, n > 4 and n - 3 or 5, n)
+	-- (two letters a step, so it stays a whole number a double holds exactly)
+	local k = ((n * 257 + (a or 0)) * 257 + (b or 0)) % KEY_MOD
+	k = ((k * 257 + (c or 0)) * 257 + (d or 0)) % KEY_MOD
+	k = ((k * 257 + (e or 0)) * 257 + (f or 0)) % KEY_MOD
+	return ((k * 257 + (g or 0)) * 257 + (h or 0)) % KEY_MOD
+end
+-- a camp a hold can look at (DangerLift's candidates): its mob's spawns are asked for (mobsOf). A name a holdable camp
+-- has gets the same spawns whatever other camps have it
+local function holdable(f, lo) return f == "" and lo ~= nil and lo <= HOLD_TOP end
 local function campIds()
-	if idsByName and idsFor == ns.qdb then return idsByName end
-	idsByName, idsFor = {}, ns.qdb
+	if campList and campFor == ns.qdb then return campList, campOver end
+	local list, over = {}, {}
+	campList, campOver, campFor = list, over, ns.qdb
 	local names = {}
-	-- (the names straight from the camps' text: every area's camps parsed and kept was 1.5 MB)
+	-- (the names straight from the camps' text: every area's camps parsed and kept was 1.5 MB). Only the camps a hold
+	-- can look at (holdable: no side, not over HOLD_TOP); the others' mobs' spawns are never asked for (2026-12-07 memory
+	-- pass)
 	for _, raw in pairs(ns.qdb and ns.qdb.camps or {}) do
-		for name in tostring(raw):gmatch("[%d%.]+,[%d%.]+,[%d%.]+,%d+,%d+,%d,%a*,([^;]*)") do names[name] = true end
+		for lo, f, name in tostring(raw):gmatch("[%d%.]+,[%d%.]+,[%d%.]+,(%d+),%d+,%d,(%a*),([^;]*)") do
+			if holdable(f, tonumber(lo)) then names[name] = true end
+		end
 	end
 	for id, row in ns.Rows(ns.qdb and ns.qdb.npcs or {}) do
 		local nm = ns.QRowName and ns.QRowName(row)
 		if nm and names[nm] then
-			local t = idsByName[nm]
-			if t == nil then idsByName[nm] = id
-			elseif type(t) == "table" then t[#t + 1] = id
-			else idsByName[nm] = { t, id } end
+			local key = nameKey(nm)
+			if id >= 0 and id < ID_SPAN and id % 1 == 0 then
+				list[#list + 1] = key * ID_SPAN + id
+			else
+				over[key] = over[key] or {}
+				table.insert(over[key], id)
+			end
 		end
 	end
-	return idsByName
+	table.sort(list)
+	list = ns.FitArray(list)
+	campList = list
+	return list, over
+end
+-- the NPC ids kept for a name's key (campIds), each passed to fn
+local function idsOf(key, fn)
+	local list, over = campIds()
+	local lo, hi, from = 1, #list + 1, key * ID_SPAN
+	while lo < hi do   -- (the first at or past the key's)
+		local mid = math.floor((lo + hi) / 2)
+		if list[mid] < from then lo = mid + 1 else hi = mid end
+	end
+	local to = from + ID_SPAN
+	while list[lo] and list[lo] < to do
+		fn(list[lo] - from)
+		lo = lo + 1
+	end
+	for _, id in ipairs(over[key] or {}) do fn(id) end
 end
 local function mobsOf(area, A)
 	local m = mobPts[area]
 	if m then return m end
 	m = {}
-	local byName, seen = campIds(), {}
+	local seen = {}
 	local function add(nm, id)
 		local n = ns.QNpc(id)
-		local pts = n and n.spawns and n.spawns[area]
+		local pts = n and n.name == nm and n.spawns and n.spawns[area]
 		if pts then
 			local t = m[nm] or {}
 			m[nm] = t
@@ -282,11 +327,9 @@ local function mobsOf(area, A)
 	end
 	for k = 1, A.n do
 		local nm = A.name[k]
-		if not seen[nm] then
+		if not seen[nm] and holdable(A.f[k], A.lo[k]) then
 			seen[nm] = true
-			local ids = byName[nm]
-			if type(ids) == "table" then for _, id in ipairs(ids) do add(nm, id) end
-			elseif ids then add(nm, ids) end
+			idsOf(nameKey(nm), function(id) add(nm, id) end)
 		end
 	end
 	mobOrder[#mobOrder + 1] = area
@@ -415,6 +458,75 @@ function ns.DangerLift(spawns, escort, own, qlvl)
 	return l[1], l[2]
 end
 
+-- ---------------------------------------------------------------- deaths (2026-12-08)
+-- The owner, dead twice to Burning Destroyers at 25 (level 26-27, not elite: under the camp rule's DANGER_OVER):
+-- "I've died twice to these, they're too strong for my level". When you die, the mobs that were on you are noted (your
+-- target, else the step's mobs in view); DEATHS_HOLD deaths to one kind of mob near your level and its quests are held
+-- like a camp over you, till you're DEATH_PLUS levels over the last one. Per character, kept in your saved data
+local DEATHS_HOLD, DEATH_PLUS, DEATH_BAND = 2, 2, 1   -- deaths; levels on from the last; a death at most this far back counts
+local function deathsOf()
+	local db = ns.db
+	if not db then return nil end
+	if type(db.deaths) ~= "table" then db.deaths = {} end
+	local k = ns.CharKey and ns.CharKey() or "?"
+	if type(db.deaths[k]) ~= "table" then db.deaths[k] = {} end
+	return db.deaths[k]
+end
+local function npcOf(unit)
+	local g = ns.SafeGUID and ns.SafeGUID(unit)
+	local id = g and tonumber(g:match("^Creature%-%d+%-%d+%-%d+%-%d+%-(%d+)%-"))
+	return id
+end
+-- the mobs on you as you died: { [npc] = true }
+local function killers()
+	local out = {}
+	local t = npcOf("target")
+	if t then out[t] = true; return out end
+	local cur = ns.GuideStepsCached and ns.GuideStepsCached(1)[1]
+	local q = cur and cur.st and cur.st.q
+	local set = q and ns.QuestMobSet and ns.QuestMobSet(q)
+	if set and ns.WantedInView then
+		for npc in pairs(set) do if ns.WantedInView({ [npc] = true }) > 0 then out[npc] = true end end
+	end
+	return out
+end
+function ns.DeathNote(mobs, level)
+	local D = deathsOf()
+	if not D then return end
+	level = level or (UnitLevel and UnitLevel("player")) or 1
+	if ns.Known and not ns.Known(level) then return end
+	for npc in pairs(mobs or killers()) do
+		local d = D[npc]
+		if type(d) ~= "table" or level > (d.lv or 0) + DEATH_BAND then d = { n = 0 } end   -- (one long ago: a fresh count)
+		d.n, d.lv, d.t = (d.n or 0) + 1, level, time and time() or 0
+		D[npc] = d
+	end
+	if ns.GuideHoldReset then ns.GuideHoldReset() end
+	if ns.GuideRedo then ns.GuideRedo() end
+end
+-- a quest's mobs you've died to: the level it's held till and the record { name, lo, hi, died } (0, nil: none)
+function ns.DeathLift(q)
+	local D = ns.db and type(ns.db.deaths) == "table" and ns.db.deaths[ns.CharKey and ns.CharKey() or "?"]
+	if type(D) ~= "table" then return 0, nil end
+	local best, rec = 0, nil
+	for npc in pairs(ns.QuestMobSet and ns.QuestMobSet(q) or {}) do
+		local d = D[npc]
+		if type(d) == "table" and (d.n or 0) >= DEATHS_HOLD then
+			local lift = (d.lv or 0) + DEATH_PLUS
+			if lift > best then
+				local n = ns.QNpc and ns.QNpc(npc)
+				best, rec = lift, { name = n and n.name or "these mobs", lo = n and n.min or 0, hi = n and (n.max or n.min) or 0,
+					f = "", died = d.n }
+			end
+		end
+	end
+	return best, rec
+end
+ns.DeathRule = { hold = DEATHS_HOLD, plus = DEATH_PLUS }   -- (tests)
+local deathFrame = CreateFrame("Frame")
+pcall(deathFrame.RegisterEvent, deathFrame, "PLAYER_DEAD")
+deathFrame:SetScript("OnEvent", function() if ns.db then pcall(ns.DeathNote) end end)
+
 -- "the Vile Fin Muckdweller camp, level 9-10" (a hold's words)
 function ns.DangerCampWords(c)
 	if not c then return "" end
@@ -423,7 +535,16 @@ function ns.DangerCampWords(c)
 end
 
 -- (tests)
-ns.DangerReset = function() parsed, parsedOrder, listed, listedN, sizes, mobPts, mobOrder, idsByName = {}, {}, {}, 0, {}, {}, {}, nil end
+ns.DangerReset = function() parsed, parsedOrder, listed, listedN, sizes, mobPts, mobOrder, campList = {}, {}, {}, 0, {}, {}, {}, nil end
+ns.DangerCampIds = function(name)   -- (tests: the NPC ids mobsOf takes for a camp's mob name, sorted)
+	local out = {}
+	idsOf(nameKey(name), function(id)
+		local n = ns.QNpc(id)
+		if n and n.name == name then out[#out + 1] = id end
+	end)
+	table.sort(out)
+	return out
+end
 ns.DangerLiftSquare = function(yards)   -- (tests: DangerLift's squares this many yards, 0: none)
 	LIFT_CELL, LIFT_GRID_PTS = yards > 0 and yards or LIFT_CELL, yards > 0 and 8 or math.huge
 	for _, A in pairs(parsed) do A.lift = nil end

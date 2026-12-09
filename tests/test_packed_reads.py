@@ -7,10 +7,11 @@ from pathlib import Path
 
 ADDON = Path(__file__).resolve().parents[1] / "addon" / "Goldfang"
 
-# Data.lua's packed and lazy tables (wowgold/addon.py's _packed_plan), Prices.lua's and Quests.lua's packed ones
+# Data.lua's packed and lazy tables (wowgold/addon.py's _packed_plan), Prices.lua's and Quests.lua's packed ones (the route's
+# order, ns.qdb.guide, packed as it loads since 2026-12-07: QuestDB.lua)
 _DATA = r"(items|names|trainers|snipe|profPlans|questRoute|mobFarms|gathering|classTraining|zones|stats|review|scorecard)"
 PACKED = re.compile(r"(\bns\.data(\.plan)?\." + _DATA + r"|\bns\.data\.plan|\bns\.(prices|postRules)"
-                    r"|\bns\.qdb\.(quests|npcs|objects|items|drops)|\b(mf|f)\.ev)\s*(or\s*\{\s*\})?\s*$")
+                    r"|\bns\.qdb\.(quests|npcs|objects|items|drops|guide)|\b(mf|f)\.ev)\s*(or\s*\{\s*\})?\s*$")
 WHOLE = re.compile(r"\b(pairs|next)\s*\(\s*([^()]*?)\s*\)|#\s*([\w.]+)")
 LOCAL = re.compile(r"^\s*local\s+(\w+)\s*=\s*(.+?)\s*$")
 

@@ -718,8 +718,8 @@ quests keep their own legs (`guide.class_legs`), appended after.
     `gold_worth` times its gold in farming time (`GOLD_WORTH`: Gold 1, Balanced 0.5). Kept when worth is more than its
     minutes, the level's XP still covered.
   * `routetime.mount_hours`: hours to 60 plus the farming the mounts still need (`MOUNT_TARGETS`, by
-    `gold_by_level`). Gold and Balanced keep the variant with the least of that. `hours(finish=True)` adds the rest at
-    grinding pace when a route ends short of 60.
+    `gold_by_level`). Gold and Balanced kept the variant with the least of that (removed 2026-12-08, unused since the
+    paths collapsed). `hours(finish=True)` adds the rest at grinding pace when a route ends short of 60.
   * `after_sixty`: quests of `AFTER_LEVEL`+ left, paying `AFTER_SHARE` of the best farm's gold a minute, planned by
     their gold.
   * In game: GuideFarm.lua's `ns.FarmDue` (the last `FARM_WINDOW` levels before 40, and at 60: your money plus the route's
@@ -776,8 +776,8 @@ quests keep their own legs (`guide.class_legs`), appended after.
     rule: solo players reach 104–110% of 60's XP, grouped players 101–103%. Grouped Orc and Human gold are unchanged
     at 88 h and 89 h.
 
-The old builder (`leg_map_steps`, `refine_legs`, `legs_by_level`, `_starter_bands`) is no longer used by `build_steps`.
-It stays for its tests until it's removed.
+The old builder (`leg_map_steps`, `refine_legs`, `legs_by_level`) is no longer used by `build_steps`. It stays for its
+tests until it's removed (`_starter_bands`, untested, went 2026-12-08).
 
 On the owner's PC only (in `tools/make_public_repo.py` PRIVATE):
 * `tools/route_bench.py <race> <path> [new]` measures the route against an installed guide's: walk per quest, visits,

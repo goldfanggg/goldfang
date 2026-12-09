@@ -331,6 +331,10 @@ function ns.GuideHeldWords(h, short)
 	local Q = h and h.st and ns.Quest(h.st.q)
 	local name = Q and Q.name or "a quest"
 	local camp = ns.DangerCampWords and ns.DangerCampWords(h.camp) or ""
+	if h.camp and h.camp.died then   -- (you died to them twice: Danger.lua's DeathLift)
+		if short then return string.format("%s at level %d (you died to %s %d times)", name, h.lift or 0, h.camp.name, h.camp.died) end
+		return string.format("%s: come back at level %d (you died to %s %d times)", name, h.lift or 0, h.camp.name, h.camp.died)
+	end
 	if h.camp and h.camp.own then   -- (its own mobs over you, fightLevel: "its mobs are level 14-18")
 		local lv = h.camp.lo == h.camp.hi and tostring(h.camp.lo) or (h.camp.lo .. "-" .. h.camp.hi)
 		if short then return string.format("%s at level %d (its mobs: level %s)", name, h.lift or 0, lv) end
@@ -478,21 +482,7 @@ do
 local CAMP_TAKE, CAMP_SCAN = 600, 60
 -- (the route's zones only: not a dungeon run's, an event's or a reputation plan's steps, nor your class quests)
 local CAMP_KEYS_OFF = { dungeon = true, event = true, rep = true, class = true }
-local campMobs, campData = {}, nil
-local function mobsOf(q)
-	if campData ~= ns.qdb then campMobs, campData = {}, ns.qdb end
-	local m = campMobs[q]
-	if m then return m end
-	m = {}
-	local Q = ns.Quest(q)
-	for _, nid in ipairs(Q and Q.obj and Q.obj[1] or {}) do m[nid] = true end
-	for _, iid in ipairs(Q and Q.obj and Q.obj[3] or {}) do
-		local it = ns.QItem(iid)
-		for _, nid in ipairs(it and it.npcs or {}) do m[nid] = true end
-	end
-	campMobs[q] = m
-	return m
-end
+local mobsOf = ns.QuestMobSet   -- (kept per quest: QuestDB.lua)
 local function sameMobs(a, b)
 	local mb = mobsOf(b)
 	for nid in pairs(mobsOf(a)) do if mb[nid] then return true end end
@@ -562,7 +552,34 @@ end
 -- the zone (GuideSteps): where you are, unless another pays clearly more per level (or you've pinned this one: /gf
 -- stay). legs: each zone's quests left, gold and XP; name: a zone's name for the words. The zone chosen, why, and the
 -- best zone for your level (nil when it's the route's order that decides)
-function ns.GuideChooseZone(legs, todo, here, level, name)
+-- The zone you're working on stays yours over a zone's border (2026-12-08, the owner: handing in Protect Kaya a step
+-- over the line into the Barrens, the guide went to Heart of Isha Awak, 3,400 yards off, over the Resonite Crystals
+-- still to do in Stonetalon: "my next quest should be decided by where I am in the world not where I am in the zone").
+-- The zone you were on last stays "here" while it has steps left, unless the map you're on has a step clearly nearer:
+-- STICK_SHARE of the distance to your zone's nearest, over STICK_LOOK of each zone's next steps (yards in the world, on
+-- your continent: ns.ArrowBearing). A zone border alone changes nothing
+-- STICK_NEAR: only while your zone's next step is this near (a step over its border); farther, you've gone on (a
+-- flight, the hearth, the route's next zone) and its steps left are for a later visit: the play-through to 60 with no
+-- limit was Orc +1.0 h, Human +2.5 h, pulled back to them
+local STICK_SHARE, STICK_LOOK, STICK_NEAR = 0.6, 12, 1500
+local lastZone = nil   -- the zone you were working on: chosen the last pass while you stood in it (its key)
+local function nearestOf(key, todo, log)
+	local best, n = nil, 0
+	for _, t in ipairs(todo) do
+		if t.key == key then
+			n = n + 1
+			local w = t.where
+			if not w and ns.GuideText then local _, _, ww = ns.GuideText(t.st, log and log[t.st.q]); w = ww end
+			local y = w and ns.ArrowBearing and ns.ArrowBearing(w)
+			if y and (not best or y < best) then best = y end
+			if n >= STICK_LOOK then break end
+		end
+	end
+	return best
+end
+ns.GuideZoneStick = { share = STICK_SHARE, look = STICK_LOOK, near = STICK_NEAR, reset = function() lastZone = nil end }   -- (tests)
+
+function ns.GuideChooseZone(legs, todo, here, level, name, log)
 	local xpMax = UnitXPMax and UnitXPMax("player") or 0
 	if type(xpMax) ~= "number" then xpMax = 0 end
 	local best, cur, start
@@ -581,6 +598,13 @@ function ns.GuideChooseZone(legs, todo, here, level, name)
 			best = L
 		end
 		if here and L.area == here and (not cur or L.first < cur.first) then cur = L end
+	end
+	-- (the zone you were on stays yours over a border: above)
+	local prev, stuck = lastZone and legs[lastZone], false
+	if prev and prev ~= cur and prev.area then
+		local dPrev = nearestOf(prev.key, todo, log)
+		local dHere = cur and nearestOf(cur.key, todo, log)
+		if dPrev and dPrev <= STICK_NEAR and not (dHere and dHere < STICK_SHARE * dPrev) then cur, stuck = prev, true end
 	end
 	local pinned = stays()[ns.PlayerName and ns.PlayerName() or "?"]
 	local perLevel = function(L) return xpMax > 0 and ns.MoneyShort and ns.MoneyShort(L.rate * xpMax) or nil end
@@ -606,7 +630,8 @@ function ns.GuideChooseZone(legs, todo, here, level, name)
 		-- the route is one journey (2026-11-23, wowgold.journey: the owner, "it should flow though the zones"): what's
 		-- left here first, then the route's next zone in its order; no switching to another zone that pays a bit more
 		if cur then
-			chosen, why = cur, "here in " .. name(cur) .. ", on your route"
+			chosen, why = cur, (stuck and ("still on " .. name(cur) .. ": its next steps are nearer than this zone's")
+				or ("here in " .. name(cur) .. ", on your route"))
 		elseif todo[1] then
 			chosen = legs[todo[1].key]
 			why = "next on your route, " .. name(chosen)
@@ -632,6 +657,9 @@ function ns.GuideChooseZone(legs, todo, here, level, name)
 	end
 	if chosen and not chosen.area then why = "next on your route" end   -- (older quest data: no zones marked in the route)
 	chosen = chosen or { key = "none" }
+	-- (kept: a zone chosen while you stood in it, or kept over a border just now; not one chosen from elsewhere, your
+	-- starting zone's rule from the Barrens: that's no zone you were working on)
+	lastZone = (chosen.key ~= "none" and ((here and chosen.area == here) or stuck)) and chosen.key or nil
 	return chosen, why, best
 end
 -- your class quests not right here (GuideSteps' clsAway), placed in the order: where the route passes each, else after
@@ -843,9 +871,9 @@ function ns.GuideNearFirst(list, log)
 				if y and (y <= NEAR_OBJ or (first and first >= TAKE_FAR and y <= OBJ_WIDE and y < first / 4)) and (not first or y < first) and (not py or y < py) then pick, py = i, y end
 			end
 		end
-		-- (not ahead of a timed quest running: ns.GuideClockFirst put it first, its clock is going)
+		-- (not ahead of a timed quest running or an escort under way: ns.GuideClockFirst put it first)
 		local f1q = not f1.special and f1.st.k == "c" and ns.Quest(f1.st.q)
-		if pick and not (f1q and f1q.timer) then
+		if pick and not (f1q and (f1q.timer or f1q.escort)) then
 			local l = table.remove(list, pick)
 			l.why = "right here: do it on the way"
 			l.pull = (py <= NEAR_OBJ) and NEAR_OBJ or OBJ_WIDE
@@ -926,7 +954,10 @@ function ns.GuideClockFirst(order, log)
 			ns.GuideSkipFor(q, "the escort failed and its NPC takes a long while to come back")
 			failed[q] = false
 		elseif e.failed then failed[q] = Q
-		elseif Q and Q.timer and not ns.ReadyToHandIn(e) then running[q] = true end
+		-- (a timed quest's clock, or an escort under way: its objectives first. 2026-12-08 in game, the owner escorting
+		-- Kaya, the guide sending him 700 yards off to Boulderslide Ravine: "the quest guide is saying to go do something
+		-- else again")
+		elseif Q and (Q.timer or Q.escort) and not ns.ReadyToHandIn(e) then running[q] = true end
 	end
 	if not next(running) and not next(failed) then return order end
 	local front, rest, keep = {}, {}, 0

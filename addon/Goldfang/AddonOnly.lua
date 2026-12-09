@@ -48,8 +48,9 @@ function ns.SetupItems(me)
 	local sg = ns.DEFAULT_GOAL
 	items[#items + 1] = { title = goal and ("Your goal: " .. goal) or ("Pick a goal: " .. sg.name .. " suggested"),
 		sub = goal and ("Click to change it in " .. ns.SettingPath("goal"))
-			or (ns.UI.Plain(ns.MoneyShort(sg.gold)) .. " by level " .. sg.level .. ". Click: use it. Right-click: pick your own in " ..
-				ns.SettingPath("goal")),
+			or (((ns.ClassQuestRides and ns.ClassQuestRides(sg.level)) and ("Your class quest gives the mount at " .. sg.level ..
+				": you only need gold for class training") or (ns.UI.PlainShort(sg.gold) .. " by level " .. sg.level)) ..
+				". Click: use it. Right-click: pick your own in " .. ns.SettingPath("goal")),
 		icon = "Interface\\Icons\\INV_Misc_Map_01", pill = goal and "set" or "to do", pillStyle = goal and "good" or "warn",
 		onClick = function()
 			if goal then ns.ShowSettings("goal") else ns.SetGoal({ name = sg.name, gold = sg.gold, level = sg.level }) end
@@ -107,7 +108,7 @@ function ns.AddonOnlyPlan(me)
 	for i, q in ipairs(here) do
 		if i > 6 then break end
 		items[#items + 1] = { title = string.format("[%d] %s", q.lvl or 0, q.name or "?"),
-			sub = (q.gv or q.money) and string.format("%s all in", ns.UI.Plain(ns.MoneyShort(q.gv or q.money))) or nil,
+			sub = (q.gv or q.money) and string.format("%s all in", ns.UI.PlainShort(q.gv or q.money)) or nil,
 			icon = "Interface\\GossipFrame\\AvailableQuestIcon",
 			onClick = function() ns.questPick = q.id; ns.PlanTab("quests") end }
 	end

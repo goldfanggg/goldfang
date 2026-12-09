@@ -136,7 +136,7 @@ def markdown(text: str) -> str:
         im = re.fullmatch(r"!\[([^\]]*)\]\(([^)\s]+)\)", ln.strip())
         if im:   # a screenshot with its caption (2026-12-03, the owner: the guide "needs something to break it up")
             flush()
-            src = im.group(2).removeprefix("site/")
+            src = im.group(2).removeprefix("../").removeprefix("site/")   # (the doc's path from docs/: the site's own)
             out.append(f'<figure class="pic"><a href="{html.escape(src)}"><img src="{html.escape(src)}" alt="{html.escape(im.group(1))}" '
                        f'loading="lazy"></a><figcaption>{inline(im.group(1))}</figcaption></figure>')
             i += 1; continue

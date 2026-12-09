@@ -19,8 +19,7 @@ local CAPITALS = {
 function ns.TrainerWhere(kind)
 	local all = ns.data and ns.data.trainers and ns.data.trainers[kind]
 	if not all or #all == 0 then return nil end
-	local side = UnitFactionGroup and UnitFactionGroup("player")
-	local mine = side == "Alliance" and "A" or side == "Horde" and "H" or nil
+	local mine = ns.Side()
 	local list = {}
 	for _, t in ipairs(all) do
 		if not (mine and t.side) or t.side:find(mine, 1, true) then list[#list + 1] = t end
@@ -157,7 +156,7 @@ function ns.SummaryText(me, money)
 	local nAuc, aucValue = 0, 0
 	if ns.AuctionTotals then nAuc, aucValue = ns.AuctionTotals() end
 	if nAuc > 0 then
-		add(string.format("%sOn the AH or in your mail: %d auction%s, ~%s|r", GREY, nAuc, nAuc == 1 and "" or "s", ns.Money(aucValue * 0.95)))
+		add(string.format("%sOn the AH or in your mail: %d auction%s, ~%s|r", GREY, nAuc, nAuc == 1 and "" or "s", ns.Money(aucValue * ns.AH_KEEP)))
 	end
 	add("")
 	local n = 0
@@ -264,11 +263,11 @@ function ns.SummaryText(me, money)
 		for i, x in ipairs(now) do if i <= 4 then names[#names + 1] = string.format("%s x%d", name(x.item), x.qty) end end
 		local first = craftFirst and string.format("%s first (+%s profit when sold)", craftFirst.text, ns.UI.Plain(ns.Money(craftFirst.gain)))
 		step(string.format("%sPost on the AH|r %s~%s|r %s(%sdeposits ~%s; AH panel > Post):|r%s",
-			WHITE, GREEN, ns.MoneyShort(total * 0.95), GREY, first and (first:sub(1, 1):lower() .. first:sub(2) .. "; ") or "",
+			WHITE, GREEN, ns.MoneyShort(total * ns.AH_KEEP), GREY, first and (first:sub(1, 1):lower() .. first:sub(2) .. "; ") or "",
 			ns.MoneyShort(deposits), table.concat(list)),
 			{ title = "Post on the AH", sub = (craftFirst and (craftFirst.text .. " first · ") or "") .. table.concat(names, ", ") ..
 				(#now > 4 and string.format(" + %d more", #now - 4) or ""),
-				gain = total * 0.95, item = now[1].item, action = "post", key = "post:" .. table.concat(names, ","),
+				gain = total * ns.AH_KEEP, item = now[1].item, action = "post", key = "post:" .. table.concat(names, ","),
 				extra = (first and (first .. ". ") or "") .. string.format("Deposits ~%s, refunded when they sell.", ns.Money(deposits)) })
 	end
 	if hold and #hold > 0 then
@@ -344,7 +343,7 @@ function ns.SummaryText(me, money)
 			if #posts > 0 then
 				step(string.format("%sRaids are open: post|r %s", WHITE, table.concat(posts, ", ")),
 					{ key = "raid:sell:" .. table.concat(posts, ","), title = "Raids are open: post your raid mats",
-						sub = table.concat(posts, ", "), gain = value * 0.95, item = first, action = "post" })
+						sub = table.concat(posts, ", "), gain = value * ns.AH_KEEP, item = first, action = "post" })
 			end
 			if #waiting > 0 then
 				add(string.format("%s     Not up yet, holding: %s (posting from %s whatever the price).|r", GREY,
@@ -377,7 +376,7 @@ function ns.SummaryText(me, money)
 	if fn > 0 then
 		step(string.format("%sFlip on the AH|r %s+%s|r %s(%d listing%s for ~%s; AH panel > Flip)|r", WHITE, GREEN,
 			ns.MoneyShort(fprofit), GREY, fn, fn > 1 and "s" or "", ns.MoneyShort(fcost)),
-			{ title = "Flip on the AH", sub = string.format("%d listing%s for ~%s%s", fn, fn > 1 and "s" or "", ns.UI.Plain(ns.MoneyShort(fcost)),
+			{ title = "Flip on the AH", sub = string.format("%d listing%s for ~%s%s", fn, fn > 1 and "s" or "", ns.UI.PlainShort(fcost),
 				(fholds or 0) > 0 and string.format(" (%d to hold)", fholds) or ""),
 				gain = fprofit, action = "flip", icon = "Interface\\Icons\\INV_Misc_Coin_02", small = fprofit < SMALL, key = "flip" })
 	end
@@ -387,7 +386,7 @@ function ns.SummaryText(me, money)
 		step(string.format("%sLevel %s to %d|r %s(~%s of mats as you go, pays for itself once sold: %s; Details: %s plan)|r", WHITE, prof,
 			m.skill, GREY, ns.MoneyShort(m.capital), crafted(m.crafts), prof),
 			{ title = string.format("Level %s to %d", prof, m.skill),
-				sub = string.format("Pays for itself · ~%s of mats · click: what to make and buy", ns.UI.Plain(ns.MoneyShort(m.capital))),
+				sub = string.format("Pays for itself · ~%s of mats · click: what to make and buy", ns.UI.PlainShort(m.capital)),
 				pill = "free", pillStyle = "good", action = "smithing", icon = ns.ProfIcon(prof),
 				key = "prof:" .. prof .. m.skill })
 	end
@@ -398,7 +397,7 @@ function ns.SummaryText(me, money)
 		local where = ns.VendorFlipWhere(x)
 		step(string.format("%sVendor flip when you pass by:|r %s %s(%s, AH ~%s%s)|r", WHITE, name(x.item), GREY, ns.MoneyShort(x.buy),
 			ns.MoneyShort(x.sell), where and ("; " .. where) or ""),
-			{ title = "Vendor flip: " .. name(x.item), sub = ns.UI.Plain(where or "") .. string.format(" · buy %s", ns.UI.Plain(ns.MoneyShort(x.buy))),
+			{ title = "Vendor flip: " .. name(x.item), sub = ns.UI.Plain(where or "") .. string.format(" · buy %s", ns.UI.PlainShort(x.buy)),
 				gain = x.profit, item = x.item, action = "vendorflips", key = "vflip:" .. x.item })
 	end
 	if #later > 0 then
@@ -518,7 +517,7 @@ function ns.SummaryText(me, money)
 					WHITE, farm.name, farm.zone or "?", GREY, ns.MoneyShort(farm.gph), ns.MoneyShort(farm.perKill), farm.corpses,
 					ns.MoneyShort(base)),
 					{ key = "mobfarm:" .. farm.npc, title = "Farm " .. farm.name,
-						sub = string.format("%s · %s a kill · %d kills/h", farm.zone or "?", ns.UI.Plain(ns.MoneyShort(farm.perKill)),
+						sub = string.format("%s · %s a kill · %d kills/h", farm.zone or "?", ns.UI.PlainShort(farm.perKill),
 							math.floor((farm.kph or 0) + 0.5)),
 						gain = farm.gph, icon = "Interface\\Icons\\Ability_Warrior_Cleave", action = "route" })
 			end
@@ -535,7 +534,7 @@ function ns.SummaryText(me, money)
 				GREY, bf.zone or "?", lv, ns.MoneyShort(bf.gph), (mf and mf.pace) or 30, ns.MoneyShort(bf.perKill or 0),
 				bf.source or "estimate", ns.MoneyShort(qgph)),
 				{ key = "grind:" .. bf.npc, title = "Worth grinding: " .. bf.name,
-					sub = string.format("%s · level %s · %s a kill (%s)", bf.zone or "?", lv, ns.UI.Plain(ns.MoneyShort(bf.perKill or 0)),
+					sub = string.format("%s · level %s · %s a kill (%s)", bf.zone or "?", lv, ns.UI.PlainShort(bf.perKill or 0),
 						bf.source or "estimate"),
 					gain = bf.gph, icon = "Interface\\Icons\\Ability_Warrior_Cleave", action = "route" })
 		end
@@ -565,7 +564,7 @@ function ns.SummaryText(me, money)
 					sub = (function()
 						local nx = questing and ns.NextQuestSection and ns.NextQuestSection(me)
 						local where = nx and string.format("Best now: %s %d-%d (%s, %s a level). ", nx.name, nx.lo, nx.hi, ns.SourceLabel(nx.source),
-							ns.UI.Plain(ns.MoneyShort(nx.perLevel))) or ""
+							ns.UI.PlainShort(nx.perLevel)) or ""
 						return (where .. (#gather > 0 and ((detail:sub(1, 1):upper() .. detail:sub(2)) .. ". Sell it raw.") or "")):gsub("%s+$", "")
 					end)(),
 					action = questing and "route" or nil,
@@ -625,7 +624,7 @@ function ns.SummaryText(me, money)
 			date("%H:%M", d.generated), hours < 1 and string.format("%d min", math.floor(hours * 60)) or string.format("%.1f h", hours)))
 	end
 	ns.headGoal = ns.headGoalPct and (ns.headGoalPct .. "%") or nil
-	model.auctions, model.auctionValue = nAuc, aucValue * 0.95
+	model.auctions, model.auctionValue = nAuc, aucValue * ns.AH_KEEP
 	model.generated = d.generated
 	return table.concat(out, "\n")
 end
@@ -855,7 +854,7 @@ local function cardLines(me, g)
 	local legs = {}
 	for i, sgm in ipairs(g.route and g.route.segments or {}) do
 		legs[#legs + 1] = string.format("%s%s ~%dh |cff8d8b85(+%s)|r", sgm.label, sgm.skill and (" at Mining " .. sgm.skill) or "",
-			math.floor((sgm.hours or 0) + 0.5), ns.UI.Plain(ns.MoneyShort(sgm.gold or 0)))
+			math.floor((sgm.hours or 0) + 0.5), ns.UI.PlainShort(sgm.gold or 0))
 	end
 	if #legs > 0 then
 		right, route = string.format("Route ~%d h of play", math.floor((g.route.hours or 0) + 0.5)), table.concat(legs, "  |cffd4af37>|r  ")
@@ -864,7 +863,7 @@ local function cardLines(me, g)
 	elseif other then
 		right, route = "", string.format("%s: level and gather here, and mail spare gold to %s.", ownerGoal(g), g.owner:match("^(%S+)"))
 	else
-		right = g.needGph and ("~" .. ns.UI.Plain(ns.MoneyShort(g.needGph)) .. "/h needed") or ""
+		right = g.needGph and ("~" .. ns.UI.PlainShort(g.needGph) .. "/h needed") or ""
 		route = g.routeError and ("|cffe06060Route unavailable: " .. g.routeError .. "|r") or "Level and earn on the way; sell at the AH."
 	end
 	local extra = {}
@@ -875,17 +874,17 @@ local function cardLines(me, g)
 	if earned and earned > 0 and (secs or 0) >= 60 then
 		-- what you earned out here, loot included at what it sells for (mailed to the bank or not); your gold change after
 		extra[#extra + 1] = string.format("|cff8d8b85This session:|r %s+%s|r |cff8d8b85(~%s/h: coin %s + loot ~%s; gold %s%s)|r",
-			GREEN_C, ns.UI.Coin(earned, true), ns.UI.Plain(ns.MoneyShort(eph or 0)), ns.UI.Plain(ns.MoneyShort(coin or 0)),
-			ns.UI.Plain(ns.MoneyShort(loot or 0)), (delta or 0) >= 0 and "+" or "-", ns.UI.Plain(ns.MoneyShort(math.abs(delta or 0))))
+			GREEN_C, ns.UI.Coin(earned, true), ns.UI.PlainShort(eph or 0), ns.UI.PlainShort(coin or 0),
+			ns.UI.PlainShort(loot or 0), (delta or 0) >= 0 and "+" or "-", ns.UI.PlainShort(math.abs(delta or 0)))
 	elseif delta and delta ~= 0 and (secs or 0) >= 60 then
 		extra[#extra + 1] = string.format("|cff8d8b85This session:|r %s%s%s|r |cff8d8b85(~%s/h)|r",
 			delta >= 0 and GREEN_C or RED_C, delta >= 0 and "+" or "-", ns.UI.Coin(math.abs(delta), true),
-			((perHour or 0) < 0 and "-" or "") .. ns.UI.Plain(ns.MoneyShort(math.abs(perHour or 0))))
+			((perHour or 0) < 0 and "-" or "") .. ns.UI.PlainShort(math.abs(perHour or 0)))
 	end
 	local model = ns.summaryModel
 	if model and (model.auctions or 0) > 0 then
 		extra[#extra + 1] = string.format("|cff8d8b85On the AH or in your mail: %d auction%s, ~%s|r", model.auctions,
-			model.auctions == 1 and "" or "s", ns.UI.Plain(ns.MoneyShort(model.auctionValue or 0)))
+			model.auctions == 1 and "" or "s", ns.UI.PlainShort(model.auctionValue or 0))
 	end
 	local crowd = ns.CrowdLine and ns.CrowdLine()
 	if crowd then extra[#extra + 1] = crowd end
@@ -905,22 +904,30 @@ local function goalRow(me)
 	if (ns.GoalReached and ns.GoalReached(me)) or (g.pct or 0) >= 1 then
 		pill, style = "reached", "good"
 	elseif (g.short or 0) > 0 then   -- (the companion's projection: the gold at the goal level at what you earn now)
-		pill, style = ns.UI.Plain(ns.MoneyShort(g.short)) .. " short", "warn"
+		pill, style = ns.UI.PlainShort(g.short) .. " short", "warn"
 	elseif g.projected then
 		pill, style = "on track", "good"
 	end
 	local right, route, extra = cardLines(me, g)
-	local tip = { string.format("%s / %s (%d%%) · level %d of %d", ns.UI.Plain(ns.MoneyShort(g.total or 0)), ns.UI.Plain(ns.MoneyShort(g.target or 0)),
+	local tip = { string.format("%s / %s (%d%%) · level %d of %d", ns.UI.PlainShort(g.total or 0), ns.UI.PlainShort(g.target or 0),
 		math.floor((g.pct or 0) * 100 + 0.5), g.level or 0, g.goalLevel or 0) }
+	-- (a Paladin's or Warlock's mount goal: the class quest gives the mount, so the target is the training on the way, or
+	-- at 60 the class mount quest's own costs; wowgold.advisor.class_goal, 2026-12-08)
+	if g.classQuest then
+		local n = g.classQuestUnpriced or 0
+		tip[#tip + 1] = (g.goalLevel or 0) >= 60 and (string.format("Your class quests give the riding and the %s: this is the chain's gold and materials", g.classQuest)
+				.. (n > 0 and string.format(" (%d material%s not priced yet)", n, n == 1 and "" or "s") or "") .. ".")
+			or string.format("Your class quest gives the %s free: this is the class training on the way.", g.classQuest)
+	end
 	if (g.short or 0) > 0 then
-		tip[#tip + 1] = string.format("At what you earn now you'd be %s short at level %d%s.", ns.UI.Plain(ns.MoneyShort(g.short)),
+		tip[#tip + 1] = string.format("At what you earn now you'd be %s short at level %d%s.", ns.UI.PlainShort(g.short),
 			g.goalLevel or 0, (g.topupHours or 0) > 0 and string.format(" (~%.1f h of farming covers it)", g.topupHours) or "")
 	end
 	if right and right ~= "" then tip[#tip + 1] = ns.UI.Plain(right) end
 	if route and route ~= "" then tip[#tip + 1] = ns.UI.Plain(route) end
 	for _, l in ipairs(extra) do tip[#tip + 1] = ns.UI.Plain(l) end
 	return { title = string.format("%s%s: %s / %s", g.name or "Goal", other and (" (" .. g.owner .. ")") or "",
-		ns.UI.Plain(ns.MoneyShort(g.total or 0)), ns.UI.Plain(ns.MoneyShort(g.target or 0))), titleColor = { 1, 0.82, 0 },
+		ns.UI.PlainShort(g.total or 0), ns.UI.PlainShort(g.target or 0)), titleColor = { 1, 0.82, 0 },
 		icon = "Interface\\Icons\\INV_Misc_Coin_01", pill = pill, pillStyle = style, tip = table.concat(tip, "\n"), goal = true,
 		click = "Click: your route and rates (Details).", onClick = function() ns.PlanTab("route") end }
 end
@@ -1001,7 +1008,7 @@ local function fillCard(me)
 	c:Show()
 	local other = g.owner and g.owner ~= me
 	c.name:SetText((g.name or "Goal") .. (other and (" (" .. g.owner .. ")") or ""))
-	c.gold:SetText(ns.UI.Coin(g.total, true) .. "  |cff8d8b85/ " .. ns.UI.Plain(ns.MoneyShort(g.target or 0)) .. "|r")
+	c.gold:SetText(ns.UI.Coin(g.total, true) .. "  |cff8d8b85/ " .. ns.UI.PlainShort(g.target or 0) .. "|r")
 	c.bar:SetValue(g.pct or 0)
 	c.lvl:SetText(string.format("Level %d of %d", g.level or 0, g.goalLevel or 0))
 	c.lbar:SetValue((g.level or 0) / math.max(1, g.goalLevel or 1))

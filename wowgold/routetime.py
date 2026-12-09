@@ -485,7 +485,8 @@ GATHER_SECS = KT.SEARCH_SECS + OPEN_SECS + KT.LOOT_SECS
 
 
 def kill_xp_at(level: int) -> float:
-    """a kill's XP at your level (Classic's level * 5 + 45)"""
+    """a kill's XP at your level (Classic's level * 5 + 45): the one definition, the planner's, the play-through's
+    (tools/playthrough.py), the guide's and the advice's (2026-12-08: each had its own copy)"""
     return level * 5 + 45.0
 
 
@@ -507,7 +508,7 @@ def mob_xp(level: int, mob, n: float = 1, elite: bool = False, group: int = 1) -
     s = KT.xp_share(elite, group)
     if mob is None:
         return kill_xp_at(max(level - 1, 1)) * n * s
-    base = level * 5 + 45.0
+    base = kill_xp_at(level)
     if mob >= level:
         return base * (1 + 0.05 * min(mob - level, 4)) * n * s
     zd = next((z for top, z in ZERO_DIFF if level <= top), 17)
@@ -581,7 +582,10 @@ def elite_party(level, mob=None, cls=None, group: int = 1) -> int:
 # Classic Era's (guided.news, 10 Nov; Eurogamer's own sum was 36%, Conquest Capped's 45%, testers 40-60%): 0.60, the
 # one figure from Blizzard, and the one nearer the owner's runs. The rest of the gap (about 1.5x) isn't the game's
 # rules: rested XP (doubles kill XP; the minutes don't record it), a party under five, a faster clear; not fitted on two
-# runs
+# runs. 2026-12-07: the minutes now record rested XP used and the group's size, and wowgold.dungeonruns measures each run
+# against this model (tools/dungeon_runs.py); with the quest XP handed in inside taken out, the two runs' kill XP an
+# hour is 1.15x the model's (rested and party size not known for them). Refine this factor once runs with both recorded
+# are in
 DUNGEON_FIND_SECS = 900.0
 DUNGEON_MIN_SHARE = 0.35
 PARTY = 5
@@ -705,7 +709,9 @@ def dungeon_worth(db: dict, steps: dict, dungeons: dict) -> dict:
             return kept[key]
 
         def tour(a, pts, b, L):   # (a, each of pts nearest first, then b)
-            secs, left = 0.0, list(pts)
+            # (in a fixed order, so a tie breaks the same way every run: a set's order changed with the hash seed, and
+            # ns.qdb.drun came out different on each build; 2026-12-08)
+            secs, left = 0.0, sorted(pts, key=repr)
             while left:
                 nxt = min(left, key=lambda p: go(a, p, L))
                 secs += go(a, nxt, L)
@@ -728,7 +734,7 @@ def dungeon_worth(db: dict, steps: dict, dungeons: dict) -> dict:
                 way = 0.0
                 if spots.get(L) and ents:
                     me = place(*spots[L])
-                    e = min(ents, key=lambda p: go(me, p, L))
+                    e = min(sorted(ents, key=repr), key=lambda p: go(me, p, L))
                     way = tour(me, givers, e, L) + tour(e, ends, me, L)
                 per[L] = (secs, xp, way)
             runs[did] = per
@@ -737,7 +743,8 @@ def dungeon_worth(db: dict, steps: dict, dungeons: dict) -> dict:
 
 
 def hand_in_xp(xp: float, level: int, lvl: int) -> float:
-    """a quest's XP handed in at your level: the game's cut for one 6 or more under you (80, 60, 40, 20%, then 10%)"""
+    """a quest's XP handed in at your level: the game's cut for one 6 or more under you (80, 60, 40, 20%, then 10%).
+    The one definition (2026-12-08): journey.quest_xp and the play-through's hand_in_xp are this"""
     d = level - lvl
     return xp * (1.0 if d <= 5 else 0.8 if d == 6 else 0.6 if d == 7 else 0.4 if d == 8 else 0.2 if d == 9 else 0.1)
 
@@ -920,55 +927,3 @@ def hours(db: dict, f: str, walk: list, level: int = 60, start_xp: float = 0.0, 
     if finish:
         grind_to(level)
     return sec / 3600, qxp, reached
-
-
-# the gold paths' targets (2026-11-24, the owner): your first mount at 40 (Goldfang's goal, 100g by default) and 1,000g
-# at 60 for the epic one (Classic's riding and mount), in copper
-MOUNT_TARGETS = ((40, 1_000_000), (60, 10_000_000))
-
-
-def gold_by_level(db: dict, walk: list, start_xp: float = 0.0) -> dict:
-    """{level: copper the quests along walk paid (their money, rewards and their kills' loot: the "gv") before you
-    reached that level}, for each target level, and "end": all of it"""
-    quests = db["quests"]
-    drops = db.get("drops") or {}
-    xp, gold, seen, out = start_xp, 0.0, set(), {}
-    marks = sorted(lv for lv, _ in MOUNT_TARGETS)
-    from . import journey as JY
-    for k, q, *_ in walk:
-        Q = quests.get(q)
-        if not Q:
-            continue
-        if k == "objective" and ("c", q) not in seen:
-            seen.add(("c", q))
-            xp += G.kill_xp(Q, db["items"], drops)
-        if k == "turnin" and ("t", q) not in seen:
-            seen.add(("t", q))
-            lv = G.level_of_xp(xp)
-            xp += JY.quest_xp(type("Q", (), {"xp": Q.get("gx") or Q.get("xp") or Q.get("xpe") or 0, "lvl": Q.get("lvl") or 1})(), lv)
-            gold += Q.get("gv") or Q.get("money") or 0
-        # (a level reached on any step, a kill as well as a hand-in: 2026-11-24, one reached on a kill was missed)
-        for m in marks:
-            if m not in out and G.level_of_xp(xp) >= m:
-                out[m] = gold
-    for m in marks:
-        out.setdefault(m, gold)
-    out["end"] = gold
-    return out
-
-
-def mount_hours(db: dict, f: str, walk: list, farm_gph, worth: float = 1.0, start_xp: float = 0.0) -> tuple:
-    """(hours, levelling hours, farming hours, the level the route's quests reach): the time to 60 along walk, plus
-    worth times the farming the mounts still need (MOUNT_TARGETS: what the route's quests haven't paid by then, at
-    farm_gph(level) copper an hour, the best farm just under that level). The gold paths' measure, as hours is the fast
-    one's."""
-    h, _, reached = hours(db, f, walk, start_xp=start_xp, finish=True)
-    got = gold_by_level(db, walk, start_xp)
-    farm, have, prev = 0.0, 0.0, 0.0
-    for lv, need in MOUNT_TARGETS:
-        have += got[lv] - prev
-        prev = got[lv]
-        short = max(0.0, need - have)
-        farm += short / max(farm_gph(lv - 2), 1.0)
-        have = max(0.0, have - need)   # (bought: what's over carries on)
-    return h + worth * farm, h, farm, reached

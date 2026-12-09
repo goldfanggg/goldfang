@@ -13,7 +13,7 @@ everything works (or `/gf check`) says 0.29.30 on its first line.
 - [ ] Character screen > AddOns: Goldfang, with Goldfang Guide under it, both ticked.
 - [ ] One chat line "you've earned N trophies already" (not a burst of cards), then today's bounty.
 - [ ] A "last session (...)" line, and "N of your auctions are undercut" if any are.
-- [ ] The Next box is on screen with a Details button; Details opens Today, Plan and the rest beside it.
+- [ ] The guide box is on screen with a Details button; Details opens Today, Plan and the rest beside it.
 - [ ] A Goldfang button on the minimap: click opens Details, right-click opens Settings.
 
 ## 2. Smooth play (the 0.29.30 fixes)
@@ -25,11 +25,11 @@ everything works (or `/gf check`) says 0.29.30 on its first line.
 - [ ] The arrow, the world map's line and the minimap's line all go the same way.
 - [ ] Near a camp of mobs well over your level: all three go round it, not through. (Only if you pass one.)
 - [ ] A mountain, cliff or lake in the way: the arrow says "the way round" and gives the whole walk's length.
-- [ ] Walking to a step, it stays put: the Next box doesn't swap to something else halfway.
+- [ ] Walking to a step, it stays put: the guide box doesn't swap to something else halfway.
 
 ## 3. Questing with the guide
 
-- [ ] Target buttons under the Next box for mobs or NPCs your quests need within 120 yards; a click targets the nearest.
+- [ ] Target buttons under the guide box for mobs or NPCs your quests need within 120 yards; a click targets the nearest.
 - [ ] A quest note under the step for an escort, a timed quest, or a target that only appears after another kill.
 - [ ] A quest you finish early is handed in when its NPC is the next step, not after a trip elsewhere.
 - [ ] Quest givers within ~300 yards are visited before a long walk, not after.
@@ -42,9 +42,9 @@ everything works (or `/gf check`) says 0.29.30 on its first line.
 - [ ] Auto-accept only takes a guide quest once the guide would have you take it.
 - [ ] Details > Class quests: your class's quests in order; "Do my class quests first" puts them ahead of the route.
 
-## 4. Next box suggestions and Details
+## 4. Guide box suggestions and Details
 
-- [ ] The Next box suggests a dungeon at its best, or an event that's on: a click plans it; clicking the row twice stops it. (Only when one fits your level.)
+- [ ] The guide box suggests a dungeon at its best, or an event that's on: a click plans it; clicking the row twice stops it. (Only when one fits your level.)
 - [ ] Details > Guide: Find the nearest repair, inn, flight master or trainer points the arrow there.
 - [ ] Professions: click a rank that's ready and the arrow points at the nearest trainer.
 - [ ] Details > Gold: Watch an item by typing its name or shift-clicking it.
@@ -86,7 +86,7 @@ everything works (or `/gf check`) says 0.29.30 on its first line.
 
 ## 10. With your party
 
-- [ ] Both on 0.29.30, in a party: a "Race: You +... · <name> +..." row in the Next box.
+- [ ] Both on 0.29.30, in a party: a "Race: You +... · <name> +..." row in the guide box.
 - [ ] Leave the party after 10+ minutes: "gold race over: ... won", and the winner's "Gold rush" trophy.
 
 ## 11. The companion
@@ -99,7 +99,7 @@ everything works (or `/gf check`) says 0.29.30 on its first line.
 ## 12. Without the guide
 
 - [ ] Character screen > AddOns: untick Goldfang Guide, log in.
-- [ ] No errors; no arrow, guide step or quest pins; the Next box shows your gold steps.
+- [ ] No errors; no arrow, guide step or quest pins; the guide box shows your gold steps.
 - [ ] Details: no Guide, Dungeons, Events or Reputation; Settings > Leveling guide says the guide is off and how to turn it back on.
 - [ ] Tick Goldfang Guide again afterwards.
 

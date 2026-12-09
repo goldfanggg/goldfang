@@ -18,7 +18,7 @@ local merchantOpen = false
 local tasks = {}       -- { kind = "sell" | "buy", ... } in click order
 local skipped = {}     -- item -> true for this merchant visit
 
-local function secret(v) return issecretvalue and issecretvalue(v) end
+local secret = ns.Secret
 local function name(item) return ns.ItemName(item) end
 function ns.VendorOpen() return merchantOpen end   -- (Bags.lua: a click sells only at a vendor)
 
