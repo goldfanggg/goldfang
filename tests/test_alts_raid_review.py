@@ -59,7 +59,10 @@ def test_raid_prep_stocks_up_on_steady_or_dipped_cheap_ones(con, monkeypatch):  
     pot = got[POT]
     # cap: 10% of 20 a day over 3 days = 6; 4 @ 100, then 2 @ 140 (190 net still clears 25% over 140)
     assert pot["verdict"] == "buy" and (pot["qty"], pot["cost"]) == (6, 680) and pot["profit"] == 6 * 190 - 680
-    assert r["days"] >= 0
+    # (days to the raids from today: negative once they've opened, 2026-12-09)
+    import datetime as _dt
+    from wowgold import analytics as _A
+    assert r["days"] == (_A.RAID_UNLOCK - _dt.date.today()).days
 
 
 def _trainer_ranks(addons_dir):  # noqa: F811
@@ -134,6 +137,32 @@ def test_week_in_review_splits_ah_sales_and_judges_resale_only_with_enough_sales
     assert r["resale"] == []
 
 
+def test_which_spot_pays_best_splits_gold_in_hand_from_loot_to_sell(con, addons, monkeypatch):  # noqa: F811
+    """2026-12-10 (the owner: "which spot pays best"): each place and how you played it, by gold an hour; coin and
+    loot a vendor pays most for are in hand, loot worth more on the AH is still to sell; too little play isn't listed"""
+    now = T0 + 3 * 86400
+    con.execute("DELETE FROM addon_minutes")
+    con.execute("DELETE FROM addon_loot")
+    rows = [(now - 7200 + 60 * i, 1000, "The Barrens", 0) for i in range(60)]           # an hour questing, 10s a minute
+    rows += [(now - 3000 + 60 * i, 0, "Wailing Caverns", 1) for i in range(40)]          # 40 min in a dungeon
+    rows += [(now - 500 + 60 * i, 5000, "Durotar", 0) for i in range(5)]                 # 5 minutes: too little
+    con.executemany("INSERT INTO addon_minutes (character, t, field_secs, xp, money, zone, dungeon) VALUES ('Tarn Ember', ?, 60, 100, ?, ?, ?)", rows)
+    con.executemany("INSERT INTO addon_quests VALUES ('Tarn Ember', ?, ?, 100, 0)", [(now - 7170 + 600 * i, i + 1) for i in range(6)])
+    con.execute("INSERT INTO addon_loot (character, t, kind, item_id, qty, zone) VALUES ('Tarn Ember', ?, 'mob', ?, 4, 'Wailing Caverns')", (now - 2900, BAR))
+    # the bar sells on the AH (225c after the cut), the pelt only to a vendor (5c)
+    monkeypatch.setattr(RV.ACT, "item_sources", lambda con, addons: {BAR: (225, True), 4865: (5, False)})
+    con.execute("INSERT INTO addon_loot (character, t, kind, item_id, qty, zone) VALUES ('Tarn Ember', ?, 'mob', 4865, 10, 'Wailing Caverns')", (now - 2800,))
+    r = RV.week(con, addons, {}, 0.2, now=now)
+    spots = {s["zone"]: s for s in r["spots"]}
+    assert set(spots) == {"The Barrens", "Wailing Caverns"} and r["spotDays"] == RV.SPOT_DAYS
+    b = spots["The Barrens"]
+    assert b["mode"] == "questing" and b["coin"] == 60000 and b["hours"] == 1.0 and b["gph"] == 60000 and not b["dungeon"]
+    w = spots["Wailing Caverns"]
+    assert w["dungeon"] and w["ah"] == 900 and w["vendor"] == 50 and w["coin"] == 0
+    assert w["gph"] == int((w["ah"] + w["vendor"]) / (40 / 60))
+    assert [s["zone"] for s in r["spots"]] == sorted(spots, key=lambda z: -spots[z]["gph"])
+
+
 # ============================================================================ addon
 
 def boot(data_extra=""):
@@ -172,7 +201,9 @@ ALTS = """
     sources = { { key = "questing", label = "Questing", gold = 48964, hours = 4.9, gph = 9896 },
                 { key = "ah_gathered", label = "AH: what you gathered", gold = 46818, n = 300 } },
     resale = { { source = "flip", bought = 7, sold = 2, profit = 145, verdict = "too few sales to judge" } },
-    notes = { "Best gold per hour out in the world: Questing at 98s 96c/h over 4.9 h." } },
+    notes = { "Best gold per hour out in the world: Questing at 98s 96c/h over 4.9 h." },
+    spotDays = 30, spots = { { zone = "Wailing Caverns", mode = "dungeon", label = "Dungeons", dungeon = true, hours = 1.5, coin = 9000, vendor = 3000, ah = 6000, gph = 12000 },
+                             { zone = "The Barrens", mode = "questing", label = "Questing", hours = 0.6, coin = 2000, vendor = 400, ah = 0, gph = 4000 } } },
 """
 
 
@@ -206,6 +237,15 @@ def test_week_tab_shows_sources_and_says_when_its_too_early_to_judge():
     assert any(r.startswith("Questing") and "4.9 h" in r for r in rows)
     assert any(r.startswith("Flip") and "too early" in r for r in rows)
     assert any("Best gold per hour" in r for r in rows)
+
+
+def test_week_tab_lists_which_spot_pays_best():
+    L, ns = boot(ALTS)
+    rows = [line(d) for d in tab(L, "week")]
+    i = next(i for i, r in enumerate(rows) if r.startswith("Which spot pays best"))
+    assert "last 30 days" in rows[i]
+    assert rows[i + 1].startswith("Wailing Caverns | Dungeons · 1.5 h · 1g 20s in hand · 60s 00c to sell on the AH | best")
+    assert rows[i + 2].startswith("The Barrens | Questing · 0.6 h · 24s 00c in hand | little data") and "to sell" not in rows[i + 2]
 
 
 def test_market_tab_has_raid_prep_with_a_verdict_per_item():

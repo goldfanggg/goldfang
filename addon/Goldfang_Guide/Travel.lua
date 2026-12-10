@@ -266,6 +266,31 @@ local function nearestFM(p, known, strict)
 	return best, by
 end
 
+-- the nearest flight master you haven't learned, kept till you've gone UNLEARNED_MOVE yards, learned one or UNLEARNED_FOR
+-- seconds have passed: each look asked of every flight master whether you know it, each of those going through them
+-- all again and the game's taxi and map calls, at the start of every guide pass's travel (2026-12-09, the owner's
+-- Details > Speed on 0.29.56: "Guide pass: ... to travel: start" 37.6 ms in Ashenvale)
+local UNLEARNED_MOVE, UNLEARNED_FOR = 50, 10
+local unlearned
+local function nearestUnlearned()
+	local now = GetTime and GetTime() or 0
+	local c, n, w
+	if ns.PlayerWorld then c, n, w = ns.PlayerWorld() end
+	local t = store()
+	local learned = 0
+	for _ in pairs(t.fp) do learned = learned + 1 end
+	for _ in pairs(t.nodes) do learned = learned + 1 end
+	local u = unlearned
+	if u and c and u.c == c and u.learned == learned and now - u.at < UNLEARNED_FOR and now >= u.at
+			and (n - u.n) ^ 2 + (w - u.w) ^ 2 < UNLEARNED_MOVE ^ 2 then
+		return u.fm, u.fm and ns.ArrowBearing and ns.ArrowBearing(u.fm) or u.y   -- (the one kept, measured again)
+	end
+	local fm, y = nearestFM(nil, false, true)
+	unlearned = c and { c = c, n = n, w = w, learned = learned, at = now, fm = fm, y = y } or nil
+	return fm, y
+end
+ns.TravelUnlearnedReset = function() unlearned = nil end   -- (tests)
+
 -- the quickest way from a to b on one continent with the flight paths you know: seconds, and the flight (from, to) or
 -- nil when walking is quicker (2026-11-25, the play-through against the reference, hours to 25: the fly step took the
 -- flight master nearest you and the one nearest the step, each within half the way, so an Orc in Splintertree walked
@@ -700,7 +725,8 @@ function ns.TravelSteps(target, here, log)
 	-- a flight master close by you haven't talked to (strict: the game's own say isn't trusted, 2026-11-24 in game, the
 	-- owner: "make sure if i go to a camp with a flight path that we pick it up as a prio": the Crossroads was never
 	-- offered, Forever calling every flight path discovered; once you've talked to one it isn't asked for again)
-	local fm, fy = nearestFM(nil, false, true)
+	local fm, fy = nearestUnlearned()
+	if ns.GuideSlice then ns.GuideSlice("travel: a flight path to learn") end
 	if fm and fy and fy <= FP_NEAR then
 		local s = special("getfp", "fp" .. fm.id, "Get the flight path", { area = fm.area, x = fm.x, y = fm.y, who = fm.name, npc = true, whoId = fm.id },
 			-- (2026-11-27: one you may have learned before Goldfang watched; any flight map lists the ones you know)

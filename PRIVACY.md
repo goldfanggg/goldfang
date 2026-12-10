@@ -30,6 +30,14 @@ session and how long the session has run, over the game's own addon messages, so
 Only your party gets it, nothing is stored, and nothing leaves the game. It's on unless you turn it off: Details >
 Settings > Money and AH > Gold race in a party.
 
+**Your title to the party**: in a party, Goldfang tells your party members' Goldfang your merchant career title and,
+if you play ranked, your tier (for example "Broker, Mithril II"), shown on your tooltip to them. Only your party gets
+it, nothing is stored, and nothing leaves the game. Details > Settings > Money and AH > Show my title to the party.
+
+**Guild goals**: in a guild, Goldfang tells your guild members' Goldfang your part of this week's guild goal (one
+number: gold earned out in the world, times gathered, or auctions sold this week). Only your guild gets it, it's kept
+only while the game is running, and nothing leaves the game. Details > Settings > Money and AH > Guild goals.
+
 With Learn from your play on as well, Party sync also sends your party members' Goldfang, only within your party, the
 walking routes you've learned on the map you're on (squares about 25 yards across, and how often you walked between
 them) and the ways out of caves and buildings you've used there. No names, positions over time, or anything else.
@@ -132,14 +140,21 @@ nothing is sent.
 
 For each character you turned on, the companion sends with its hourly update: the name you picked, the character's
 level and region, the gold it earned out in the world in the last 7 days (quests and loot; never trades, mail, the
-auction house or the bank) and the hours, and its daily bounty streak. With it goes an id made from your install id
-and the character, so the server can update the same row; it holds no character name, realm or account.
+auction house or the bank) and the hours, and its daily bounty streak. For ranked seasons it also sends the same two
+figures (gold earned out in the world and hours) for each of today and the 7 days before, with the level played that
+day. With it goes an id made from your install id and the character, so the server can update the same row; it holds
+no character name, realm or account.
 
 What shows publicly: the name, the level and the number on each board. Every name is reviewed by the Goldfang team
 before it shows; until then, and if it's turned down, the row shows as "A player". Names that look like links or
 adverts aren't taken at all. Figures that look impossible are left off the boards. Turn a character off in game and
 the companion removes it at its next update. A row that isn't updated for 8 days drops off the boards, and the server
 deletes it after 30.
+
+Ranked seasons use the same opt-in. Each day a character plays half an hour or more out in the world is a match against
+the other ranked characters in its level band that day; what shows publicly is the name, the level, the rank (tier,
+division and points) and how many matches it has won. The daily figures themselves are never published. The server
+keeps them 30 days, and each match's result a year (your rank's history). Turning a character off deletes its days.
 
 ## Your dashboard (only when you open it)
 

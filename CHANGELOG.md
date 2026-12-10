@@ -2,6 +2,49 @@
 
 ## Unreleased
 
+## 0.29.62 (2026-12-10): the Hoard, guild goals
+
+### Added
+- The Hoard (docs/fun-design.md): a book of 799 treasures in 12 sets, from the Classic loot tables (tools/make_hoard.py -> HoardData.lua): world drops (blue and purple, bind when worn, weapons and armor, dropped by 20 or more creatures) by level band 10-19 to 50-60, and recipes mobs drop, by profession (Cooking, First Aid and Fishing together). Looting one collects it with a card; Details > Hoard shows each set, what's found and the odds of the rest. The loot log's earlier finds are collected quietly at first, 100 rows a frame while you stand still out of a fight (as the merchant career's history).
+- Guild goals: one goal a week for your guild, the same in every member's game (from the week and the guild's name): earn gold out in the world, gather, or sell auctions, sized by how many members have Goldfang. Each member's part goes over the guild's addon messages ("W1|week|kind|amount"); a row on Details > Trophies, and a chat line when it's done. Settings > Money and AH > Guild goals turns it off both ways.
+- Trophies: Treasure hunter (a treasure for the Hoard), Hoarder (a set done), All together (a weekly guild goal done).
+- The Hoard's first finds: the companion adds each leaderboard character's new Hoard finds (from 2026-12-11) to its hourly leaderboard post; the server keeps each character's first of each item and serves the region's newest first finds (GET /v1/hoard). goldfang.gg's First finds part waits till the Hoard has players.
+- PRIVACY.md: guild goals and the party title.
+- Which spot pays best (the owner: "Do the store page and which spot pays best"): Details > Review lists each place you've played out in the world over the last 30 days (a zone, or a dungeon by name) and how you played it there, best gold an hour first, with the gold in hand (coin, quest rewards, loot a vendor pays most for) and the loot still to sell on the AH (at today's price after the cut); half an hour there or more, the best 8 (wowgold.review.spots, activity.item_sources). The review's parts share one reading of the minutes (the owner's data: ~4 s for the week and the spots, not ~7).
+
+### Fixed
+- The tour's wording (a player: the Details card "is weird"; the owner: "sometimes it's too short and snappy and it's not getting the point across"): the four cards in whole sentences that say what each thing is for ("got an hour" read as a typo, and it named Today), and the card grows to fit its text (it was 110 px whatever it held).
+- The Hoard's book packed one string a set, unpacked the first time it's used (799 small tables at load put a fresh install at 7,101 KB, over its 7,100 KB budget; now 6,980 KB).
+
+## 0.29.61 (2026-12-10): merchant career, titles to the party
+
+### Added
+- Merchant career (docs/fun-design.md): your account's lifetime rank from what it has earned out in the world (coin, and loot at what it sells for) and on the AH (each sale's money), never reset: Peddler, Hawker (100g), Trader (400g), Merchant (1,500g), Broker (4,000g), Magnate (10,000g), Trade Prince (25,000g). Details > Trophies shows it with how far to the next; a card when you go up. The first look counts the saved sessions, loot log and sales (GoldfangDB.career), quietly; after that each session's earnings and each sale count once. The loot log's part is counted 100 rows a frame while you stand still out of a fight (the speed check on the first build: Details > Trophies ~0.2 -> 10 ms the first time it opened; sliced, it still added to a walk); the dry run has no movement speed, so it never runs there.
+- Your title to the party (the owner: shown to party members with Goldfang, opt-out): "T1|<title>|<ranked tier>" over the party's addon messages when the party changes or you go up, and a "Goldfang: Broker · Mithril II" line on a party member's tooltip. Only Goldfang's own titles and a tier-and-division shape are shown from another player. Settings > Money and AH > Show my title to the party turns it off both ways.
+
+### Fixed
+- A test still expected the raids ahead (Forever's opened 2026-12-09).
+
+## 0.29.60 (2026-12-09): ranked seasons
+
+### Added
+- Ranked seasons (the owner: "ranks on goldfang.gg for the leaderboard like league of legends"; docs/fun-design.md, server/ranked.py). Each day (UTC) a leaderboard character plays half an hour or more out in the world is a match: its gold an hour (as How you compare counts it) against that day's players in its level band, one character an install, the band's plausibility cap and established installs only. The top half wins 18 to 32 Fang Points, the bottom half loses 14 to 24; 100 points a division, four divisions a tier: Copper, Bronze, Iron, Silver, Gold, Mithril, Thorium, Arcanite, and the best 25 of a region from Arcanite up are Goldfang. The first 5 matches of a season place you; Mithril and up lose 25 a day after 14 days without a match. A day settles 12 hours after it ends; fewer than 5 players in a band's day is no match. Seasons are three months; a preseason runs from 2026-12-10 until Season 1.
+- The companion sends each leaderboard character's days (today and the 7 before: gold and hours out in the world, the level played) with its hourly leaderboard post, and keeps the server's answer: the game shows your rank on Details > Trophies, says each match's points at login, and a card when you're placed or go up a division.
+- goldfang.gg's leaderboard page has a Ranked part (the season, the tier spread, the ladder); GET /v1/ranked.
+
+## 0.29.59 (2026-12-09): personal bests, a line each level, more trophies, Share my week
+
+### Added
+- Personal bests (the owner: "yes do all of it", more for the fun side): your biggest sale (one auction's money), biggest jackpot, best session (coin and loot out in the world) and best gold an hour (from 30 minutes into a session), on all your characters. Beating one says so in chat and on a card, once a session a kind; the first of each, and the sales you'd had before, are noted quietly. Shown above the trophies on Details > Trophies (GoldfangDB.bests).
+- A chat line at each level up: how long the level took (logged-in time, Pace.lua's split), what it paid out in the world (coin, and loot at what it sells for) and how often you died; only for a level Goldfang saw from its start (GoldfangDB.levelLog). Money from the hand-in that levels you counts for the level it finished.
+- Eight trophies: On the road (10), Halfway there (30), Sixty, Not a scratch (a level from 20 on without dying), Paid to level (10g out in the world in one level), Journeyman and Artisan (150 and 300 in a profession), Better than ever (beat a personal best). Ones you'd already earned are caught up quietly with one line, as the first check was (GoldfangDB.trophyIds).
+- Share my week on Details > Trophies: the week's line to copy, which was only /gf brag.
+
+## 0.29.58 (2026-12-09): less per frame questing
+
+### Fixed
+- Less work a frame (the owner on 0.29.57, "feeling a little lagg"; Details > Speed: "Guide pass: ... to travel: start" 37.6 ms, "Map pins" 34.8 ms): the nearest flight master you haven't learned kept till you've gone 50 yd, learned one or 10 s have passed (each look asked of every flight master whether you know it, each of those going through them all again and the game's taxi and map calls); the travel planning pauses after the next step's place and after that look; whether you're in an instance kept till you zone (asked every frame by the guide's tick, the pins and the arrow); the minimap's pins and route line drawn again once a second while you stand still facing one way (five times a second before; compared by a counter of the pins' builds, not the list itself, which kept a rebuilt one alive: the speed check's memory after a session, 21.6 -> 19.6 MB). The dry run on the owner's saved state: questing in a camp 18.9 M -> 17.1 M instructions.
+
 ## 0.29.57 (2026-12-09): routes through Talondeep Path, no walls walked through, dungeon-only givers wait for the run
 
 ### Fixed

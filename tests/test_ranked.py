@@ -1,0 +1,215 @@
+"""Ranked seasons (2026-12-09, the owner: "ranks on goldfang.gg for the leaderboard like league of legends or
+something"; WoW's metals, three-month seasons, a day's gold an hour out in the world against your level band): the
+tiers and points, placement, decay, and the server's days, settling, matches, ladder and a post's own ranks."""
+import json
+
+from server import app as A
+from server import ranked as R
+from server.app import Store
+
+START_DAY = R.SEASONS[0][2] // 86400
+
+
+# ------------------------------------------------------------------ the rules
+def test_tiers_divisions_and_labels():
+    assert R.tier(0) == ("Copper", 4, 0) and R.label(0) == "Copper IV"
+    assert R.tier(99) == ("Copper", 4, 99) and R.tier(100) == ("Copper", 3, 0)
+    assert R.label(399) == "Copper I" and R.label(400) == "Bronze IV"
+    assert R.label(R.TIER_FP * 4 + 250) == "Gold II"
+    assert R.tier(R.TOP_FROM + 350) == ("Arcanite", 1, 50)
+    assert R.tier(R.TOP_FROM + 900) == ("Arcanite", 1, 600)      # (Arcanite I keeps counting)
+
+
+def test_points_win_the_top_half_by_how_far_up():
+    assert R.points(0.5) == 18 and R.points(1.0) == 32 and R.points(0.75) == 25
+    assert R.points(0.49) < 0 and R.points(0.0) == -24 and R.points(0.25) == -19
+    assert R.standing(50, [10, 20, 30, 40]) == 1.0 and R.standing(5, [10, 20]) == 0.0
+    assert R.standing(20, [10, 20, 30, 40]) == 0.375                # (a tie counts half)
+
+
+def test_placement_puts_the_middle_in_silver_and_the_best_in_arcanite():
+    assert R.placement_fp(0.0) == 0 and R.label(R.placement_fp(0.1)) == "Copper II"
+    assert R.label(R.placement_fp(0.5)) == "Silver IV"
+    assert R.label(R.placement_fp(0.70)) == "Gold IV"
+    assert R.tier(R.placement_fp(0.9))[0] == "Mithril"
+    assert R.label(R.placement_fp(0.995)) == "Arcanite IV"
+
+
+def test_decay_only_from_mithril_after_two_weeks_away():
+    gold = R.TIER_FP * 4 + 50
+    assert R.decayed(gold, 0, 100) == gold                          # (Gold never decays)
+    high = R.DECAY_FROM + 300
+    assert R.decayed(high, 100, 100 + R.DECAY_AFTER) == high
+    assert R.decayed(high, 100, 100 + R.DECAY_AFTER + 4) == high - 4 * R.DECAY_FP
+    assert R.decayed(high, 100, 100 + 400) == R.DECAY_FROM
+
+
+def test_seasons():
+    assert R.season_of(R.SEASONS[0][2] - 1) is None and R.season_of(R.SEASONS[0][2])[1] == "Preseason"
+    two = ((0, "Preseason", 100, 200), (1, "Season 1", 200, 300))
+    assert R.season_of(150, two)[0] == 0 and R.season_of(250, two)[0] == 1 and R.season_of(300, two) is None
+
+
+# ------------------------------------------------------------------ the server
+def _store(tmp_path, n=6):
+    st = Store(tmp_path / "s.sqlite")
+    toks = {f"inst{i}": st.register(f"inst{i}")[1]["token"] for i in range(n)}
+    st.con.execute("UPDATE installs SET first = first - ?", (5 * 86400,))
+    st.con.execute("INSERT INTO uploads (install, t, bytes, region) SELECT install, first, 0, NULL FROM installs")
+    st.con.commit()
+    return st, toks
+
+
+def _cid(i):
+    return f"{i:016x}"
+
+
+def _post(st, inst, tok, i, days, now, name=None, level=40, region="us"):
+    row = [_cid(i), name or f"Player {chr(65 + i)}", region, level, 100_000, 3.0, 0]
+    body = {"chars": [row], "off": [], "days": [[_cid(i), d, level, earned, hours] for d, earned, hours in days]}
+    return st.board_post(inst, tok, json.dumps(body).encode(), now=now)
+
+
+def _day_end(day):
+    return (day + 1) * 86400 + R.SETTLE_AFTER + 60
+
+
+def test_days_are_checked_kept_and_left_out_when_off_range(tmp_path):
+    st, toks = _store(tmp_path, 1)
+    now = (START_DAY + 3) * 86400 + 3600
+    s, ans = _post(st, "inst0", toks["inst0"], 0, [(START_DAY + 3, 50_000, 2.0), (START_DAY - 20, 1, 1.0)], now)
+    assert s == 200 and "ranked" in ans
+    assert st.con.execute("SELECT day FROM ranked_days").fetchall() == [(START_DAY + 3,)]
+    bad = {"chars": [[_cid(0), "Player A", "us", 40, 0, 1.0, 0]], "days": [[_cid(9), START_DAY + 3, 40, 1, 1.0]]}
+    assert st.board_post("inst0", toks["inst0"], json.dumps(bad).encode(), now=now)[0] == 400
+    bad["days"] = [[_cid(0), START_DAY + 3, 40, 1, 30.0]]                           # (more hours than a day)
+    assert st.board_post("inst0", toks["inst0"], json.dumps(bad).encode(), now=now)[0] == 400
+    off = {"chars": [], "off": [_cid(0)]}
+    assert st.board_post("inst0", toks["inst0"], json.dumps(off).encode(), now=now)[0] == 200
+    assert st.con.execute("SELECT COUNT(*) FROM ranked_days").fetchone()[0] == 0
+
+
+def test_a_day_settles_into_matches_placement_then_points(tmp_path):
+    st, toks = _store(tmp_path, 6)
+    # six players in the 30-49 band; player 5 earns the most an hour each day, player 0 the least
+    for k in range(6):
+        day = START_DAY + k
+        for i in range(6):
+            _post(st, f"inst{i}", toks[f"inst{i}"], i, [(day, (i + 1) * 20_000, 2.0)], now=day * 86400 + 80_000)
+        st.ranked_settle(_day_end(day))
+    mine = st.ranked_mine("inst5", _day_end(START_DAY + 5))[_cid(5)]
+    assert mine["placement"] == 5 and mine["matches"] == 6 and mine["wins"] == 6
+    # five placement matches near the top (standing 11/12), then a win's points
+    assert mine["tier"] in ("Mithril", "Thorium") and mine["last"]["delta"] == R.points(11 / 12)
+    low = st.ranked_mine("inst0", _day_end(START_DAY + 5))[_cid(0)]
+    assert low["tier"] == "Copper" and low["last"]["delta"] < 0 and low["wins"] == 0
+    # each match once
+    assert st.ranked_settle(_day_end(START_DAY + 6)) == 0
+    page = st.ranked("us", _day_end(START_DAY + 5))
+    assert page["season"]["name"] == "Preseason" and sum(page["spread"].values()) == 6
+    assert [x["name"] for x in page["ladder"]][:1] == [A.ANON]       # (names show once approved)
+    assert page["ladder"][0]["fp"] >= page["ladder"][-1]["fp"] and page["top"] == []
+    assert json.loads(st.ranked_json("us", _day_end(START_DAY + 5)))["season"]["id"] == 0
+
+
+def test_too_few_players_short_days_and_caps_are_no_match(tmp_path):
+    st, toks = _store(tmp_path, 6)
+    day = START_DAY + 1
+    for i in range(4):                                                   # (four players: below MIN_BAND)
+        _post(st, f"inst{i}", toks[f"inst{i}"], i, [(day, 50_000, 2.0)], now=day * 86400 + 80_000)
+    st.ranked_settle(_day_end(day))
+    assert st.con.execute("SELECT COUNT(*) FROM ranked_matches WHERE delta IS NULL").fetchone()[0] == 4
+    assert st.con.execute("SELECT COUNT(*) FROM ranked").fetchone()[0] == 0
+    day += 1
+    for i in range(6):
+        hours = 0.2 if i == 0 else 2.0                                  # (under half an hour: no match)
+        earned = 2.0 * A.BAND_CAP["30-49"] * 2 if i == 1 else 50_000    # (over the band's cap: no match)
+        _post(st, f"inst{i}", toks[f"inst{i}"], i, [(day, int(earned), hours)], now=day * 86400 + 80_000)
+    st.ranked_settle(_day_end(day))
+    # (six posted, two left out: four count, too few for the band, so no one has a match that day)
+    assert st.con.execute("SELECT n FROM ranked_bands WHERE day=? AND band='30-49'", (day,)).fetchone()[0] == 4
+    assert st.con.execute("SELECT COUNT(*) FROM ranked_matches WHERE day=? AND delta IS NULL", (day,)).fetchone()[0] == 6
+
+
+def test_a_late_day_plays_against_its_stored_band(tmp_path):
+    st, toks = _store(tmp_path, 7)
+    day = START_DAY + 1
+    for i in range(6):
+        _post(st, f"inst{i}", toks[f"inst{i}"], i, [(day, (i + 1) * 20_000, 2.0)], now=day * 86400 + 80_000)
+    st.ranked_settle(_day_end(day))
+    _post(st, "inst6", toks["inst6"], 6, [(day, 200_000, 2.0)], now=_day_end(day) + 3600)   # (sent the next evening)
+    st.ranked_settle(_day_end(day) + 7200)
+    pct = st.con.execute("SELECT pct FROM ranked_matches WHERE install='inst6'").fetchone()[0]
+    assert pct == 1.0
+
+
+# ------------------------------------------------------------------ the companion
+def test_the_companion_sends_each_day_and_keeps_its_ranks(tmp_path):
+    import threading
+    from http.server import ThreadingHTTPServer
+    from tests.test_board import NOW, PRICE, _con
+    from wowgold import share
+    con = _con(tmp_path)
+    days = share.day_stats(con, NOW, price=PRICE)
+    week = share.week_stats(con, NOW, price=PRICE)
+    # (each day as the week counts it: the days add up to the week)
+    assert sum(e for _, _, e, _ in days["Tarn Ember"]) == week["Tarn Ember"]["earned"]
+    assert all(NOW // 86400 - 7 <= d <= NOW // 86400 for d, *_ in days["Tarn Ember"])
+    db = {"board": {"Tarn Ember - Doomhowl": {"on": True, "name": "Big Tusk", "t": 1}}}
+    who = {}
+    body, on, _ = share.board_payload(db, con, "inst1", [], NOW, price_days := None, cid_key="k", who=who) \
+        if False else share.board_payload(db, con, "inst1", [], NOW, cid_key="k", who=who, days=days,
+                                          stats=week)
+    assert who == {on[0]: "Tarn Ember"} and body["days"] and all(r[0] == on[0] for r in body["days"])
+    st = Store(tmp_path / "s.sqlite")
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), A.handler(st, tmp_path / "pub"))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    root = tmp_path / "root"
+    try:
+        assert share.send_board(con, db, f"http://127.0.0.1:{srv.server_address[1]}", root)["sent"] == 1
+        assert st.con.execute("SELECT COUNT(*) FROM ranked_days").fetchone()[0] >= 1
+        # (the server's answer kept by character; nothing played yet, so empty until a match)
+        assert share.state(root).get("ranked") == {}
+        install = share.state(root)["install"]
+        cid = share.board_cid(install, "Tarn Ember", share.state(root)["board_key"])
+        st.con.execute("INSERT INTO ranked VALUES (0, ?, ?, 1650, 5, '[]', 6, 5, 1650, ?, 22, 0.8)",
+                       (install, cid, NOW // 86400 - 1))
+        st.con.commit()
+        share.send_board(con, db, f"http://127.0.0.1:{srv.server_address[1]}", root)
+        if R.season_of(int(__import__("time").time())) is not None:   # (before the preseason the server has none)
+            got = share.state(root)["ranked"]["Tarn Ember"]
+            assert got["label"] == "Gold IV" and got["last"]["delta"] == 22
+    finally:
+        srv.shutdown()
+
+
+# ------------------------------------------------------------------ the Hoard's first finds (2026-12-10)
+def test_first_finds_are_kept_shown_first_and_counted(tmp_path):
+    st, toks = _store(tmp_path, 3)
+    t0 = A.HOARD_START + 3600
+    now = t0 + 86400
+    for i, t in ((0, t0 + 50), (1, t0 + 10), (2, t0 + 99)):
+        body = {"chars": [[_cid(i), f"Player {chr(65 + i)}", "us", 40, 0, 1.0, 0]],
+                "finds": [[_cid(i), 12976, t], [_cid(i), 777, A.HOARD_START - 5]]}   # (the second: before the Hoard)
+        assert st.board_post(f"inst{i}", toks[f"inst{i}"], json.dumps(body).encode(), now=now)[0] == 200
+    page = st.hoard("us", now)
+    assert page["found"] == {"12976": 3} and [f["item"] for f in page["first"]] == [12976]
+    assert page["first"][0]["t"] == t0 + 10 and page["first"][0]["name"] == A.ANON      # (inst1 first; names once approved)
+    # a find for another character than the post sends, or too many: refused
+    bad = {"chars": [[_cid(0), "Player A", "us", 40, 0, 1.0, 0]], "finds": [[_cid(9), 1, t0]]}
+    assert st.board_post("inst0", toks["inst0"], json.dumps(bad).encode(), now=now)[0] == 400
+    # turning a character off takes its finds with it
+    assert st.board_post("inst1", toks["inst1"], json.dumps({"chars": [], "off": [_cid(1)]}).encode(), now=now)[0] == 200
+    assert st.hoard("us", now)["found"] == {"12976": 2}
+
+
+def test_the_companion_sends_new_finds_once(tmp_path):
+    from tests.test_board import NOW, PRICE, _con
+    from wowgold import share
+    con = _con(tmp_path)
+    db = {"board": {"Tarn Ember - Doomhowl": {"on": True, "name": "Big Tusk", "t": 1}},
+          "hoard": {12976: {"t": NOW - 100, "c": "Tarn Ember - Doomhowl"}, 935: {"t": NOW - 50, "c": "Someone Else - Doomhowl"}}}
+    body, on, _ = share.board_payload(db, con, "inst1", [], NOW, stats=share.week_stats(con, NOW, price=PRICE), days={})
+    assert body["finds"] == [[on[0], 12976, NOW - 100]]                   # (only the turned-on character's)
+    body, _, _ = share.board_payload(db, con, "inst1", [], NOW, stats={}, days={}, hoard_since=NOW - 100)
+    assert body["finds"] == []

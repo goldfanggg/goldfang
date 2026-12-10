@@ -16,6 +16,30 @@ local addonName, ns = ...
 
 -- the lines for players, newest first; the version's own (Goldfang.toc) shows
 ns.WHATS_NEW = {
+	["0.29.62"] = {
+		"The Hoard: collect 799 world-drop treasures and recipes in 12 sets (Details > Hoard)",
+		"Guild goals: one goal a week your whole guild works on together (Details > Trophies)",
+		"3 new trophies: Treasure hunter, Hoarder and All together",
+		"Which spot pays best: your gold an hour in each place you play (Details > Review)",
+	},
+	["0.29.61"] = {
+		"Merchant career: a lifetime rank from Peddler to Trade Prince (Details > Trophies)",
+		"Party members with Goldfang see your title and ranked tier on your tooltip",
+	},
+	["0.29.60"] = {
+		"Ranked seasons: each day you play out in the world is a match against your level band",
+		"Your rank on Details > Trophies, and a chat line when a match lands",
+		"The preseason has started: put a character on the leaderboard to play",
+	},
+	["0.29.59"] = {
+		"Personal bests: your biggest sale, jackpot, session and gold an hour (Details > Trophies)",
+		"A chat line each level: how long it took, the gold it paid and your deaths",
+		"8 new trophies for leveling, professions and beating a personal best",
+		"Share my week: one click on Details > Trophies copies your week in one line",
+	},
+	["0.29.58"] = {
+		"Smoother questing: less work each frame from the guide, the map pins and travel planning",
+	},
 	["0.29.57"] = {
 		"Routes go through tunnels like Talondeep Path, and no longer through walls or cliffs",
 		"Quests given inside a dungeon wait for your run there, not your solo route",

@@ -545,11 +545,12 @@ def _loot_prices(con) -> dict:
     return {int(i): float(p) * (1 - A.AH_CUT) for i, p in price.items() if p == p and p and p > 0}
 
 
-def week_stats(con, now: int | None = None, price: dict | None = None) -> dict:
+def week_stats(con, now: int | None = None, price: dict | None = None, since: int | None = None) -> dict:
     """{character: {"earned": copper, "hours": float, "level": int|None, "region": str|None}} for the characters out in
-    the world in the last 7 days (sessions starting in them): see the note above for what counts"""
+    the world in the last 7 days (sessions starting in them; since: from then instead): see the note above for what
+    counts"""
     now = int(now or time.time())
-    since = now - WEEK_SECS
+    since = now - WEEK_SECS if since is None else int(since)
     price = _loot_prices(con) if price is None else price
     out = {}
     for c, secs, money in con.execute(
@@ -589,6 +590,31 @@ def week_stats(con, now: int | None = None, price: dict | None = None) -> dict:
             out[c]["level"] = lv
     for v in out.values():
         v["earned"] = max(int(round(v["earned"])), 0)
+    return out
+
+
+MAX_FINDS = 200                # the Hoard's finds in one leaderboard post (as the server's MAX_FINDS)
+RANKED_DAYS = 8                # ranked (2026-12-09): today and the week before, each UTC day a match on the server
+RANKED_MIN_HOURS = 0.05        # a day sent with this much out in the world (the server's match needs half an hour)
+
+
+def day_stats(con, now: int | None = None, price: dict | None = None) -> dict:
+    """{character: [(UTC day number, level, earned, hours)]} for today and the RANKED_DAYS - 1 days before: each day's
+    gold out in the world as week_stats counts it (sessions starting that day), at the highest level played that day"""
+    now = int(now or time.time())
+    price = _loot_prices(con) if price is None else price
+    today, out = now // 86400, {}
+    for day in range(today - RANKED_DAYS + 1, today + 1):
+        start, end = day * 86400, min((day + 1) * 86400 - 1, now)
+        st = week_stats(con, end, price, since=start)
+        if not st:
+            continue
+        lv = dict(con.execute("SELECT character, MAX(COALESCE(stop_level, level)) FROM addon_sessions WHERE start >= ? "
+                              "AND start <= ? GROUP BY character", (start, end)).fetchall())
+        for c, v in st.items():
+            level = lv.get(c) or v.get("level")
+            if level and v["hours"] >= RANKED_MIN_HOURS:
+                out.setdefault(c, []).append((day, int(level), int(v["earned"]), round(v["hours"], 2)))
     return out
 
 
@@ -708,16 +734,22 @@ def bounty_streak(entry, today=None) -> int:
 
 
 def board_payload(db: dict, con, install: str, prev_on=(), now: int | None = None, stats: dict | None = None,
-                  today=None, cid_key: str = "") -> tuple[dict, list, list]:
+                  today=None, cid_key: str = "", days: dict | None = None, who: dict | None = None,
+                  hoard_since: int = 0) -> tuple[dict, list, list]:
     """(the POST /v1/board body, the cids now on, notes for the log) from GoldfangDB (its board and bounty) and your
-    week: a row per character turned on in game; "off" for one that was on last time (prev_on) and isn't now"""
+    week: a row per character turned on in game, and its days for ranked (2026-12-09: day_stats); "off" for one that
+    was on last time (prev_on) and isn't now. who: filled with {cid: character}. finds (2026-12-10, the Hoard's first
+    finds): each turned-on character's Hoard finds newer than hoard_since (GoldfangDB.hoard), oldest first, MAX_FINDS"""
     board = (db or {}).get("board") if isinstance(db, dict) else None
     bounty = (db or {}).get("bounty") if isinstance(db, dict) else None
     board = board if isinstance(board, dict) else {}
     bounty = bounty if isinstance(bounty, dict) else {}
     stats = week_stats(con, now) if stats is None else stats
+    days = day_stats(con, now) if days is None else days
     known = {r[0]: (r[1], r[2]) for r in con.execute("SELECT character, level, region FROM addon_characters")}
-    chars, on, notes = [], [], []
+    chars, on, notes, day_rows, find_rows = [], [], [], [], []
+    hoard = (db or {}).get("hoard") if isinstance(db, dict) else None
+    hoard = hoard if isinstance(hoard, dict) else {}
     for key, v in sorted(board.items(), key=lambda kv: str(kv[0])):
         if not isinstance(v, dict) or v.get("on") is not True:
             continue
@@ -738,10 +770,20 @@ def board_payload(db: dict, con, install: str, prev_on=(), now: int | None = Non
         if cid in on or len(chars) >= 20:
             continue
         on.append(cid)
+        if who is not None:
+            who[cid] = char
         chars.append([cid, name, region, int(min(max(int(level), 1), 60)), int(st.get("earned") or 0),
                       round(float(st.get("hours") or 0), 2), bounty_streak(bounty.get(key), today)])
+        day_rows += [[cid, d, min(max(lv, 1), 60), earned, min(hours, 24.0)] for d, lv, earned, hours in days.get(char, ())]
+        for item, f in hoard.items():
+            if isinstance(f, dict) and f.get("c") == key and isinstance(f.get("t"), (int, float)) and f["t"] > hoard_since:
+                try:
+                    find_rows.append([cid, int(item), int(f["t"])])
+                except (TypeError, ValueError):
+                    pass
     off = [c for c in prev_on if c not in on][:20]
-    return {"chars": chars, "off": off}, on, notes
+    find_rows = sorted(find_rows, key=lambda r: r[2])[:MAX_FINDS]
+    return {"chars": chars, "off": off, "days": day_rows, "finds": find_rows}, on, notes
 
 
 def read_goldfang_db(cfg: dict) -> dict:
@@ -765,14 +807,17 @@ def send_board(con, db: dict, server: str = DEFAULT_SERVER, root: Path | None = 
         s["board_key"] = secrets.token_hex(16)
         save_state(s, root)
     key = s["board_key"]
-    body, on, notes = board_payload(db, con, s["install"], prev, now, cid_key=key)
+    who = {}
+    since = int(s.get("hoard_sent") or 0)
+    body, on, notes = board_payload(db, con, s["install"], prev, now, cid_key=key, who=who, hoard_since=since)
     if not body["chars"] and not body["off"]:
         return {"sent": 0, "off": 0, "notes": notes}
     server = _safe_server(server)
     install, token = credentials(root, server)
     if install != s["install"]:   # (a new id from registering: the ids are made from it)
         # (the old ids still go as "off": 2026-12-05, the review, else each character showed twice)
-        body, on, notes = board_payload(db, con, install, prev, now, cid_key=key)
+        who.clear()
+        body, on, notes = board_payload(db, con, install, prev, now, cid_key=key, who=who, hoard_since=since)
     req = urllib.request.Request(server + "/v1/board", data=json.dumps(body, separators=(",", ":")).encode(), method="POST",
                                  headers={"Content-Type": "application/json", "X-Install": install, "X-Token": token})
     try:
@@ -786,6 +831,11 @@ def send_board(con, db: dict, server: str = DEFAULT_SERVER, root: Path | None = 
         return {"sent": 0, "off": 0, "notes": notes + [f"the server said no ({why})"], "error": e.code}
     s = state(root)
     s["board_on"] = on
+    # (ranked, 2026-12-09: the server's answer has each character's season standing; the game gets it with its data)
+    ranked = ans.get("ranked") if isinstance(ans.get("ranked"), dict) else {}
+    s["ranked"] = {who[cid]: v for cid, v in ranked.items() if cid in who and isinstance(v, dict)}
+    if body.get("finds"):   # (the Hoard: the next post sends only what's newer)
+        s["hoard_sent"] = max(since, max(r[2] for r in body["finds"]))
     save_state(s, root)
     for name, st in sorted((ans.get("names") or {}).items()):
         if st == "pending":

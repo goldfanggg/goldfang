@@ -561,7 +561,23 @@ function ns.Side()
 	return s
 end
 -- the kind of instance you're in ("party", "raid", "pvp", "arena", ...; "instance" when the game won't say), nil outside
+-- (kept till you zone, from the first frame on (ns.keptKey): the guide's tick, the map pins and the arrow ask every frame,
+-- ~5% of the work running around; 2026-12-09, the owner on 0.29.57, "feeling a little lagg")
+local instKept, instFresh = nil, false
+do
+	local f = CreateFrame("Frame")
+	for _, e in ipairs({ "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA", "ZONE_CHANGED", "ZONE_CHANGED_INDOORS" }) do
+		pcall(f.RegisterEvent, f, e)
+	end
+	f:SetScript("OnEvent", function() instFresh = false end)
+end
+local instanceKind
 function ns.InstanceKind()
+	if not ns.keptKey then return instanceKind() end
+	if not instFresh then instKept, instFresh = instanceKind(), true end
+	return instKept
+end
+instanceKind = function()
 	if not IsInInstance then return nil end
 	local ok, inside, kind = pcall(IsInInstance)
 	if not ok or not known(inside) then return nil end

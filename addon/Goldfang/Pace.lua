@@ -47,6 +47,7 @@ local function hm(secs)
 	return h > 0 and string.format("%d h %02d m", h, m) or string.format("%d m", m)
 end
 ns.HoursMinutes = hm
+function ns.LevelTime(lvl) return pace().splits[lvl] end   -- (time logged in at a level you've left: Fun.lua's level line)
 
 -- "XP 5.4k/h · 31 in 1 h 10 m · 30 took 2 h 05 m", or nil until there's a pace to tell
 function ns.PaceLine()

@@ -25,7 +25,7 @@ LINKS = {
     "github": "https://github.com/goldfanggg/goldfang",
     "issues": "https://github.com/goldfanggg/goldfang/issues/new/choose",
     "curseforge": None,   # set once the project is live
-    "wago": None,
+    "wago": "https://addons.wago.io/addons/goldfang",   # live 2026-12-09
 }
 # what's public yet (2026-11-28, the owner chose "Site, no downloads": the site goes up while the beta is tested; the
 # zips go to testers on the Discord). DOWNLOADS: the Download page offers the zips; GITHUB_PUBLIC: links to the
@@ -45,13 +45,20 @@ SHOTS = [   # file in site/shots/, caption (2026-11-29, the owner: the site's wo
 # the opt-in leaderboards (2026-11-30): a page that reads the share server's /v1/board in the browser
 LEADERBOARD = True
 BOARD_API = "https://share.goldfang.gg"
+# ranked seasons (2026-12-09, server/ranked.py): the leaderboard page's Ranked part, once the share server has /v1/ranked
+RANKED = False
+# the Hoard's first finds (2026-12-10): the leaderboard page's First finds part, once the Hoard has shipped and has players
+# (the owner held Ranked "until we have users"; this waits the same)
+HOARD_FINDS = False
+HOARD_DATA = ROOT / "addon" / "Goldfang" / "HoardData.lua"
 # your dashboard (2026-12-02, the owner: "a login process on the site and add dashboards for users based on their data"):
 # me.html and me.js, logged in from the companion (server/dash.py). Built (the owner: "yes do steps 1, 2 and 3"), not in
 # the nav or the sitemap, and not indexed, until the owner says it's for everyone (DASHBOARD_LINKED)
 DASHBOARD = os.environ.get("GF_DASHBOARD", "1") != "0"
-DASHBOARD_LINKED = False
+DASHBOARD_LINKED = True   # (2026-12-10, the owner: "do the others", after launch: in the nav; still not indexed, a login page)
 SITE = "https://goldfang.gg"   # (link previews need absolute URLs; 2026-11-30)
 NAV = ([("index.html", "Home"), ("guide.html", "Guide")] + ([("leaderboard.html", "Leaderboard")] if LEADERBOARD else [])
+       + ([("me.html", "Dashboard")] if DASHBOARD and DASHBOARD_LINKED else [])
        + [("download.html", "Download"), ("privacy.html", "Privacy")])
 
 
@@ -561,8 +568,95 @@ LEADERBOARD_JS = r"""
     });
     rows.replaceChildren(frag);
   }
+
+  // ranked seasons (2026-12-09): /v1/ranked, the region's season, tier spread and ladder
+  var rk = {}, rkRows = document.getElementById("rk-rows");
+  function rkShow() {
+    if (!rkRows) return;
+    var d = rk[state.region], note = document.getElementById("rk-note");
+    if (!d) return;
+    if (d === "error") { rkRows.replaceChildren(); note.textContent = "Couldn't reach the ranked ladder just now."; return; }
+    var s = d.season, head = document.getElementById("rk-season");
+    if (!s) { head.textContent = "Ranked starts soon."; rkRows.replaceChildren(); note.textContent = ""; return; }
+    head.textContent = s.name + (s.end ? ", until " + new Date(s.end * 1000).toISOString().slice(0, 10) : "") +
+      ": each day you play half an hour or more is a match.";
+    var spread = document.getElementById("rk-spread"), frag = document.createDocumentFragment();
+    (d.tiers || []).forEach(function (t) {
+      var b = document.createElement("span");
+      b.className = "rk-tier rk-" + t.toLowerCase();
+      b.textContent = t + " " + ((d.spread || {})[t] || 0);
+      frag.appendChild(b);
+    });
+    spread.replaceChildren(frag);
+    var list = d.ladder || [], top = (d.top || []).length;
+    if (!list.length) { rkRows.replaceChildren(); note.textContent = "No one placed yet this season."; return; }
+    note.textContent = "";
+    var rows = document.createDocumentFragment();
+    list.forEach(function (r, i) {
+      var tr = document.createElement("tr");
+      cell(tr, String(i + 1), "n");
+      cell(tr, String(r.name || "A player"), r.name === "A player" ? "anon" : "");
+      cell(tr, String(r.level || ""), "n");
+      var rank = i < top ? "Goldfang (" + r.fp + ")" :
+        r.tier + " " + ["", "I", "II", "III", "IV"][r.div] + ", " + r.lp + " pts";
+      cell(tr, rank, "rk-" + String(r.tier || "").toLowerCase());
+      cell(tr, (r.wins || 0) + " of " + (r.matches || 0), "n");
+      rows.appendChild(tr);
+    });
+    rkRows.replaceChildren(rows);
+  }
+  function rkLoad() {
+    if (!rkRows) return;
+    var region = state.region;
+    if (rk[region]) return rkShow();
+    fetch(API + "/v1/ranked?region=" + region, {headers: {"Accept": "application/json"}})
+      .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+      .then(function (d) { rk[region] = d; })
+      .catch(function () { rk[region] = "error"; setTimeout(function () { delete rk[region]; }, 60000); })
+      .then(function () { if (state.region === region) rkShow(); });
+  }
+
+  // the Hoard's first finds (2026-12-10): /v1/hoard, names from hoard-items.json (HoardData.lua)
+  var hf = {}, hfRows = document.getElementById("hf-rows"), hfNames = null;
+  function hfShow() {
+    if (!hfRows || !hfNames) return;
+    var d = hf[state.region], note = document.getElementById("hf-note");
+    if (!d) return;
+    if (d === "error") { hfRows.replaceChildren(); note.textContent = "Couldn't reach the first finds just now."; return; }
+    var list = d.first || [];
+    if (!list.length) { hfRows.replaceChildren(); note.textContent = "No finds yet."; return; }
+    note.textContent = "";
+    var rows = document.createDocumentFragment();
+    list.forEach(function (f) {
+      var tr = document.createElement("tr"), n = hfNames[String(f.item)];
+      cell(tr, n ? n[0] : "Item " + f.item, "");
+      cell(tr, String(f.name || "A player"), f.name === "A player" ? "anon" : "");
+      cell(tr, new Date(f.t * 1000).toISOString().slice(0, 10), "n");
+      var c = (d.found || {})[String(f.item)] || 1;
+      cell(tr, c + (c === 1 ? " player" : " players"), "n");
+      rows.appendChild(tr);
+    });
+    hfRows.replaceChildren(rows);
+  }
+  function hfLoad() {
+    if (!hfRows) return;
+    var region = state.region;
+    if (!hfNames) {
+      hfNames = {};
+      fetch("hoard-items.json").then(function (r) { return r.json(); }).then(function (j) { hfNames = j; hfShow(); })
+        .catch(function () {});
+    }
+    if (hf[region]) return hfShow();
+    fetch(API + "/v1/hoard?region=" + region, {headers: {"Accept": "application/json"}})
+      .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+      .then(function (d) { hf[region] = d; })
+      .catch(function () { hf[region] = "error"; setTimeout(function () { delete hf[region]; }, 60000); })
+      .then(function () { if (state.region === region) hfShow(); });
+  }
   function load() {
     var region = state.region;
+    rkLoad();
+    hfLoad();
     if (cache[region]) return show();
     say("Loading...");
     fetch(API + "/v1/board?region=" + region, {headers: {"Accept": "application/json"}})
@@ -605,6 +699,7 @@ def dashboard() -> str:
     <p class="lead">Your gold, your leveling and your auctions, beside everyone else's: from what your companion shares.</p>
     <p>In the companion, click <strong>Open my dashboard</strong>: it opens this page logged in. On your phone, type the code
       it shows:</p>
+    <p class="muted">No companion yet? It's on the <a href="download.html">download page</a> (Windows).</p>
     <form id="dash-form" class="dash-form" autocomplete="off">
       <input id="dash-code" inputmode="text" maxlength="12" placeholder="ABCD-EFGH" aria-label="Code from the companion">
       <button type="submit" class="btn primary">Log in</button>
@@ -666,6 +761,49 @@ def names_files(out: Path) -> int:
     return len(quests) + len(items) + len(npcs)
 
 
+RANKED_HTML = """
+  <h2 id="ranked">Ranked</h2>
+  <p class="lead" id="rk-season">Ranked seasons: each day you play half an hour or more is a match.</p>
+  <p class="muted">Your day's gold an hour out in the world is set against everyone in your level band that day: the
+    top half wins Fang Points, the bottom half loses some, and 100 points is a division. Your first 5 matches of a season
+    place you. Tiers, lowest first: Copper, Bronze, Iron, Silver, Gold, Mithril, Thorium and Arcanite, each IV to I; the
+    best 25 of each region from Arcanite up are the <strong>Goldfang</strong> list. Same opt-in as the leaderboard.</p>
+  <div class="rk-spread" id="rk-spread" aria-label="How many are in each tier"></div>
+  <table class="lb">
+    <thead><tr><th class="n">#</th><th>Name</th><th class="n">Level</th><th>Rank</th><th class="n">Won</th></tr></thead>
+    <tbody id="rk-rows"></tbody>
+  </table>
+  <p class="lb-note" id="rk-note">No one placed yet.</p>
+"""
+
+
+FINDS_HTML = """
+  <h2 id="hoard">First finds</h2>
+  <p class="muted">The Hoard is Goldfang's book of treasures worth finding: world drops and recipes mobs drop. These are
+    the newest ones a leaderboard player found first in this region. Same opt-in as the leaderboard.</p>
+  <table class="lb">
+    <thead><tr><th>Treasure</th><th>Found first by</th><th class="n">When</th><th class="n">Found by</th></tr></thead>
+    <tbody id="hf-rows"></tbody>
+  </table>
+  <p class="lb-note" id="hf-note">No finds yet.</p>
+"""
+
+
+def hoard_names() -> dict:
+    """{item: [name, set title]} from HoardData.lua (tools/make_hoard.py), for the First finds part"""
+    import re
+    out, title = {}, ""
+    for line in HOARD_DATA.read_text(encoding="utf-8").splitlines():
+        m = re.search(r'title = "(.*?)", items', line)
+        if m:
+            title = m.group(1)
+            continue
+        m = re.match(r'\s*[{] (\d+), "(.*)", \d+, \d+ [}],$', line)
+        if m:
+            out[m.group(1)] = [m.group(2), title]
+    return out
+
+
 def leaderboard() -> str:
     """the opt-in leaderboards (2026-11-30): filled in the browser from the share server; names put in as text only"""
     def tabs(id_, label, items):
@@ -690,7 +828,7 @@ def leaderboard() -> str:
     goldfang.gg</strong>, then pick a name (or type <code>/gf board on</code>). The companion
     sends it with its hourly update, and turning it off takes you off at the next one. What's sent:
     <a href="privacy.html#leaderboards-off-unless-you-turn-them-on">privacy</a>.</p>
-</section>
+{RANKED_HTML if RANKED else ""}{FINDS_HTML if HOARD_FINDS and HOARD_DATA.is_file() else ""}</section>
 <noscript><p class="muted">The leaderboard needs JavaScript.</p></noscript>
 <script src="leaderboard.js?v={version()}"></script>
 """
@@ -818,6 +956,8 @@ def build(out: Path = OUT) -> Path:
     logos(out)
     if (SRC / "shots").is_dir():
         shutil.copytree(SRC / "shots", out / "shots")
+    if (SRC / "store").is_dir():   # the store pages' banner and pictures (dist/store-images/make_slides.py, 2026-12-10)
+        shutil.copytree(SRC / "store", out / "store")
     pages = {
         "index.html": home(),
         "download.html": download() if DOWNLOADS else coming_soon(),
@@ -836,7 +976,9 @@ def build(out: Path = OUT) -> Path:
         # (its own file, not inline: the site's CSP allows no inline script; 2026-11-30, the page stayed "No one yet"
         # because the browser blocked it)
         (out / "leaderboard.js").write_text(LEADERBOARD_JS % {"api": json.dumps(BOARD_API)}, encoding="utf-8")
-    if DASHBOARD:   # (not in the nav or the sitemap: reached from the companion)
+        if HOARD_FINDS and HOARD_DATA.is_file():
+            (out / "hoard-items.json").write_text(json.dumps(hoard_names(), separators=(",", ":")), encoding="utf-8")
+    if DASHBOARD:   # (in the nav once DASHBOARD_LINKED; never in the sitemap or search: a login page)
         (out / "me.html").write_text(dashboard() if GITHUB_PUBLIC else unlink_github(dashboard()), encoding="utf-8")
         (out / "me.js").write_text(DASH_JS.read_text(encoding="utf-8").replace("__GOLDFANG_API__", json.dumps(BOARD_API)),
                                    encoding="utf-8")

@@ -564,6 +564,7 @@ function ns.GuideSteps(n)
 			local _, _, w = ns.GuideText(nextT.st, log[nextT.st.q])
 			target = nextT.where or w
 		end
+		ns.GuideSlice("travel: the next step's place")
 		ns.guideOrder = order   -- (the route ahead, for the inn and the hearth: Travel.lua's upcoming)
 		local tr = ns.TravelSteps(target, here, log)
 		leaveNext, leaveTr = nextT, tr

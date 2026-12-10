@@ -285,6 +285,17 @@ def _compare(con, keep=None) -> dict:
         return {}
 
 
+def _ranked(keep=None) -> dict:
+    """plan.ranked: {character: the server's standing (season, placement, tier, div, lp, fp, label, last)}, as the
+    companion's last leaderboard post was answered; {} before one"""
+    try:
+        from . import share as S
+        got = S.state().get("ranked") or {}
+        return {c: v for c, v in got.items() if isinstance(v, dict) and (keep is None or keep(c))}
+    except Exception:  # noqa: BLE001  (only adds)
+        return {}
+
+
 def _rates_out(plan: dict | None):
     r = (plan or {}).get("rates") or {}
     order = ["questing", "dungeon", "grinding", "fishing", "gathering", "gathering+", "gathering++"]
@@ -944,6 +955,8 @@ def build_data(con: sqlite3.Connection, addons: str, chars: dict, share: float =
                      # How you compare (2026-11-30): your week's gold an hour out in the world against everyone's in
                      # your level band (the shared data's compare); only characters with an hour+ this week
                      "compare": _compare(con, keep),
+                     # ranked seasons (2026-12-09): each opted-in character's standing, from the leaderboard post's answer
+                     "ranked": _ranked(keep),
                      # each character's ruleset (wowgold.rulesets; one not listed is Normal): the addon lists and uses
                      # only the ruleset you're on (ns.SameRuleset), its own login records first
                      "rulesets": {c: r for c, r in sorted(known_rulesets.items()) if r != RS.NORMAL},

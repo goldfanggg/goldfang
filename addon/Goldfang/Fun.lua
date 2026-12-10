@@ -114,6 +114,7 @@ function ns.JackpotWorth(level)
 end
 
 function ns.Jackpot(name, worth)
+	if ns.BestOffer then ns.BestOffer("jackpot", worth or 0) end
 	if ns.Print then ns.Print(string.format("Jackpot! %s, ~%s.", name or "something good", plain(worth))) end
 	if setting("fun") then coinShower() end
 	ns.FunToast("Jackpot!", string.format("%s, worth about %s", name or "Something good", plain(worth)),
@@ -174,7 +175,42 @@ ns.TROPHIES = {
 		check = function(ctx) return ctx and (ctx.bounty or 0) >= 7 end },
 	{ id = "race", title = "Gold rush", what = "Win a gold race with your party", icon = "Interface\\Icons\\INV_Misc_Horn_01",
 		check = function(ctx) return ctx and ctx.raceWon end },
+	-- (0.29.59, 2026-12-09, the owner: "yes do all of it": leveling, profession and personal-best trophies. `added`: new
+	-- since the first trophies, so what a player had already done is theirs quietly, not a burst of cards)
+	{ id = "lvl10", title = "On the road", what = "Reach level 10", icon = "Interface\\Icons\\INV_Misc_Map_01", added = true,
+		check = function() return (UnitLevel and UnitLevel("player") or 1) >= 10 end },
+	{ id = "lvl30", title = "Halfway there", what = "Reach level 30", icon = "Interface\\Icons\\INV_Misc_Map02", added = true,
+		check = function() return (UnitLevel and UnitLevel("player") or 1) >= 30 end },
+	{ id = "lvl60", title = "Sixty", what = "Reach level 60", icon = "Interface\\Icons\\INV_Misc_Head_Dragon_01", added = true,
+		check = function() return (UnitLevel and UnitLevel("player") or 1) >= 60 end },
+	{ id = "clean", title = "Not a scratch", what = "Gain a level from 20 on without dying", added = true,
+		icon = "Interface\\Icons\\Spell_Holy_Renew", check = function(ctx) return ctx and ctx.cleanLevel end },
+	{ id = "paidlevel", title = "Paid to level", what = "Earn 10g out in the world in one level", added = true,
+		icon = "Interface\\Icons\\INV_Misc_Coin_05", check = function(ctx) return ctx and (ctx.levelEarned or 0) >= 100000 end },
+	{ id = "prof150", title = "Journeyman", what = "Reach 150 in a profession", added = true,
+		icon = "Interface\\Icons\\Trade_BlackSmithing", check = function() return ns.BestProfession() >= 150 end },
+	{ id = "prof300", title = "Artisan", what = "Reach 300 in a profession", added = true,
+		icon = "Interface\\Icons\\Trade_Engineering", check = function() return ns.BestProfession() >= 300 end },
+	{ id = "best", title = "Better than ever", what = "Beat one of your personal bests", added = true,
+		icon = "Interface\\Icons\\INV_Misc_Trophy_03", check = function(ctx) return ctx and ctx.best end },
+	-- (the Hoard, Hoard.lua, 2026-12-10)
+	{ id = "hoard1", title = "Treasure hunter", what = "Find a treasure for the Hoard", added = true,
+		icon = "Interface\\Icons\\INV_Misc_Book_09", check = function(ctx)
+			return (ctx and ctx.hoard) or (ns.db and ns.db.hoard and next(ns.db.hoard) ~= nil) end },
+	{ id = "guild", title = "All together", what = "Finish a weekly guild goal", added = true,
+		icon = "Interface\\Icons\\INV_Shirt_GuildTabard_01", check = function(ctx) return ctx and ctx.guild end },
+	{ id = "hoardset", title = "Hoarder", what = "Complete a set in the Hoard", added = true,
+		icon = "Interface\\Icons\\INV_Misc_Bag_EnchantedRunecloth", check = function(ctx) return ctx and ctx.hoardSet end },
 }
+
+-- your highest profession rank (0 with none, or none readable)
+function ns.BestProfession()
+	local best = 0
+	for _, p in ipairs(ns.MyProfessions and ns.MyProfessions() or {}) do
+		if type(p.rank) == "number" and p.rank > best then best = p.rank end
+	end
+	return best
+end
 
 function ns.Trophies()
 	ns.db.trophies = ns.db.trophies or {}
@@ -187,13 +223,22 @@ function ns.TrophyCheck(ctx)
 	-- (its own flag: opening Details > Trophies first makes the table, 2026-11-30 review)
 	local first = not ns.db.trophiesSeeded
 	ns.db.trophiesSeeded = true
+	-- (which trophies this account has been checked for: one added since is caught up quietly, like the first check.
+	-- Before 0.29.59 there was no list: the first trophies were all checked already)
+	if not ns.db.trophyIds then
+		ns.db.trophyIds = {}
+		for _, t in ipairs(ns.TROPHIES) do if not t.added then ns.db.trophyIds[t.id] = true end end
+	end
+	local known = ns.db.trophyIds
 	local have, quiet = ns.Trophies(), 0
 	for _, t in ipairs(ns.TROPHIES) do
+		local catchUp = first or not known[t.id]
+		known[t.id] = true
 		if not have[t.id] then
 			local ok, got = pcall(t.check, ctx)
 			if ok and got then
 				have[t.id] = { t = now(), c = me() }
-				if first then
+				if catchUp then
 					quiet = quiet + 1
 				else
 					if ns.Print then ns.Print(string.format("trophy: %s (%s%s).", t.title, t.what:sub(1, 1):lower(), t.what:sub(2))) end
@@ -212,6 +257,15 @@ function ns.TrophyItems()
 	local have, items = ns.Trophies(), {}
 	local n = 0
 	for _, t in ipairs(ns.TROPHIES) do if have[t.id] then n = n + 1 end end
+	items[#items + 1] = ns.RankedRow()   -- (ranked seasons, 2026-12-09)
+	items[#items + 1] = ns.CareerRow()   -- (merchant career, 2026-12-09)
+	local guildRow = ns.GuildRow and ns.GuildRow()   -- (guild goals, Guild.lua, 2026-12-10)
+	if guildRow then items[#items + 1] = guildRow end
+	-- (0.29.59: the week's line by a click, not only /gf brag; UI, not commands)
+	items[#items + 1] = { title = "Share my week", sub = "Your week in one line: gold earned, sales, trophies and your streak",
+		icon = "Interface\\Icons\\INV_Letter_15", click = "Click: copy it", onClick = function() ns.Brag() end }
+	local bests = ns.BestItems()
+	for _, b in ipairs(bests) do items[#items + 1] = b end
 	items[#items + 1] = { header = "Trophies", note = string.format("%d of %d, on all your characters", n, #ns.TROPHIES) }
 	for _, t in ipairs(ns.TROPHIES) do
 		local h = have[t.id]
@@ -220,6 +274,206 @@ function ns.TrophyItems()
 			pill = h and "earned" or nil, pillStyle = h and "good" or nil }
 	end
 	return items
+end
+
+-- ---------------------------------------------------------------- personal bests
+-- your records, on all your characters (0.29.59, 2026-12-09, the owner: "yes do all of it"): the biggest sale, the
+-- biggest jackpot, the best session and the best gold an hour. Beating one says so (chat, and a card) once a session a
+-- kind; it keeps rising quietly after. The first of each, and what you'd done before 0.29.59, are noted quietly.
+-- GoldfangDB.bests[kind] = { v = copper, t = when, c = who }
+local BESTS = {
+	{ kind = "sale", title = "Biggest sale", icon = "Interface\\Icons\\INV_Misc_Bag_10" },
+	{ kind = "jackpot", title = "Biggest jackpot", icon = "Interface\\Icons\\INV_Misc_Coin_04" },
+	{ kind = "session", title = "Best session", icon = "Interface\\Icons\\INV_Misc_Map_01" },
+	{ kind = "hour", title = "Best gold an hour", icon = "Interface\\Icons\\INV_Misc_PocketWatch_01" },
+}
+local BEST_HOUR_AFTER = 1800   -- seconds into a session before its gold an hour counts (a lucky first minute isn't a rate)
+local saidThisSession = {}
+ns.BESTS = BESTS
+
+local function bests()
+	ns.db.bests = ns.db.bests or {}
+	return ns.db.bests
+end
+local function bestWords(kind, v) return kind == "hour" and (plain(v) .. " an hour") or plain(v) end
+
+function ns.BestOffer(kind, v, quiet)
+	if not ns.db or type(v) ~= "number" or v <= 0 then return false end
+	local all = bests()
+	local old = all[kind]
+	if old and (old.v or 0) >= v then return false end
+	all[kind] = { v = math.floor(v), t = now(), c = me() }
+	if not old or quiet or saidThisSession[kind] then return true end
+	saidThisSession[kind] = true
+	local title, icon = kind, nil
+	for _, b in ipairs(BESTS) do if b.kind == kind then title, icon = b.title, b.icon end end
+	if ns.Print then
+		ns.Print(string.format("personal best: %s, %s (was %s).", title:lower(), bestWords(kind, v), bestWords(kind, old.v)))
+	end
+	ns.FunToast("Personal best!", title .. ": " .. bestWords(kind, v), icon, "coin")
+	if ns.TrophyCheck then ns.TrophyCheck({ best = true }) end
+	return true
+end
+
+-- the sales since the last look, and this session (after money, mail and bags settle: Fun's OnUpdate)
+function ns.BestCheck()
+	if not ns.db then return end
+	local from = ns.db.bestsSales
+	local quiet, newest = from == nil, from or 0
+	for _, o in ipairs(ns.db.outcomes or {}) do
+		if type(o) == "table" and o.r == "sold" and (o.t or 0) > (from or -1) then
+			if o.m then ns.BestOffer("sale", o.m, quiet) end
+			if (o.t or 0) > newest then newest = o.t end
+		end
+	end
+	ns.db.bestsSales = newest
+	local s = ns.session
+	if s and s.start and ns.SessionEarned then
+		local total, _, _, perHour = ns.SessionEarned()
+		if total then ns.BestOffer("session", total) end
+		if perHour and now() - s.start >= BEST_HOUR_AFTER then ns.BestOffer("hour", perHour) end
+	end
+end
+
+-- Details > Trophies: the records, above the trophies
+function ns.BestItems()
+	local out = {}
+	if not ns.db then return out end
+	local all = bests()
+	if not next(all) then return out end
+	out[#out + 1] = { header = "Personal bests", note = "on all your characters" }
+	for _, b in ipairs(BESTS) do
+		local r = all[b.kind]
+		if r then
+			local who = r.c and r.c:match("^[^-]+")
+			out[#out + 1] = { title = b.title .. ": " .. bestWords(b.kind, r.v), icon = b.icon,
+				sub = (date and date("%d %b %Y", r.t) or "") .. (who and (", " .. who:gsub("%s+$", "")) or "") }
+		end
+	end
+	return out
+end
+
+-- ---------------------------------------------------------------- each level
+-- a chat line as you level up (0.29.59): how long the level took, what it paid out in the world (coin, and loot at what
+-- it sells for) and how often you died. Leveling trophies read it. GoldfangDB.levelLog[character] = { level, start,
+-- coin, deaths, whole }: `whole` when it began at a level up (not part-way, at install or after leveling elsewhere)
+local function levelLog()
+	ns.db.levelLog = ns.db.levelLog or {}
+	local lvl = UnitLevel and UnitLevel("player") or 1
+	local l = ns.db.levelLog[me()]
+	-- (one level up on: the level-up's own event rolls it over. Money from the hand-in that levels you can come first)
+	if not l or (l.level ~= lvl and l.level + 1 ~= lvl) then
+		l = { level = lvl, start = now(), coin = 0, deaths = 0 }
+		ns.db.levelLog[me()] = l
+	end
+	return l
+end
+function ns.LevelCoin(delta)
+	if ns.db and type(delta) == "number" and delta > 0 then
+		local l = levelLog()
+		l.coin = (l.coin or 0) + delta
+	end
+end
+function ns.LevelDied()
+	if ns.db then
+		local l = levelLog()
+		l.deaths = (l.deaths or 0) + 1
+	end
+end
+-- at the level-up's event: the level just done (nil when Goldfang didn't see all of it), and a new one begun
+function ns.LevelUp(newLevel)
+	if not ns.db then return nil end
+	local was = type(newLevel) == "number" and newLevel - 1 or nil
+	local l = levelLog()
+	was = was or l.level
+	ns.db.levelLog[me()] = { level = was + 1, start = now(), coin = 0, deaths = 0, whole = true }
+	if l.level ~= was then return nil end
+	l.stop = now()
+	return l
+end
+function ns.LevelSay(l)
+	if not (l and ns.db) then return end
+	local loot = ns.LootEarned and ns.LootEarned(me(), l.start, l.stop) or 0
+	local earned = (l.coin or 0) + (loot or 0)
+	local took = ns.LevelTime and ns.LevelTime(l.level)
+	local deaths = l.deaths or 0
+	if l.whole and ns.Print then
+		ns.Print(string.format("level %d done%s: %s out in the world, %s.", l.level,
+			took and ns.HoursMinutes and (" in " .. ns.HoursMinutes(took)) or "", plain(earned),
+			deaths == 0 and "no deaths" or deaths == 1 and "1 death" or (deaths .. " deaths")))
+	end
+	if ns.TrophyCheck then
+		ns.TrophyCheck({ cleanLevel = l.whole and deaths == 0 and l.level >= 20, levelEarned = l.whole and earned or 0 })
+	end
+end
+
+-- ---------------------------------------------------------------- ranked
+-- your ranked season (2026-12-09, server/ranked.py; the companion's plan.ranked): each day you play half an hour or more
+-- out in the world is a match against your level band. A row on Details > Trophies, and at login what changed since
+-- you last looked: a match's Fang Points, placement done, a new division. GoldfangDB.rankSeen[character] = { season,
+-- day, label, fp }
+local RANK_ICON = "Interface\\Icons\\INV_Misc_Trophy_02"
+local LADDER_URL = "https://goldfang.gg/leaderboard.html#ranked"
+
+function ns.RankedMine()
+	local r = ns.data and ns.data.plan and ns.data.plan.ranked
+	local mine = type(r) == "table" and ns.PlayerName and r[ns.PlayerName()]
+	return type(mine) == "table" and mine or nil
+end
+
+local function rankWords(m)
+	if m.label then return string.format("%s, %d pts", m.label, m.lp or 0) end
+	return string.format("placement %d of %d", m.placement or 0, m.of or 5)
+end
+ns.RankWords = rankWords
+
+function ns.RankedNews()
+	local m = ns.RankedMine()
+	if not (m and ns.db) then return end
+	ns.db.rankSeen = ns.db.rankSeen or {}
+	local key, last = me(), type(m.last) == "table" and m.last or {}
+	local seen = ns.db.rankSeen[key]
+	ns.db.rankSeen[key] = { season = m.season, day = last.day, label = m.label, fp = m.fp }
+	if not seen or seen.season ~= m.season or not last.day or seen.day == last.day then return end
+	if m.label and not seen.label then
+		if ns.Print then ns.Print(string.format("ranked: placed in %s.", m.label)) end
+		ns.FunToast("Placed: " .. m.label, (m.season or "Ranked") .. ": your first five matches are done", RANK_ICON)
+	elseif m.label then
+		local d = tonumber(last.delta) or 0
+		if ns.Print then
+			ns.Print(string.format("ranked match: %s%d Fang Points (%s).", d >= 0 and "+" or "", d, rankWords(m)))
+		end
+		if seen.label ~= m.label and (m.fp or 0) > (seen.fp or 0) then
+			ns.FunToast("Ranked: " .. m.label, "Up a division. Keep it going.", RANK_ICON)
+		end
+	elseif ns.Print then
+		ns.Print(string.format("ranked: %s played.", rankWords(m)))
+	end
+end
+
+-- Details > Trophies' ranked row: your standing, else how to start
+function ns.RankedRow()
+	local m = ns.RankedMine()
+	local open = function()
+		if ns.CopyWindow then ns.CopyWindow("Ranked ladder", "Press Ctrl+C to copy the link, then open it in your browser.", LADDER_URL) end
+	end
+	if m then
+		local last = type(m.last) == "table" and m.last or {}
+		local bits = { m.season or "Ranked", string.format("%d matches, %d won", m.matches or 0, m.wins or 0) }
+		if m.label and last.delta then bits[#bits + 1] = string.format("last %s%d", last.delta >= 0 and "+" or "", last.delta) end
+		return { title = "Ranked: " .. rankWords(m), sub = table.concat(bits, " · "), icon = RANK_ICON,
+			click = "Click: the ladder on goldfang.gg", onClick = open,
+			tip = "Each day you play half an hour or more out in the world is a match: your gold an hour against your level band's. The top half wins Fang Points; 100 is a division." }
+	end
+	local b = ns.Board and ns.Board()
+	if b and b.on then
+		return { title = "Ranked: your first match is coming", icon = RANK_ICON, dim = true,
+			sub = "Play half an hour or more out in the world; the companion sends it, and the day's match shows the day after",
+			click = "Click: the ladder on goldfang.gg", onClick = open }
+	end
+	return { title = "Ranked seasons", icon = RANK_ICON, dim = true,
+		sub = "Put this character on the goldfang.gg leaderboard to play: each day out in the world is a match",
+		click = "Click: the leaderboard setting", onClick = function() if ns.ShowSettings then ns.ShowSettings("money") end end }
 end
 
 -- ---------------------------------------------------------------- the daily bounty
@@ -448,22 +702,34 @@ ns.RaceOver = raceOver   -- (tests)
 -- ---------------------------------------------------------------- when
 local f = CreateFrame("Frame")
 for _, e in ipairs({ "PLAYER_ENTERING_WORLD", "PLAYER_MONEY", "CHAT_MSG_ADDON", "GROUP_ROSTER_UPDATE", "MAIL_CLOSED",
-	"BAG_UPDATE_DELAYED" }) do
+	"BAG_UPDATE_DELAYED", "PLAYER_LEVEL_UP", "PLAYER_DEAD" }) do
 	pcall(f.RegisterEvent, f, e)
 end
-local checkDue, rosterDue = nil, nil
+local checkDue, rosterDue, titleDue = nil, nil, nil
 f:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
 	if not ns.db then return end
-	if event == "CHAT_MSG_ADDON" then return ns.RaceReceive(a1, a2, a3, a4) end
+	if event == "CHAT_MSG_ADDON" then
+		if type(a2) == "string" and a2:sub(1, 3) == "T1|" then return ns.TitleReceive(a1, a2, a3, a4) end
+		return ns.RaceReceive(a1, a2, a3, a4)
+	end
+	if event == "PLAYER_DEAD" then return ns.LevelDied() end
+	if event == "PLAYER_LEVEL_UP" then
+		-- (a moment later: Pace.lua's split for the level you've left is written on the same event)
+		local done = ns.LevelUp(a1)
+		if C_Timer and C_Timer.After then C_Timer.After(1, function() ns.LevelSay(done) end) else ns.LevelSay(done) end
+		return
+	end
 	if event == "GROUP_ROSTER_UPDATE" then
 		-- (out of any group: the race is over; a raid pauses it. And one send a few seconds after the changes settle:
 		-- the event fires often, and the prefix is shared with party sync; 2026-11-30 review)
 		if not inGroup() then raceOver() elseif grouped() then rosterDue = (GetTime and GetTime() or 0) + 3 end
+		if grouped() then titleDue = (GetTime and GetTime() or 0) + 4 end
 		return
 	end
 	if event == "PLAYER_ENTERING_WORLD" then
 		if (a1 or a2) and C_Timer and C_Timer.After then
 			C_Timer.After(10, function()
+				pcall(ns.RankedNews)
 				pcall(ns.TrophyCheck)
 				local s = setting("bounty") and ns.BountyText and ns.BountyText()
 				if s and ns.Print then ns.Print(s .. ".") end
@@ -475,8 +741,15 @@ f:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
 end)
 f:SetScript("OnUpdate", function()
 	local t = GetTime and GetTime() or 0
+	if ns.db and (not ns.db.career or ns.db.career.lootAt) and ns.CareerIdle() then pcall(ns.CareerStep) end
+	if titleDue and t >= titleDue then
+		titleDue = nil
+		pcall(ns.TitleSend, true)
+	end
 	if checkDue and t >= checkDue then
 		checkDue = nil
+		pcall(ns.CareerCheck)
+		pcall(ns.BestCheck)
 		pcall(ns.TrophyCheck)
 		pcall(ns.BountyCheck)
 	end
@@ -488,6 +761,210 @@ f:SetScript("OnUpdate", function()
 	end
 end)
 
+
+-- ---------------------------------------------------------------- merchant career
+-- a lifetime rank for your account (2026-12-09, docs/fun-design.md: the owner chose all four "bigger" ideas): everything
+-- earned out in the world (coin, and loot at what it sells for) and on the AH (each sale's money), never reset.
+-- GoldfangDB.career = { earned, sales, counted = { [session] = what of it is counted }, rank }. The first look counts
+-- what the saved sessions, loot and sales already hold, quietly
+ns.CAREER = {
+	{ title = "Peddler", at = 0 },
+	{ title = "Hawker", at = 1000000 },          -- 100g
+	{ title = "Trader", at = 4000000 },          -- 400g
+	{ title = "Merchant", at = 15000000 },       -- 1,500g
+	{ title = "Broker", at = 40000000 },         -- 4,000g
+	{ title = "Magnate", at = 100000000 },       -- 10,000g
+	{ title = "Trade Prince", at = 250000000 },  -- 25,000g
+}
+local CAREER_ICON = "Interface\\Icons\\INV_Misc_Coin_17"
+
+local function sessionKey(s) return s and s.start and (tostring(s.char or "?") .. "@" .. tostring(s.start)) or nil end
+
+-- (the loot log's worth is counted CAREER_STEP rows a frame, not in one go: the whole log at once was ~10 ms the first
+-- time Details > Trophies opened, the speed check on 0.29.61. Until it's done the total leaves the older loot out, and
+-- no rank card shows. c.lootAt: the next row; nil when done. This session's loot is its counter's, not the log's)
+local CAREER_STEP = 100
+
+-- standing still out of a fight: when the history's count runs (the 0.29.61 speed check: even sliced, it added to a
+-- walk's work). nil from the game (a secret speed) is "not now"
+local function idle()
+	if ns.InCombat and ns.InCombat() then return false end
+	if not GetUnitSpeed then return false end
+	local ok, s = pcall(GetUnitSpeed, "player")
+	if not ok or type(s) ~= "number" or (issecretvalue and issecretvalue(s)) then return false end
+	return s == 0
+end
+ns.CareerIdle = idle
+
+local function career()
+	if ns.db.career then return ns.db.career end
+	local c = { earned = 0, sales = 0, counted = {}, lootAt = 1, lootBefore = ns.session and ns.session.start or time() }
+	for _, s in ipairs(ns.db.sessions or {}) do
+		if type(s) == "table" and s ~= ns.session then c.earned = c.earned + math.max(0, s.fieldMoney or 0) end
+	end
+	c.salesTo = 0
+	for _, o in ipairs(ns.db.outcomes or {}) do
+		if type(o) == "table" and o.r == "sold" then
+			c.sales = c.sales + (o.m or 0)
+			if (o.t or 0) > c.salesTo then c.salesTo = o.t end
+		end
+	end
+	-- (this session: counted by its own counter from nothing, coin and loot alike: CareerCheck)
+	local k = sessionKey(ns.session)
+	if k then c.counted[k] = 0 end
+	c.earned, c.sales = math.floor(c.earned), math.floor(c.sales)
+	ns.db.career = c
+	return c
+end
+
+-- this session's new earnings (coin and loot) onto the career, each once
+local function countSession(c)
+	local k = sessionKey(ns.session)
+	if k and ns.SessionEarned then
+		local total = ns.SessionEarned() or 0
+		local was = c.counted[k] or 0
+		if total > was then c.earned, c.counted[k] = c.earned + math.floor(total - was), total end
+	end
+end
+
+-- a slice of the loot log's worth (Fun's OnUpdate, each frame till done): true while there's more
+function ns.CareerStep()
+	if not ns.db then return false end
+	local c = career()
+	if not c.lootAt then return false end
+	local log = ns.db.loot or {}
+	local stop = math.min(#log, c.lootAt + CAREER_STEP - 1)
+	for i = c.lootAt, stop do
+		local row = log[i]
+		local t = ns.RowTime and ns.RowTime(row) or 0
+		if t < c.lootBefore then
+			local l = ns.LootRow and ns.LootRow(row)
+			if l then
+				for id, q in pairs(l.items or {}) do c.earned = c.earned + math.floor((q or 0) * (ns.LootValue(tonumber(id) or id) or 0)) end
+			end
+		end
+	end
+	if stop >= #log then
+		c.lootAt = nil
+		countSession(c)   -- (this session so far is history too: no card for it)
+		c.rank = select(1, ns.CareerRank(c.earned + c.sales))   -- (where the count lands: no card for the history)
+		return false
+	end
+	c.lootAt = stop + 1
+	return true
+end
+
+function ns.CareerTotal()
+	if not ns.db then return 0 end
+	local c = career()
+	return (c.earned or 0) + (c.sales or 0)
+end
+
+-- the rank for a total: (index, its entry, the next's entry or nil)
+function ns.CareerRank(total)
+	local i = 1
+	for k, r in ipairs(ns.CAREER) do if total >= r.at then i = k end end
+	return i, ns.CAREER[i], ns.CAREER[i + 1]
+end
+
+function ns.CareerTitle()
+	local _, r = ns.CareerRank(ns.CareerTotal())
+	return r.title
+end
+
+-- after money, mail and bags settle (Fun's OnUpdate): this session's new earnings and the new sales, then a card on a
+-- new rank
+function ns.CareerCheck()
+	if not ns.db then return end
+	local c = career()
+	local k = sessionKey(ns.session)
+	countSession(c)
+	local newest = c.salesTo or 0
+	for _, o in ipairs(ns.db.outcomes or {}) do
+		if type(o) == "table" and o.r == "sold" and (o.t or 0) > (c.salesTo or 0) then
+			c.sales = c.sales + (o.m or 0)
+			if (o.t or 0) > newest then newest = o.t end
+		end
+	end
+	c.salesTo = newest
+	-- (only this session's key and the last few kept: the rest were counted)
+	local n = 0
+	for key in pairs(c.counted) do n = n + 1; if n > 20 and key ~= k then c.counted[key] = nil end end
+	local i, r = ns.CareerRank(c.earned + c.sales)
+	if c.lootAt then return end   -- (still counting the history: no card, CareerStep sets the rank it lands on)
+	if c.rank and i > c.rank then
+		if ns.Print then ns.Print(string.format("merchant career: you're a %s now.", r.title)) end
+		ns.FunToast(r.title, "Your merchant career: " .. plain(r.at) .. " earned in the world and on the AH", CAREER_ICON)
+		if ns.TitleSend then ns.TitleSend(true) end
+	end
+	c.rank = i
+end
+
+-- Details > Trophies' career row: the title, the total and the way to the next
+function ns.CareerRow()
+	local total = ns.CareerTotal()
+	local i, r, nextR = ns.CareerRank(total)
+	local sub
+	if nextR then
+		sub = string.format("%s earned in the world and on the AH · %s to %s", plain(total), plain(nextR.at - total), nextR.title)
+	else
+		sub = plain(total) .. " earned in the world and on the AH · the top rank"
+	end
+	return { title = "Merchant career: " .. r.title, sub = sub, icon = CAREER_ICON,
+		pill = nextR and string.format("%d%%", math.floor(math.min(1, (total - r.at) / (nextR.at - r.at)) * 100)) or nil,
+		tip = "Your account's lifetime rank, never reset: Peddler, Hawker, Trader, Merchant, Broker, Magnate, Trade Prince." }
+end
+
+-- ---------------------------------------------------------------- your title to the party
+-- party members with Goldfang see your merchant title and ranked tier on your tooltip (2026-12-09, the owner: "yes,
+-- opt-out"): "T1|<title>|<rank>" over the party's addon messages when the party changes or you go up. Settings > Money
+-- and AH > Show my title to the party turns it off, both ways
+local TITLE_SEND = 120
+local titles, titleSent = {}, 0
+local KNOWN_TITLES = {}
+for _, r in ipairs(ns.CAREER) do KNOWN_TITLES[r.title] = true end
+
+function ns.TitleSend(force)
+	if not (setting("partyTitle") and grouped()) then return end
+	local t = GetTime and GetTime() or now()
+	if not force and t - titleSent < TITLE_SEND then return end
+	titleSent = t
+	local m = ns.RankedMine and ns.RankedMine()
+	local rank = m and m.label or ""
+	local send = C_ChatInfo and C_ChatInfo.SendAddonMessage
+	if send then pcall(send, PREFIX, string.format("T1|%s|%s", ns.CareerTitle(), rank), "PARTY") end
+end
+
+function ns.TitleReceive(prefix, msg, channel, sender)
+	if prefix ~= PREFIX or channel ~= "PARTY" or type(msg) ~= "string" or #msg > 60 then return end
+	if not setting("partyTitle") then return end
+	local title, rank = msg:match("^T1|([^|]+)|([^|]*)$")
+	if not title or not KNOWN_TITLES[title] then return end
+	-- (a ranked label only in its own shape: a tier and a division, nothing else shown from another player)
+	if rank ~= "" and not rank:match("^%a+ I?[IV]+$") then rank = "" end
+	local who = short(sender)
+	if not who or ns.IsMe(who) then return end
+	titles[who] = { title = title, rank = rank ~= "" and rank or nil, at = now() }
+end
+
+function ns.PartyTitle(name)
+	local t = name and titles[short(name)]
+	return t
+end
+
+local function unitTooltip(tip)
+	if not (tip and tip.GetUnit and setting("partyTitle")) then return end
+	local _, unit = tip:GetUnit()
+	if not unit or not (UnitInParty and known(UnitInParty(unit))) then return end
+	local name = known(UnitName and UnitName(unit))
+	local t = name and titles[short(name)]
+	if not t then return end
+	tip:AddLine("Goldfang: " .. t.title .. (t.rank and (" · " .. t.rank) or ""), 0.85, 0.67, 0.27)
+end
+if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and Enum.TooltipDataType and Enum.TooltipDataType.Unit then
+	TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Unit, function(tip) pcall(unitTooltip, tip) end)
+end
+ns.UnitTitleTooltip = unitTooltip   -- (tests)
 
 -- ---------------------------------------------------------------- the brag card
 -- your week in one line to paste into the Discord (2026-11-30, the owner: "do all of them"): what you earned out in the
@@ -527,14 +1004,16 @@ function ns.Brag()
 end
 
 -- ---------------------------------------------------------------- the first-time tour
--- four short cards for a new player, after the welcome (2026-11-30): the Next box, Details, the AH panel and where to
--- get help. Once an account (GoldfangDB.tourDone); /gf tour shows it again
+-- four cards for a new player, after the welcome (2026-11-30): the Next box, Details, the AH panel and where to
+-- get help. Once an account (GoldfangDB.tourDone); /gf tour shows it again. Whole sentences that say what each thing is
+-- for (2026-12-10, the owner: "sometimes it's too short and snappy and it's not getting the point across"); the card
+-- grows to fit its text.
 local TOUR = {
-	{ title = "The guide box", text = "Your next steps are here while you play. Hover any line for more; Details opens the rest, and the gear the Settings.",
+	{ title = "The guide box", text = "This box shows your next step while you play. Hover over any line to see more about it. The Details button opens the rest of Goldfang, and the gear button opens Settings.",
 		at = function() return GoldfangTracker end },
-	{ title = "Details", text = "Details has the rest: Today and Plan first, then the Gold page (got an hour, mount money, selling), the guide's pages and the weekly review." },
-	{ title = "At the auction house", text = "Goldfang's panel opens beside the AH: post, buy, flip and snipe. Every click is one action, and you make each one." },
-	{ title = "Help", text = "Something looks wrong? Report, at the top of Details. Details > Settings > Help has the rest, and this tour again." },
+	{ title = "Details", text = "Details is where everything else lives: your plan, the Gold page (a gold plan for the time you have, your mount money and what to sell), the leveling guide's pages and your weekly review." },
+	{ title = "At the auction house", text = "When you open the auction house, Goldfang's panel opens beside it so you can post, buy, flip and snipe at today's prices. Each click does one thing, and nothing happens unless you click." },
+	{ title = "Help", text = "If something looks wrong, click Report at the top of Details and tell us what happened. Details > Settings > Help has more help, and you can take this tour again from there." },
 }
 local tour
 local function tourShow(i)
@@ -547,7 +1026,7 @@ local function tourShow(i)
 	local UI = ns.UI
 	if not tour then
 		tour = CreateFrame("Frame", "GoldfangTour", UIParent, "BackdropTemplate")
-		tour:SetSize(300, 110)
+		tour:SetSize(340, 110)
 		tour:SetFrameStrata("DIALOG")
 		tour:SetClampedToScreen(true)
 		UI.Flat(tour)
@@ -555,7 +1034,7 @@ local function tourShow(i)
 		tour.title:SetPoint("TOPLEFT", 12, -10)
 		tour.text = tour:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 		tour.text:SetPoint("TOPLEFT", 12, -30)
-		tour.text:SetWidth(276)
+		tour.text:SetWidth(316)
 		tour.text:SetJustifyH("LEFT")
 		tour.text:SetWordWrap(true)
 		tour.count = tour:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
@@ -569,6 +1048,7 @@ local function tourShow(i)
 	tour.title:SetText(GOLD .. step.title .. "|r")
 	tour.text:SetText(step.text)
 	tour.count:SetText(string.format("%d of %d", i, #TOUR))
+	tour:SetHeight(math.max(110, 30 + math.ceil(tour.text:GetStringHeight() or 0) + 40))   -- (the text, then the buttons' row)
 	tour.next.text = i == #TOUR and "Done" or "Next"
 	if tour.next.SetLabel then tour.next:SetLabel(tour.next.text) end   -- (UI.TextButton's own label; 2026-11-30 review)
 	tour:ClearAllPoints()

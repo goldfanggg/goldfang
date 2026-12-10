@@ -430,6 +430,12 @@ local function moneyItems()
 	items[#items + 1] = toggleRow("Gold race in a party", s.goldRace ~= false, "In a party, what each of you earns this " ..
 		"session goes to the others' Goldfang (the game's addon messages) and the guide box shows who's ahead",
 		function() s.goldRace = s.goldRace == false end)
+	items[#items + 1] = toggleRow("Guild goals", s.guildGoals ~= false, "One goal a week for your guild: your part " ..
+		"this week (gold earned out in the world, times gathered or auctions sold) goes to guild members with Goldfang " ..
+		"(the game's addon messages), and theirs to you", function() s.guildGoals = s.guildGoals == false end)
+	items[#items + 1] = toggleRow("Show my title to the party", s.partyTitle ~= false, "Party members with Goldfang see " ..
+		"your merchant title and ranked tier on your tooltip, and you see theirs (the game's addon messages)",
+		function() s.partyTitle = s.partyTitle == false end)
 	-- (the leaderboard on goldfang.gg, Fun.lua: opt in, per character, 2026-11-30)
 	local board = ns.Board and ns.Board() or nil
 	items[#items + 1] = toggleRow("Leaderboard on goldfang.gg", board and board.on or false, "This character's week " ..

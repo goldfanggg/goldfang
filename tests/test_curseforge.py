@@ -48,8 +48,10 @@ def test_a_beta_upload_sends_the_zip_with_forevers_version_and_is_noted(fake):
     meta = json.loads(body.split('name="metadata"\r\n\r\n', 1)[1].split("\r\n--", 1)[0])
     assert meta["releaseType"] == "beta" and meta["gameVersions"] == [17053] and meta["displayName"] == "Goldfang 9.9.9"
     assert 'filename="Goldfang-9.9.9.zip"' in body
-    # once a version's file of a kind: not again; the Release of the same version still goes
+    # once a version's file of a kind: not again; a version straight to Stable goes up as a Release
     assert CF.upload("9.9.9", "beta") is None and len(fake) == 1
+    import json as _j
+    CF.RECORD.write_text(_j.dumps({}))
     assert CF.upload("9.9.9", "release") == 4242 and len(fake) == 2
 
 
@@ -65,3 +67,10 @@ def test_a_zip_that_fails_the_privacy_check_isnt_uploaded(fake, monkeypatch):
     with pytest.raises(SystemExit):
         CF.upload("9.9.9", "release")
     assert not fake
+
+
+def test_a_beta_file_promoted_isnt_uploaded_again(fake, capsys):
+    # (2026-12-09: CurseForge refused 0.29.57's Release, "File is a duplicate of file #10170258": the Beta file is switched)
+    assert CF.upload("9.9.9", "beta") == 4242
+    assert CF.upload("9.9.9", "release") is None and len(fake) == 1
+    assert "switch it to Release" in capsys.readouterr().out

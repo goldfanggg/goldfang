@@ -43,6 +43,7 @@ local SECTIONS = {
 	{ key = "characters", label = "Characters" },
 	{ key = "review", label = "Review" },
 	{ key = "trophies", label = "Trophies" },
+	{ key = "hoard", label = "Hoard" },
 	-- (Speed.lua: Goldfang's own slow moments, 2026-12-06; opened from Settings > Help, a button less at login)
 	{ key = "speed", label = "Speed", hidden = true },
 }
@@ -90,6 +91,7 @@ local function sectionItems(key, me, money)
 	if key == "reputation" then return ns.RepItems and ns.RepItems() or {} end
 	if key == "professions" then return ns.ProfessionItems and ns.ProfessionItems() or {} end
 	if key == "gold" then return ns.GoldItems and ns.GoldItems() or {} end
+	if key == "hoard" then return ns.HoardItems and ns.HoardItems() or {} end   -- (Hoard.lua, 2026-12-10)
 	if key == "trophies" then return ns.TrophyItems and ns.TrophyItems() or {} end   -- (Fun.lua, 2026-11-30)   -- (Gold.lua; works without the companion)
 	if key == "speed" then return ns.SpeedPart and ns.SpeedPart("show").items() or {} end   -- (Speed.lua, 2026-12-06)
 	if not (ns.data and ns.data.plan) then   -- Goldfang on its own: the quest database works; the rest says what it needs

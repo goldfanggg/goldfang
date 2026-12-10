@@ -150,3 +150,20 @@ def test_map_pins_wait_out_a_fight_or_an_instance(horde, where):
       return inside, n end""")(ns, where)
     inside, total = res
     assert inside == 0 and total >= 1
+
+
+def test_the_instance_answer_is_kept_till_you_zone(horde):
+    # (2026-12-09: asked every frame by the guide's tick, the pins and the arrow, ~5% of the work running around)
+    L, ns = horde
+    got = L.eval("""function(ns)
+      local was = ns.keptKey
+      ns.keptKey = 'frame'
+      MOCK.inst = 'raid'; MOCK.fire('ZONE_CHANGED_NEW_AREA')
+      local a = ns.InstanceKind()
+      MOCK.inst = nil
+      local b = ns.InstanceKind()          -- (kept: no zone change yet)
+      MOCK.fire('ZONE_CHANGED_NEW_AREA')
+      local c = ns.InstanceKind()
+      ns.keptKey = was
+      return a, b, c end""")(ns)
+    assert got[0] == "raid" and got[1] == "raid" and got[2] is None

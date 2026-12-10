@@ -906,6 +906,7 @@ local function ahWorth(id) return ns.AHWorth(id, LOOT_MIN_SOLD) end
 local jackpotSaid = {}
 function ns.OnLooted(items)
 	if not (ns.db and ns.Print) then return end
+	if ns.HoardLoot then pcall(ns.HoardLoot, items) end   -- (the Hoard's book, Hoard.lua, 2026-12-10)
 	local alerts = ns.db.settings.lootAlerts ~= false
 	local level = UnitLevel and UnitLevel("player") or 1
 	local floor = math.max(LOOT_ALERT_MIN, level * LOOT_ALERT_LEVEL)

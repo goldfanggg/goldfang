@@ -43,6 +43,13 @@ def _df(con, sql, params=()):
 def item_values(con, addons: str | None) -> dict:
     """Copper per unit you'd realistically get: AH price after the cut for liquid markets, else the vendor price. The AH
     price is held to what a vendor sells the item for (goldmethods.VENDOR_CAPS: Black Lotus at 50g)."""
+    return {iid: v for iid, (v, _) in item_sources(con, addons).items()}
+
+
+def item_sources(con, addons: str | None) -> dict:
+    """{item: (copper per unit, True if that's the AH's price after the cut, False if a vendor's)}: item_values with
+    where the value comes from (2026-12-10, which spot pays best: loot already worth its gold at a vendor, or still to
+    sell on the AH)."""
     from .goldmethods import cap_frame
     p = cap_frame(A.current_prices(con)).set_index("item_id")
     _, vsell = A.vendor_prices(addons)
@@ -53,7 +60,7 @@ def item_values(con, addons: str | None) -> dict:
         price = p["price"].get(iid) if iid in p.index else None
         liquid = iid in p.index and not bool(p["thin_market"].get(iid))
         ah = price * (1 - A.AH_CUT) if liquid and price == price and price else 0
-        out[int(iid)] = max(ah, vend)
+        out[int(iid)] = (ah, True) if ah > vend else (vend, False)
     return out
 
 

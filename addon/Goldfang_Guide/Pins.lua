@@ -664,6 +664,9 @@ local function currentStepQuests()
 end
 ns.MiniStepQuests = function() stepQAt = -1; return currentStepQuests() end   -- (tests)
 
+local MINI_AGAIN = 1
+local miniKey, miniAt = {}, 0
+local pinsGen = 0   -- (each build of the pins: compared, not the list itself, which kept a rebuilt one alive, ~1 MB)
 local function drawMinimap()
 	local n, routed = 0, false
 	local M = Minimap
@@ -685,6 +688,18 @@ local function drawMinimap()
 			local facing = rotate and GetPlayerFacing and GetPlayerFacing() or 0
 			if issecretvalue and issecretvalue(facing) then facing = 0 end
 			local s, c = math.sin(facing), math.cos(facing)
+			-- (as drawn while you stand still, facing the same way at the same zoom, for MINI_AGAIN seconds: it was drawn
+			-- five times a second whatever, ~16% of the work questing in a camp with the route line; 2026-12-09)
+			-- (compared as numbers, no string or table made: one five times a second was ~1 MB more after a session, the
+			-- speed check's memory; a step that changes shows at the next MINI_AGAIN)
+			local now = GetTime and GetTime() or 0
+			local fx, fy, ff = math.floor(px * 20000), math.floor(py * 20000), math.floor(facing * 50)
+			local k = miniKey
+			if k.map == mapID and k.x == fx and k.y == fy and k.f == ff and k.zoom == zoom and k.radius == radius
+					and k.gen == pinsGen and now - miniAt < MINI_AGAIN and now >= miniAt then
+				return
+			end
+			k.map, k.x, k.y, k.f, k.zoom, k.radius, k.gen, miniAt = mapID, fx, fy, ff, zoom, radius, pinsGen, now
 			-- (with the guide on, a quest's spots only while it's the step you're on; without it, every quest's)
 			local only = ns.GuideOn and ns.GuideOn() and currentStepQuests()
 			-- (each pin's map kept with it when the pins were built, and the step's filter first: 2026-12-05, the owner's
@@ -718,6 +733,7 @@ end
 function ns.RefreshPins()
 	if not ns.db then return end
 	pins = ns.BuildPins()
+	pinsGen = pinsGen + 1
 	dirty, otherDirty = false, false
 	builtVersion = ns.QuestLogVersion and ns.QuestLogVersion()
 	drawWorld()

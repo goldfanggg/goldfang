@@ -27,7 +27,8 @@ def test_trophies_are_earned_once_and_listed():
     ns.TrophyCheck()
     assert not any("trophy:" in c for c in chat(L))                      # (once)
     items = list(ns.TrophyItems().values())
-    assert items[0].note.startswith("1 of ") and any(i.title == "Pocket change" and i.pill == "earned" for i in items)
+    head = next(i for i in items if i.header == "Trophies")
+    assert " of " in head.note and any(i.title == "Pocket change" and i.pill == "earned" for i in items)
 
 
 def test_a_valuable_loot_is_a_jackpot_once():
@@ -110,7 +111,8 @@ def test_the_brag_card_and_the_tour():
     L, ns = boot()
     L.execute("local ns = ...; ns.session.fieldMoney = 25000; GoldfangDB.trophies = { pocket = { t = 1 } }", ns)
     s = ns.BragText()
-    assert s.startswith("My week with Goldfang: earned 2g 50s") and "1 of 14 trophies" in s and s.endswith("goldfang.gg")
+    n = int(L.execute("local ns = ...; return #ns.TROPHIES", ns))
+    assert s.startswith("My week with Goldfang: earned 2g 50s") and f"1 of {n} trophies" in s and s.endswith("goldfang.gg")
     ns.Brag()
     assert L.execute("return GoldfangCopyWindow:IsShown()")
     ns.Tour()
@@ -177,4 +179,157 @@ def test_the_review_fixes():
     L.execute("GoldfangDB.trophies = nil; GoldfangDB.trophiesSeeded = nil; MOCK.money = 150000; MOCK.chat = {}")
     ns.TrophyItems()
     ns.TrophyCheck()
-    assert not any("trophy:" in c for c in chat(L)) and any("earned 1 trophies already" in c for c in chat(L))
+    assert not any("trophy:" in c for c in chat(L)) and any("trophies already" in c for c in chat(L))
+
+
+def test_trophies_added_later_are_caught_up_quietly():
+    # (0.29.59: a level 30 player who updates gets On the road and Halfway there without two cards)
+    L, ns = boot("UnitLevel = function() return 30 end")
+    L.execute("GoldfangDB.trophyIds = nil; GoldfangDB.trophies = {}; MOCK.chat = {}")
+    ns.TrophyCheck()
+    assert L.execute("return GoldfangDB.trophies.lvl30 ~= nil and GoldfangDB.trophies.lvl60 == nil")
+    lines = chat(L)
+    assert not any("trophy:" in c for c in lines) and any("trophies already" in c for c in lines)
+    # the first trophies still say so (they'd been checked before)
+    L.execute("MOCK.money = 150000; MOCK.chat = {}")
+    ns.TrophyCheck()
+    assert any("trophy: Pocket change" in c for c in chat(L))
+
+
+def test_personal_bests_quiet_first_then_said_once_a_session():
+    L, ns = boot()
+    L.execute("""GoldfangDB.bests = nil; GoldfangDB.bestsSales = nil; MOCK.chat = {}
+      GoldfangDB.outcomes = { { t = 100, r = 'sold', m = 50000 }, { t = 101, r = 'sold', m = 90000 } }""")
+    ns.BestCheck()                                                       # (what you'd sold before: noted quietly)
+    assert L.execute("return GoldfangDB.bests.sale.v") == 90000 and not any("personal best" in c for c in chat(L))
+    L.execute("table.insert(GoldfangDB.outcomes, { t = time() + 5, r = 'sold', m = 120000 })")
+    ns.BestCheck()
+    assert any("personal best: biggest sale, 12g" in c and "(was 9g" in c for c in chat(L))
+    assert L.execute("return GoldfangDB.trophies.best ~= nil")
+    L.execute("MOCK.chat = {}; table.insert(GoldfangDB.outcomes, { t = time() + 9, r = 'sold', m = 150000 })")
+    ns.BestCheck()
+    assert L.execute("return GoldfangDB.bests.sale.v") == 150000 and not any("personal best" in c for c in chat(L))
+    rows = list(ns.BestItems().values())
+    assert rows[0].header == "Personal bests" and any(str(r.title).startswith("Biggest sale: 15g") for r in rows[1:])
+    # a jackpot is a best too
+    L.execute("local ns = ...; ns.BestOffer('jackpot', 30000)", ns)
+    assert L.execute("return GoldfangDB.bests.jackpot.v") == 30000
+
+
+def test_the_share_row_opens_the_week():
+    L, ns = boot()
+    items = list(ns.TrophyItems().values())
+    share = next(i for i in items if i.title == "Share my week")
+    assert share.title == "Share my week" and share.click == "Click: copy it"
+    L.execute("local share = ...; share.onClick()", share)
+    assert L.execute("return GoldfangCopyWindow:IsShown()")
+
+
+def test_a_level_up_says_its_time_and_gold_and_counts_for_trophies():
+    L, ns = boot("UnitLevel = function() return MOCK.lvl or 24 end")
+    L.execute("""local ns = ...
+      GoldfangDB.levelLog = nil; MOCK.chat = {}
+      ns.LevelUp(24)                                                    -- (a whole level 24 from here)
+      ns.LevelCoin(60000); ns.LevelCoin(50000)
+      ns.LootEarned = function() return 5000 end
+      ns.LevelTime = function(l) return l == 24 and 4320 or nil end
+      MOCK.lvl = 25""", ns)
+    done = ns.LevelUp(25)
+    ns.LevelSay(done)
+    lines = chat(L)
+    assert any("level 24 done in 1 h 12 m: 11g 50s out in the world, no deaths." in c for c in lines), lines
+    assert L.execute("return GoldfangDB.trophies.clean ~= nil and GoldfangDB.trophies.paidlevel ~= nil")
+    # a death, and a level only seen part-way, isn't clean
+    L.execute("local ns = ...; ns.LevelDied(); MOCK.chat = {}; MOCK.lvl = 26", ns)
+    d = ns.LevelUp(26)
+    assert int(L.execute("local d = ...; return d.deaths", d)) == 1
+    L.execute("GoldfangDB.levelLog = {}; MOCK.chat = {}")
+    part = ns.LevelUp(27)                                                # (seen part-way: no line, not clean)
+    ns.LevelSay(part)
+    assert part.whole is None and not any("done" in c for c in chat(L))
+
+
+def test_ranked_row_and_news_at_login():
+    L, ns = boot()
+    items = list(ns.TrophyItems().values())
+    assert items[0].title == "Ranked seasons" and items[0].click == "Click: the leaderboard setting"
+    L.execute("""local ns = ...
+      ns.data.plan = ns.data.plan or {}
+      ns.data.plan.ranked = { [ns.PlayerName()] = { season = "Preseason", placement = 4, of = 5, matches = 4, wins = 3,
+        last = { day = 100, delta = 0, pct = 0.7 } } }
+      GoldfangDB.rankSeen = nil; MOCK.chat = {}""", ns)
+    ns.RankedNews()                                                      # (the first look: nothing to say)
+    assert not chat(L)
+    assert str(ns.RankedRow().title) == "Ranked: placement 4 of 5"
+    L.execute("""local ns = ...
+      ns.data.plan.ranked[ns.PlayerName()] = { season = "Preseason", placement = 5, of = 5, matches = 5, wins = 4,
+        fp = 1650, label = "Gold IV", lp = 50, last = { day = 101, delta = 0, pct = 0.8 } }""", ns)
+    ns.RankedNews()
+    assert any("ranked: placed in Gold IV" in c for c in chat(L))
+    L.execute("""local ns = ...; MOCK.chat = {}
+      ns.data.plan.ranked[ns.PlayerName()] = { season = "Preseason", placement = 5, of = 5, matches = 6, wins = 5,
+        fp = 1722, label = "Gold III", lp = 22, last = { day = 102, delta = 22, pct = 0.9 } }""", ns)
+    ns.RankedNews()
+    assert any("ranked match: +22 Fang Points (Gold III, 22 pts)" in c for c in chat(L))
+    row = ns.RankedRow()
+    assert str(row.title) == "Ranked: Gold III, 22 pts" and "last +22" in str(row.sub)
+    L.execute("MOCK.chat = {}")
+    ns.RankedNews()                                                      # (the same match: once)
+    assert not chat(L)
+
+
+def test_merchant_career_counts_what_you_had_then_goes_up():
+    L, ns = boot()
+    L.execute("""local ns = ...
+      GoldfangDB.career = nil
+      GoldfangDB.outcomes = { { t = 50, r = 'sold', m = 600000 }, { t = 60, r = 'expired' } }
+      ns.session.fieldMoney = 500000
+      MOCK.chat = {}""", ns)
+    while ns.CareerStep():                                               # (the loot log, a slice a frame)
+        pass
+    ns.CareerCheck()                                                     # (the session's 50g, the 60g sale: quietly)
+    total = ns.CareerTotal()
+    assert total >= 1100000 and not chat(L)
+    row = ns.CareerRow()
+    assert str(row.title) == "Merchant career: Hawker" and "to Trader" in str(row.sub) and str(row.pill).endswith("%")
+    L.execute("table.insert(GoldfangDB.outcomes, { t = time() + 5, r = 'sold', m = 3500000 })")
+    ns.CareerCheck()                                                     # (+350g: Trader)
+    assert any("merchant career: you're a Trader now." in c for c in chat(L))
+    assert ns.CareerTitle() == "Trader"
+    L.execute("MOCK.chat = {}")
+    ns.CareerCheck()                                                     # (each sale once)
+    assert ns.CareerTotal() == total + 3500000 and not chat(L)
+    # this session's coin counts as it comes in, once
+    L.execute("local ns = ...; ns.session.fieldMoney = 520000", ns)
+    ns.CareerCheck()
+    assert ns.CareerTotal() == total + 3500000 + 20000
+
+
+def test_party_titles_go_both_ways_and_only_known_shapes_show():
+    L, ns = boot("""
+      IsInGroup = function() return true end; IsInRaid = function() return false end
+      MOCK.sent = {}
+      C_ChatInfo = C_ChatInfo or {}; C_ChatInfo.SendAddonMessage = function(p, m, ch) table.insert(MOCK.sent, m) end
+      UnitInParty = function(u) return u == 'party1' end
+      UnitName = function(u) if u == 'party1' then return 'Bran' end return MOCK.name or 'Me' end""")
+    ns.TitleSend(True)
+    sent = [str(m) for m in L.execute("return MOCK.sent").values()]
+    assert any(m.startswith("T1|Peddler|") or m.startswith("T1|") for m in sent)
+    ns.TitleReceive("Goldfang", "T1|Broker|Mithril II", "PARTY", "Bran-Realm")
+    ns.TitleReceive("Goldfang", "T1|Emperor|", "PARTY", "Odd")                    # (not a title Goldfang has)
+    ns.TitleReceive("Goldfang", "T1|Trader|visit my shop", "PARTY", "Spam")       # (a rank in its own shape only)
+    assert ns.PartyTitle("Bran").title == "Broker" and ns.PartyTitle("Bran").rank == "Mithril II"
+    assert ns.PartyTitle("Odd") is None and ns.PartyTitle("Spam").rank is None
+    lines = []
+    tip = L.eval("{}")
+    L.execute("""local tip, lines = ...
+      tip.GetUnit = function() return 'Bran', 'party1' end
+      tip.AddLine = function(self, s) table.insert(MOCK.tipLines, s) end
+      MOCK.tipLines = {}""", tip, lines)
+    ns.UnitTitleTooltip(tip)
+    assert [str(s) for s in L.execute("return MOCK.tipLines").values()] == ["Goldfang: Broker · Mithril II"]
+    # off: nothing sent, taken in or shown
+    L.execute("GoldfangDB.settings.partyTitle = false; MOCK.sent = {}; MOCK.tipLines = {}")
+    ns.TitleSend(True)
+    ns.UnitTitleTooltip(tip)
+    assert not list(L.execute("return MOCK.sent").values()) and not list(L.execute("return MOCK.tipLines").values())

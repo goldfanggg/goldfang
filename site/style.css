@@ -140,6 +140,13 @@ th { color: var(--gold); font-size: 10.5px; letter-spacing: 0.28em; }
 .board .tabs button:focus-visible { outline: 1px solid var(--gold-hi); outline-offset: 2px; }
 .board .tabs + .tabs { margin-top: 8px; }
 table.lb { margin-top: 26px; }
+.board h2#ranked { margin-top: 48px; }
+.rk-spread { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; }
+.rk-tier { font: 600 11px var(--caps); text-transform: uppercase; letter-spacing: 0.18em; padding: 4px 8px;
+  border: 1px solid var(--line); color: var(--muted); }
+.rk-copper { color: #c98a5a; } .rk-bronze { color: #b98d4d; } .rk-iron { color: #a4a6a8; } .rk-silver { color: #d6d8dc; }
+.rk-gold { color: var(--gold-hi); } .rk-mithril { color: #9fc7d8; } .rk-thorium { color: #79c79a; }
+.rk-arcanite { color: #e08acb; }
 table.lb .n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 table.lb td:first-child { color: var(--ember); width: 3em; }
 table.lb td { color: #cfc6b6; }

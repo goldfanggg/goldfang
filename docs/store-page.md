@@ -25,7 +25,8 @@ The description says where to get it.
 have, puts your next steps on screen, and keeps track of what actually paid.
 
 **Your gold, on screen**
-- The guide box and Today lead with your gold: what this session has earned, your mount money and the next quick win.
+- The guide box keeps your mount money on screen as you play: your gold, the items you'd sell, and what the route still pays on the way. With the leveling guide off, the box is your next gold steps instead.
+- Details > Today: what this session has earned and the next quick win.
 - Loot that sells well gets a chat line, so it doesn't end up at a vendor by mistake.
 - Item tooltips show what an item sells for, how fast, and its last 7 days' low and high.
 
@@ -49,14 +50,20 @@ have, puts your next steps on screen, and keeps track of what actually paid.
   vendor who sells it.
 
 **At the auction house, mailbox and vendors**
-- Post, Cancel, Buy, Flip and Snipe tabs, and Scan prices. It won't post under your floor price, holds your stock
-  through a dip, and posts no more than sells in an auction's time.
+- Post, Cancel, Buy, Flip and Snipe tabs, and Scan prices. It won't post under your floor price, holds an item back a day when its price has dipped and usually bounces back, and posts no more than sells in an auction's time.
 - Undercut alerts when someone lists under you.
 - Mail: take all gold or everything, and send your other characters what they need. Vendors: sell junk, buy materials.
 - Recipe tooltips say whether crafting pays, or whether to sell the mats instead.
 
 **For fun**
-- Trophies, a jackpot when you loot something valuable, a daily bounty with a streak, and a gold race with your party.
+- 22 trophies: gold milestones, your mount money, sales and flips, leveling and professions, and a week-long bounty streak.
+- Personal bests: your biggest sale, jackpot, session and gold an hour, with a cheer when you beat one.
+- A merchant career for your account, from Peddler to Trade Prince, and your title and ranked tier on your tooltip for party members with Goldfang.
+- A jackpot (coin shower and all) when you loot something valuable.
+- A daily bounty picked to fit you (post, sell, gather or earn), with a streak.
+- A gold race with your party, the winner called in chat.
+- A line each level: how long it took, what it paid and how often you died.
+- Your week in one line to share: gold earned, sales, trophies and how you rank at your level.
 - Opt-in leaderboards on goldfang.gg, under a name you pick.
 
 **The leveling guide is optional**

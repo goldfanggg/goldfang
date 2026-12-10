@@ -118,6 +118,15 @@ def upload(v: str, kind: str, dry: bool = False) -> int | None:
     if rec.get(v, {}).get(kind):
         print(f"curseforge: {v} is up as {kind} already (file {rec[v][kind]})")
         return None
+    # (a Beta file promoted: CurseForge refuses the same zip again, "File is a duplicate of file #...", and its upload
+    # API can't change a file's type: the Beta file is switched to Release on the author site. 2026-12-09, 0.29.57)
+    if kind == "release" and rec.get(v, {}).get("beta"):
+        fid = rec[v]["beta"]
+        print(f"curseforge: {v} is there as a Beta file ({fid}): switch it to Release on "
+              f"https://authors.curseforge.com/#/projects/{PROJECT}/files (open Goldfang {v}, Release type: Release)")
+        rec[v]["release"] = f"switch beta {fid} to release by hand"
+        RECORD.write_text(json.dumps(rec, indent=1), encoding="utf-8")
+        return None
     if not private_ok(zp):
         raise SystemExit(f"curseforge: {zp.name} failed the privacy check: not uploaded")
     meta = {"changelog": changelog(v), "changelogType": "markdown", "displayName": f"Goldfang {v}",

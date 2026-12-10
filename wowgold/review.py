@@ -9,7 +9,11 @@ way of playing pays and whether the rules still hold on your own data.
   * vendor sales (TSM accounting);
   * resale results (opportunities.flip_results over the same days), per source, with a verdict once a source has
     MIN_RESULTS sales: too few and the honest answer is "not enough data yet";
-  * gold change per character over the window (TSM's gold log and DataStore readings).
+  * gold change per character over the window (TSM's gold log and DataStore readings);
+  * which spot pays best (2026-12-10, the owner: "Do the store page and which spot pays best"): each place you've
+    played out in the world over the last SPOT_DAYS days (a zone, or a dungeon by its name) and how you played it
+    there, its gold an hour split into gold you have (coin, quest rewards and loot a vendor pays most for) and loot
+    still to sell on the AH (at its price after the cut), from SPOT_HOURS of play there; the best SPOT_MAX.
 """
 from __future__ import annotations
 
@@ -26,19 +30,31 @@ DAYS = 7
 # (and on the character that looted it, wherever it's sold: the bank selling Tarn's ore doesn't make the bank's time pay)
 LOOT_SALES = {"ah_gathered", "ah_other", "vendor"}
 MIN_RESULTS = 5       # sales of a resale source before it gets a verdict
+SPOT_DAYS = 30        # which spot pays best: a month of play (a week is too little for most places)
+SPOT_HOURS = 0.5      # play in a place before it's listed
+SPOT_MAX = 8
 LABELS = {"questing": "Questing", "gathering": "Gathering", "grinding": "Grinding mobs", "fishing": "Fishing",
           "dungeon": "Dungeons", "ah_resale": "AH: resold buys (profit)", "ah_crafted": "AH: your crafts (profit)",
           "ah_gathered": "AH: what you gathered", "ah_other": "AH: drops and other", "vendor": "Vendor sales"}
 
 
-def _field(con, addons, since: int, keep=None) -> dict:
+def _classify(con, char: str, cache: dict | None):
+    """activity.classify, kept in `cache` for the review's parts (the week and the spots read the same minutes)"""
+    if cache is None:
+        return ACT.classify(con, char)
+    if char not in cache:
+        cache[char] = ACT.classify(con, char)
+    return cache[char]
+
+
+def _field(con, addons, since: int, keep=None, cache=None) -> dict:
     """{mode: {hours, gold, xp}} across characters (this ruleset's, with `keep`), minutes since `since`."""
     values = ACT.item_values(con, addons)
     out = {}
     for (char,) in con.execute("SELECT DISTINCT character FROM addon_minutes"):
         if keep is not None and not keep(char):
             continue
-        m = ACT.classify(con, char)
+        m = _classify(con, char, cache)
         if m.empty:
             continue
         m = m.sort_values("t").reset_index(drop=True)
@@ -57,6 +73,48 @@ def _field(con, addons, since: int, keep=None) -> dict:
             o["gold"] += float(g["money"].clip(lower=0).sum()) + float(loot_by.get(mode, 0.0))
             o["xp"] += float(g["xp"].sum())
     return out
+
+
+def spots(con, addons, since: int, keep=None, cache=None) -> list[dict]:
+    """[{zone, mode, dungeon, hours, coin, vendor, ah, gph}] for each place and way of playing it with SPOT_HOURS or
+    more since `since`, best gold an hour first. Loot counts where it was looted: in the minute it fell in (as _field)."""
+    values = ACT.item_sources(con, addons)
+    acc = {}
+    for (char,) in con.execute("SELECT DISTINCT character FROM addon_minutes"):
+        if keep is not None and not keep(char):
+            continue
+        m = _classify(con, char, cache)
+        if m.empty:
+            continue
+        m = m.sort_values("t").reset_index(drop=True)
+        loot = O._df(con, "SELECT t, item_id, qty FROM addon_loot WHERE character=? AND item_id > 0 AND t >= ?", (char, since))
+        by_minute = {}
+        if not loot.empty:
+            loot["ah"] = [q * values[int(i)][0] if values.get(int(i), (0, False))[1] else 0 for i, q in zip(loot["item_id"], loot["qty"])]
+            loot["vendor"] = [q * values[int(i)][0] if not values.get(int(i), (0, True))[1] else 0 for i, q in zip(loot["item_id"], loot["qty"])]
+            lv = loot.groupby("t", as_index=False)[["ah", "vendor"]].sum().sort_values("t")
+            lv = pd.merge_asof(lv, m[["t"]].rename(columns={"t": "bt"}), left_on="t", right_on="bt", direction="forward")
+            for bt, g in lv.dropna(subset=["bt"]).groupby("bt"):
+                by_minute[int(bt)] = (float(g["ah"].sum()), float(g["vendor"].sum()))
+        w = m[(m["t"] >= since) & m["mode"].notna() & m["zone"].notna()]
+        for r in w.itertuples(index=False):
+            key = (r.zone, r.mode)
+            o = acc.setdefault(key, {"secs": 0.0, "coin": 0.0, "vendor": 0.0, "ah": 0.0, "dungeon": bool(r.dungeon)})
+            o["secs"] += r.field_secs
+            o["coin"] += max(0, r.money)
+            ah, vend = by_minute.get(int(r.t), (0.0, 0.0))
+            o["ah"] += ah
+            o["vendor"] += vend
+    out = []
+    for (zone, mode), o in acc.items():
+        hours = o["secs"] / 3600
+        if hours < SPOT_HOURS:
+            continue
+        gold = o["coin"] + o["vendor"] + o["ah"]
+        out.append({"zone": zone, "mode": mode, "label": LABELS.get(mode, mode), "dungeon": o["dungeon"], "hours": round(hours, 1),
+                    "coin": int(o["coin"]), "vendor": int(o["vendor"]), "ah": int(o["ah"]), "gph": int(gold / hours)})
+    out.sort(key=lambda s: -s["gph"])
+    return out[:SPOT_MAX]
 
 
 # kinds whose gold is profit, not takings: what you paid (the buy) or the mats (the craft) comes off (2026-11-14: the
@@ -196,7 +254,8 @@ def week(con, addons: str | None, chars: dict, dep_rate: float, dep_min: int = 0
     now = now or int(time.time())
     since = now - days * 86400
     sources = []
-    field = _field(con, addons, since, keep)
+    cache = {}
+    field = _field(con, addons, since, keep, cache)
     modes = []
     for mode, o in sorted(field.items(), key=lambda kv: -kv[1]["gold"]):
         gph = o["gold"] / o["hours"] if o["hours"] > 0 else None
@@ -239,5 +298,9 @@ def week(con, addons: str | None, chars: dict, dep_rate: float, dep_min: int = 0
         notes.append("Resale (flips, hold flips, snipes): not enough sales yet to say which pays. Give it another week.")
     for r in judged:
         notes.append(f"{r['source'].capitalize()}: {r['sold']} sold, {'+' if r['profit'] >= 0 else '-'}{A.money(abs(r['profit']))}: {r['verdict']}.")
+    try:
+        spot_list = spots(con, addons, now - SPOT_DAYS * 86400, keep, cache)
+    except Exception:   # (the week's review doesn't fail for its spots)
+        spot_list = []
     return {"days": days, "since": since, "change": sum(change.values()), "chars": change, "sources": sources,
-            "modes": modes, "resale": resale, "notes": notes}
+            "modes": modes, "resale": resale, "notes": notes, "spots": spot_list, "spotDays": SPOT_DAYS}

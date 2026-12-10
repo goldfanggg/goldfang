@@ -325,6 +325,21 @@ local function weekItems(me)
 				tip = s.loot and "Loot turned into gold, on whichever character sold it. What you looted is counted in the time you looted it, at what it sells for, so this isn't added again." or nil }
 		end
 	end
+	-- which spot pays best (2026-12-10): each place and how you played it, gold an hour, the gold you have and what's
+	-- still to sell on the AH (wowgold.review.spots)
+	if rv.spots and #rv.spots > 0 then
+		items[#items + 1] = { header = "Which spot pays best", note = string.format("last %d days, out in the world", rv.spotDays or 30) }
+		for i, s in ipairs(rv.spots) do
+			local have = (s.coin or 0) + (s.vendor or 0)
+			local sub = string.format("%s · %.1f h · %s in hand%s", s.label or s.mode or "", s.hours or 0, ns.UI.PlainShort(have),
+				(s.ah or 0) > 0 and (" · " .. ns.UI.PlainShort(s.ah) .. " to sell on the AH") or "")
+			items[#items + 1] = { title = s.zone, sub = sub, value = ns.UI.Coin(s.gph or 0, true) .. "/h",
+				icon = s.dungeon and "Interface\\Icons\\INV_Misc_Key_03" or "Interface\\Icons\\INV_Misc_Map_01",
+				pill = i == 1 and #rv.spots > 1 and "best" or ((s.hours or 0) < 1 and "little data" or nil),
+				pillStyle = i == 1 and #rv.spots > 1 and "good" or "mute",
+				tip = "In hand: coin, quest rewards and loot a vendor pays most for. To sell: loot worth more on the AH, at today's price after the cut." }
+		end
+	end
 	if rv.resale and #rv.resale > 0 then
 		items[#items + 1] = { header = "Did resale pay?", note = "flips, hold flips, snipes, resets" }
 		for _, r in ipairs(rv.resale) do

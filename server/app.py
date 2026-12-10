@@ -31,6 +31,13 @@ Endpoints
                              the bounty streak; all levels and each band. Established installs only, rows over the
                              plausibility caps (BAND_CAP) left out (--names lists them). Cached BOARD_CACHE_SECS; readable
                              from goldfang.gg (CORS)
+  GET  /v1/ranked?region=us  ranked seasons (2026-12-09, server/ranked.py): the season, how many are in each tier, the
+                             region's top (Goldfang) and its ladder; from the "days" a leaderboard post carries
+                             ([[cid, day, level, earned, hours]]), each day settled as a match against its level band.
+                             A post's answer has its own characters' ranks ("ranked"). Cached BOARD_CACHE_SECS, CORS
+  GET  /v1/hoard?region=us   the Hoard's first finds (2026-12-10): the newest HOARD_LIST items a leaderboard character of
+                             the region found first (its name, when), and how many have found each; from the "finds" a
+                             leaderboard post carries ([[cid, item, t]]). Cached BOARD_CACHE_SECS, CORS
   GET  /v1/health
 
 Publishing rules (poisoning and privacy): a number is only published when enough different installs agree:
@@ -74,8 +81,10 @@ from pathlib import Path
 
 try:   # (the dashboard: python -m server.app, or the tests' import)
     from . import dash
+    from . import ranked as R
 except ImportError:   # pragma: no cover
     import dash  # type: ignore
+    import ranked as R  # type: ignore
 
 ROOT = Path(__file__).resolve().parent
 MAX_BODY = 5_000_000
@@ -139,6 +148,21 @@ CREATE TABLE IF NOT EXISTS names (name TEXT PRIMARY KEY COLLATE NOCASE, state TE
 CREATE TABLE IF NOT EXISTS history (install TEXT, day INTEGER, quests INTEGER, xp INTEGER, kills INTEGER, hours REAL,
                                     gold INTEGER, week_earned INTEGER, week_hours REAL, band INTEGER,
                                     PRIMARY KEY (install, day)) WITHOUT ROWID;
+-- ranked seasons (2026-12-09, server/ranked.py): an opted-in character's days out in the world (from its leaderboard
+-- posts, kept RANKED_KEEP_DAYS), each day's level bands once settled (the sorted gold an hour of one character an
+-- install; NULL with fewer than ranked.MIN_BAND), the season's standing, and each match played (delta NULL: no match)
+CREATE TABLE IF NOT EXISTS ranked_days (install TEXT, cid TEXT, day INTEGER, level INTEGER, earned INTEGER, hours REAL,
+                                        t INTEGER, PRIMARY KEY (install, cid, day)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS ranked_settled (day INTEGER PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS ranked_bands (day INTEGER, band TEXT, n INTEGER, gph TEXT, PRIMARY KEY (day, band)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS ranked (season INTEGER, install TEXT, cid TEXT, fp INTEGER, placed INTEGER, pcts TEXT,
+                                   matches INTEGER, wins INTEGER, best INTEGER, last_day INTEGER, last_delta INTEGER,
+                                   last_pct REAL, PRIMARY KEY (season, install, cid)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS ranked_matches (season INTEGER, install TEXT, cid TEXT, day INTEGER, pct REAL, delta INTEGER,
+                                           PRIMARY KEY (install, cid, day)) WITHOUT ROWID;
+-- the Hoard's finds (2026-12-10): an opted-in character's first loot of a Hoard item, from HOARD_START on
+CREATE TABLE IF NOT EXISTS hoard_finds (install TEXT, cid TEXT, item INTEGER, t INTEGER,
+                                        PRIMARY KEY (install, cid, item)) WITHOUT ROWID;
 -- installs the owner left out of everything shared (--block; its family with it), 2026-12-01
 CREATE TABLE IF NOT EXISTS blocked (install TEXT PRIMARY KEY, t INTEGER, why TEXT) WITHOUT ROWID;
 -- Goldfang's slow moments (2026-12-06): its own work over 5 ms at a time, per install, version and tag, with what the
@@ -199,6 +223,9 @@ class Store:
         if "family" not in cols:
             self.con.execute("ALTER TABLE installs ADD COLUMN family TEXT")
         self._board_cache: dict = {}   # region -> (when, bytes)
+        self._ranked_cache: dict = {}  # region -> (when, bytes)
+        self._hoard_cache: dict = {}   # region -> (when, bytes)
+        self._ranked_at = 0            # when matches were last settled
         self.trust_notes: dict = {}   # region -> the last publish's trust notes (trust-<region>.json)
         if self.ip_key:   # (hashes made with another key, or the old ip.secret file's: gone, they only limit the last day)
             mark = hmac.new(self.ip_key, b"goldfang ip key check", hashlib.sha256).hexdigest()[:16]
@@ -704,7 +731,10 @@ class Store:
         if self.disk_low():
             return 507, {"error": "the server is short of space: try later"}
         try:
-            chars, off = validate_board(json.loads(body, parse_constant=_no_constant))
+            got = json.loads(body, parse_constant=_no_constant)
+            chars, off = validate_board(got)
+            days = validate_days(got, {x[0] for x in chars}, now)
+            finds = validate_finds(got, {x[0] for x in chars}, now)
         except (ValueError, TypeError, KeyError, OverflowError, RecursionError) as e:
             return 400, {"error": str(e)[:200] if isinstance(e, NameRefused) else f"not a valid board ({e})"[:200]}
         with self._writing() as c:
@@ -745,9 +775,188 @@ class Store:
             # (an install's rows capped: the newest MAX_BOARD_ROWS kept)
             c.execute("DELETE FROM board WHERE install=? AND cid NOT IN (SELECT cid FROM board WHERE install=? "
                       "ORDER BY t DESC, cid LIMIT ?)", (install, install, MAX_BOARD_ROWS))
+            for cid, day, level, earned, hours in days:   # (ranked: each day's figures replace that day's)
+                c.execute("INSERT OR REPLACE INTO ranked_days VALUES (?,?,?,?,?,?,?)",
+                          (install, cid, day, level, earned, hours, now))
+            for cid in off:
+                c.execute("DELETE FROM ranked_days WHERE install=? AND cid=?", (install, cid))
+                c.execute("DELETE FROM hoard_finds WHERE install=? AND cid=?", (install, cid))
+            for cid, item, t in finds:   # (the Hoard: a character's first find of an item is kept as it first came)
+                c.execute("INSERT OR IGNORE INTO hoard_finds VALUES (?,?,?,?)", (install, cid, item, t))
             c.execute("UPDATE installs SET last=? WHERE install=?", (now, install))
             c.commit()
-        return 200, {"ok": True, "names": states}
+        if now - self._ranked_at >= RANKED_SETTLE_SECS:
+            self.ranked_settle(now)
+        return 200, {"ok": True, "names": states, "ranked": self.ranked_mine(install, now)}
+
+    # -------------------------------------------------------------- the Hoard's first finds (2026-12-10)
+    def hoard(self, region: str, now: int | None = None) -> dict:
+        """the region's first finds (GET /v1/hoard): for each Hoard item found by an opted-in character still on the
+        boards (established installs, approved names; the rest "A player"), who found it first and when, the newest
+        HOARD_LIST; and how many characters have found each. No install, cid or other region"""
+        now = int(now or time.time())
+        with self.lock:
+            c = self.con
+            cnt = counted(c, now)
+            rows = c.execute(
+                "SELECT f.install, f.item, f.t, n.state, n.name FROM hoard_finds f "
+                "JOIN board b ON b.install = f.install AND b.cid = f.cid "
+                "LEFT JOIN names n ON n.name = b.name AND (n.owner IS NULL OR n.owner = b.install) "
+                "WHERE b.region=? ORDER BY f.t, f.install", (region,)).fetchall()
+        first, count = {}, {}
+        for inst, item, t, state, name in rows:
+            if inst not in cnt:
+                continue
+            count[item] = count.get(item, 0) + 1
+            if item not in first:
+                first[item] = {"item": item, "t": t, "name": name if state == "ok" else ANON}
+        newest = sorted(first.values(), key=lambda x: -x["t"])[:HOARD_LIST]
+        return {"at": now, "first": newest, "found": {str(k): v for k, v in count.items()}}
+
+    def hoard_json(self, region: str, now: float | None = None) -> bytes:
+        now = now or time.time()
+        got = self._hoard_cache.get(region)
+        if not got or got[0] < now - BOARD_CACHE_SECS:
+            got = self._hoard_cache[region] = (now, json.dumps(self.hoard(region, int(now)), separators=(",", ":")).encode())
+        return got[1]
+
+    # -------------------------------------------------------------- ranked seasons (2026-12-09, server/ranked.py)
+    def ranked_settle(self, now: int | None = None) -> int:
+        """settle the days that are due (their level bands, once) and play every match not yet played, oldest day first.
+        The number of matches played"""
+        now = int(now or time.time())
+        self._ranked_at = now
+        limit = R.settles_by(now)
+        first = limit - R.MATCH_MAX_AGE
+        played = 0
+        with self._writing() as c:
+            cnt = counted(c, now)
+            done = {d for (d,) in c.execute("SELECT day FROM ranked_settled WHERE day >= ?", (first,))}
+            for (day,) in c.execute("SELECT DISTINCT day FROM ranked_days WHERE day BETWEEN ? AND ?", (first, limit)).fetchall():
+                if day in done:
+                    continue
+                best = {}   # (install, band) -> (hours, gold an hour): one character an install in a band's day
+                for inst, lv, earned, hours in c.execute("SELECT install, level, earned, hours FROM ranked_days WHERE day=?",
+                                                         (day,)).fetchall():
+                    b = band_label(lv)
+                    if inst not in cnt or hours < R.MATCH_HOURS or earned / hours > BAND_CAP[b]:
+                        continue
+                    if (inst, b) not in best or hours > best[(inst, b)][0]:
+                        best[(inst, b)] = (hours, earned / hours)
+                for b in BANDS:
+                    vals = sorted(round(g) for (_, bb), (_, g) in best.items() if bb == b)
+                    c.execute("INSERT OR REPLACE INTO ranked_bands VALUES (?,?,?,?)",
+                              (day, b, len(vals), json.dumps(vals) if len(vals) >= R.MIN_BAND else None))
+                c.execute("INSERT OR IGNORE INTO ranked_settled VALUES (?)", (day,))
+            bands = {(d, b): (json.loads(g) if g else None)
+                     for d, b, g in c.execute("SELECT day, band, gph FROM ranked_bands WHERE day >= ?", (first,))}
+            todo = c.execute(
+                "SELECT d.install, d.cid, d.day, d.level, d.earned, d.hours FROM ranked_days d LEFT JOIN ranked_matches m "
+                "ON m.install = d.install AND m.cid = d.cid AND m.day = d.day "
+                "WHERE m.day IS NULL AND d.day BETWEEN ? AND ? ORDER BY d.day, d.install, d.cid", (first, limit)).fetchall()
+            for inst, cid, day, lv, earned, hours in todo:
+                s = R.season_of(day * 86400)
+                if s is None or inst not in cnt:   # (an install not established yet may be before the day's too old)
+                    continue
+                b = band_label(lv)
+                band = bands.get((day, b))
+                if band is None or hours < R.MATCH_HOURS or earned / hours > BAND_CAP[b]:
+                    c.execute("INSERT INTO ranked_matches VALUES (?,?,?,?,?,?)", (s[0], inst, cid, day, None, None))
+                    continue
+                pct = R.standing(earned / hours, band)
+                delta = self._ranked_play(c, s[0], inst, cid, day, pct)
+                c.execute("INSERT INTO ranked_matches VALUES (?,?,?,?,?,?)", (s[0], inst, cid, day, round(pct, 3), delta))
+                played += 1
+            c.commit()
+        if played:
+            self._ranked_cache.clear()
+        return played
+
+    @staticmethod
+    def _ranked_play(c, season: int, inst: str, cid: str, day: int, pct: float) -> int:
+        """a match's result on the character's season standing: a placement match (delta 0; the fifth places it), or
+        Fang Points won or lost (after any decay for time away)"""
+        row = c.execute("SELECT fp, placed, pcts, matches, wins, best, last_day FROM ranked WHERE season=? AND install=? "
+                        "AND cid=?", (season, inst, cid)).fetchone()
+        fp, placed, pcts, matches, wins, best, last = row or (0, 0, "[]", 0, 0, 0, None)
+        pcts = json.loads(pcts or "[]")
+        if placed < R.PLACEMENT:
+            pcts.append(round(pct, 3))
+            placed += 1
+            new = R.placement_fp(sum(pcts) / len(pcts)) if placed == R.PLACEMENT else 0
+            delta = 0
+        else:
+            fp = R.decayed(fp, last, day)
+            delta = R.points(pct)
+            new = max(0, fp + delta)
+        c.execute("INSERT OR REPLACE INTO ranked VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                  (season, inst, cid, new, placed, json.dumps(pcts), matches + 1, wins + (pct >= 0.5), max(best or 0, new),
+                   max(last or day, day), delta, round(pct, 3)))
+        return delta
+
+    def ranked_mine(self, install: str, now: int | None = None) -> dict:
+        """an install's characters' standing this season, by cid (the post's answer: the companion gives it to the game)"""
+        now = int(now or time.time())
+        s = R.season_of(now)
+        if s is None:
+            return {}
+        out = {}
+        with self.lock:
+            rows = self.con.execute("SELECT cid, fp, placed, last_day, last_delta, last_pct, matches, wins FROM ranked "
+                                    "WHERE season=? AND install=?", (s[0], install)).fetchall()
+        for cid, fp, placed, last, delta, pct, matches, wins in rows:
+            fp = R.decayed(fp, last, now // 86400)
+            t, d, lp = R.tier(fp)
+            placed_in = placed >= R.PLACEMENT
+            out[cid] = {"season": s[1], "placement": min(placed, R.PLACEMENT), "of": R.PLACEMENT, "matches": matches,
+                        "wins": wins, "last": {"day": last, "delta": delta, "pct": pct}}
+            if placed_in:
+                out[cid].update({"fp": fp, "tier": t, "div": d, "lp": lp, "label": R.label(fp)})
+        return out
+
+    def ranked(self, region: str, now: int | None = None) -> dict:
+        """the region's ranked page (GET /v1/ranked): the season, how many placed characters are in each tier, the top
+        (Goldfang: the best TOP_N from Arcanite up) and the ladder (its first RANKED_LADDER). Established installs, opted-in
+        characters still on the boards, approved names (the rest "A player"); no install, cid or other region"""
+        now = int(now or time.time())
+        s = R.season_of(now)
+        out = {"at": now, "season": None, "tiers": list(R.TIERS), "spread": {t: 0 for t in R.TIERS}, "top": [], "ladder": []}
+        if s is None:
+            return out
+        out["season"] = {"id": s[0], "name": s[1], "start": s[2], "end": s[3]}
+        today = now // 86400
+        with self.lock:
+            c = self.con
+            cnt = counted(c, now)
+            rows = c.execute(
+                "SELECT r.install, r.fp, r.last_day, r.matches, r.wins, b.level, n.state, n.name FROM ranked r "
+                "JOIN board b ON b.install = r.install AND b.cid = r.cid "
+                "LEFT JOIN names n ON n.name = b.name AND (n.owner IS NULL OR n.owner = b.install) "
+                "WHERE r.season=? AND r.placed >= ? AND b.region=?", (s[0], R.PLACEMENT, region)).fetchall()
+        players = sorted(((R.decayed(fp, last, today), m, w, inst, lv, name if state == "ok" else ANON)
+                          for inst, fp, last, m, w, lv, state, name in rows if inst in cnt),
+                         key=lambda p: (-p[0], -p[2], p[4]))
+        per = {}
+        for fp, m, w, inst, lv, name in players:
+            t, d, lp = R.tier(fp)
+            out["spread"][t] += 1
+            if per.get(inst, 0) >= BOARD_PER_INSTALL:   # (one person's alts can't fill the ladder)
+                continue
+            per[inst] = per.get(inst, 0) + 1
+            if len(out["ladder"]) < RANKED_LADDER:
+                out["ladder"].append({"name": name, "level": lv, "fp": fp, "tier": t, "div": d, "lp": lp, "matches": m, "wins": w})
+        out["top"] = [x for x in out["ladder"] if x["fp"] >= R.TOP_FROM][:R.TOP_N]
+        return out
+
+    def ranked_json(self, region: str, now: float | None = None) -> bytes:
+        """ranked() as JSON, worked out at most every BOARD_CACHE_SECS a region (settling what's due first)"""
+        now = now or time.time()
+        if now - self._ranked_at >= RANKED_SETTLE_SECS:
+            self.ranked_settle(int(now))
+        got = self._ranked_cache.get(region)
+        if not got or got[0] < now - BOARD_CACHE_SECS:
+            got = self._ranked_cache[region] = (now, json.dumps(self.ranked(region, int(now)), separators=(",", ":")).encode())
+        return got[1]
 
     def boards(self, region: str, now: int | None = None) -> dict:
         """the region's boards (GET /v1/board): established installs, rows of the last BOARD_MAX_AGE, nothing over the
@@ -968,6 +1177,13 @@ BOARD_PER_INSTALL = 3          # places one install may hold on a board (its bes
 MAX_NEW_NAMES_A_DAY = 5        # new names an install may start in a day (each waits for review)
 BOARD_GPH_HOURS = 3            # the gold-an-hour board needs this many hours in the week
 BOARD_CACHE_SECS = 300
+RANKED_SETTLE_SECS = 600       # matches settled at most this often (on a post or the page)
+HOARD_START = 1796947200       # 2026-12-11 00:00 UTC: the Hoard's finds count from here (older loot was seeded in game)
+HOARD_LIST = 50                # first finds on the page
+MAX_FINDS = 200                # finds in one post (the companion sends what's new since its last)
+RANKED_LADDER = 100            # places on a region's ranked ladder
+RANKED_KEEP_DAYS = 30          # a character's days kept (matches use the last ranked.MATCH_MAX_AGE)
+MAX_RANKED_DAYS = 8 * MAX_BOARD_CHARS   # day rows in one post: a week and today, each character
 BOUNTY_START = 1_795_824_000   # 2026-11-28 00:00 UTC: no bounty streak is longer than the days since (Goldfang 0.28.0)
 ANON = "A player"              # a name not approved (yet)
 DASH_PATHS = ("/v1/login", "/v1/logout", "/v1/me", "/v1/me/paths")   # (the dashboard's, called from the site)
@@ -1092,6 +1308,53 @@ def validate_board(b) -> tuple[list, list]:
         rows.append((cid, x[1].strip(), x[2], _int(x[3], 1, 60), _int(x[4], 0, 10 ** 11), round(_num(x[5], 0, 10 ** 4), 2),
                      _int(x[6], 0, 10 ** 5)))
     return rows, [_cid(x) for x in off]
+
+
+def validate_days(b, cids: set, now: int) -> list:
+    """[(cid, day, level, earned, hours)]: a leaderboard post's days for ranked (2026-12-09), each for a character the
+    same post sends, up to a day's hours. Days outside the last week and today (UTC day numbers) are left out. Absent (an
+    older companion): []"""
+    xs = b.get("days") if isinstance(b, dict) else None
+    if xs is None:
+        return []
+    if not isinstance(xs, list) or len(xs) > MAX_RANKED_DAYS:
+        raise ValueError(f"days: a list of at most {MAX_RANKED_DAYS}")
+    today, rows, seen = now // 86400, [], set()
+    for x in xs:
+        if not isinstance(x, list) or len(x) != 5:
+            raise ValueError("a day isn't 5 fields")
+        cid = _cid(x[0])
+        if cid not in cids:
+            raise ValueError("a day for a character the post doesn't send")
+        day = _int(x[1], 0)
+        if not today - 7 <= day <= today:   # (left out, not refused: a PC's clock a little off mustn't lose the post)
+            continue
+        if (cid, day) in seen:
+            raise ValueError("a day twice")
+        seen.add((cid, day))
+        rows.append((cid, day, _int(x[2], 1, 60), _int(x[3], 0, 10 ** 10), round(_num(x[4], 0, 24), 2)))
+    return rows
+
+
+def validate_finds(b, cids: set, now: int) -> list:
+    """[(cid, item, t)]: a leaderboard post's Hoard finds (2026-12-10), each for a character the same post sends; finds
+    from before HOARD_START or ahead of now are left out. Absent (an older companion): []"""
+    xs = b.get("finds") if isinstance(b, dict) else None
+    if xs is None:
+        return []
+    if not isinstance(xs, list) or len(xs) > MAX_FINDS:
+        raise ValueError(f"finds: a list of at most {MAX_FINDS}")
+    rows = []
+    for x in xs:
+        if not isinstance(x, list) or len(x) != 3:
+            raise ValueError("a find isn't 3 fields")
+        cid = _cid(x[0])
+        if cid not in cids:
+            raise ValueError("a find for a character the post doesn't send")
+        item, t = _int(x[1], 1, 10 ** 7), _int(x[2], 0)
+        if HOARD_START <= t <= now + 300:
+            rows.append((cid, item, t))
+    return rows
 
 
 def fair_sum(values) -> int | float:
@@ -1622,6 +1885,12 @@ def prune(con, now: int | None = None) -> None:
     con.execute("DELETE FROM board WHERE t < ?", (now - KEEP_BOARD_DAYS * 86400,))
     con.execute("DELETE FROM week WHERE t < ?", (now - KEEP_BOARD_DAYS * 86400,))
     con.execute("DELETE FROM history WHERE day < ?", (now // 86400 - KEEP_HISTORY_DAYS,))
+    con.execute("DELETE FROM ranked_days WHERE day < ?", (now // 86400 - RANKED_KEEP_DAYS,))
+    con.execute("DELETE FROM hoard_finds WHERE NOT EXISTS (SELECT 1 FROM board b WHERE b.install = hoard_finds.install "
+                "AND b.cid = hoard_finds.cid)")
+    con.execute("DELETE FROM ranked_settled WHERE day < ?", (now // 86400 - RANKED_KEEP_DAYS,))
+    con.execute("DELETE FROM ranked_bands WHERE day < ?", (now // 86400 - RANKED_KEEP_DAYS,))
+    con.execute("DELETE FROM ranked_matches WHERE day < ?", (now // 86400 - KEEP_HISTORY_DAYS,))
     con.execute("DELETE FROM names WHERE state='pending' AND first_seen < ? AND NOT EXISTS "
                 "(SELECT 1 FROM board b WHERE b.name = names.name COLLATE NOCASE)", (now - KEEP_BOARD_DAYS * 86400,))
     # (an address hash is only for the last day's limits: gone after it)
@@ -1905,6 +2174,28 @@ def handler(store: Store, pub: Path, behind_proxy: bool = False, admin_key: str 
                     return self._send(400, b'{"error":"region: us, eu, kr or tw"}', headers=cors)
                 with slot():
                     return self._send(200, store.boards_json(region), headers=cors)
+            if self.path.split("?", 1)[0] == "/v1/hoard":   # the Hoard's first finds, read by goldfang.gg (2026-12-10)
+                import urllib.parse
+                q = urllib.parse.parse_qs(self.path.partition("?")[2])
+                region = (q.get("region") or [""])[0]
+                origin = self.headers.get("Origin", "")
+                cors = {"Access-Control-Allow-Origin": origin if origin in origins else origins[0],
+                        "Vary": "Origin", "Cache-Control": f"public, max-age={BOARD_CACHE_SECS}"}
+                if region not in REGIONS:
+                    return self._send(400, b'{"error":"region: us, eu, kr or tw"}', headers=cors)
+                with slot():
+                    return self._send(200, store.hoard_json(region), headers=cors)
+            if self.path.split("?", 1)[0] == "/v1/ranked":   # ranked seasons, read by goldfang.gg (2026-12-09)
+                import urllib.parse
+                q = urllib.parse.parse_qs(self.path.partition("?")[2])
+                region = (q.get("region") or [""])[0]
+                origin = self.headers.get("Origin", "")
+                cors = {"Access-Control-Allow-Origin": origin if origin in origins else origins[0],
+                        "Vary": "Origin", "Cache-Control": f"public, max-age={BOARD_CACHE_SECS}"}
+                if region not in REGIONS:
+                    return self._send(400, b'{"error":"region: us, eu, kr or tw"}', headers=cors)
+                with slot():
+                    return self._send(200, store.ranked_json(region), headers=cors)
             if self.path.startswith("/v1/prices/") and self.path.endswith(".json.gz"):
                 # (Goldfang installs only: Blizzard's API terms, 2026-11-25)
                 if not store.known(self.headers.get("X-Install", ""), self.headers.get("X-Token", "")):

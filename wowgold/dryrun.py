@@ -1932,6 +1932,9 @@ def run(addon_dir: Path, sv: Path | None, char: tuple[str, str] = ("Tarn", "Embe
     coverage.update({"maps with pins drawn": n_maps, "tooltips": n_tips, "row clicks": n_clicks})
     step("PLAYER_LOGOUT", "MOCK.fire('PLAYER_LOGOUT')")
     end = mem()
+    if attribute and attribution is not None:   # (and after the session: what grew while playing, 2026-12-09)
+        held_end = L.eval(HEAPWALK)(dbg, ns, gns, attribute == "deep")
+        attribution["held after session"] = {str(k): round(v) for k, v in held_end.items()}
     # every lazy section of Data.lua built, not only the ones this run read (2026-11-22): one that won't build is
     # reported (Pack.lua's ns.Lazy) and counted below; after the memory's measured, as the game wouldn't build them all
     n_lazy = L.execute("""local ns, seen, n = ...
