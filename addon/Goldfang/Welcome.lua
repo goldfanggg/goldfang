@@ -16,6 +16,10 @@ local addonName, ns = ...
 
 -- the lines for players, newest first; the version's own (Goldfang.toc) shows
 ns.WHATS_NEW = {
+	["0.29.63"] = {
+		"The guide no longer asks for flight paths you already have near where you've quested",
+		"Ranked: a session that runs past midnight now keeps all the gold it made",
+	},
 	["0.29.62"] = {
 		"The Hoard: collect 799 world-drop treasures and recipes in 12 sets (Details > Hoard)",
 		"Guild goals: one goal a week your whole guild works on together (Details > Trophies)",

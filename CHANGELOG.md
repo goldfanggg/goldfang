@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.29.63 (2026-12-10): flight paths you have, ranked days past midnight
+
+### Fixed
+- The guide no longer asks you to get a flight path you most likely have: until Goldfang has seen one of your flight maps, a flight master you've finished a quest beside (given or handed in within 200 yards, Quests.lua's fpq) isn't asked for. Flights are still only planned on flight paths you've shown you have. (A first login at level 30 by Michael Garrett in Undercity was told to get his.)
+- Ranked days: a session going past midnight UTC lost what it looted after midnight (counted on neither day); each character's loot now goes with the day its session started (share.day_stats).
+
 ## 0.29.62 (2026-12-10): the Hoard, guild goals
 
 ### Added

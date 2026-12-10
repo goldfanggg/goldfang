@@ -2558,6 +2558,38 @@ def test_a_flight_path_the_game_calls_known_is_trusted_once_your_flight_map_show
     assert ns.GuideSteps(3)[1].title != "Get the flight path"
 
 
+def test_a_flight_path_you_quested_by_isnt_asked_for_till_your_flight_map_is_seen():
+    # 2026-12-10, the owner's screenshot: a first login at level 30 by Michael Garrett in Undercity was told to get the
+    # flight path. A quest given or handed in by him done, and no flight map of yours seen yet: you most likely have it
+    quests = {**DB["quests"], 151: _q("Far Away", 26, 11)}
+    L, ns = _travel_boot("z17 a151 t151", quests, {"flight": [10, 11]})
+    first = ns.GuideSteps(3)[1]
+    assert first.title == "Get the flight path"
+    fid = int(first.where.whoId)
+    L.execute(f"local ns = ...; ns.qdb.fpq = {{ [{fid}] = '9001,9002' }}", ns)
+    ns.GuideInvalidate()
+    assert ns.GuideSteps(3)[1].title == "Get the flight path"                 # (none of them done: still asked)
+    L.execute("MOCK.done[9002] = true")
+    ns.TravelUnlearnedReset()
+    ns.GuideInvalidate()
+    assert ns.GuideSteps(3)[1].title != "Get the flight path"                 # (quested by him: not asked)
+    assert all(fm.id != fid for fm in L.eval("function(ns) return ns.TravelKnown() end")(ns).values())   # (no flight planned on it)
+    me = list(L.eval("GoldfangDB.travel").keys())[0]
+    L.execute(f"GoldfangDB.travel['{me}'].nodes['Somewhere Else, Elsewhere'] = true")   # (your flight map, without his)
+    ns.TravelUnlearnedReset()
+    ns.GuideInvalidate()
+    assert ns.GuideSteps(3)[1].title == "Get the flight path"                 # (the map says exactly: asked again)
+
+
+def test_the_flight_masters_quests_are_those_given_or_handed_in_beside_him():
+    npcs = {10: {"spawns": {17: [(50.0, 50.0)]}}, 20: {"spawns": {17: [(50.5, 50.5)]}}, 21: {"spawns": {17: [(90.0, 90.0)]}},
+            22: {"spawns": {14: [(50.0, 50.0)]}}}
+    quests = {1: {"start": {"n": [20]}, "finish": {"n": [21]}}, 2: {"start": {"n": [21]}, "finish": {"n": [20]}},
+              3: {"start": {"n": [21]}, "finish": {"n": [21]}}, 4: {"start": {"n": [22]}}}
+    out = QD._fp_quests("10@H@Flight Master@17:50,50", quests, npcs)
+    assert out == {10: "1,2"}   # (given or handed in beside him; far off and another zone not)
+
+
 def test_a_camp_across_two_quests_puts_the_named_target_first():
     # 2026-12-01 in game, the owner at Chief Sharptusk Thornmantle (Break Sharptusk!, one quest) among the Bristleback
     # Quilboar (Rite of Strength's belts, another): "point to the chief and then kill the mobs as side quests". The camp

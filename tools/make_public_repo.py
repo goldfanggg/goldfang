@@ -51,6 +51,7 @@ PRIVATE = {"tools/rename_characters.py", "tools/pull_backups.py", "tests/test_pu
            "tools/release_post.py",
            # publishing the companion's updates (2026-11-28): the server's address, the key file's place
            "tools/publish_companion.py",
+           "tools/deploy_site.py",   # (putting goldfang.gg live, 2026-12-10: the server's address)
            # the route research and its benchmarks (2026-11-23)
            "docs/route-redesign.md", "tools/route_bench.py", "tools/route_plot.py",
            "tools/playthrough.py", "tests/test_playthrough.py",

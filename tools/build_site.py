@@ -24,7 +24,7 @@ LINKS = {
     "discord": "https://discord.gg/FWYU4E5hZf",
     "github": "https://github.com/goldfanggg/goldfang",
     "issues": "https://github.com/goldfanggg/goldfang/issues/new/choose",
-    "curseforge": None,   # set once the project is live
+    "curseforge": "https://www.curseforge.com/wow/addons/goldfang",   # approved 2026-12-10
     "wago": "https://addons.wago.io/addons/goldfang",   # live 2026-12-09
 }
 # what's public yet (2026-11-28, the owner chose "Site, no downloads": the site goes up while the beta is tested; the

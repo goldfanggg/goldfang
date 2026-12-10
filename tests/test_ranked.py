@@ -143,6 +143,25 @@ def test_a_late_day_plays_against_its_stored_band(tmp_path):
     assert pct == 1.0
 
 
+def test_a_session_past_midnight_keeps_its_loot_on_the_day_it_started(tmp_path):
+    # 2026-12-10: the companion test, run at 22:51 UTC, had a session's loot after midnight counted on neither day
+    from wowgold import db as D
+    from wowgold import share
+    con = D.connect(tmp_path / "t.sqlite")
+    day = 20000 * 86400
+    now = day + 86400 + 5 * 3600                               # 05:00 UTC the next day
+    con.execute("INSERT INTO addon_characters (character, level, region) VALUES ('Tarn Ember', 34, 'us')")
+    con.execute("INSERT INTO addon_sessions (character, start, stop, field_seconds, field_money) VALUES ('Tarn Ember', ?, ?, 7200, 1000)",
+                (day + 23 * 3600, day + 86400 + 3600))           # 23:00 to 01:00
+    con.execute("INSERT INTO addon_sessions (character, start, stop, field_seconds, field_money) VALUES ('Tarn Ember', ?, ?, 3600, 500)",
+                (day + 86400 + 3 * 3600, day + 86400 + 4 * 3600))   # 03:00 to 04:00, the next day
+    for t, qty in ((day + 23 * 3600 + 60, 1), (day + 86400 + 1800, 2), (day + 86400 + 3 * 3600 + 60, 4)):
+        con.execute("INSERT INTO addon_loot (character, t, kind, item_id, qty) VALUES ('Tarn Ember', ?, 'mob', 2589, ?)", (t, qty))
+    days = {d: e for d, _, e, _ in share.day_stats(con, now, price={2589: 100.0})["Tarn Ember"]}
+    assert days == {20000: 1000 + 300, 20001: 500 + 400}       # (the 00:30 loot with the session it fell in)
+    assert sum(days.values()) == share.week_stats(con, now, price={2589: 100.0})["Tarn Ember"]["earned"]
+
+
 # ------------------------------------------------------------------ the companion
 def test_the_companion_sends_each_day_and_keeps_its_ranks(tmp_path):
     import threading

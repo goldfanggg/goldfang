@@ -1052,6 +1052,7 @@ def build(con, addons: str | None, drop_items: set | None = None, value_quest=No
     _classic_places(con, npcs, objects, {nid: srow(f"X-Npc-{nid}-S").get(1) for nid in npcs},
                     {oid: srow(f"X-Object-{oid}-S").get(1) for oid in objects}, hostile)
     _inside_dungeons(row, quests, npcs, objects, hostile, addons)
+    fpq = _fp_quests(svc.get("flight", ""), quests, npcs)
     used_zones ={q["zone"] for q in quests.values() if isinstance(q["zone"], int) and q["zone"] > 0} | svc_zones
     used_zones |= {q["trig"][0] for q in quests.values() if q.get("trig")}
     for x in list(npcs.values()) + list(objects.values()):
@@ -1186,7 +1187,7 @@ def build(con, addons: str | None, drop_items: set | None = None, value_quest=No
     except Exception:  # noqa: BLE001  (only adds)
         events = {}
     return {"guide": guide, "steps": steps, "quests": quests, "npcs": npcs, "objects": objects, "items": items, "drops": drops,
-            "svc": svc, "dungeons": dungeons, "drun": drun, "reps": reps, "nodes": nodes, "events": events, "farms": db.get("farms") or {},
+            "svc": svc, "fpq": fpq, "dungeons": dungeons, "drun": drun, "reps": reps, "nodes": nodes, "events": events, "farms": db.get("farms") or {},
             "camps": db.get("camps") or {},   # (2026-11-25: left out here, the installed data had none and the arrow went straight)
             "notes": db.get("notes") or {},   # (2026-12-01: likewise, the release had "ns.qdb.notes = {}")
             "trig": {q: x["trig"] for q, x in quests.items() if x.get("trig")},   # (a place objective: _trigger_place)
@@ -1211,6 +1212,47 @@ def _lua_str(s) -> str:
 
 def _num(x) -> str:
     return "nil" if x is None else str(int(x))
+
+
+FP_QUEST_YARDS = 200   # a quest given or handed in this close to a flight master: you've stood by him
+FP_QUEST_MAX = 12
+
+
+def _fp_quests(flight: str, quests: dict, npcs: dict) -> dict:
+    """{flight master: "quest,quest,..."}: quests given or handed in within FP_QUEST_YARDS of him (2026-12-10, a first
+    login at level 30 by Michael Garrett in Undercity was told to get the flight path: Goldfang can't trust the game's
+    word on which flight paths you have till it has seen your flight map, so until then one of these done counts)."""
+    from .guide import yd_per_pct
+    at = {}   # (zone, npc) -> its points there
+    for nid, n in npcs.items():
+        for z, pts in (n.get("spawns") or {}).items():
+            at[(z, nid)] = pts
+    out = {}
+    for entry in (flight or "").split("#"):
+        bits = entry.split("@")
+        if len(bits) != 4:
+            continue
+        fid, raw = int(bits[0]), bits[3]
+        near = []
+        for part in raw.split("|"):
+            z, _, xs = part.partition(":")
+            v = [float(c) for c in xs.split(",") if c]
+            if not z or len(v) < 2:
+                continue
+            z, fx, fy = int(z), v[0], v[1]
+            reach = FP_QUEST_YARDS / yd_per_pct(z)
+            for qid, q in sorted(quests.items()):
+                hit = False
+                for part_ in ("start", "finish"):
+                    for nid in ((q.get(part_) or {}).get("n") or []):
+                        for x, y in at.get((z, nid), ()):
+                            if (x - fx) ** 2 + (y - fy) ** 2 <= reach ** 2:
+                                hit = True
+                if hit and qid not in near:
+                    near.append(qid)
+        if near:
+            out[fid] = ",".join(str(q) for q in near[:FP_QUEST_MAX])
+    return out
 
 
 def _spraw(sp) -> str:
@@ -1397,6 +1439,8 @@ def render(db: dict, at: int) -> str:
     L.append("ns.qdb.steps = {" + ",".join(f"[{_lua_str(f)}]={_lua_str(v)}" for f, v in sorted((db.get("steps") or {}).items())) + "}")
     L.append("-- services by what they do: \"id@friendly to@name@spawns#...\" (the guide's death helper, /gf near)")
     L.append("ns.qdb.svc = {" + ",".join(f"[{_lua_str(k)}]={_lua_str(v)}" for k, v in sorted((db.get("svc") or {}).items())) + "}")
+    L.append("-- quests given or handed in by each flight master (\"quest,...\"): one done counts his flight path known till your flight map is seen")
+    L.append("ns.qdb.fpq = {" + ",".join(f"[{int(k)}]={_lua_str(v)}" for k, v in sorted((db.get("fpq") or {}).items())) + "}")
     L.append("-- class training: the levels a class trainer has something new, \"level:copper,...\" (the guide's train step)")
     L.append("ns.qdb.train = {" + ",".join(f"{c}={_lua_str(v)}" for c, v in sorted((db.get("train") or {}).items())) + "}")
     L.append("-- each class trainer spell: \"level:copper:spell you learn[:races[:the spell you need first]]\" (the guide checks your spellbook)")

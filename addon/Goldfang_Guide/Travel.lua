@@ -255,6 +255,21 @@ function ns.KnowsFlight(fm, strict)
 	return here > 0 and known >= here
 end
 
+-- you've quested by this flight master and Goldfang hasn't seen a flight map of yours yet: you most likely have his
+-- flight path (2026-12-10, the owner's screenshot: a first login at level 30 by Michael Garrett in Undercity was told to
+-- get the flight path; the game's word isn't trusted, above, and till a flight map opens Goldfang knows none of yours).
+-- Only for asking you to get one: a flight is only planned on one you've shown you have
+function ns.TravelQuestedBy(fm)
+	local t = store()
+	if next(t.nodes) ~= nil then return false end   -- (your flight map was seen: it says exactly)
+	local list = fm and ns.qdb and ns.qdb.fpq and ns.qdb.fpq[fm.id]
+	if not (list and ns.QuestDone) then return false end
+	for id in list:gmatch("%d+") do
+		if ns.QuestDone(tonumber(id)) then return true end
+	end
+	return false
+end
+
 local function nearestFM(p, known, strict)
 	local best, by
 	for _, fm in ipairs(flightMasters()) do
@@ -727,7 +742,7 @@ function ns.TravelSteps(target, here, log)
 	-- offered, Forever calling every flight path discovered; once you've talked to one it isn't asked for again)
 	local fm, fy = nearestUnlearned()
 	if ns.GuideSlice then ns.GuideSlice("travel: a flight path to learn") end
-	if fm and fy and fy <= FP_NEAR then
+	if fm and fy and fy <= FP_NEAR and not ns.TravelQuestedBy(fm) then
 		local s = special("getfp", "fp" .. fm.id, "Get the flight path", { area = fm.area, x = fm.x, y = fm.y, who = fm.name, npc = true, whoId = fm.id },
 			-- (2026-11-27: one you may have learned before Goldfang watched; any flight map lists the ones you know)
 			"Talk to " .. fm.name .. ". Already have it? Open any flight map and Goldfang will notice.")

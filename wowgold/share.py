@@ -545,12 +545,20 @@ def _loot_prices(con) -> dict:
     return {int(i): float(p) * (1 - A.AH_CUT) for i, p in price.items() if p == p and p and p > 0}
 
 
-def week_stats(con, now: int | None = None, price: dict | None = None, since: int | None = None) -> dict:
+def week_stats(con, now: int | None = None, price: dict | None = None, since: int | None = None,
+               loot: dict | None = None) -> dict:
     """{character: {"earned": copper, "hours": float, "level": int|None, "region": str|None}} for the characters out in
     the world in the last 7 days (sessions starting in them; since: from then instead): see the note above for what
-    counts"""
+    counts. loot: {character: (from, to)}, when each one's loot counts if not since to now (day_stats)"""
     now = int(now or time.time())
     since = now - WEEK_SECS if since is None else int(since)
+    loot = loot or {}
+    lo = min([since] + [a for a, _ in loot.values()])
+    hi = max([now] + [b for _, b in loot.values()])
+
+    def counts(c, t):
+        a, b = loot.get(c, (since, now))
+        return a <= t <= b
     price = _loot_prices(con) if price is None else price
     out = {}
     for c, secs, money in con.execute(
@@ -560,10 +568,10 @@ def week_stats(con, now: int | None = None, price: dict | None = None, since: in
     if not out:
         return {}
     looted = {}
-    for c, item, qty in con.execute(
-            f"SELECT character, item_id, SUM(qty) FROM addon_loot WHERE t >= ? AND t <= ? AND item_id > 0 "
-            f"AND kind IN ({','.join('?' * len(LOOT_KINDS))}) GROUP BY character, item_id", (since, now, *LOOT_KINDS)):
-        if c in out:
+    for c, item, qty, t in con.execute(
+            f"SELECT character, item_id, SUM(qty), t FROM addon_loot WHERE t >= ? AND t <= ? AND item_id > 0 "
+            f"AND kind IN ({','.join('?' * len(LOOT_KINDS))}) GROUP BY character, item_id, t", (lo, hi, *LOOT_KINDS)):
+        if c in out and counts(c, t):
             looted.setdefault(c, set()).add(int(item))
             out[c]["earned"] += (qty or 0) * price.get(int(item), 0.0)
     # (as the note above says: a vendor sale added only for something looted with no auction house price, grey loot.
@@ -571,9 +579,9 @@ def week_stats(con, now: int | None = None, price: dict | None = None, since: in
     # money out of field money. 2026-12-08, the review: the owner's week 11% low, another character's 4%, the greys
     # never counted)
     try:
-        for c, item, money in con.execute("SELECT character, item_id, SUM(money) FROM addon_vendor_sales WHERE t >= ? AND t <= ? "
-                                          "GROUP BY character, item_id", (since, now)):
-            if c in out and int(item) in looted.get(c, ()) and int(item) not in price:
+        for c, item, money, t in con.execute("SELECT character, item_id, SUM(money), t FROM addon_vendor_sales "
+                                             "WHERE t >= ? AND t <= ? GROUP BY character, item_id, t", (lo, hi)):
+            if c in out and counts(c, t) and int(item) in looted.get(c, ()) and int(item) not in price:
                 out[c]["earned"] += money or 0
     except Exception:  # noqa: BLE001  (a database from before vendor sales were logged)
         pass
@@ -604,9 +612,20 @@ def day_stats(con, now: int | None = None, price: dict | None = None) -> dict:
     now = int(now or time.time())
     price = _loot_prices(con) if price is None else price
     today, out = now // 86400, {}
+    # each character's loot goes with the day its session started: a session going past midnight UTC keeps what it
+    # looted after (2026-12-10: the test, run at 22:51 UTC, had a session's loot after midnight counted on neither day)
+    carry = {}   # character -> the last second a day before has taken
     for day in range(today - RANKED_DAYS + 1, today + 1):
         start, end = day * 86400, min((day + 1) * 86400 - 1, now)
-        st = week_stats(con, end, price, since=start)
+        stops = dict(con.execute("SELECT character, MAX(COALESCE(stop, start)) FROM addon_sessions WHERE start >= ? "
+                                 "AND start <= ? GROUP BY character", (start, end)).fetchall())
+        loot = {}
+        for c in set(stops) | set(carry):
+            a = max(start, carry.get(c, start - 1) + 1)
+            b = min(now, max(end, int(stops.get(c) or end)))
+            loot[c] = (a, b)
+            carry[c] = max(carry.get(c, 0), b)
+        st = week_stats(con, end, price, since=start, loot=loot)
         if not st:
             continue
         lv = dict(con.execute("SELECT character, MAX(COALESCE(stop_level, level)) FROM addon_sessions WHERE start >= ? "
