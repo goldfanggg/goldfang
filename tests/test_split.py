@@ -31,7 +31,9 @@ def test_without_the_guide_the_gold_side_works_and_says_where_the_guide_is():
     # Settings: the guide's category says where it is, and keeps what's still the gold side's
     rows = [r.title or r.text or r.header for r in ns.SettingsItems("guide").values()]
     assert any("Goldfang Guide" in (r or "") and "AddOns" in (r or "") for r in rows)
-    assert "Mount money" in rows and "Gold at 60" in rows and "Learn from your play" in rows
+    assert "Learn from your play" in rows and "Mount money" not in rows   # (Mount money: the Goal page, 2026-12-10)
+    goal = [r.title for r in ns.SettingsItems("goal").values() if r.title]
+    assert "Mount money" in goal and "Gold at 60" in goal
     assert "Route" not in rows and "Dungeon quests" not in rows
     quests = [r.title for r in ns.SettingsItems("quests").values()]
     assert "Auto-accept quests" in quests and "Party sync" not in quests

@@ -16,7 +16,7 @@ def test_today_has_setup_and_what_works_without_the_companion():
     rows = [line(d) for d in tab(L, "today")]
     assert rows[0].startswith("Set up Goldfang") and any(r.startswith("Pick a goal: Mount at 40 suggested") for r in rows)
     # 2026-11-22 ("pick with suggestion"): one click takes the suggestion; Settings calls it suggested until then
-    assert any("(suggested" in line(d) for d in tab(L, "settings"))
+    assert any("This is a suggestion" in line(d) for d in tab(L, "settings"))
     tab(L, "today")
     L.execute("for _, d in ipairs(GoldfangCurrentItems()) do if (d.title or ''):find('^Pick a goal') then d.onClick(d) end end")
     assert L.eval("GoldfangDB.settings.goals.Normal.name") == "Mount at 40" and L.eval("GoldfangDB.settings.goals.Normal.level") == 40

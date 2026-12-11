@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## 0.29.64 (2026-12-10): Details and Settings regrouped, ways in to Details
+
+### Added
+- The guide box has a Gold button beside Details, opening the Gold page.
+- Tips: once a session, a minute after login, a line in the guide box about a page of Details you haven't opened yet (Gold, Guide, Review, Trophies, Market, Hoard, Crafting, Goal); click opens it, right-click hides it, opening the page anywhere puts it away; at most 10 sessions; Settings > Help > Tips turns them off (Details.lua's ns.TipRow).
+- Clicking the guide box's level and mount money bars opens the Gold page (your mount money), or the Guide page without it.
+
+### Changed
+- Details: the sidebar in groups under small gold headings (Gold, Leveling, You, Settings) instead of one list of 18; Route is now "Where gold pays" and Quests "Quest search". The Leveling group hides without Goldfang Guide.
+- Settings: a Fun and friends page (daily bounty, trophy cards, gold race, party title, guild goals, leaderboard) out of Money and AH; Mount money and Gold at 60 on the Goal page; Money and AH in Money, Panels and Chat lines; Display in Guide box and Map. Every setting's description in whole sentences.
+- Both tocs carry the Wago ID (X-Wago-ID) for the Wago app.
+
 ## 0.29.63 (2026-12-10): flight paths you have, ranked days past midnight
 
 ### Fixed

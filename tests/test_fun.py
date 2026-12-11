@@ -100,9 +100,9 @@ def test_the_gold_race_shows_who_is_ahead_and_who_won():
 
 def test_the_fun_bits_can_be_turned_off():
     L, ns = boot()
-    rows = {r.title for r in ns.SettingsItems("money").values() if r.title}
-    assert {"Daily bounty", "Gold race in a party"} <= rows
-    assert "Trophies and jackpots" in {r.title for r in ns.SettingsItems("display").values() if r.title}
+    rows = {r.title for r in ns.SettingsItems("fun").values() if r.title}   # (Fun and friends, 2026-12-10)
+    assert {"Daily bounty", "Gold race in a party", "Trophies and jackpots", "Guild goals"} <= rows
+    assert not rows & {r.title for r in ns.SettingsItems("money").values() if r.title}
     L.execute("GoldfangDB.settings.bounty = false")
     assert ns.BountyText() is None
 
@@ -139,7 +139,7 @@ def test_leaderboard_names_are_checked_and_opt_in_is_per_character():
     assert ns.Board().name == "Tarn the Bold" and any("once it's been reviewed" in c for c in chat(L))
     L.execute("SlashCmdList.GOLDFANG('board off')")
     assert ns.Board().on is False and ns.Board().name == "Tarn the Bold"
-    rows = [r.title for r in ns.SettingsItems("money").values() if r.title]
+    rows = [r.title for r in ns.SettingsItems("fun").values() if r.title]
     assert "Leaderboard on goldfang.gg" in rows
 
 

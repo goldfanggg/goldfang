@@ -21,7 +21,8 @@ def test_settings_are_in_details_by_category_each_setting_in_one():
     L, ns = boot(ALTS)
     cats = [(c.key, c.label) for c in ns.SETTINGS.values()]
     assert cats == [("goal", "Goal"), ("guide", "Leveling guide"), ("quests", "Quests and party"),
-                    ("money", "Money and AH"), ("characters", "Bank and alts"), ("display", "Display"), ("help", "Help")]
+                    ("money", "Money and AH"), ("fun", "Fun and friends"), ("characters", "Bank and alts"),
+                    ("display", "Display"), ("help", "Help")]
     seen = {}
     for key, label in cats:
         rows = tab(L, f"settings {key}")
@@ -40,7 +41,7 @@ def test_settings_are_in_details_by_category_each_setting_in_one():
     assert sorted(every) == sorted(seen)
     for t, key in {"Name": "goal", "Reserve": "money", "Max AH price": "money", "Hold flips and gear snipes": "money",
                    "AH panel": "money", "Tooltip lines": "money", "Lira Ember": "characters", "Leveling guide": "guide",
-                   "Route": "guide", "Mount money": "guide", "Auto-accept quests": "quests", "Party sync": "quests",
+                   "Route": "guide", "Mount money": "goal", "Daily bounty": "fun", "Auto-accept quests": "quests", "Party sync": "quests",
                    "Arrow": "display", "Size": "display", "Minimap pins": "display", "Bags row always": "display",
                    "Report a bug or an idea": "help", "Check everything works": "help", "What's new": "help"}.items():
         assert seen[t] == key, t
@@ -89,7 +90,7 @@ def test_text_that_sends_you_to_a_setting_names_a_real_one():
 
 def test_the_scroll_bar_shows_when_theres_more_and_follows_the_wheel_and_drag():
     L, ns = boot(ALTS)
-    tab(L, "settings guide")
+    tab(L, "settings money")
     body = "GoldfangDetailsFrame.body"
     L.execute(f"{body}:SetSize(600, 200); {body}:UpdateBar()")
     full = L.execute("return GoldfangDetailsFrame.child:GetHeight()")

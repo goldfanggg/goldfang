@@ -108,7 +108,7 @@ def test_the_guides_box_is_the_step_context_the_loop_strip_and_status():
     # no gold, pace, crowd, goal row or quest list on the box itself
     assert not any(x.startswith(("Gold:", "Quests  ", "[", "XP ", "Right now")) for x in t)
     assert not L.eval("GoldfangTracker.goalRow and GoldfangTracker.goalRow:IsShown()")
-    assert set(buttons(L)) == {"Skip", "Details"}
+    assert set(buttons(L)) == {"Skip", "Gold", "Details"}
     assert not L.eval("GoldfangTracker.openTop:IsShown()")                          # (Details is on the status line)
 
 
@@ -149,7 +149,7 @@ def test_the_context_row_is_the_first_of_question_here_restock_and_the_rest_are_
     r = rows(L, ns)
     assert plain(r[1].title) == "Levelling or Completionist?" and "Asked once" in r[1].tip   # first, its detail on hover
     b = buttons(L)
-    assert {"Levelling", "Completionist", "Skip", "Details"} == set(b)
+    assert {"Levelling", "Completionist", "Skip", "Gold", "Details"} == set(b)
     click(L, b["Completionist"].frame)
     assert L.eval("MOCK.answer") == "all"
     status = r[-1]
@@ -738,3 +738,46 @@ def test_the_world_maps_lines_are_on_a_frame_of_their_own_over_the_maps_layers()
                      "then return false end end return true") is True
     after = set(L.eval("function(t) local k = {} for key in pairs(t) do k[#k + 1] = tostring(key) end return k end")(canvas).values())
     assert after == keys                                                  # (nothing of ours written into the canvas)
+
+
+# ------------------------------------------------------------------------------------------------ ways in to Details
+# (2026-12-10, the owner: a new player "didn't seem to realize how much extra there was outside of the guide panel")
+
+def test_a_tip_points_at_a_page_you_havent_opened_once_a_session():
+    L, ns = boot(log=False)
+    quiet(L, ns)
+    L.execute("MOCK.gt = 1000; GetTime = function() return MOCK.gt end")
+    ns.TipsReset()
+    assert not any(t.startswith("Tip:") for t in titles(L, ns))                 # (not in the first minute)
+    L.execute("MOCK.gt = 1061")
+    r = [x for x in rows(L, ns) if plain(x.title).startswith("Tip:")]
+    assert [plain(x.title) for x in r] == ["Tip: Got an hour? The Gold page plans the best way to spend it."]
+    click(L, r[0].frame)                                                        # (click: the page, and that tip's done)
+    assert L.execute("return GoldfangDB.settings.details.section") == "gold"
+    assert L.eval("GoldfangDB.tips.seen.gold") is True
+    assert not any(t.startswith("Tip:") for t in titles(L, ns))                 # (one a session)
+    ns.TipsReset()                                                              # (the next session: the next page)
+    L.execute("MOCK.gt = 2000"); titles(L, ns); L.execute("MOCK.gt = 2061")
+    r = [x for x in rows(L, ns) if plain(x.title).startswith("Tip:")]
+    assert "Guide page" in plain(r[0].title)
+    click(L, r[0].frame, "RightButton")                                         # (right-click: hidden for good)
+    assert L.eval("GoldfangDB.tips.seen.guide") is True
+    assert not any(t.startswith("Tip:") for t in titles(L, ns))
+    # Settings > Help > Tips turns them off
+    ns.TipsReset(); ns.SetTips(False)
+    L.execute("MOCK.gt = 3000"); titles(L, ns); L.execute("MOCK.gt = 3061")
+    assert not any(t.startswith("Tip:") for t in titles(L, ns))
+    assert "Tips" in [d.title for d in ns.SettingsItems("help").values() if d.title]
+
+
+def test_the_gold_button_and_the_mount_money_bar_open_the_gold_page():
+    L, ns = boot(log=False)
+    quiet(L, ns)
+    b = buttons(L)
+    click(L, b["Gold"].frame)
+    assert L.execute("return GoldfangDB.settings.details.section") == "gold"
+    click(L, b["Details"].frame)
+    assert L.execute("return GoldfangDB.settings.details.section") == "today"
+    L.eval("function(f) f._scripts.OnMouseUp(f, 'LeftButton') end")(L.eval("GoldfangTracker.spine"))
+    assert L.execute("return GoldfangDB.settings.details.section") in ("gold", "guide")
+    assert "Click:" in L.eval("GoldfangTracker.spine.tip")[len(L.eval("GoldfangTracker.spine.tip"))]

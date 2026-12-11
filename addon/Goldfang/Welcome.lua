@@ -16,6 +16,12 @@ local addonName, ns = ...
 
 -- the lines for players, newest first; the version's own (Goldfang.toc) shows
 ns.WHATS_NEW = {
+	["0.29.64"] = {
+		"Details is easier to find your way around: pages grouped under Gold, Leveling and You",
+		"Settings regrouped, with a new Fun and friends page and clearer descriptions",
+		"A Gold button on the guide box opens the Gold page",
+		"New players get a short tip each session pointing to a page worth a look",
+	},
 	["0.29.63"] = {
 		"The guide no longer asks for flight paths you already have near where you've quested",
 		"Ranked: a session that runs past midnight now keeps all the gold it made",

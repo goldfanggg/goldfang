@@ -1465,6 +1465,7 @@ local function placeSpine(y, sp, mline, tip, mount)
 			GameTooltip:Show()
 		end)
 		s:SetScript("OnLeave", function() ns.NextHover(false); if GameTooltip then GameTooltip:Hide() end end)
+		s:SetScript("OnMouseUp", function(self) if self.onClick then self.onClick() end end)
 		frame.spine = s
 	end
 	s.tip = tip
@@ -1694,6 +1695,13 @@ local function contextRows(me, g, log, note, full)
 		ctx[#ctx + 1] = { key = "proftrain", text = WHITE .. pt.text .. "|r", icon = ns.ProfIcon and ns.ProfIcon(pt.prof) or ICONS.proftrain,
 			tip = pt.tip, onClick = pt.onClick, plain = pt.text }
 	end
+	-- a tip for a newer player: one page of Details you haven't opened yet, once a session (Details.lua's ns.TipRow)
+	local tip = ns.TipRow and not quietNowIs() and ns.TipRow()
+	if tip then
+		ctx[#ctx + 1] = { key = "tip", text = GREY .. "Tip: |r" .. WHITE .. tip.text .. "|r", icon = ICONS.note, wrap = true,
+			tip = { "Tip", tip.text, "Click: open it.", "Right-click: hide this tip." }, onClick = tip.open,
+			onRightClick = tip.hide, plain = "Tip: " .. tip.text }
+	end
 	-- your bags nearly full (or Bags row always): the least valuable stack, a click sells it at a vendor, shift-click
 	-- deletes it (Bags.lua)
 	local brow, btip, bx, bfull = nil, nil, nil, false
@@ -1790,7 +1798,8 @@ local function guideBox(me, guide, log, gold, model, head, steps)
 		else
 			n = n + 1
 			y = placeBlock(n, y, c.text, nil, { icon = c.icon, row = true, tip = c.tip, onClick = c.onClick,
-				wrap = c.wrap, maxLines = c.wrap and 3 or nil })
+				onRightClick = c.onRightClick, wrap = c.wrap, maxLines = c.wrap and 3 or nil })
+			if c.key == "tip" then frame.tipRow = blocks[n] end   -- (tests)
 			if shown == 0 then frame.ctxRow = blocks[n] end   -- (tests)
 			if c.key == "bags" then frame.bagsRow = blocks[n] end   -- (tests)
 			if c.key == "versions" then frame.versionsRow = blocks[n] end   -- (tests)
@@ -1841,7 +1850,10 @@ local function guideBox(me, guide, log, gold, model, head, steps)
 	for k = 2, #stip do spineTip[#spineTip + 1] = stip[k] end
 	local pace = ns.PaceLine and ns.PaceLine()
 	if pace then spineTip[#spineTip + 1] = pace end
+	-- (a click opens the page about it, 2026-12-10: the Gold page for your mount money, else the guide's)
+	spineTip[#spineTip + 1] = mline and "Click: your mount money on the Gold page." or "Click: the Guide page."
 	y = placeSpine(y, sp, mline, spineTip, mount)
+	frame.spine.onClick = function() if ns.ShowDetails then ns.ShowDetails(mline and "gold" or "guide") end end
 	local gl = goldLines(model)
 	if #gl > 0 then
 		stip[#stip + 1] = "Gold steps (Details > Today):"
@@ -1856,7 +1868,12 @@ local function guideBox(me, guide, log, gold, model, head, steps)
 	stip[#stip + 1] = string.format("Quests %d/%d · %s to hand in", #log, max, ns.UI.PlainShort(gold))
 	stip[#stip + 1] = listOpen and "Click: fold your quests" or "Click: your quests, each with what's left and where to hand it in"
 	local _, wOpen = placeButton("Details", 0, y - 3, function() if ns.ShowDetails then ns.ShowDetails("today") end end,
-		{ "Details", "Today, Plan and the rest: your goal, the gold steps, the guide's pages and your Settings" }, true)
+		{ "Details", "Everything else in Goldfang: Today, your plan, the leveling guide's pages, your review, trophies and Settings." }, true)
+	-- (2026-12-10, the owner: a new player "didn't seem to realize how much extra there was outside of the guide panel":
+	-- the gold side gets its own door)
+	local _, wGold = placeButton("Gold", wOpen + 2, y - 3, function() if ns.ShowDetails then ns.ShowDetails("gold") end end,
+		{ "Gold", "The Gold page: a gold plan for the time you have, your mount money, gathering that pays and what to sell." }, true)
+	wOpen = wOpen + wGold + 2
 	local _, wSkip = placeButton("Skip", wOpen + 2, y - 3, function() if ns.GuideSkip then ns.GuideSkip() end end,
 		{ "Skip " .. (g.title or "this step"), "Also: right-click the step. Details > Guide > Undo last skip brings it back" }, true)
 	n = n + 1

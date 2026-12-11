@@ -56,7 +56,7 @@ def test_goal_ideas_in_settings_set_the_goal_and_today_says_when_its_reached():
     L, ns = boot(ALTS.replace("raid = {", IDEAS + "\n  raid = {", 1))
     rows = tab(L, "settings")
     heads = [d.get("header") for d in rows if d.get("header")]
-    assert heads[:2] == ["Goal", "Next goal ideas"]
+    assert heads[:3] == ["Goal", "Mount money", "Next goal ideas"]
     assert any(d.get("title") == "Blacksmithing to 225" for d in rows)
     L.execute("for _, d in ipairs(GoldfangCurrentItems()) do if d.title == 'Blacksmithing to 225' then d.onClick(d) end end")
     g = L.execute("return GoldfangDB.settings.goals.Normal")

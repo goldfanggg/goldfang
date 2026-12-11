@@ -3,7 +3,7 @@
 -- gather, or sell auctions, sized by how many members have Goldfang. Each sends its own part this week over the guild's
 -- addon messages, "W1|<week>|<kind>|<amount>", when it changes (at most every GUILD_SEND seconds); each adds up the
 -- latest from everyone. A row on Details > Trophies, and the guild called in chat when it's done (once a week).
--- Settings > Money and AH > Guild goals turns it off both ways.
+-- Settings > Fun and friends > Guild goals turns it off both ways.
 local _, ns = ...
 
 local PREFIX = "Goldfang"

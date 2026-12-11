@@ -52,7 +52,7 @@ def test_settings_tab_sets_the_goal_and_says_when_its_in_use():
     assert L.execute("return GoldfangDetailsFrame:IsShown()") and L.execute("return GoldfangDB.settings.details.section") == "settings_goal"
     assert strip(L.execute("return GoldfangDetailsFrame.buttons.settings_goal.label:GetText()")) == "Goal"
     heads = [r["header"] for r in rows(L) if r.get("header")]
-    assert heads == ["Goal"]
+    assert heads == ["Goal", "Mount money"]   # (Mount money's rows here since 2026-12-10)
     assert find(L, "Name")["sub"] == "Mount at 40" and find(L, "Character")["sub"].startswith("Tarn Ember")
     # character: the next of yours, alphabetically
     find(L, "Character")["onClick"](None)
@@ -61,7 +61,7 @@ def test_settings_tab_sets_the_goal_and_says_when_its_in_use():
     assert find(L, "Character")["sub"].startswith("Oro Ember")
     ns.SetGoalField("gold", 10000000)
     ns.SetGoalField("level", False)
-    assert find(L, "Gold")["sub"].startswith("1000g") and find(L, "Level")["sub"].startswith("none")
+    assert find(L, "Gold")["sub"].startswith("1000g") and find(L, "Level")["sub"].startswith("None")
     g = L.execute("return GoldfangDB.settings.goals.Normal")
     assert g["character"] == "Oro Ember" and g["gold"] == 10000000 and g["name"] == "Mount at 40"
     assert ns.GoalPending() and next(r for r in rows(L) if r.get("header") == "Goal")["note"].startswith("saved")
@@ -185,5 +185,5 @@ def test_the_goals_character_can_be_the_one_youre_on_before_the_companion_knows_
     seen = []
     for _ in range(3):
         find(L, "Character")["onClick"](None)
-        seen.append(find(L, "Character")["sub"].split(":")[0])
+        seen.append(find(L, "Character")["sub"].split(". Its level")[0])
     assert me in seen and "Oro Ember" in seen

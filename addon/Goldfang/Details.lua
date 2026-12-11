@@ -24,26 +24,30 @@
 local _, ns = ...
 
 local W, H, SIDE, TITLE_H = 760, 600, 130, 24   -- (600: Today and Plan, then Settings > Help, in the sidebar; 2026-12-03)
+local ROW, HEAD = 18, 22   -- (a sidebar button's height, a group heading's: all of it in 600 since the groups, 2026-12-10)
 
+-- the sidebar, in groups under a small gold heading (2026-12-10, the owner: "just looks like a mass of options"; it was
+-- one list of 18, the gold and leveling pages mixed): Today and Plan, then Gold, Leveling (the guide's pages, and the
+-- quest search), You, then Settings. A group with nothing shown has no heading
 local SECTIONS = {
 	{ key = "today", label = "Today" },
 	{ key = "plan", label = "Plan" },
-	{ key = "guide", label = "Guide", guide = true },
-	{ key = "gold", label = "Gold" },
-	{ key = "dungeons", label = "Dungeons", guide = true },
-	{ key = "classquests", label = "Class quests", guide = true },
-	{ key = "events", label = "Events", guide = true },
-	{ key = "reputation", label = "Reputation", guide = true },
-	{ key = "professions", label = "Professions" },
-	{ key = "route", label = "Route" },
-	{ key = "quests", label = "Quests" },
-	{ key = "crafting", label = "Crafting" },
-	{ key = "market", label = "Market" },
-	{ key = "flips", label = "Flips" },
-	{ key = "characters", label = "Characters" },
-	{ key = "review", label = "Review" },
-	{ key = "trophies", label = "Trophies" },
-	{ key = "hoard", label = "Hoard" },
+	{ key = "gold", label = "Gold", group = "Gold" },
+	{ key = "market", label = "Market", group = "Gold" },
+	{ key = "flips", label = "Flips", group = "Gold" },
+	{ key = "crafting", label = "Crafting", group = "Gold" },
+	{ key = "professions", label = "Professions", group = "Gold" },
+	{ key = "route", label = "Where gold pays", group = "Gold" },   -- (your rates, questing by gold, mob farms: it was "Route")
+	{ key = "guide", label = "Guide", guide = true, group = "Leveling" },
+	{ key = "quests", label = "Quest search", group = "Leveling" },
+	{ key = "dungeons", label = "Dungeons", guide = true, group = "Leveling" },
+	{ key = "classquests", label = "Class quests", guide = true, group = "Leveling" },
+	{ key = "events", label = "Events", guide = true, group = "Leveling" },
+	{ key = "reputation", label = "Reputation", guide = true, group = "Leveling" },
+	{ key = "review", label = "Review", group = "You" },
+	{ key = "characters", label = "Characters", group = "You" },
+	{ key = "trophies", label = "Trophies", group = "You" },
+	{ key = "hoard", label = "Hoard", group = "You" },
 	-- (Speed.lua: Goldfang's own slow moments, 2026-12-06; opened from Settings > Help, a button less at login)
 	{ key = "speed", label = "Speed", hidden = true },
 }
@@ -180,34 +184,42 @@ local function Build()
 	local sbg = side:CreateTexture(nil, "BACKGROUND")
 	sbg:SetAllPoints()
 	sbg:SetColorTexture(0.09, 0.09, 0.10, 1)
-	frame.buttons = {}
-	local prev
+	frame.buttons, frame.groupHeads = {}, {}
+	local y = -8   -- (from the sidebar's top, down)
+	-- a group's heading: gold, small, a faint rule above it
+	local function heading(text)
+		y = y - 6
+		local head = side:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+		head:SetPoint("TOPLEFT", 14, y - 4)
+		head:SetText(text)
+		head:SetTextColor(UI.GOLD[1], UI.GOLD[2], UI.GOLD[3])
+		local rule = side:CreateTexture(nil, "BORDER")
+		rule:SetColorTexture(1, 1, 1, 0.08)
+		rule:SetHeight(1)
+		rule:SetPoint("TOPLEFT", 8, y)
+		rule:SetPoint("RIGHT", side, "RIGHT", -8, 0)
+		y = y - HEAD + 6
+		frame.groupHeads[text] = head
+		return head
+	end
+	local function button(key, label)
+		local b = UI.TextButton(side, label, function() ns.ShowDetails(key) end)
+		b:SetHeight(ROW)
+		b:SetPoint("TOPLEFT", 8, y)
+		y = y - ROW
+		frame.buttons[key] = b
+	end
+	local group
 	for _, sec in ipairs(SECTIONS) do
 		if shown(sec) then
-			local key = sec.key
-			local b = UI.TextButton(side, sec.label, function() ns.ShowDetails(key) end)
-			if prev then b:SetPoint("TOPLEFT", prev, "BOTTOMLEFT", 0, -2) else b:SetPoint("TOPLEFT", 8, -10) end
-			frame.buttons[key], prev = b, b
+			if sec.group and sec.group ~= group then heading(sec.group) end
+			group = sec.group
+			button(sec.key, sec.label)
 		end
 	end
 	-- Settings: a heading, then its categories
-	local head = side:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-	head:SetPoint("TOPLEFT", prev, "BOTTOMLEFT", 6, -14)
-	head:SetText("Settings")
-	head:SetTextColor(UI.GOLD[1], UI.GOLD[2], UI.GOLD[3])
-	frame.settingsHead = head
-	local rule = side:CreateTexture(nil, "BORDER")
-	rule:SetColorTexture(1, 1, 1, 0.08)
-	rule:SetHeight(1)
-	rule:SetPoint("BOTTOMLEFT", head, "TOPLEFT", -6, 5)
-	rule:SetPoint("RIGHT", side, "RIGHT", -8, 0)
-	prev = nil
-	for _, c in ipairs(ns.SETTINGS or {}) do
-		local key = "settings_" .. c.key
-		local b = UI.TextButton(side, c.label, function() ns.ShowDetails(key) end)
-		if prev then b:SetPoint("TOPLEFT", prev, "BOTTOMLEFT", 0, -2) else b:SetPoint("TOPLEFT", head, "BOTTOMLEFT", -6, -4) end
-		frame.buttons[key], prev = b, b
-	end
+	frame.settingsHead = heading("Settings")
+	for _, c in ipairs(ns.SETTINGS or {}) do button("settings_" .. c.key, c.label) end
 
 	-- the content: Today's goal card at the top (Window.lua's), then the rows
 	local scroll, child = UI.ScrollArea(frame)
@@ -226,6 +238,53 @@ local function Build()
 	frame.host, frame.list = host, UI.List(host)
 	frame:Hide()
 end
+
+-- Tips (2026-12-10, the owner: a new player "didn't seem to realize how much extra there was outside of the guide
+-- panel, maybe we need to feed users to those earlier on"): once a session, a minute after login, a line in the guide box
+-- about one page you haven't opened yet. Opening the page (from it or anywhere) or right-clicking it puts that tip away;
+-- after TIPS_MAX sessions with a tip, or with Settings > Help > Tips off, there are none
+local TIPS_MAX, TIP_AFTER = 10, 60
+local TIPS = {
+	{ key = "gold", text = "Got an hour? The Gold page plans the best way to spend it." },
+	{ key = "guide", text = "The Guide page lists every step in this zone and the route ahead.", guide = true },
+	{ key = "review", text = "The Review page shows where your gold came from this week." },
+	{ key = "trophies", text = "Trophies, a daily bounty and your merchant career are on the Trophies page." },
+	{ key = "market", text = "The Market page shows what sells well on your auction house today.", companion = true },
+	{ key = "hoard", text = "The Hoard has 799 rare treasures to collect while you play." },
+	{ key = "crafting", text = "The Crafting page shows what your professions can make and what it earns.", companion = true },
+	{ key = "settings_goal", text = "Set your own gold goal on the Goal page, and Goldfang plans toward it." },
+}
+local tipAt, tipNow   -- (this session: when it was first asked, the tip it's showing)
+local function tips()
+	ns.db.tips = ns.db.tips or { seen = {}, n = 0 }
+	ns.db.tips.seen = ns.db.tips.seen or {}
+	return ns.db.tips
+end
+function ns.TipsOn() return ns.db ~= nil and not tips().off end
+function ns.SetTips(on) tips().off = not on or nil; tipNow = nil end
+function ns.TipRow()
+	if not ns.db then return nil end
+	local t = tips()
+	if t.off then return nil end
+	local now = GetTime and GetTime() or 0
+	tipAt = tipAt or now
+	if now - tipAt < TIP_AFTER then return nil end
+	if tipNow and not t.seen[tipNow.key] then return tipNow end
+	if tipNow or (t.n or 0) >= TIPS_MAX then return nil end   -- (one a session: this one's done)
+	for _, x in ipairs(TIPS) do
+		if not t.seen[x.key] and (not x.guide or ns.HasGuide) and (not x.companion or (ns.data and ns.data.plan)) then
+			local key = x.key
+			tipNow = { key = key, text = x.text,
+				open = function() if ns.ShowDetails then ns.ShowDetails(key) end end,
+				hide = function() tips().seen[key] = true; if ns.RefreshTracker then ns.RefreshTracker() end end }
+			t.n = (t.n or 0) + 1
+			return tipNow
+		end
+	end
+	tipNow = false
+	return nil
+end
+ns.TipsReset = function() tipAt, tipNow = nil, nil end   -- (tests)
 
 function ns.DetailsIs(key)
 	return frame ~= nil and frame:IsShown() and (settings().section or defaultSection()) == key
@@ -266,6 +325,7 @@ function ns.ShowDetails(key)
 	if not ns.HasGuide and GUIDE_ONLY[settings().section or ""] then settings().section = "gold" end
 	if key then
 		if key ~= settings().section and frame.body then frame.body:SetVerticalScroll(0) end
+		tips().seen[key] = true
 		settings().section = key
 		if settingsKey(key) then settings().settingsCat = settingsKey(key) end
 	end

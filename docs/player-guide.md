@@ -109,7 +109,7 @@ Each of these can be turned off in Details > Settings > Money and AH.
 - **Daily bounty**: one small gold challenge a day, with a streak for days in a row.
 - **Brag card**: `/gf brag` puts your week in one line to copy.
 
-**Leaderboards** on goldfang.gg are opt in, per character: Details > Settings > Money and AH > **Leaderboard on
+**Leaderboards** on goldfang.gg are opt in, per character: Details > Settings > Fun and friends > **Leaderboard on
 goldfang.gg**, then pick a name (3 to 16 letters, numbers or spaces), or `/gf board on`. They show this week's gold earned out in the world, gold an hour and bounty streaks. Only
 gold earned out in the world counts, never trades, mail or the auction house. Names are reviewed before they show.
 Turn it off there to come off. **How you compare** on the Gold page shows where your gold an hour sits among other
@@ -176,7 +176,7 @@ you might wear.
 
 ### Mount money
 
-**Mount money** (Settings > Leveling guide, or `/gf money on`) adds gold to the guide. With it on:
+**Mount money** (Settings > Goal, or `/gf money on`) adds gold to the guide. With it on:
 
 - In the last few levels before 40, and at 60, the guide adds a farm stop when you're short for your mount. Each stop
   is about an hour.

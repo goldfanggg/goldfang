@@ -73,7 +73,7 @@ local FIRST_PATHS = {
 }
 local function moneyQuestion()
 	return { kind = "money", title = "Help with mount money?",
-		sub = "For this character. " .. ns.SettingPath("guide", "Mount money") .. " changes it.",
+		sub = "For this character. " .. ns.SettingPath("goal", "Mount money") .. " changes it.",
 		answers = { { text = "Yes", hint = "adds farm and AH stops when you're behind for your mounts",
 			choose = function() ns.SetMountMoney(true) end },
 			{ text = "No", hint = "the route alone", choose = function() ns.SetMountMoney(false) end } } }

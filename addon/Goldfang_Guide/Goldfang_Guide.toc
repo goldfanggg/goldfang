@@ -4,8 +4,9 @@
 ## Author: Vzi
 ## X-License: GPLv3
 ## X-Website: https://goldfang.gg
-## Version: 0.29.63
+## Version: 0.29.64
 ## X-Curse-Project-ID: 1863799
+## X-Wago-ID: rNkg43Na
 ## Category-enUS: Auctions
 ## Group: Goldfang
 ## Dependencies: Goldfang

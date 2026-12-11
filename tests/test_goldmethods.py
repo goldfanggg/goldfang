@@ -171,7 +171,7 @@ def test_paladins_and_warlocks_save_for_their_class_mount_quest_only():
     assert m.what == "Charger" and m.gold == 3620000 + 6 * 400000
     cost, name, missing = ns.ClassMountCost()
     assert cost == m.gold and name == "Charger" and missing == 4
-    row = next(r for r in ns.SettingsItems("guide").values() if r.title == "Gold at 60")
+    row = next(r for r in ns.SettingsItems("goal").values() if r.title == "Gold at 60")
     assert row.pill == "class quest" and "Journeyman Riding and the Charger at 60" in row.sub
     assert "the chain's gold and materials (~602g today, 4 materials not priced)" in row.sub
     assert row.click == "Click: set the target for your other characters."

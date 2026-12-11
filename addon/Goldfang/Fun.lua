@@ -473,7 +473,7 @@ function ns.RankedRow()
 	end
 	return { title = "Ranked seasons", icon = RANK_ICON, dim = true,
 		sub = "Put this character on the goldfang.gg leaderboard to play: each day out in the world is a match",
-		click = "Click: the leaderboard setting", onClick = function() if ns.ShowSettings then ns.ShowSettings("money") end end }
+		click = "Click: the leaderboard setting", onClick = function() if ns.ShowSettings then ns.ShowSettings("fun") end end }
 end
 
 -- ---------------------------------------------------------------- the daily bounty
@@ -618,7 +618,7 @@ end
 -- in a party, each Goldfang sends what its session has earned out in the world (coin and loot at what it sells for,
 -- ns.SessionEarned) every RACE_SEND seconds over the party's addon messages, "R1|<copper>|<seconds played>", and shows
 -- the standings in the Next box. When the party breaks up after RACE_MIN of racing, chat says who won. Settings >
--- Money and AH > Gold race in a party
+-- Fun and friends > Gold race in a party
 local PREFIX = "Goldfang"
 local RACE_SEND, RACE_STALE, RACE_MIN = 60, 300, 600
 local racers, raceSince, lastSent = {}, nil, 0

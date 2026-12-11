@@ -1052,7 +1052,7 @@ SlashCmdList.GOLDFANG = function(msg)
 		if ns.ShowDetails then ns.ShowDetails("trophies") end
 	elseif msg == "bounty" then
 		local s = ns.BountyText and ns.BountyText()
-		ns.Print(s and (s .. ".") or "No bounty today (Details > Settings > Money and AH > Daily bounty).")
+		ns.Print(s and (s .. ".") or ("No bounty today (" .. ns.SettingPath("fun", "Daily bounty") .. ")."))
 	elseif msg == "race" then
 		local s = ns.RaceLine and ns.RaceLine()
 		ns.Print(s and s:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "") or "No gold race: it runs in a party where others have Goldfang.")
