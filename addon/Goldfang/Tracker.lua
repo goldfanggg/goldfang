@@ -635,6 +635,15 @@ function ns.NextQuestion()
 			answers = { { text = "Yes, with help", onClick = function() ns.GuideGroupChoice(true) end },
 				{ text = "No, leave it out", onClick = function() ns.GuideGroupChoice(false) end } } }
 	end
+	local cask = ns.GuideCraftAsk and ns.GuideCraftAsk()   -- an item only a profession makes: asked once per quest
+	if cask then
+		local price = cask.price and cask.price > 0 and (" for about " .. ns.UI.PlainShort(cask.price)) or ""
+		return { title = cask.name .. " needs a " .. cask.itemName .. ". Do it?",
+			sub = "Nothing drops it and no vendor sells it: it's made by a profession (or fished). Buy one on the auction " ..
+				"house" .. price .. ", or have someone make it. If you leave it out and it's in your log, you can abandon it.",
+			answers = { { text = "Yes, I'll get one", onClick = function() ns.GuideCraftChoice(true) end },
+				{ text = "No, leave it out", onClick = function() ns.GuideCraftChoice(false) end } } }
+	end
 	local dask = ns.GuideDungeonAsk and ns.GuideDungeonAsk()   -- dungeon quests in your route: asked once
 	if dask then
 		return { title = "Dungeon quests in your route?",
@@ -747,14 +756,17 @@ local function eventAdvice()
 	return adviceNow.ev[1], adviceNow.ev[2]
 end
 
--- the lines "Right now" had: grinding, the crowd, a dungeon or event on now, a profession rank to train, your pace
-local function liveLines(me)
+-- the lines "Right now" had: grinding, the crowd, a dungeon or event on now, a profession rank to train, your pace.
+-- skip: the box's own rows by key ("dungeon", "event", "proftrain"), not said again on its hover (2026-12-11, the
+-- cross-check)
+local function liveLines(me, skip)
 	local live = {}
+	skip = skip or {}
 	local grind = ns.GrindLine and ns.GrindLine(me)
 	if grind then live[#live + 1] = grind end
 	local crowd = ns.CrowdLine and ns.CrowdLine()
 	if crowd then live[#live + 1] = crowd end
-	local dg = ns.DungeonAdvice and ns.GuideOn and ns.GuideOn() and dungeonAdvice()   -- a dungeon at its best now
+	local dg = not skip.dungeon and ns.DungeonAdvice and ns.GuideOn and ns.GuideOn() and dungeonAdvice()   -- a dungeon at its best now
 	if dg then
 		live[#live + 1] = string.format("%sDungeon now: %s (%d-%d), %d quests (Details > Dungeons)|r", GREY, dg.name, dg.lo, dg.hi, dg.n)
 	end
@@ -762,10 +774,10 @@ local function liveLines(me)
 	-- may not run it then)
 	local ev, evNow = nil, nil
 	ev, evNow = eventAdvice()
-	if ev and evNow == "on" then
+	if ev and evNow == "on" and not skip.event then
 		live[#live + 1] = string.format("%s%s is on (Details > Events)|r", GREY, ev.name)
 	end
-	local prof = ns.ProfessionLine and ns.ProfessionLine()   -- a profession rank to train (Professions.lua)
+	local prof = not skip.proftrain and ns.ProfessionLine and ns.ProfessionLine()   -- a profession rank to train (Professions.lua)
 	if prof then live[#live + 1] = prof end
 	local pace = ns.PaceLine and ns.PaceLine()   -- XP per hour, the next level, the last one (Pace.lua)
 	if pace then live[#live + 1] = GREY .. pace .. "|r" end
@@ -1785,6 +1797,8 @@ local function guideBox(me, guide, log, gold, model, head, steps)
 	local max = ns.QuestLogMax and ns.QuestLogMax() or 20
 	local full = #log >= max - NEARLY_FULL
 	local ctx = contextRows(me, g, log, note, full)
+	local ctxKeys = {}
+	for _, c in ipairs(ctx) do if c.key then ctxKeys[c.key] = true end end
 	local budget = math.max(1, math.min(2, CARD_LINES - cardLines))
 	local shown = 0
 	for _, c in ipairs(ctx) do
@@ -1856,10 +1870,10 @@ local function guideBox(me, guide, log, gold, model, head, steps)
 	frame.spine.onClick = function() if ns.ShowDetails then ns.ShowDetails(mline and "gold" or "guide") end end
 	local gl = goldLines(model)
 	if #gl > 0 then
-		stip[#stip + 1] = "Gold steps (Details > Today):"
+		stip[#stip + 1] = "Gold steps (Details > Gold):"
 		for _, l in ipairs(gl) do stip[#stip + 1] = "  " .. l end
 	end
-	local live = liveLines(me)
+	local live = liveLines(me, ctxKeys)
 	if #live > 0 then
 		stip[#stip + 1] = "Right now:"
 		for _, l in ipairs(live) do stip[#stip + 1] = "  " .. ns.UI.Plain(l) end
@@ -1872,7 +1886,7 @@ local function guideBox(me, guide, log, gold, model, head, steps)
 	-- (2026-12-10, the owner: a new player "didn't seem to realize how much extra there was outside of the guide panel":
 	-- the gold side gets its own door)
 	local _, wGold = placeButton("Gold", wOpen + 2, y - 3, function() if ns.ShowDetails then ns.ShowDetails("gold") end end,
-		{ "Gold", "The Gold page: a gold plan for the time you have, your mount money, gathering that pays and what to sell." }, true)
+		{ "Gold", "The Gold page: today's gold steps, a plan for the time you have, your mount money and what to sell." }, true)
 	wOpen = wOpen + wGold + 2
 	local _, wSkip = placeButton("Skip", wOpen + 2, y - 3, function() if ns.GuideSkip then ns.GuideSkip() end end,
 		{ "Skip " .. (g.title or "this step"), "Also: right-click the step. Details > Guide > Undo last skip brings it back" }, true)

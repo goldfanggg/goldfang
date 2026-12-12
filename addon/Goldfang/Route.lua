@@ -5,11 +5,31 @@ local GREY, name, adviceFor, gain = P.GREY, P.name, P.adviceFor, P.gain
 local function routeItems(me)
 	local items, a = {}, adviceFor(me)
 	local g = a and a.goal
-	if not g then return { { text = "No goal data yet: the Goldfang companion adds it once it has run with your characters." } } end
-	items[#items + 1] = { header = g.name or "Goal" }
+	if not g then
+		-- (2026-12-10, docs/ui-review-plan.md step 3: it said "No goal data yet" and nothing else)
+		return { { text = "This page shows the quickest way to your goal and what each way of playing pays you an hour. It " ..
+				"fills in once the Goldfang companion has planned your goal, usually within the hour after you set one." },
+			{ title = "Set your goal", sub = "Pick what you're saving for, and the level you want it by.", icon = "Interface\\Icons\\INV_Misc_Note_01",
+				click = "Click: " .. ns.SettingPath("goal") .. ".", onClick = function() if ns.ShowSettings then ns.ShowSettings("goal") end end } }
+	end
+	-- (tiles since 2026-12-10: the goal's few numbers first)
+	-- (the goal's part, part = "goal", is Plan's; the rest is Where gold pays: 2026-12-11, the owner: "plan and where
+	-- gold pays seem very similar")
+	-- (the figures: ns.GoalNow's, as on Today and in the guide box, 2026-12-11: your gold of the target, the items beside)
+	local n = P.goalNow(g, me)
+	local itemsW = ns.GoalItemsWords and ns.GoalItemsWords(n)
+	items[#items + 1] = { part = "goal", lead = "How you get to your goal: the gold, the levels and the quickest route there.", tiles = {
+		{ label = g.name or "Goal", value = P.goalWords(n),
+			tip = string.format("Your gold %s%s, %s.", ns.UI.PlainShort(n.gold), itemsW and (", " .. itemsW) or "", ns.CharactersLabel()) },
+		{ label = "Done", value = math.floor(n.pct * 100 + 0.5) .. "%", tip = "Counting the items you'd sell." },
+		{ label = "Play left", value = (g.route and g.route.hours) and string.format("~%d h", math.floor(g.route.hours + 0.5))
+			or (g.hours and g.hours > 0) and string.format("~%d h", math.floor(g.hours + 0.5)) or "-", tip = "Hours of play, not counting breaks." },
+	} }
+	items[#items + 1] = { progress = n.pct }
+	items[#items + 1] = { header = g.name or "Goal", part = "goal" }
 	items[#items + 1] = { title = "Gold toward it", sub = string.format("Gold %s + goods you can sell %s, %s",
-		ns.UI.PlainShort(g.gold or 0), ns.UI.PlainShort(g.liquid or 0), ns.CharactersLabel()), value = ns.UI.Coin(g.total, true),
-		pill = math.floor((g.pct or 0) * 100 + 0.5) .. "%", pillStyle = "warn", icon = "Interface\\Icons\\INV_Misc_Coin_01" }
+		ns.UI.PlainShort(n.gold), ns.UI.PlainShort(n.goods), ns.CharactersLabel()), value = ns.UI.Coin(n.total, true),
+		pill = math.floor(n.pct * 100 + 0.5) .. "%", pillStyle = "warn", icon = "Interface\\Icons\\INV_Misc_Coin_01" }
 	if g.training and g.training > 0 then
 		items[#items + 1] = { title = "Target", sub = string.format("Mount %s + class spells %s%s", ns.UI.PlainShort(g.mount or 0),
 			ns.UI.PlainShort(g.training), (g.trainingOptional or 0) > 0 and string.format(" (optional ones ~%s more)",
@@ -21,29 +41,36 @@ local function routeItems(me)
 			tip = "Hours of play, not counting breaks" }
 	end
 	if g.route and g.route.segments and #g.route.segments > 0 then
-		items[#items + 1] = { header = "Route", note = string.format("~%d h of play, not counting breaks: the fewest from your data", math.floor((g.route.hours or 0) + 0.5)) }
-		for _, sgm in ipairs(g.route.segments) do
-			items[#items + 1] = { title = sgm.label .. (sgm.skill and (" at Mining " .. sgm.skill) or ""), sub = sgm.source,
-				value = gain(sgm.gold), pill = string.format("~%d h", math.floor((sgm.hours or 0) + 0.5)), pillStyle = "info",
-				icon = sgm.mode == "questing" and "Interface\\Icons\\INV_Misc_Map_01" or sgm.mode == "gathering" and "Interface\\Icons\\Trade_Mining"
-					or "Interface\\Icons\\INV_Misc_Note_01", tip = sgm.source }
+		items[#items + 1] = { header = "Route", part = "goal", note = string.format("~%d h of play, not counting breaks: the fewest from your data", math.floor((g.route.hours or 0) + 0.5)) }
+		local rows = {}
+		for i, sgm in ipairs(g.route.segments) do
+			local label = sgm.label .. (sgm.skill and (" at Mining " .. sgm.skill) or "")
+			rows[#rows + 1] = { cells = { tostring(i), label, string.format("~%d h", math.floor((sgm.hours or 0) + 0.5)), gain(sgm.gold) or "" },
+				sort = { i, label, sgm.hours or 0, sgm.gold or 0 }, tip = sgm.source and { label, sgm.source } or nil }
 		end
+		items[#items + 1] = { table = { cols = { { label = "#", w = 1, right = true }, { label = "Step", w = 9 },
+			{ label = "Time", w = 2, right = true }, { label = "Gold", w = 3, right = true } }, rows = rows } }
 	elseif g.routeError then
 		items[#items + 1] = { text = "|cffe06060Route unavailable: " .. g.routeError .. "|r" }
 	end
 	if g.rates and #g.rates > 0 then
 		items[#items + 1] = { header = "Your rates", note = "estimates until you've done 30+ min of it" }
+		local rows = {}
 		for _, x in ipairs(g.rates) do
 			-- measured = this activity, timed; your pace = your measured pace valued at a node you haven't mined yet
 			local src = x.source or ""
 			local label = src:find("^measured") and "measured" or src:find("^your pace") and "your pace" or "estimate"
-			items[#items + 1] = { title = x.label, sub = x.source, value = ns.UI.Coin(x.gph or 0, true) .. "/h",
-				pill = label, pillStyle = label == "measured" and "good" or label == "your pace" and "info" or "mute", tip = x.source }
+			local tone = label == "measured" and "|cff5fbf5f" or label == "your pace" and "|cff6fa8dc" or "|cff8d8b85"
+			rows[#rows + 1] = { cells = { x.label, ns.UI.Coin(x.gph or 0, true) .. "/h", tone .. label .. "|r" },
+				sort = { x.label, x.gph or 0, label }, tip = { x.label, src } }
 			for _, i in ipairs(x.instances or {}) do
-				items[#items + 1] = { title = "   " .. i.zone, sub = string.format("%d run%s, %.1f h, %d XP/h", i.runs, i.runs == 1 and "" or "s",
-					i.hours, i.xph or 0), value = ns.UI.Coin(i.gph or 0, true) .. "/h", icon = "Interface\\Icons\\INV_Misc_Key_03" }
+				rows[#rows + 1] = { cells = { "   " .. i.zone, ns.UI.Coin(i.gph or 0, true) .. "/h", string.format("%d run%s", i.runs, i.runs == 1 and "" or "s") },
+					sort = { x.label .. " " .. i.zone, i.gph or 0, "" },
+					tip = { i.zone, string.format("%d run%s, %.1f h, %d XP an hour", i.runs, i.runs == 1 and "" or "s", i.hours, i.xph or 0) } }
 			end
 		end
+		items[#items + 1] = { table = { cols = { { label = "Way of playing", w = 7 }, { label = "Gold an hour", w = 3, right = true },
+			{ label = "From", w = 3 } }, rows = rows } }
 	end
 	ns.QuestRouteItems(items, me)
 	ns.MobFarmItems(items, me)
@@ -86,8 +113,11 @@ function ns.QuestRouteItems(items, me)
 	end
 	-- Goldfang's own route (wowgold.questroute.plan_route; 2026-11-15): from your level, the leg that pays the most
 	-- gold per level each time, the quests you haven't done
-	if qr.route and #qr.route > 0 then
-		items[#items + 1] = { header = "Your route", note = "Goldfang's own, by gold per level: the Quests view sorts by it" }
+	-- (2026-12-11, the cross-check: three "routes", Plan's, this one and the Guide's. Named for what it is, and left out
+	-- while the guide is on: the guide's route is the one you follow then)
+	local guiding = ns.TodayOnGuide and ns.TodayOnGuide()
+	if qr.route and #qr.route > 0 and not guiding then
+		items[#items + 1] = { header = "Zones by gold per level", note = "Goldfang's zone order for gold: Quest search's route order follows it" }
 		for i, g in ipairs(qr.route) do
 			items[#items + 1] = { num = i, title = string.format("%s (%d-%d)", g.zone or "?", g.lo or 0, g.hi or 0),
 				sub = string.format("level %.1f to %.1f · %d quests · %s a level", g.startLevel or 0, g.endLevel or 0, g.quests or 0,
@@ -288,7 +318,8 @@ function ns.MobFarmItems(items, me)
 		end
 	end
 	if mf.zones and #mf.zones > 0 then
-		items[#items + 1] = { header = "Your zones", note = "last 14 days, in your copy of each zone" }
+		-- (how busy each was; the gold an hour you made there is Review's, "Which spot pays best": 2026-12-11, the cross-check)
+		items[#items + 1] = { header = "How busy your zones are", note = "last 14 days, in your copy of each zone" }
 		for _, z in ipairs(mf.zones) do
 			local parts = { string.format("%.1f h", z.hours), string.format("%d XP/h", z.xph or 0) }
 			if z.crowd then parts[#parts + 1] = string.format("%d%% tagged by others", math.floor(z.crowd * 100 + 0.5)) end
@@ -299,9 +330,9 @@ function ns.MobFarmItems(items, me)
 			local slow = z.pace and mf.pace and z.pace < 0.7 * mf.pace
 			local busy = z.busy or slow
 			items[#items + 1] = { title = z.zone, sub = table.concat(parts, " · "),
-				value = ns.UI.Coin(z.gph or 0, true) .. "/h", pill = (z.crowd or z.pace) and (busy and "contested" or "quiet") or nil,
+				pill = (z.crowd or z.pace) and (busy and "contested" or "quiet") or nil,
 				pillStyle = busy and "warn" or "good", icon = "Interface\\Icons\\INV_Misc_Map_01",
-				tip = "Gold an hour out in the world there: coin and quest gold, plus loot at what it sells for.\nCrowding, in your copy " ..
+				tip = "What you made there: Details > Review, Which spot pays best.\nCrowding, in your copy " ..
 					"of the zone: the share of hostile mobs on your nameplates someone else had tagged, how many were in view on " ..
 					"average (few = farmed out), and your kill pace there against your usual (enemy nameplates must be on)." }
 		end

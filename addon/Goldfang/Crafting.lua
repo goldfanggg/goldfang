@@ -542,14 +542,7 @@ local function toggleFold(prof)
 	if ns.RefreshPlan then ns.RefreshPlan() end
 end
 
--- the trainer row for the next rank (Professions.lua's ns.ProfessionTrainerLine): a click points the arrow
-local function trainerRow(items, prof, rank, max)
-	local tl = ns.ProfessionTrainerLine and ns.ProfessionTrainerLine({ name = prof, rank = rank, max = max })
-	if not tl then return end
-	items[#items + 1] = { icon = RANK_ICON, title = tl.text, tip = tl.tip, onClick = tl.onClick,
-		pill = tl.ready and "train" or nil, pillStyle = "warn",
-		click = tl.onClick and (tl.tip and tl.tip:match("Click: [^\n]+$")) or nil }
-end
+-- (the trainer for the next rank is on Professions' first tab, "Your professions": it was on both tabs, 2026-12-11)
 
 local function smithingItems(me)
 	local items = {}
@@ -567,10 +560,9 @@ local function smithingItems(me)
 		items[#items + 1] = { header = string.format("%s %d/%d", prof, rank, max), note = i == 1 and "your climb" or nil }
 		if not open then
 			local fp = prof
-			items[#items + 1] = { icon = FOLD_SHUT, title = "Show " .. prof, sub = "its next steps, mats and trainer",
+			items[#items + 1] = { icon = FOLD_SHUT, title = "Show " .. prof, sub = "its next steps and mats",
 				click = "Click: show it", onClick = function() toggleFold(fp) end }
 		elseif not pl then
-			trainerRow(items, prof, rank, max)
 			items[#items + 1] = { text = GREY .. "No plan for it yet: the Goldfang companion plans it on its next run (open its window once so it sees your recipes).|r" }
 		else
 			if i > 1 then
@@ -578,7 +570,6 @@ local function smithingItems(me)
 				items[#items + 1] = { icon = FOLD_OPEN, title = "Fold " .. prof, click = "Click: fold it", onClick = function() toggleFold(fp) end }
 			end
 			nextItems(items, me, prof, pl)
-			trainerRow(items, prof, rank, max)
 		end
 		if open and pl then   -- (the whole climb: what's after the next stretch)
 		items[#items + 1] = { header = "The whole climb", note = "mats bought as you go, products sold" }

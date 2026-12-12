@@ -448,7 +448,10 @@ def ingest_learning(con, db: dict) -> dict:
     n2 = PATH_GRID * PATH_GRID
     edges, doors = [], []
     for m, rec in (paths.get("maps") or {}).items():
-        for k, n in ((rec or {}).get("e") or {}).items():
+        # a map's squares as a table ("e"), or packed as the addon saves them since 2026-12-10 ("es": "key:count,...")
+        es = (rec or {}).get("es")
+        packed = re.findall(r"(\d+):(\d+)", es) if isinstance(es, str) else []
+        for k, n in list(((rec or {}).get("e") or {}).items()) + packed:
             k = int(float(k))
             edges.append((int(m), k // n2, k % n2, int(n)))
         for c, n in ((rec or {}).get("d") or {}).items():

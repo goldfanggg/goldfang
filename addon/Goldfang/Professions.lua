@@ -300,7 +300,7 @@ function ns.ProfessionItems()
 			end
 		else
 			items[#items + 1] = { title = GREY .. "Your climb|r", sub = (ns.data and ns.data.plan)
-				and "the next steps at your prices, what you have, the trainer" or "the Goldfang companion plans the cheapest path at your prices",
+				and "the next steps at your prices and what you have" or "the Goldfang companion plans the cheapest path at your prices",
 				click = "Click: this profession's page.", onClick = function() ns.ShowProfession(pname) end }
 		end
 	end

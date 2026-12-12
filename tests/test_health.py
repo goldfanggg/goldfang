@@ -123,8 +123,10 @@ def test_the_crafting_tab_is_named_for_any_profession_and_uses_its_icon():
       milestones = { { skill = 125, capital = 1000, net = -300, crafts = { { name = "Fine Leather Belt", n = 105 } } } } } } },""", 1),
                        setup=SETUP)
     L.execute("MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN'); SlashCmdList.GOLDFANG('crafting')")
-    assert strip(L.execute("return GoldfangDetailsFrame.buttons.crafting.label:GetText()")) == "Crafting"   # a Details section now
-    rows = list(L.execute("return GoldfangCurrentItems()").values())
+    # (Professions' Crafting tab since 2026-12-11)
+    assert strip(L.execute("return GoldfangDetailsFrame.buttons.professions.label:GetText()")) == "Professions"
+    assert L.execute("return GoldfangDB.settings.details.tabs.professions") == "crafting"
+    rows = [r for r in L.execute("return GoldfangCurrentItems()").values() if not (r.lead or r.tabs)]
     assert rows[0]["header"] == "Leatherworking 55/75"   # (its rank in the header since the coach, 2026-12-07)
     assert next(r for r in rows if r["title"] == "To 125")["icon"].endswith("Trade_LeatherWorking")
 
@@ -162,7 +164,8 @@ def test_crafting_tab_says_what_to_make_and_what_to_buy_next():
     # 10 Heavy Stone (8 in the bags, 2 in the bank), 60 Weak Flux to buy, Bronze Bar from ore
     L.execute("""MOCK.counts[2838] = 8; MOCK.bankcounts[2838] = 2; MOCK.money = 10000000
       MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN'); SlashCmdList.GOLDFANG('crafting')""")
-    rows = [{k: (strip(v) if isinstance(v, str) else v) for k, v in dict(r).items()} for r in L.execute("return GoldfangCurrentItems()").values()]
+    rows = [{k: (strip(v) if isinstance(v, str) else v) for k, v in dict(r).items()} for r in L.execute("return GoldfangCurrentItems()").values()
+            if not (r.lead or r.tabs)]
     titles = [r.get("title") or r.get("header") for r in rows]
     assert titles[1] == "Next: 112 to 125"
     steps = [r for r in rows if (r.get("title") or "")[:1].isdigit()]

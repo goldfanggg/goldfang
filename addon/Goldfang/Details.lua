@@ -35,7 +35,7 @@ local SECTIONS = {
 	{ key = "gold", label = "Gold", group = "Gold" },
 	{ key = "market", label = "Market", group = "Gold" },
 	{ key = "flips", label = "Flips", group = "Gold" },
-	{ key = "crafting", label = "Crafting", group = "Gold" },
+	-- (Professions has Crafting as a tab since 2026-12-11: they both showed your rank and the next trainer)
 	{ key = "professions", label = "Professions", group = "Gold" },
 	{ key = "route", label = "Where gold pays", group = "Gold" },   -- (your rates, questing by gold, mob farms: it was "Route")
 	{ key = "guide", label = "Guide", guide = true, group = "Leveling" },
@@ -57,8 +57,53 @@ local function shown(sec) return not sec.hidden and (not sec.guide or ns.HasGuid
 local GUIDE_ONLY = {}
 for _, s in ipairs(SECTIONS) do if s.guide then GUIDE_ONLY[s.key] = true end end
 
-local MARKET_ELSEWHERE = { "Crafts for", "Shopping list", "Other characters" }
-local STATS_ELSEWHERE = { "What you hold", "Price movers" }
+-- (Market's sections shown on other pages: crafting's on Professions, other characters' on Characters; 2026-12-11,
+-- the cross-check: the alts' mail for your crafts goes with the crafts)
+local MARKET_ELSEWHERE = { "Crafts for", "Shopping list", "Mail to", "Other characters" }
+-- Professions' parts as tabs (2026-12-11)
+local PROF_TABS = { { key = "yours", label = "Your professions" }, { key = "crafting", label = "Crafting" },
+	{ key = "notes", label = "Notes and margins" } }
+-- Market's parts as tabs (2026-12-10, docs/ui-review-plan.md step 3: it was 97 rows in one scroll)
+-- (Raids and Movers: Now's parts went to Gold, Where gold pays, Professions and Movers on 2026-12-11, the cross-check)
+local MARKET_TABS = { { key = "raids", label = "Raids" }, { key = "movers", label = "Movers" } }
+local MARKET_TAB_OF = { ["Raid prep"] = "raids", ["Moves"] = "raids", ["What you supply"] = "raids", ["Raid consumables"] = "raids",
+	["Price movers"] = "movers", ["Your items on the move"] = "movers" }
+
+-- a page whose parts are tabs, one shown at a time (Review's shape, Review.lua; Market): the sections in `all` go to
+-- the tab their header names in tabOf, else the first tab; the tab picked is kept per page. "all" as the kept tab shows
+-- every part at once (the tests read whole pages)
+function ns.TabbedPage(key, all, tabs, tabOf, lead)
+	local d = ns.db.settings.details or {}
+	ns.db.settings.details = d
+	d.tabs = d.tabs or {}
+	local parts, order, cur = {}, {}, tabs[1].key
+	for _, s in ipairs(ns.SplitSections(all)) do
+		if s.header then cur = s.header.part or tabOf[s.header.header] or tabs[1].key end
+		if #s.items > 0 then
+			if not parts[cur] then parts[cur] = {}; order[#order + 1] = cur end
+			for _, x in ipairs(s.items) do parts[cur][#parts[cur] + 1] = x end
+		end
+	end
+	local shown = {}
+	for _, t in ipairs(tabs) do if parts[t.key] then shown[#shown + 1] = t end end
+	local active = d.tabs[key] or (shown[1] and shown[1].key)
+	local out = {}
+	if active == "all" then
+		for _, k in ipairs(order) do for _, x in ipairs(parts[k]) do out[#out + 1] = x end end
+		return out
+	end
+	if not parts[active] then active = shown[1] and shown[1].key end
+	if lead then out[#out + 1] = { text = "|cff8d8b85" .. lead .. "|r", lead = true } end
+	if #shown > 1 then
+		out[#out + 1] = { tabs = shown, active = active, onPick = function(k)
+			d.tabs[key] = k
+			if ns.RefreshDetails then ns.RefreshDetails() end
+		end }
+	end
+	for _, x in ipairs(active and parts[active] or {}) do out[#out + 1] = x end
+	return out
+end
+local STATS_ELSEWHERE = { "What you hold", "Your most valuable goods", "Price movers", "Crafting margins" }
 
 local function concat(...)
 	local out = {}
@@ -93,8 +138,32 @@ local function sectionItems(key, me, money)
 	if key == "classquests" then return ns.ClassQuestItems and ns.ClassQuestItems() or {} end
 	if key == "events" then return ns.EventItems and ns.EventItems() or {} end
 	if key == "reputation" then return ns.RepItems and ns.RepItems() or {} end
-	if key == "professions" then return ns.ProfessionItems and ns.ProfessionItems() or {} end
-	if key == "gold" then return ns.GoldItems and ns.GoldItems() or {} end
+	-- Professions (2026-12-11, the owner: "any other menu items very similar?": Professions and Crafting both showed your
+	-- rank and the next trainer): your professions, then Crafting (the climb, what it earns, crafts for you, the shopping
+	-- list) and Notes and margins, as tabs
+	if key == "professions" then
+		local function part(list, p, head)
+			if list[1] and not list[1].header then table.insert(list, 1, { header = head }) end
+			for _, d in ipairs(list) do if d.header then d.part = p end end
+			return list
+		end
+		local yours = part(ns.ProfessionItems and ns.ProfessionItems() or {}, "yours", "Professions")
+		local craft, notes = {}, {}
+		if ns.data and ns.data.plan then
+			local market, stats = run("market"), run("stats")
+			craft = concat(run("smithing"), ns.PickSections(market, { "Crafts for", "Shopping list", "Mail to" }))
+			notes = concat(ns.CraftNoteItems and ns.CraftNoteItems() or {}, ns.PickSections(stats, { "Crafting margins" }))
+		else
+			craft = ns.NeedsCompanion("crafting")
+		end
+		return ns.TabbedPage("professions", concat(yours, part(craft, "crafting", "Crafting"), part(notes, "notes", "Crafting notes")),
+			PROF_TABS, {}, "Your professions: where to level them, what to make, and what it earns.")
+	end
+	if key == "gold" then
+		-- (today's steps lead it since 2026-12-11: their model, when the guide box hasn't built it yet)
+		if ns.data and ns.data.plan and ns.SummaryText and not ns.summaryModel then pcall(ns.SummaryText, me, money) end
+		return ns.GoldItems and ns.GoldItems() or {}
+	end
 	if key == "hoard" then return ns.HoardItems and ns.HoardItems() or {} end   -- (Hoard.lua, 2026-12-10)
 	if key == "trophies" then return ns.TrophyItems and ns.TrophyItems() or {} end   -- (Fun.lua, 2026-11-30)   -- (Gold.lua; works without the companion)
 	if key == "speed" then return ns.SpeedPart and ns.SpeedPart("show").items() or {} end   -- (Speed.lua, 2026-12-06)
@@ -103,21 +172,26 @@ local function sectionItems(key, me, money)
 		return ns.NeedsCompanion(key)
 	end
 	local pick = ns.PickSections
-	if key == "route" then return run("route") end
+	if key == "route" then
+		-- (the gathering and farms too, since 2026-12-11: they were on Gold and Market as well)
+		return ns.WhereGoldPays(concat(run("route"), ns.GatherItems and ns.GatherItems() or {},
+			ns.BestGoldForTimeItems and ns.BestGoldForTimeItems(me) or {}))
+	end
 	if key == "quests" then return ns.QuestItems and ns.QuestItems(me) or {} end
 	if key == "flips" then return run("flips") end
-	local market = (key == "crafting" or key == "market" or key == "characters") and run("market") or {}
+	local market = (key == "market" or key == "characters") and run("market") or {}
 	local stats = (key == "market" or key == "characters" or key == "review") and run("stats") or {}
-	if key == "crafting" then
-		return concat(run("smithing"), pick(market, { "Crafts for", "Shopping list" }))
-	elseif key == "market" then
+	if key == "market" then
 		-- market's own rows before its first header, then its sections, then the price movers
 		local first = ns.SplitSections(market)[1]
-		return concat(first and first.items or {}, pick(market, nil, MARKET_ELSEWHERE), pick(stats, { "Price movers" }))
+		local all = concat(first and first.items or {}, pick(market, nil, MARKET_ELSEWHERE), pick(stats, { "Price movers" }))
+		return ns.TabbedPage("market", all, MARKET_TABS, MARKET_TAB_OF,
+			"What the auction house is doing, and what it means for what you hold.")
 	elseif key == "characters" then
-		return concat(run("alts"), pick(market, { "Other characters" }), pick(stats, { "What you hold" }))
+		return concat(run("alts"), pick(market, { "Other characters" }), pick(stats, { "What you hold", "Your most valuable goods" }))
 	elseif key == "review" then
-		return concat(run("week"), ns.ScorecardItems and ns.ScorecardItems(ns.PlayerName()) or {}, pick(stats, nil, STATS_ELSEWHERE))
+		local all = concat(run("week"), ns.ScorecardItems and ns.ScorecardItems(ns.PlayerName()) or {}, pick(stats, nil, STATS_ELSEWHERE))
+		return ns.ReviewPage and ns.ReviewPage(all) or all   -- (tiles and tabs, 2026-12-10: Review.lua)
 	end
 	return {}
 end
@@ -138,9 +212,37 @@ function ns.DetailItems(key, me, money)
 	return out
 end
 
+-- Where gold pays: what each way of playing pays you an hour (your rates, questing by gold, mob farms), the goal's
+-- part being Plan's (2026-12-11, the owner: "plan and where gold pays seem very similar"); the best way as tiles
+function ns.WhereGoldPays(route)
+	local out, rest = {}, {}
+	for i, s in ipairs(ns.SplitSections(route)) do
+		local goal = (i == 1 and s.items[1] and (s.items[1].tiles or s.items[1].part == "goal")) or (s.header and s.header.part == "goal")
+		if not goal then for _, d in ipairs(s.items) do rest[#rest + 1] = d end end
+	end
+	local a = ns.P and ns.P.adviceFor and ns.P.adviceFor(ns.PlayerName())
+	local rates = a and a.goal and a.goal.rates
+	if type(rates) == "table" and #rates > 0 then
+		local best, measured = nil, 0
+		for _, x in ipairs(rates) do
+			if not best or (x.gph or 0) > (best.gph or 0) then best = x end
+			if tostring(x.source or ""):find("^measured") then measured = measured + 1 end
+		end
+		out[#out + 1] = { lead = "What each way of playing pays you an hour, from your own play wherever it can.", tiles = {
+			{ label = "Pays best", value = best.label or "?", tip = best.source },
+			{ label = "Gold an hour", value = ns.UI.Coin(best.gph or 0, true) .. "/h" },
+			{ label = "Measured", value = string.format("%d of %d", measured, #rates),
+				tip = "Ways of playing timed from your own play; the rest are estimates until you've done 30 minutes or more of them." },
+		} }
+	end
+	if #rest == 0 then return route end   -- (the empty state: what fills the page, and setting your goal)
+	for _, d in ipairs(rest) do out[#out + 1] = d end
+	return out
+end
+
 -- the section shown when none was picked: Today (it works on its own too)
 local function defaultSection() return "today" end
-local KNOWN = {}
+local KNOWN = { crafting = true }   -- (crafting: Professions' Crafting tab, ns.ShowDetails)
 for _, s in ipairs(SECTIONS) do KNOWN[s.key] = true end
 
 local frame
@@ -249,9 +351,9 @@ local TIPS = {
 	{ key = "guide", text = "The Guide page lists every step in this zone and the route ahead.", guide = true },
 	{ key = "review", text = "The Review page shows where your gold came from this week." },
 	{ key = "trophies", text = "Trophies, a daily bounty and your merchant career are on the Trophies page." },
-	{ key = "market", text = "The Market page shows what sells well on your auction house today.", companion = true },
+	{ key = "market", text = "The Market page shows which prices are moving and what to post before raid week.", companion = true },
 	{ key = "hoard", text = "The Hoard has 799 rare treasures to collect while you play." },
-	{ key = "crafting", text = "The Crafting page shows what your professions can make and what it earns.", companion = true },
+	{ key = "professions", text = "The Professions page shows where to level them, what to make and what it earns." },
 	{ key = "settings_goal", text = "Set your own gold goal on the Goal page, and Goldfang plans toward it." },
 }
 local tipAt, tipNow   -- (this session: when it was first asked, the tip it's showing)
@@ -287,6 +389,7 @@ end
 ns.TipsReset = function() tipAt, tipNow = nil, nil end   -- (tests)
 
 function ns.DetailsIs(key)
+	if key == "crafting" then key = "professions" end   -- (Professions' Crafting tab since 2026-12-11)
 	return frame ~= nil and frame:IsShown() and (settings().section or defaultSection()) == key
 end
 
@@ -320,6 +423,13 @@ function ns.ShowDetails(key)
 	if not ns.db then return end
 	if not frame then Build() end
 	if key and not KNOWN[key] and not settingsKey(key) then key = "today" end   -- (an old or unknown page: Today)
+	if key == "crafting" then   -- (Professions' Crafting tab since 2026-12-11)
+		local d = settings()
+		d.tabs = d.tabs or {}
+		if d.tabs.professions ~= "all" then d.tabs.professions = "crafting" end
+		key = "professions"
+	end
+	if settings().section == "crafting" then settings().section = "professions" end
 	if not KNOWN[settings().section or ""] and not settingsKey(settings().section) then settings().section = nil end
 	if key and GUIDE_ONLY[key] and not ns.HasGuide then key = "gold" end   -- (the guide's section, without the guide)
 	if not ns.HasGuide and GUIDE_ONLY[settings().section or ""] then settings().section = "gold" end

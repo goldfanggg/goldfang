@@ -36,14 +36,68 @@ local SWIM_COST = 1.5     -- swimming is about two-thirds of running speed
 
 local function on() return ns.db and ns.db.settings.learn ~= false end
 
+-- Each map's walked squares are saved packed, one string "key:count,key:count,..." (m.es), and made a table (m.e) the
+-- first time that map's are read: only the maps you're on are tables. Packed again at logout (2026-12-10, the owner:
+-- "do all" of the memory cuts: 20,000 squares over 14 maps were ~0.8 MB as tables, all of them, all session)
+local function unpackEdges(s)
+	local t = {}
+	for k, n in (s or ""):gmatch("(%d+):(%d+)") do t[tonumber(k)] = tonumber(n) end
+	return t
+end
+local packedMap = { __index = function(m, k)
+	if k ~= "e" then return nil end
+	local e = unpackEdges(rawget(m, "es"))
+	rawset(m, "e", e)
+	return e
+end }
+local metaOn
 local function store()
 	ns.db.paths = ns.db.paths or { v = 1, maps = {} }
-	return ns.db.paths
+	local s = ns.db.paths
+	if metaOn ~= s then
+		metaOn = s
+		for _, m in pairs(s.maps or {}) do if type(m) == "table" then setmetatable(m, packedMap) end end
+	end
+	return s
+end
+-- a map's walked squares, counted without unpacking it
+local function edgesOf(m)
+	local e = rawget(m, "e")
+	if e then
+		local n = 0
+		for _ in pairs(e) do n = n + 1 end
+		return n
+	end
+	local _, n = (rawget(m, "es") or ""):gsub(":", "")
+	return n
+end
+-- pack every map that's a table again, as the game saves (PLAYER_LOGOUT)
+-- (only a map you walked this session is packed again: one you only read keeps its string. 2026-12-11, 0.29.67's
+-- speed check: packing every map read cost 3.5 ms at logout, from 0.6)
+local walked = {}
+function ns.PathsPack()
+	local s = ns.db and ns.db.paths
+	for id, m in pairs(s and s.maps or {}) do
+		local e = type(m) == "table" and rawget(m, "e")
+		if e and rawget(m, "es") and not walked[id] then
+			rawset(m, "e", nil)   -- (as it was read)
+		elseif e then
+			local parts = {}
+			for k, n in pairs(e) do parts[#parts + 1] = k .. ":" .. n end
+			rawset(m, "es", table.concat(parts, ","))
+			rawset(m, "e", nil)
+		end
+	end
+end
+local packer = CreateFrame and CreateFrame("Frame")
+if packer then
+	pcall(packer.RegisterEvent, packer, "PLAYER_LOGOUT")
+	packer:SetScript("OnEvent", function() pcall(ns.PathsPack) end)
 end
 local function mapStore(map)
 	local s = store()
 	local m = s.maps[map]
-	if not m then m = { e = {}, d = {} }; s.maps[map] = m end
+	if not m then m = setmetatable({ e = {}, d = {} }, packedMap); s.maps[map] = m end
 	return m
 end
 
@@ -95,7 +149,7 @@ local function bump(map) ver[map] = (ver[map] or 0) + 1 end
 
 local function countEdges()
 	local n = 0
-	for _, m in pairs(store().maps) do for _ in pairs(m.e) do n = n + 1 end end
+	for _, m in pairs(store().maps) do n = n + edgesOf(m) end
 	return n
 end
 
@@ -113,12 +167,13 @@ local function prune()
 	while edgeCount > 0 do
 		for id, m in pairs(store().maps) do
 			for k, n in pairs(m.e) do
-				if n <= 1 then m.e[k] = nil; edgeCount = edgeCount - 1; bump(id) end
+				if n <= 1 then m.e[k] = nil; edgeCount = edgeCount - 1; bump(id); walked[id] = true end
 				if edgeCount <= goal then return end
 			end
 		end
-		for _, m in pairs(store().maps) do
+		for id, m in pairs(store().maps) do
 			for k, n in pairs(m.e) do m.e[k] = math.floor(n / 2) end
+			walked[id] = true
 		end
 	end
 end
@@ -136,6 +191,7 @@ function ns.PathSample(map, x, y, inside, swim)
 				local k = edgeKey(last.cell, c)
 				if not m.e[k] then edgeCount = (edgeCount or countEdges()) + 1; bump(map) end
 				m.e[k] = (m.e[k] or 0) + 1
+				walked[map] = true
 				if edgeCount and edgeCount > MAX_EDGES then prune() end
 			end
 		end
@@ -446,11 +502,10 @@ ns.PathKit = { grid = GRID, jump = MAX_JUMP, map = mapStore, key = edgeKey, ends
 -- what's been learned, for /gf learned (Learn.lua): squares walked between and ways out, yours and your party's, all
 -- maps and this one
 function ns.PathStats(map)
-	local s = ns.db and ns.db.paths
+	local s = ns.db and ns.db.paths and store()
 	local out = { maps = 0, edges = 0, exits = 0, partyEdges = 0, partyExits = 0, here = 0, hereExits = 0, cap = MAX_EDGES }
 	for id, m in pairs(s and s.maps or {}) do
-		local e, d = 0, 0
-		for _ in pairs(m.e or {}) do e = e + 1 end
+		local e, d = edgesOf(m), 0
 		for _ in pairs(m.d or {}) do d = d + 1 end
 		if e > 0 or d > 0 then out.maps = out.maps + 1 end
 		out.edges, out.exits = out.edges + e, out.exits + d

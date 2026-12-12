@@ -47,9 +47,14 @@ def test_the_first_look_collects_the_loot_log_quietly_and_the_page_shows_sets():
         pass
     items = list(ns.HoardItems().values())
     assert any("you'd found 1 treasure already" in c for c in chat(L))
-    assert items[0].header == "The Hoard" and items[0].note.startswith("1 of ")
+    # (tiles, then the sets, since 2026-12-10; an open set is its bar and a grid of its items, lit once found)
+    assert items[0].tiles and items[0].tiles[1].value.startswith("1 of ")
+    assert items[1].header == "The Hoard" and items[1].note.startswith("1 of ")
     sets = [i for i in items if i.pill and " of " in str(i.pill)]
     assert len(sets) >= 10 and str(sets[1].pill).startswith("1 of ")
     sets[1].onClick()
     opened = list(ns.HoardItems().values())
-    assert any(i.pill == "found" for i in opened) and len(opened) > len(items)
+    grid = next(i for i in opened if i.grid)
+    lit = [c for c in grid.grid.values() if c.lit]
+    assert len(lit) == 1 and lit[0].item and "Found" in list(lit[0].tip.values())[1]
+    assert any(i.progress is not None for i in opened) and len(opened) > len(items)

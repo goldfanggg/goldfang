@@ -232,6 +232,32 @@ if GameTooltip and GameTooltip.HookScript then
 end
 ns.NodeTooltip = onTooltip   -- (tests)
 
+-- ---------------------------------------------------------------- your goal, now
+-- the goal's figures as they stand now (2026-12-11, the cross-check: the goal showed in five places with up to three
+-- numbers, gold and items in one, gold alone, from your last logout or live): the companion's, read at login, plus what
+-- you've made or spent since (not for another character's goal: that's their gold); gold and the items you'd sell
+-- apart. { total, gold, goods, target, pct, short } or nil. The guide box, Today, Plan and the Gold page all show this
+function ns.GoalNow(g, me)
+	if type(g) ~= "table" or not g.target then return nil end
+	me = me or (ns.PlayerName and ns.PlayerName())
+	local d = 0
+	if not (g.owner and g.owner ~= me) and ns.session and ns.session.startMoney and GetMoney then
+		d = (GetMoney() or 0) - ns.session.startMoney
+	end
+	local total = math.max(0, (g.total or 0) + d)
+	local gold = math.max(0, (g.gold or g.total or 0) + d)
+	return { total = total, gold = gold, goods = math.max(0, (g.total or 0) - (g.gold or g.total or 0)), target = g.target,
+		pct = g.target > 0 and math.min(1, total / g.target) or 0, short = math.max(0, (g.short or 0) - d) }
+end
+-- "10g / 100g": your gold of the target, the way every place says it (the items beside it: ns.GoalItemsWords)
+function ns.GoalWords(n)
+	return string.format("%s / %s", wholeGold(n.gold), wholeGold(n.target))   -- (as the guide box's "9g/140g")
+end
+-- "+33g in items to sell", or nil under 10g of them
+function ns.GoalItemsWords(n)
+	return (n.goods or 0) >= 10000 and string.format("+%s in items to sell", roundGold(n.goods)) or nil
+end
+
 -- ---------------------------------------------------------------- mount money
 -- your next mount's money: { level, target, have, toCome, short, farm, hours } or nil (both bought, or past them)
 function ns.MountProgress()
@@ -248,14 +274,13 @@ function ns.MountProgress()
 	if g and g.goalLevel and g.target and g.total and level < g.goalLevel and not (g.owner and g.owner ~= me) then
 		-- (what you've made or spent since logging in, on top: the companion's figures are from your last logout, and
 		-- read once at login; 2026-12-05, the review: "Mount 22g/100g" all session while you earned 40g)
-		local d = (ns.session and ns.session.startMoney) and (have - ns.session.startMoney) or 0
-		local short = math.max(0, (g.short or 0) - d)
-		local f = short > 0 and ns.FarmFor and ns.FarmFor(level) or nil
 		-- (gold and the items you'd sell apart, 2026-12-09, the owner: "why is this saying I have 40g", 10g of it gold:
 		-- have is both, for what's short; the numbers shown are your gold, the items beside them. kept: what your
-		-- profession climbs will use, not counted)
-		local gold = (g.gold or g.total) + d
-		return { level = g.goalLevel, target = g.target, have = g.total + d, gold = gold, goods = math.max(0, g.total - (g.gold or g.total)),
+		-- profession climbs will use, not counted. The figures: ns.GoalNow's, as everywhere the goal shows)
+		local n = ns.GoalNow(g, me)
+		local short = n.short
+		local f = short > 0 and ns.FarmFor and ns.FarmFor(level) or nil
+		return { level = g.goalLevel, target = g.target, have = n.total, gold = n.gold, goods = n.goods,
 			kept = g.kept, what = g.classQuest,
 			toCome = math.max(0, (g.projected or g.total) - g.total), short = short, farm = f, measured = true,
 			hours = (f and f.gph and f.gph > 0) and short / f.gph or nil }
@@ -615,7 +640,7 @@ function ns.HourPlan(mins)
 			if e.n and e.n > 0 and (e.c.profit or 0) > 0 then n, profit = n + e.n, profit + e.n * e.c.profit end
 		end
 		if n > 0 then
-			add(string.format("Make %d craft%s and post them", n, n == 1 and "" or "s"), "Details > Crafting: what and with what",
+			add(string.format("Make %d craft%s and post them", n, n == 1 and "" or "s"), "Details > Professions > Crafting: what and with what",
 				CRAFT_MINS, math.floor(profit), { where = "crafting" })
 		end
 	end
@@ -748,23 +773,48 @@ function ns.ClassFarmItems(items)
 	end
 end
 
+-- ---------------------------------------------------------------- gathering and farms
+-- which gathering pays, your class's farms and what's worth gathering here: Where gold pays' sections (the Gold page's
+-- until 2026-12-11, the cross-check: gathering was on three pages). {} for a bank character (/gf bank)
+function ns.GatherItems()
+	local items = {}
+	local bank = ns.IsBank and ns.IsBank(ns.PlayerName and ns.PlayerName())
+	if bank then return items end
+	local gp = ns.GatherPick()
+	if gp then
+		items[#items + 1] = { header = "Gathering that pays now", note = "the levels ahead, at today's prices" }
+		local have = skills()
+		for _, g in ipairs(gp) do
+			items[#items + 1] = { title = g.name, sub = g.what and ("best: " .. g.what) or nil, value = "~" .. ns.UI.Coin(g.gph, true) .. "/h",
+				pill = have[g.name] and "yours" or nil, pillStyle = "good" }
+		end
+	end
+	ns.ClassFarmItems(items)
+	local here = ns.NodesHere()
+	if #here > 0 then
+		items[#items + 1] = { header = "Worth gathering here" }
+		for i, x in ipairs(here) do
+			if i > 5 then break end
+			items[#items + 1] = { title = x.name, sub = ns.NodeWords(x.name), value = ns.UI.Coin(x.value, true) }
+		end
+	end
+	return items
+end
+
 -- ---------------------------------------------------------------- Details > Gold
 local HOUR_CHOICES = { 30, 60, 120 }
 function ns.GoldItems()
 	local items = {}
 	local mins = (ns.db and ns.db.settings.hourMins) or 60
 	local p = ns.HourPlan(mins)
-	-- (today's bounty first, Fun.lua: 2026-11-30)
-	local bounty = ns.BountyText and ns.BountyText()
-	if bounty then
-		items[#items + 1] = { header = "Today's bounty", note = "a small gold challenge a day" }
-		items[#items + 1] = { title = bounty:gsub("^Today's bounty: ", ""), icon = "Interface\\Icons\\INV_Misc_Note_01" }
-	end
-	-- (how you compare, Fun.lua: the companion's shared figures, 2026-11-30)
-	local cmp = ns.CompareText and ns.CompareText()
-	if cmp then
-		items[#items + 1] = { header = "How you compare", note = "this week, out in the world" }
-		items[#items + 1] = { title = cmp, icon = "Interface\\Icons\\INV_Misc_Spyglass_02" }
+	-- the gold plan in one place (2026-12-11, the cross-check: Today's steps, this page's session, Market's best ways and
+	-- Where gold pays each said what to do for gold, and none linked to the others): today's steps (Today has a line that
+	-- opens this page), then a session that fits your time, then the ways ranked for your goal. The bounty and how you
+	-- compare are on Trophies; gathering and farms on Where gold pays
+	local steps = ns.data and ns.data.plan and ns.summaryModel and ns.P and ns.P.todayItems and ns.P.todayItems(ns.PlayerName()) or nil
+	if steps and #(ns.summaryModel.steps or {}) > 0 then
+		items[#items + 1] = { header = "Today's steps", note = "what to post, buy, craft and mail today" }
+		for _, d in ipairs(steps) do items[#items + 1] = d end
 	end
 	items[#items + 1] = { header = "Got some time?", note = "a session of gold-making that fits your time" }
 	local pick = {}
@@ -795,7 +845,8 @@ function ns.GoldItems()
 	-- a rogue's pickpocket lap, and this hour's dungeon entries (Pickpocket.lua, Instances.lua)
 	if ns.PickpocketItems then ns.PickpocketItems(items) end
 	if ns.DungeonEntryItems then ns.DungeonEntryItems(items) end
-	-- mount money and gathering: not for a bank character (/gf bank)
+	if ns.BestWaysItems then ns.BestWaysItems(items) end   -- (Market's until 2026-12-11)
+	-- mount money: not for a bank character (/gf bank)
 	local bank = ns.IsBank and ns.IsBank(ns.PlayerName and ns.PlayerName())
 	local m = not bank and ns.MountProgress() or nil
 	if m then
@@ -819,24 +870,13 @@ function ns.GoldItems()
 				end }
 		end
 	end
-	-- gathering
-	local gp = not bank and ns.GatherPick() or nil
-	if gp then
-		items[#items + 1] = { header = "Gathering that pays", note = "the levels ahead, at today's prices" }
-		local have = skills()
-		for _, g in ipairs(gp) do
-			items[#items + 1] = { title = g.name, sub = g.what and ("best: " .. g.what) or nil, value = "~" .. ns.UI.Coin(g.gph, true) .. "/h",
-				pill = have[g.name] and "yours" or nil, pillStyle = "good" }
-		end
-	end
-	if not bank then ns.ClassFarmItems(items) end
-	local here = ns.NodesHere()
-	if #here > 0 then
-		items[#items + 1] = { header = "Worth gathering here" }
-		for i, x in ipairs(here) do
-			if i > 5 then break end
-			items[#items + 1] = { title = x.name, sub = ns.NodeWords(x.name), value = ns.UI.Coin(x.value, true) }
-		end
+	-- gathering and farms: Where gold pays' (a line here)
+	local gather = ns.GatherItems()
+	if #gather > 0 then
+		local heads = {}
+		for _, d in ipairs(gather) do if d.header then heads[#heads + 1] = d.header end end
+		items[#items + 1] = { title = "Gathering and farms", sub = table.concat(heads, " · "), icon = "Interface\\Icons\\INV_Pick_02",
+			click = "Click: Details > Where gold pays.", onClick = function() if ns.ShowDetails then ns.ShowDetails("route") end end }
 	end
 	-- selling
 	local hours = ns.PostHoursText()
@@ -855,17 +895,11 @@ function ns.GoldItems()
 	end
 	-- did it pay?
 	local w = ns.WeekPaid()
-	if w.n > 0 or (w.flipsBought or 0) > 0 then
-		items[#items + 1] = { header = "Did it pay?", note = "your selling and resale" }
-		if w.n > 0 then
-			items[#items + 1] = { title = string.format("AH sales this week: %d", w.n), sub = "every character's, from the mailbox",
-				value = ns.UI.Coin(w.sold, true) }
-		end
-		if (w.flipsBought or 0) > 0 then
-			items[#items + 1] = { title = string.format("Flips, snipes and resets: %d bought, %d sold", w.flipsBought, w.flipsSold or 0),
-				sub = string.format("last %d days · Details > Flips has each", w.flipDays or 14),
-				value = w.flips and ((w.flips >= 0 and "|cff5fbf5f+" or "|cffe06060-") .. ns.UI.Coin(math.abs(w.flips), true) .. "|r") or nil }
-		end
+	-- (AH sales only: what your flips made is on Flips, "Did your flips pay?", 2026-12-11)
+	if w.n > 0 then
+		items[#items + 1] = { header = "Your sales", note = "this week, every character's" }
+		items[#items + 1] = { title = string.format("AH sales this week: %d", w.n), sub = "every character's, from the mailbox",
+			value = ns.UI.Coin(w.sold, true) }
 	end
 	local last = ns.LastSessionText()
 	if last then items[#items + 1] = { title = "Your " .. last:gsub("%.$", "") } end

@@ -49,41 +49,42 @@ def test_today_on_the_guide_leads_with_gold_then_the_step_then_the_goal_and_fold
     assert ns.TodayOnGuide()
     rows = today(L)
     t = [title(d) for d in rows]
-    # (2026-11-29, the owner: "Do all" of "gold leads the Today screen": your gold first, then the guide's step)
-    assert rows[0].get("goldCard") and t[0].startswith("Gold: ")
-    assert t[1] == "Accept Pacify the Centaur" and strip(rows[1]["sub"]) == "then Accept Elsewhere" and rows[1]["pill"] == "now"
-    assert "Why: here in Thousand Needles" in rows[1]["tip"]                     # the detail on hover
-    assert t[2] == "Mount at 40: 34g 00s / 100g 00s" and rows[2]["pill"] == "on track"
-    assert "34%" in rows[2]["tip"] and "level 26 of 40" in rows[2]["tip"]         # the card's lines on hover
-    assert not L.eval("GoldfangDetailsFrame.card:IsShown()")                         # no card: the goal is that one line
+    # (2026-11-29, the owner: "Do all" of "gold leads the Today screen": your gold first, then the guide's step; since
+    # 2026-12-10 your gold, this session and the goal as tiles, the goal's bar, then the step as the page's one card)
+    tiles = [dict(x) for x in rows[0]["tiles"].values()]
+    assert [x["label"] for x in tiles] == ["Your gold", "This session", "Mount at 40"]
+    assert strip(tiles[2]["value"]) == "34g / 100g" and "level 26 of 40" in tiles[2]["tip"]   # (ns.GoalWords, 2026-12-11)
+    assert rows[1]["progress"] == 0.34 and rows[1]["label"] == "On track" and rows[1]["right"] == "Level 26 of 40"
+    assert t[2] == "Accept Pacify the Centaur" and strip(rows[2]["sub"]) == "then Accept Elsewhere" and rows[2]["pill"] == "now"
+    assert rows[2]["card"] and "Why: here in Thousand Needles" in rows[2]["tip"]      # the detail on hover
+    assert not L.eval("GoldfangDetailsFrame.card:IsShown()")                         # no goal card: the tile and bar
     gold = next(d for d in rows if title(d).startswith("Gold today ("))
-    alts = next(d for d in rows if title(d).startswith("Your other characters ("))
     n = int(title(gold)[len("Gold today ("):-1])
     assert n > 0 and "1. " in gold["tip"]
-    assert title(alts) == "Your other characters (3)" and "Lira Ember" in strip(alts["sub"])
-    assert not any(d.get("num") for d in rows)                                    # no gold steps on screen, folded
-    assert not any(d.get("header") for d in rows)                                 # (nor the characters' headers)
-    assert len(rows) <= 7, t
-    # a click unfolds each; it stays as you left it
-    gold["onClick"](gold)
+    # your other characters: one line each, a click to Characters (their errands were here too, the same as there)
+    head = next(i for i, d in enumerate(rows) if d.get("header") == "Your other characters")
+    lira = next(d for d in rows[head:] if title(d) == "Lira Ember")
+    assert "thing" in strip(lira["sub"]) or "nothing to do" in strip(lira["sub"])
+    lira["onClick"](lira)
+    assert L.execute("return GoldfangDB.settings.details.section") == "characters"
+    assert not any(d.get("num") for d in today(L))                                # no gold steps on screen
+    # a click opens the Gold page, where today's steps are with the rest of the gold plan (2026-12-11, the cross-check:
+    # it folded open here)
     rows = today(L)
-    assert sum(1 for d in rows if d.get("num")) == n and L.eval("GoldfangDB.settings.todayGoldOpen") is True
-    alts = next(d for d in rows if title(d).startswith("Your other characters ("))
-    alts["onClick"](alts)
-    rows = today(L)
-    assert any(d.get("header") == "Lira Ember" for d in rows)
     gold = next(d for d in rows if title(d).startswith("Gold today ("))
     gold["onClick"](gold)
-    assert not any(d.get("num") for d in today(L))
+    assert L.execute("return GoldfangDB.settings.details.section") == "gold"
+    rows = [dict(d) for d in L.execute("return GoldfangCurrentItems()").values()]
+    assert rows[0].get("header") == "Today's steps" and sum(1 for d in rows if d.get("num")) == n
 
 
 def test_the_goal_line_says_how_short_it_will_be_at_your_pace():
     L, ns = boot()
     g = ns.data["plan"]["advice"]["Tarn Ember"]["goal"]
     g["short"], g["topupHours"] = 120000, 2.5
-    goal = today(L)[2]
-    assert goal["pill"] == "12g 00s short" and goal["pillStyle"] == "warn"
-    assert "~2.5 h of farming covers it" in goal["tip"]
+    rows = today(L)
+    assert rows[1]["label"] == "12g 00s short at your pace"                       # (the goal's bar)
+    assert "~2.5 h of farming covers it" in rows[0]["tiles"][3]["tip"]
 
 
 def test_today_off_the_guide_keeps_the_gold_plan_and_folds_the_other_characters():
@@ -93,10 +94,8 @@ def test_today_off_the_guide_keeps_the_gold_plan_and_folds_the_other_characters(
     assert L.eval("GoldfangDetailsFrame.card:IsShown()")                             # the card, as before
     assert any(d.get("num") == 1 for d in rows)                                   # the gold steps, on screen
     assert not any(title(d).startswith("Gold today") for d in rows)
-    alts = next(d for d in rows if title(d).startswith("Your other characters ("))
-    assert not any(d.get("header") == "Lira Ember" for d in rows)
-    alts["onClick"](alts)
-    assert any(d.get("header") == "Lira Ember" for d in today(L))
+    assert any(d.get("header") == "Your other characters" for d in rows)          # (one line each, as on the guide)
+    assert any(title(d) == "Lira Ember" for d in rows) and not any(d.get("header") == "Lira Ember" for d in rows)
 
 
 def test_a_goldfang_problem_is_one_line_on_today_on_the_guide_too():
@@ -111,10 +110,10 @@ def test_a_goldfang_problem_is_one_line_on_today_on_the_guide_too():
 
 def test_todays_guide_row_skips_on_right_click_and_asks_the_guides_question():
     L, ns = boot()
-    row = today(L)[1]
+    row = today(L)[2]
     assert "Right-click: skip this step" in row["click"]
     row["onRightClick"](row)
-    assert title(today(L)[1]) == "Accept Elsewhere"
+    assert title(today(L)[2]) == "Accept Elsewhere"
     ns.GuideUnskip()
     ns.GuideSkip(); ns.GuideUnskip(); ns.GuideSkip()                              # skipped twice: the guide asks
     rows = today(L)

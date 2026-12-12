@@ -207,7 +207,10 @@ ALTS = """
 """
 
 
-def tab(L, which):
+def tab(L, which, review_tab="all"):
+    # (Review's parts are tabs since 2026-12-10: "all" shows every part at once, as the page was)
+    L.execute(f"GoldfangDB.settings.details = GoldfangDB.settings.details or {{}}; GoldfangDB.settings.details.reviewTab = '{review_tab}'"
+              f"; GoldfangDB.settings.details.tabs = {{ market = '{review_tab}', professions = '{review_tab}' }}")
     L.execute(f"SlashCmdList.GOLDFANG('{which}')")
     out = []
     for d in L.execute("return GoldfangCurrentItems()").values():
@@ -235,7 +238,8 @@ def test_week_tab_shows_sources_and_says_when_its_too_early_to_judge():
     L, ns = boot(ALTS)
     rows = [line(d) for d in tab(L, "week")]
     assert any(r.startswith("Questing") and "4.9 h" in r for r in rows)
-    assert any(r.startswith("Flip") and "too early" in r for r in rows)
+    # (the resale results are Flips' since 2026-12-11, "Did your flips pay?": not on Review too)
+    assert not any("Did resale pay?" in r for r in rows)
     assert any("Best gold per hour" in r for r in rows)
 
 

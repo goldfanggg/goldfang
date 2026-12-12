@@ -49,7 +49,8 @@ end
 local function questFromTable(id, q)   -- a quest row as a table (older Quests.lua files)
 	if not q then return nil end
 	return { id = id, name = q[1], lvl = q[2], req = q[3], zone = q[4], start = givers(q[5]), finish = givers(q[6]), obj = q[7], pre = q[8],
-		nxt = q[9], money = q[10], xp = q[11], counts = q[12], src = q[13], pre1 = q[14], cls = q[15], gv = q[16], gx = q[17] }
+		nxt = q[9], money = q[10], xp = q[11], counts = q[12], src = q[13], pre1 = q[14], cls = q[15], gv = q[16], gx = q[17],
+		craft = q.craft }
 end
 -- NPCs, objects and items are one TAB-separated string each in Quests.lua (2026-11-15 memory pass: ~2.5 MB less than
 -- a table per row); split here when looked up. Tables (older files, tests) pass through.
@@ -134,6 +135,7 @@ function ns.Quest(id)
 		spread = q[26] == "1" or nil,   -- (its mobs spread over the zone: done as you go, Guide.lua)
 		need = ids(q[27]),   -- (the items it needs in your bags before an objective can be done, Guide.lua)
 		use = usesOf(q[28]),   -- (a target an object summons: { [npc] = { objects } }, Goldfang Guide's GuideWhere)
+		craft = N_(q[29]),   -- (an item it needs that only a profession, or the AH, gives: wowgold.questdb._crafted_needs)
 		_est = tonumber(q[21]) }, minsMeta)   -- (mins: Learn.lua's, yours, else this estimate; minsMeta above)
 	qcache[id] = Q
 	return Q
@@ -961,6 +963,33 @@ local function questRow(q, level, sub, rate)
 		onClick = function() ns.questPick = q.id; ns.RefreshPlan() end }
 end
 
+-- the quest lists as a table (2026-12-10, docs/ui-review-plan.md step 2: a row each packed level, giver, coordinates,
+-- xp and gold into one line): level, quest, from or where, XP, gold, and whether Goldfang's route takes it. A click
+-- opens its detail, as the rows did; a header click sorts
+local QUEST_COLS = { { label = "Lvl", w = 1, right = true }, { label = "Quest", w = 6 }, { label = "From", w = 6 },
+	{ label = "XP", w = 2, right = true }, { label = "Gold", w = 3, right = true }, { label = "Route", w = 2 } }
+local function questTableRow(q, level, where, rate)
+	local r = questRow(q, level, where, rate)
+	local gold = q.gv or q.money
+	local order = ns.GuideOrder(q.id)
+	local pill = goldPill(q, rate)
+	local tip = { q.name }
+	if r.tip then tip[#tip + 1] = r.tip end
+	if pill then tip[#tip + 1] = "This one: " .. pill end
+	tip[#tip + 1] = "Click: who gives it, what it asks and where."
+	return { cells = { levelColor(q.lvl, level) .. (q.lvl or "?") .. "|r", q.name, ns.UI.Plain(where or ""), tostring(q.gx or q.xp or ""),
+			(gold and gold > 0) and ns.UI.Coin(gold, true) or "", order and "|cff5fbf5fon it|r" or "" },
+		sort = { q.lvl or 0, q.name or "", ns.UI.Plain(where or ""), q.gx or q.xp or 0, gold or 0, order or math.huge },
+		tip = tip,
+		onClick = r.onClick }
+end
+local function questTable(rows, from)
+	local cols = {}
+	for i, c in ipairs(QUEST_COLS) do cols[i] = c end
+	cols[3] = { label = from or "From", w = 6 }
+	return { table = { cols = cols, rows = rows } }
+end
+
 -- the best-paying quests you can pick up here: those paying 1.2x your questing gold per XP, best first
 function ns.BestQuestsHere(me, n)
 	local level = UnitLevel("player") or 1
@@ -1074,12 +1103,14 @@ function ns.QuestItems(me)
 		local r = ns.QuestSearch(ns.questSearch)
 		if #r.quests > 0 then
 			items[#items + 1] = { header = "Quests" }
+			local rows = {}
 			for _, id in ipairs(r.quests) do
 				local q = ns.Quest(id)
 				local ev = q.ev and ns.EventName and ns.EventName(q.ev)
-				items[#items + 1] = questRow(q, level, (ns.ZoneName(questZone(q)) or "?") .. (ev and (" · " .. ev) or "")
+				rows[#rows + 1] = questTableRow(q, level, (ns.ZoneName(questZone(q)) or "?") .. (ev and (" · " .. ev) or "")
 					.. (ns.QuestDone(id) and " · done" or ""), ns.QuestGoldRate(me))
 			end
+			items[#items + 1] = questTable(rows, "Where")
 		end
 		if #r.npcs > 0 then
 			items[#items + 1] = { header = "NPCs" }
@@ -1135,16 +1166,20 @@ function ns.QuestItems(me)
 		end }
 	items[#items + 1] = { header = "Available here", note = (zone ~= "" and (zone .. ", ") or "") .. order }
 	if #here == 0 then items[#items + 1] = { text = "Nothing you can pick up in this zone right now." } end
+	local rows = {}
 	for i, q in ipairs(byGold(here)) do
 		if i > 25 then break end
-		items[#items + 1] = questRow(q, level, "From " .. (giverText(q.start) or "?"), rate)
+		rows[#rows + 1] = questTableRow(q, level, giverText(q.start) or "?", rate)
 	end
+	if #rows > 0 then items[#items + 1] = questTable(rows, "From") end
 	if #other > 0 then
 		items[#items + 1] = { header = "Other zones for your level", note = order }
+		rows = {}
 		for i, q in ipairs(byGold(other)) do
 			if i > 20 then break end
-			items[#items + 1] = questRow(q, level, ns.ZoneName(q.where) or "?", rate)
+			rows[#rows + 1] = questTableRow(q, level, ns.ZoneName(q.where) or "?", rate)
 		end
+		items[#items + 1] = questTable(rows, "Where")
 	end
 	return items
 end

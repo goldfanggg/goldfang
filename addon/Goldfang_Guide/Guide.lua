@@ -142,6 +142,7 @@ function ns.GuideSteps(n)
 	if light then owed, GS.spareOn = light.owed, light.spareOn else GS.spareOn = {} end
 	local set = ns.db and ns.db.settings or {}
 	local anyOut = set.dungeonQuests == false or set.groupQuests == false or (ns.db and ns.db.groupChoice and next(ns.db.groupChoice)) ~= nil
+		or (ns.db and ns.db.craftChoice and next(ns.db.craftChoice)) ~= nil
 	for j = 1, light and #light.list or S.n do
 		local i = light and light.list[j] or j
 		if slicing and j % 8 == 0 and clockMs() > sliceEnd then coroutine.yield() end
@@ -1061,13 +1062,22 @@ function ns.GuideItems()
 	local clsN = 0
 	for _, b in ipairs(c.cls or {}) do clsN = clsN + #b end
 	if clsN > 0 then
+		-- (the next three, then Class quests has them all: 2026-12-11, the owner: "any other menu items very similar?")
 		items[#items + 1] = { header = "Class quests and training  " .. GREY .. clsN .. " steps|r" }
+		local shown = 0
 		for _, b in ipairs(c.cls) do
 			for _, t in ipairs(b) do
-				local title, sub = (t.special and t.special.title), (t.special and t.special.sub)
-				if not t.special then title, sub = ns.GuideText(t.st, nil) end
-				items[#items + 1] = { title = title, sub = sub }
+				if shown < 3 then
+					local title, sub = (t.special and t.special.title), (t.special and t.special.sub)
+					if not t.special then title, sub = ns.GuideText(t.st, nil) end
+					items[#items + 1] = { title = title, sub = sub }
+				end
+				shown = shown + 1
 			end
+		end
+		if clsN > 3 then
+			items[#items + 1] = { title = GREY .. string.format("+ %d more on Class quests|r", clsN - 3), click = "Click: Details > Class quests.",
+				onClick = function() if ns.ShowDetails then ns.ShowDetails("classquests") end end }
 		end
 	end
 	if chosen and chosen.area then

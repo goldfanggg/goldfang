@@ -260,7 +260,7 @@ local function rows()
 		if t.kind == "mats" then
 			items[#items + 1] = { item = t.item, title = string.format("Buy %s x%d", name(t.item), t.qty),
 				sub = t.need > t.qty and string.format("For your %s: %d needed, a stack per click", t.prof, t.need)
-					or string.format("For your %s (Crafting tab)", t.prof),
+					or string.format("For your %s (Details > Professions > Crafting)", t.prof),
 				value = ns.UI.Coin(t.cost, true), pill = "crafting", pillStyle = "info", selected = i == 1, showItem = true }
 		elseif t.kind == "buy" then
 			items[#items + 1] = { item = t.item, title = "Buy " .. name(t.item), sub = string.format("Resells ~%s on the AH", ns.UI.Plain(ns.Money(t.sell))),

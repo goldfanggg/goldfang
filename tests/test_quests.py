@@ -45,8 +45,23 @@ def boot():
 
 
 def rows(L):
+    """the Quests tab's rows; its quest tables (2026-12-10) read back as the rows they were: "[25] Name", the giver or
+    zone (with " · Goldfang route"), the gold pill or "2000 xp", the gold"""
     L.execute("SlashCmdList.GOLDFANG('quests')")
-    return [{k: (strip(v) if isinstance(v, str) else v) for k, v in d.items()} for d in L.execute("return GoldfangCurrentItems()").values()]
+    out = []
+    for d in L.execute("return GoldfangCurrentItems()").values():
+        if d.table:
+            col3 = d.table.cols[3].label
+            for r in d.table.rows.values():
+                c = [strip(str(x)) for x in r.cells.values()]
+                tip = [strip(str(x)) for x in r.tip.values()]
+                pill = next((t[len("This one: "):] for t in tip if t.startswith("This one: ")), None)
+                out.append({"title": f"[{c[0]}] {c[1]}", "sub": ("From " if col3 == "From" else "") + c[2]
+                            + (" · Goldfang route" if c[5] else ""), "pill": pill or (c[3] + " xp" if c[3] else None),
+                            "value": c[4], "onClick": r.onClick})
+            continue
+        out.append({k: (strip(v) if isinstance(v, str) else v) for k, v in d.items()})
+    return out
 
 
 def test_available_here_respects_level_class_and_prerequisites():

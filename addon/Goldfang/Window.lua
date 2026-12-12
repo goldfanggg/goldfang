@@ -130,10 +130,48 @@ local function planItems(me, money)
 	local items = {}
 	local function add(list) for _, d in ipairs(list) do items[#items + 1] = d end end
 	local route = routeItems(me)
-	add(ns.PickSections(route, { "Route", "Your rates" }))
-	add(ns.PickSections(route, { "Questing by gold", "Mob farms" }, nil, 3))
-	if ns.QuestItems then add(ns.PickSections(ns.QuestItems(me), { "Available here" }, nil, 5)) end
-	add(ns.PickSections(smithingItems(me), { "Next:" }))
+	-- (2026-12-10, docs/ui-review-plan.md step 4: your goal's tiles and bar first, as on Where gold pays; the five best
+	-- quests here, a table)
+	-- (Plan is your goal and the way there; what each way of playing pays is Where gold pays: 2026-12-11, the owner:
+	-- "plan and where gold pays seem very similar")
+	for i, s in ipairs(ns.SplitSections(route)) do
+		if (i == 1 and s.items[1] and s.items[1].tiles) or (s.header and s.header.part == "goal") then add(s.items) end
+	end
+	-- the quests here and the next crafting step, a line each that opens their page (2026-12-11, the cross-check: Plan
+	-- copied Quest search's top five, whose clicks then swapped the page for one quest's detail, and Professions' next
+	-- crafting step)
+	local links = {}
+	if ns.QuestItems then
+		local head, n, top = nil, 0, nil
+		for _, d in ipairs(ns.PickSections(ns.QuestItems(me), { "Available here" })) do
+			if d.header then head = d end
+			if d.table then
+				n = #d.table.rows
+				local r = d.table.rows[1]
+				top = r and r.cells and r.cells[2]
+			end
+		end
+		if head and n > 0 then
+			links[#links + 1] = { title = string.format("%d quest%s to pick up here", n, n == 1 and "" or "s"),
+				sub = top and string.format("First: %s (%s)", ns.UI.Plain(tostring(top)), (head.note or ""):match("[^,]*$"):gsub("^%s+", "")) or head.note, icon = "Interface\\Icons\\INV_Misc_Note_02",
+				click = "Click: Details > Quest search.", onClick = function()
+					ns.questPick, ns.questSearch = nil, nil
+					if ns.ShowDetails then ns.ShowDetails("quests") end
+				end }
+		end
+	end
+	for _, d in ipairs(ns.PickSections(smithingItems(me), { "Next:" })) do
+		if d.header then
+			links[#links + 1] = { title = "Crafting " .. d.header:gsub("^Next", "next"), sub = d.note,
+				icon = "Interface\\Icons\\Trade_BlackSmithing", click = "Click: Details > Professions > Crafting.",
+				onClick = function() if ns.ShowDetails then ns.ShowDetails("crafting") end end }
+			break
+		end
+	end
+	if #links > 0 then
+		items[#items + 1] = { header = "On the way", note = "each opens its own page" }
+		add(links)
+	end
 	return items   -- (a page of Details now: the rest is in the sidebar beside it)
 end
 

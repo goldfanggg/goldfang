@@ -2,6 +2,66 @@
 
 ## Unreleased
 
+## 0.29.69 (2026-12-11): one place for each thing, and clicks that open the right page
+
+### Fixed
+- Today's goal tile and goal row opened Where gold pays; they open Plan, where the goal has been since 0.29.67.
+- Plan's quest table swapped the page for one quest's detail when clicked; Plan now has a line that opens Quest search, and one for the next crafting step.
+- The raid step on Today opens Market's Raids tab (it opened whichever tab you used last). Click hints and two tooltips name today's pages (Details > Professions > Crafting, Details > Where gold pays, Details > Quest search).
+
+### Changed
+- The goal reads the same everywhere (guide box, Today, Plan, Gold): your gold of the target, counting what you've made since logging in, with the items you'd sell beside it (ns.GoalNow). Today and Plan showed gold and items as one figure from your last logout.
+- The gold plan is on the Gold page: today's steps (Today has a line that opens it), the session plan, then "Best ways to make gold now" (was on Market).
+- Gathering and farms are on Where gold pays: "Gathering that pays now", "Farms for your class" and "Worth gathering here" (were on Gold) and "Best gold for your time" (was on Market). Gold has a line that opens it.
+- Where gold pays: "Your route" is "Zones by gold per level" and is left out while the guide is on; "Your zones" is "How busy your zones are", without the gold an hour (Review's "Which spot pays best" has it).
+- Market: "Your items on the move" is on the Movers tab; the alts' mail for your crafts is on Professions > Crafting.
+- Review: the Advice scorecard keeps its verdict for each kind of flip and opens Flips for the numbers; Gold's "Your sales" is AH sales only; Review's Gold section keeps the chart and links to Characters instead of listing each character's gold.
+- Trophies has today's bounty and how you compare (were on Gold).
+- The next profession trainer is on Professions' first tab only (it was on the Crafting tab too). The guide box's hover doesn't repeat its own dungeon, event and trainer rows.
+
+## 0.29.68 (2026-12-11): fewer pages that say the same thing
+
+### Changed
+- Professions and Crafting are one page, Professions, with tabs: Your professions, Crafting, and Notes and margins (both showed your rank and the next trainer). Links, tips and /gf crafting open its Crafting tab.
+- "Did it pay?" in one place: the resale results are on Flips ("Did your flips pay?"), no longer on Review's Advice too; Gold's is "Your sales".
+- One name each: Gold's "Gathering that pays now", Review's "Gathering sessions", Market's "Your items on the move" (Characters keeps "What you hold").
+- The Guide page shows the next three class steps and links to Class quests for the rest.
+- Memory: the sessions, quest turn-ins and deposits the companion has copied go once a week old, as the logs do since 0.29.67 (~650 KB on the owner's account; the AH outcomes keep two months for two trophies, purchases two weeks for resale); a map's walked squares are packed again at logout only when you walked on it (0.29.67 packed every map read: 0.6 -> 3.5 ms at logout).
+- The fresh install's memory budget is 7,300 KB (was 7,100).
+
+## 0.29.67 (2026-12-11): lighter on memory, quests that need a crafted item, Plan and Where gold pays apart
+
+### Added
+- The guide asks once about a quest that needs an item only a profession makes (or the AH sells), also one step down a chain: Warsong Supplies needs Pixel's saw blades, which she gives for a Deadly Blunderbuss. Yes keeps it, no leaves it out; not asked when you hold the item, or for a profession's own quests (wowgold.questdb._crafted_needs: nothing drops, holds or sells it, not a quest item; 216 quests).
+
+### Changed
+- Plan is your goal and the way there (its tiles, what it's made of, the route, the best quests here, your next craft); Where gold pays is what each way of playing pays an hour (the best as tiles, your rates, questing by gold, mob farms). They showed the same.
+- Memory: the logs the companion has copied (gathering, minutes, loot) go once a week old, and the scans it has but the newest (Data.lua's copied; ~1.4 MB on the owner's account); each map's walked squares are saved packed and unpacked only for the map you're on (~0.8 MB); the Hoard finds an item without unpacking every set (~240 KB); the Details tables and grids share one pool of rows and cells. What's new keeps the newest eight versions.
+
+## 0.29.66 (2026-12-10): every Details page in the shape that fits it
+
+### Changed
+- Today: your gold, this session and your goal as tiles with the goal's bar, the guide's step as the page's one card, and each other character as one line (what it has to do) that opens Characters. 35 rows on the owner's account became 13.
+- Characters: each character's professions as tiles; what you hold and your most valuable goods as tables.
+- Flips: the results as tiles and a table; AH, hold and vendor flips as tables (item, buy, resells or where, a day, profit), sortable, the item's tooltip on hover.
+- Quest search: each list a table (level, quest, from or where, XP, gold, on the route), sortable; a click opens the quest as before.
+- Market: tabs (Now, Raids, Movers). Its flags split: training is each character's errand on Characters, the crafting notes (newly profitable, worth learning, don't smelt) a table on Crafting, rises and dips in what you hold stay under What you hold.
+- Crafting: the crafting notes and the crafting margins (from Review) are here.
+- Where gold pays: tiles and a bar for the goal, the route and your rates as tables, and an empty state that says what fills it, with a click to set your goal.
+- Plan: the goal's tiles and bar first, and the five best quests here as a table.
+- The Hoard: tiles (found, sets complete), and an open set as its bar and a grid of its items, lit once found, the item's tooltip on hover.
+- What's new keeps the newest 12 versions' lines (the window shows nine; the rest is the changelog): a fresh install was 15 KB over its memory budget with the new pages.
+
+## 0.29.65 (2026-12-10): Review and Trophies in new shapes
+
+### Added
+- Page shapes in the Details list (UI.lua, docs/ui-review-plan.md step 1): stat tiles with a line on what the page is for, sub-tabs, a table (columns, a header click sorts), a grid of icons (lit once you have it) and a progress bar.
+
+### Changed
+- Review: the week's gold, the best spot and what it paid as tiles at the top; its parts as tabs (Week, Selling, Ledger, Sessions, Advice), one at a time, the last one kept. It was 133 rows in one scroll.
+- Trophies: tiles (trophies earned, career rank, Hoard finds), the career's bar to its next rank, personal bests as tiles, and the trophies as a grid of icons, lit once earned (hover for what it takes and when).
+- Settings > Money and AH > Worth keeping says what it's for: Goldfang flags valuable loot in chat so you don't sell it to a vendor by accident.
+
 ## 0.29.64 (2026-12-10): Details and Settings regrouped, ways in to Details
 
 ### Added

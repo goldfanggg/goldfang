@@ -191,7 +191,7 @@ def test_black_lotus_is_worth_no_more_than_the_vendors_50g_but_its_price_still_s
 
 def test_details_gold_lists_your_classs_farms_as_reported_with_the_last_nerf():
     L, ns = _boot("HUNTER", 60)
-    items = _rows(ns, ns.DetailItems("gold", ns.PlayerName(), 100000))
+    items = _rows(ns, ns.GatherItems())
     i = next(k for k, x in enumerate(items) if x.header == "Farms for your class")
     assert "reported by players; your own rate once measured" in items[i].note
     f = items[i + 1]
@@ -199,7 +199,7 @@ def test_details_gold_lists_your_classs_farms_as_reported_with_the_last_nerf():
     assert "Last nerf: Dec 7" in f.tip and "last nerf" not in f.sub and "second player" in f.tip   # (the nerf on the hover: the row stays short)
     # click: what it needs and the risks, under it
     f.onClick()
-    items = _rows(ns, ns.DetailItems("gold", ns.PlayerName(), 100000))
+    items = _rows(ns, ns.GatherItems())
     i = next(k for k, x in enumerate(items) if x.header == "Farms for your class")
     assert items[i + 2].title.strip().startswith("Needs: Hunter 60")
     # another class's aren't yours; under 55 there are none yet
@@ -216,7 +216,7 @@ def test_your_own_measured_rate_there_replaces_the_reported_one():
       ns.data.plan.advice = { [ns.PlayerName()] = { goal = { rates = {
         { mode = 'dungeon', label = 'Run dungeons', gph = 300000, source = 'measured',
           instances = { { zone = 'Dire Maul', hours = 2.5, runs = 9, gph = 610000, xph = 0 } } } } } } }""", ns)
-    items = _rows(ns, ns.DetailItems("gold", ns.PlayerName(), 100000))
+    items = _rows(ns, ns.GatherItems())
     f = items[next(k for k, x in enumerate(items) if x.header == "Farms for your class") + 1]
     assert f.pill == "measured" and f.value.startswith("~61") and "Your own runs: 9" in f.sub and "measured" in f.sub
     assert "players report ~55-90g/h" in f.sub

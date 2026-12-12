@@ -10,17 +10,32 @@ function ns.BlizzardCredit(items)
 	items[#items + 1] = { text = GREY .. "AH data: Blizzard Entertainment|r" }
 end
 
+-- the companion's ways to make gold, ranked for your goal: the Gold page's, with its session plan (Market's until
+-- 2026-12-11, the cross-check: four "what should I do for gold now" lists)
+function ns.BestWaysItems(items)
+	local a = ns.data and ns.data.plan and adviceFor(ns.PlayerName())
+	if not (a and a.options and #a.options > 0) then return end
+	items[#items + 1] = { header = "Best ways to make gold now", note = "ranked for your goal" }
+	for _, o in ipairs(a.options) do
+		local v = PILL_VERDICT[o.verdict] or { o.verdict or "", "mute" }
+		local first = (o.why or ""):match("^(.-%.)%s") or o.why
+		items[#items + 1] = { title = o.title, sub = first, pill = v[1], pillStyle = v[2], value = ns.OptionValue(o) ~= "" and ns.OptionValue(o) or nil,
+			tip = o.why, tipTitle = o.title }
+	end
+end
+
+-- the gathering that pays most for your time, sold raw at today's prices: Where gold pays' (Market's until 2026-12-11)
+function ns.BestGoldForTimeItems(me)
+	local items, lines = {}, {}
+	if gatherLines(me, function(s) lines[#lines + 1] = s end) or #lines > 0 then
+		items[#items + 1] = { header = "Best gold for your time", note = "sell these raw at today's prices" }
+		for _, s in ipairs(lines) do items[#items + 1] = { text = strtrim(s) } end
+	end
+	return items
+end
+
 local function marketItems(me, money)
 	local items, a, p = {}, adviceFor(me), ns.BuildPlan(money, me, have)
-	if a and a.options and #a.options > 0 then
-		items[#items + 1] = { header = "Best ways to make gold now", note = "ranked for your goal" }
-		for _, o in ipairs(a.options) do
-			local v = PILL_VERDICT[o.verdict] or { o.verdict or "", "mute" }
-			local first = (o.why or ""):match("^(.-%.)%s") or o.why
-			items[#items + 1] = { title = o.title, sub = first, pill = v[1], pillStyle = v[2], value = ns.OptionValue(o) ~= "" and ns.OptionValue(o) or nil,
-				tip = o.why, tipTitle = o.title }
-		end
-	end
 	items[#items + 1] = { header = "Crafts for " .. me }
 	if #p.crafts == 0 then items[#items + 1] = { text = me .. " knows no profitable crafts right now." } end
 	for _, e in ipairs(p.crafts) do
@@ -47,11 +62,6 @@ local function marketItems(me, money)
 			items[#items + 1] = { item = m.item, title = string.format("%s x%d", name(m.item), m.qty), sub = "From " .. m.from }
 		end
 	end
-	local lines = {}
-	if gatherLines(me, function(s) lines[#lines + 1] = s end) or #lines > 0 then
-		items[#items + 1] = { header = "Best gold for your time", note = "sell these raw at today's prices" }
-		for _, s in ipairs(lines) do items[#items + 1] = { text = strtrim(s) } end
-	end
 	if #p.others > 0 then
 		items[#items + 1] = { header = "Other characters", note = "log in to plan these" }
 		local by = {}
@@ -63,9 +73,16 @@ local function marketItems(me, money)
 		for who, list in pairs(by) do items[#items + 1] = { title = who, sub = table.concat(list, ", "), icon = "Interface\\Icons\\INV_Misc_GroupNeedMore" } end
 	end
 	ns.RaidPrepItems(items, a)
-	if #(ns.data.plan.flags or {}) > 0 then
-		items[#items + 1] = { header = "Flags" }
-		for _, f in ipairs(ns.data.plan.flags) do items[#items + 1] = { text = f } end
+	-- the flags (2026-12-10, docs/ui-review-plan.md step 3): what you hold that rose or dipped stays here; training is
+	-- each character's errand (Characters), and the crafting notes are on Crafting (ns.CraftNoteItems)
+	local mine = {}
+	for _, f in ipairs(ns.data.plan.flags or {}) do
+		local plain = ns.UI.Plain(f)
+		if not (plain:find("^Train now:") or ns.CraftNoteKind(plain)) then mine[#mine + 1] = f end
+	end
+	if #mine > 0 then
+		items[#items + 1] = { header = "Your items on the move", note = "rises and dips worth acting on" }
+		for _, f in ipairs(mine) do items[#items + 1] = { text = f } end
 	end
 	ns.BlizzardCredit(items)
 	return items
@@ -76,17 +93,23 @@ local function flipsItems(me)
 	local fr = d.plan.flipResults
 	items[#items + 1] = { header = "Did your flips pay?", note = string.format("last %d days", (fr and fr.days) or 14) }
 	if fr and fr.bought and fr.bought > 0 then
-		items[#items + 1] = { title = string.format("Bought %d, sold %d", fr.bought, fr.sold or 0),
-			sub = string.format("Cost %s%s%s", ns.UI.Plain(ns.Money(fr.cost or 0)),
-				(fr.unsold or 0) > 0 and string.format(", %d still to sell", fr.unsold) or "",
-				(fr.expired or 0) > 0 and string.format(", %d expired", fr.expired) or ""),
-			icon = "Interface\\Icons\\INV_Misc_Coin_02",
-			value = ((fr.sold or 0) + (fr.expired or 0)) > 0 and gain(fr.profit or 0) or nil,
-			pill = ((fr.sold or 0) + (fr.expired or 0)) == 0 and "waiting to sell" or nil, pillStyle = "info" }
+		-- (tiles and a table since 2026-12-10, docs/ui-review-plan.md step 2)
+		local settled = ((fr.sold or 0) + (fr.expired or 0)) > 0
+		items[#items + 1] = { tiles = {
+			{ label = "Bought", value = tostring(fr.bought), tip = string.format("Cost %s.", ns.UI.Plain(ns.Money(fr.cost or 0))) },
+			{ label = "Sold", value = tostring(fr.sold or 0), tip = string.format("%d still to sell, %d expired.", fr.unsold or 0, fr.expired or 0) },
+			{ label = "Profit", value = settled and gain(fr.profit or 0) or "waiting", tip = "After what you paid and the AH's cut." },
+		} }
+		local kinds = {}
 		for k, v in pairs(fr.by or {}) do
 			local done = (v.sold or 0) > 0 or (v.profit or 0) ~= 0
-			items[#items + 1] = { title = k:sub(1, 1):upper() .. k:sub(2), sub = string.format("%d bought, %d sold", v.bought or 0, v.sold or 0),
-				value = done and gain(v.profit or 0) or nil, pill = (not done) and "waiting" or nil, pillStyle = "info" }
+			kinds[#kinds + 1] = { cells = { k:sub(1, 1):upper() .. k:sub(2), tostring(v.bought or 0), tostring(v.sold or 0),
+				done and gain(v.profit or 0) or "waiting" }, sort = { k, v.bought or 0, v.sold or 0, v.profit or 0 } }
+		end
+		table.sort(kinds, function(x, y) return x.sort[1] < y.sort[1] end)
+		if #kinds > 0 then
+			items[#items + 1] = { table = { cols = { { label = "Kind", w = 4 }, { label = "Bought", w = 2, right = true },
+				{ label = "Sold", w = 2, right = true }, { label = "Profit", w = 3, right = true } }, rows = kinds } }
 		end
 		for _, x in ipairs(fr.items or {}) do
 			if (x.profit or 0) < 0 then
@@ -99,10 +122,19 @@ local function flipsItems(me)
 	local f = d.plan.flips
 	items[#items + 1] = { header = "AH flips", note = f and f.at and ("from the AH data at " .. date("%H:%M", f.at)) or nil }
 	if not (f and f.list and #f.list > 0) then items[#items + 1] = { text = "None in the last AH data." } end
-	for _, x in ipairs(f and f.list or {}) do
-		items[#items + 1] = { item = x.item, title = string.format("%s x%d", name(x.item), x.qty),
-			sub = string.format("Under %s each, resells ~%s · %s/day", ns.UI.Plain(ns.Money(x.max)), ns.UI.Plain(ns.Money(x.sell)), x.spd),
-			value = gain(x.profit), showItem = true, click = clickHint("flip"), onClick = function() stepClick("flip") end }
+	-- an AH or hold flip as a table row: item, how many, buy under, resells, a day, profit
+	local FLIP_COLS = { { label = "Item", w = 5 }, { label = "Qty", w = 1, right = true }, { label = "Buy under", w = 2, right = true },
+		{ label = "Resells", w = 2, right = true }, { label = "A day", w = 1, right = true }, { label = "Profit", w = 2, right = true } }
+	local function flipRow(x, dim, note)
+		return { item = x.item, dim = dim, cells = { name(x.item), tostring(x.qty or 0), ns.UI.PlainShort(x.max or 0),
+			ns.UI.PlainShort(x.sell or 0), tostring(x.spd or ""), gain(x.profit) },
+			sort = { name(x.item), x.qty or 0, x.max or 0, x.sell or 0, tonumber(x.spd) or 0, x.profit or 0 },
+			tip = { note, ns.UI.Plain(clickHint("flip") or "") }, onClick = function() stepClick("flip") end }
+	end
+	if f and f.list and #f.list > 0 then
+		local rows = {}
+		for _, x in ipairs(f.list) do rows[#rows + 1] = flipRow(x, false, "Buy under the price, resell at what it sells for.") end
+		items[#items + 1] = { table = { cols = FLIP_COLS, rows = rows } }
 	end
 	if f and f.hold and #f.hold > 0 then
 		local on = ns.HoldsOn()
@@ -117,13 +149,11 @@ local function flipsItems(me)
 					if ns.RefreshDetails then ns.RefreshDetails() end
 				end }
 		end
+		local rows = {}
 		for _, x in ipairs(f.hold) do
-			items[#items + 1] = { item = x.item, title = string.format("%s x%d", name(x.item), x.qty),
-				sub = string.format("Under %s each, sells ~%s over time · %s/day", ns.UI.Plain(ns.Money(x.max)), ns.UI.Plain(ns.Money(x.sell)), x.spd),
-				value = gain(x.profit), pill = on and "hold" or "paused", pillStyle = on and "info" or "mute", showItem = true,
-				dim = (not on) or ns.FlipChecked(x.item, x.max),
-				click = clickHint("flip"), onClick = function() stepClick("flip") end }
+			rows[#rows + 1] = flipRow(x, (not on) or ns.FlipChecked(x.item, x.max), on and "A hold flip: it may take a few days to sell." or "Paused.")
 		end
+		items[#items + 1] = { table = { cols = FLIP_COLS, rows = rows } }
 	end
 	local vf = d.plan.vendorFlips
 	items[#items + 1] = { header = "Vendor flips", note = "limited stock: buy from the vendor, sell on the AH" }
@@ -132,17 +162,48 @@ local function flipsItems(me)
 	for _, v in ipairs(vf or {}) do
 		local where = ns.UI.Plain(ns.VendorFlipWhere(v) or "?")
 		local far = where:find("%+ zone%)") ~= nil   -- "(level 55+ zone)": above your level for now
-		table.insert(far and later or reach, { item = v.item, title = name(v.item), sub = string.format("Buy %s · %s",
-			ns.UI.Plain(ns.Money(v.buy)), where), value = gain(v.profit), pill = string.format("%s/day", v.spd), pillStyle = "mute",
-			showItem = true, dim = far })
+		local list = far and later or reach
+		if #list < (far and 6 or 10) then
+			list[#list + 1] = { item = v.item, dim = far, cells = { name(v.item), ns.UI.PlainShort(v.buy or 0), where,
+				tostring(v.spd or ""), gain(v.profit) }, sort = { name(v.item), v.buy or 0, where, tonumber(v.spd) or 0, v.profit or 0 },
+				tip = { "Buy it from the vendor, sell it on the AH.", "Where: " .. where } }
+		end
 	end
-	for i, x in ipairs(reach) do if i <= 10 then items[#items + 1] = x end end
+	local VF_COLS = { { label = "Item", w = 5 }, { label = "Buy", w = 2, right = true }, { label = "Where", w = 4 },
+		{ label = "A day", w = 1, right = true }, { label = "Profit", w = 2, right = true } }
+	if #reach > 0 then items[#items + 1] = { table = { cols = VF_COLS, rows = reach } } end
 	if #later > 0 then
 		items[#items + 1] = { header = "Later", note = "vendors in zones above your level" }
-		for i, x in ipairs(later) do if i <= 6 then items[#items + 1] = x end end
+		items[#items + 1] = { table = { cols = VF_COLS, rows = later } }
 	end
 	ns.BlizzardCredit(items)
 	return items
+end
+
+-- the crafting notes among the flags: "Newly profitable", "Worth learning", "Don't smelt" (Crafting's table)
+local CRAFT_NOTES = { { "^Newly profitable: ", "newly profitable" }, { "^Worth learning: ", "worth learning" }, { "^Don't smelt: ", "don't smelt" } }
+function ns.CraftNoteKind(plain)
+	for _, k in ipairs(CRAFT_NOTES) do if plain:find(k[1]) then return k[2], k[1] end end
+	return nil
+end
+-- Details > Crafting's notes as a table: the craft, what it makes each, the note; the most first
+function ns.CraftNoteItems()
+	local rows = {}
+	for _, f in ipairs(ns.data and ns.data.plan and ns.data.plan.flags or {}) do
+		local plain = ns.UI.Plain(f)
+		local kind, pat = ns.CraftNoteKind(plain)
+		if kind then
+			local rest = plain:gsub(pat, "")
+			local what, money, more = rest:match("^(.-) %(([+-]?[^,%)]-) each,? ?(.-)%)$")
+			local c = money and ns.ParseMoney and ns.ParseMoney((money:gsub("^%+", ""))) or 0
+			rows[#rows + 1] = { cells = { what or rest, money or "", kind .. ((more and more ~= "") and (" · " .. more) or "") },
+				sort = { what or rest, c or 0, kind }, tip = { what or rest, plain } }
+		end
+	end
+	if #rows == 0 then return {} end
+	table.sort(rows, function(a, b) return (a.sort[2] or 0) > (b.sort[2] or 0) end)
+	return { { header = "Crafting notes", note = "from today's prices: click a column to sort" },
+		{ table = { cols = { { label = "Craft", w = 6 }, { label = "Each", w = 2, right = true }, { label = "Note", w = 5 } }, rows = rows } } }
 end
 
 -- Raid prep (wowgold.raidprep), on the Market tab: raid consumables to watch before raids open, with a verdict each.

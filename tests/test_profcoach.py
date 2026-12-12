@@ -207,7 +207,9 @@ def boot(plan=COOK_PLAN, setup=""):
 
 def crafting_rows(L):
     L.execute("SlashCmdList.GOLDFANG('crafting')")
-    return [{k: (strip(v) if isinstance(v, str) else v) for k, v in dict(r).items()} for r in L.execute("return GoldfangCurrentItems()").values()]
+    # (Professions' Crafting tab since 2026-12-11: its intro line and tab strip aren't the crafting rows)
+    return [{k: (strip(v) if isinstance(v, str) else v) for k, v in dict(r).items()} for r in L.execute("return GoldfangCurrentItems()").values()
+            if not (r.lead or r.tabs)]
 
 
 def steps_of(rows):
@@ -269,8 +271,10 @@ def test_clicking_a_profession_opens_its_own_page_with_the_others_folded():
     rows =[{k: (strip(v) if isinstance(v, str) else v) for k, v in dict(r).items()} for r in L.execute("return GoldfangCurrentItems()").values()]
     heads = [r.get("header") for r in rows if r.get("header")]
     assert heads[0] == "Cooking 125/150" and "Blacksmithing 40/75" in heads
-    # its trainer rank: Expert at 125 is a book from a vendor
-    assert any((r.get("title") or "").startswith("Get Expert now: the Expert Cookbook") for r in rows)
+    # its trainer rank: Expert at 125 is a book from a vendor (on Your professions, the tab you clicked it on, since
+    # 2026-12-11: it was on both tabs)
+    assert any(strip(i.title or "").startswith("Get Expert now: the Expert Cookbook") for i in items)
+    assert not any((r.get("title") or "").startswith("Get Expert now") for r in rows)
     # Blacksmithing below, folded: one row, a click unfolds it
     show = next(r for r in rows if r.get("title") == "Show Blacksmithing")
     show["onClick"](show)

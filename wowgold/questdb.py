@@ -903,6 +903,11 @@ def build(con, addons: str | None, drop_items: set | None = None, value_quest=No
         classic_ev = {}
     for q, e in EV.classify(quests, classic_ev).items():
         quests[q]["ev"] = e
+    # a crafted item it needs (2026-12-11 in game, the owner at Pixel: "I cant do this quest because I dont have the
+    # gun": Warsong Supplies needs her Warsong Saw Blades, and she only gives them for a Deadly Blunderbuss, which nothing
+    # drops or sells): the item it comes down to, so the guide asks before sending you
+    for qid, item in _crafted_needs(con, row, quests).items():
+        quests[qid]["craft"] = item
     items = {}
     for iid in sorted(want_i):
         s = srow(f"X-Item-{iid}-S")
@@ -1287,6 +1292,70 @@ FLOOR_CODE = {-1: "d", 1: "u", "in": "i"}   # an NPC's or object's floor in Ques
                                             # its zone, a dungeon (_inside_dungeons); nothing: the ground
 
 
+def _crafted_needs(con, row, quests: dict) -> dict:
+    """{quest: item} for the quests (of `quests`) that need an item you can only have made or buy: nothing drops it
+    (Questie's or Classic's drops, a container's), no object holds it, no vendor sells it, no node, skin or pocket gives
+    it, no quest hands it out at the start, and it isn't a quest item (class 12: pieces you put together yourself). An
+    item a quest rewards counts when every quest that gives it needs such an item (Pixel's blades for her gun)."""
+    import json
+    reward_of, needs = {}, {}
+    try:
+        for q, fixed, choice, its in con.execute("SELECT quest, fixed, choice, items FROM classic_quests"):
+            for part in (fixed, choice):
+                for x in json.loads(part or "[]"):
+                    if isinstance(x, list) and x:
+                        reward_of.setdefault(int(x[0]), set()).add(int(q))
+            needs[int(q)] = [int(x[0]) for x in json.loads(its or "[]") if isinstance(x, list) and x]
+    except Exception:  # noqa: BLE001  (no Classic import: nothing known)
+        return {}
+
+    def items_of(table):
+        try:
+            return {int(r[0]) for r in con.execute(f"SELECT DISTINCT item FROM {table}")}
+        except Exception:  # noqa: BLE001  (an import without the table)
+            return set()
+    world = set()
+    for t in ("classic_drops", "classic_quest_drops", "classic_vendor", "classic_skin", "classic_pickpocket", "classic_node"):
+        world |= items_of(t)
+    try:
+        # (a quest item: class 12, or bound as one, bonding 4: pieces you put together, Pamela's Doll)
+        klass = {int(i): (12 if b == 4 else c) for i, c, b in con.execute("SELECT item, class, bonding FROM classic_items")}
+    except Exception:  # noqa: BLE001
+        return {}
+    given = {int(q["src"]) for q in quests.values() if isinstance(q.get("src"), int)}
+
+    def questie_source(it):
+        for f in (2, 3, 14, 4):
+            v = row(f"X-Item-{it}-{f}")
+            if isinstance(v, list) and any(isinstance(x, int) for x in v):
+                return True
+        return False
+    memo: dict = {}
+
+    def crafted(it):
+        if it in memo:
+            return memo[it]
+        memo[it] = None   # (a loop: not crafted)
+        res = None
+        if it in reward_of:
+            found = []
+            for q in reward_of[it]:
+                found.append(next((c for c in (crafted(n) for n in needs.get(q, [])) if c), None))
+            res = found[0] if found and all(found) else None
+        elif it not in world and it not in given and klass.get(it) not in (None, 12) and not questie_source(it):
+            res = it
+        memo[it] = res
+        return res
+    out = {}
+    for qid in quests:
+        for it in needs.get(qid, []):
+            c = crafted(it)
+            if c:
+                out[qid] = c
+                break
+    return out
+
+
 def _row(*fields) -> str:
     """A row as one TAB-separated string (2026-11-15 memory pass: a string costs a fraction of a table; Goldfang splits
     it when something looks the row up). Empty field = nil. Unquoted: render() packs the rows (luapack, 2026-11-21)."""
@@ -1395,7 +1464,8 @@ def render(db: dict, at: int) -> str:
                                      1 if (q["spread"] if "spread" in q else JY.is_spread(q, npcs_, objects_, items_)) else None,
                                      _csv(q.get("need")),
                                      # (what an object summons for it: "npc:obj,obj;npc:obj", questnotes.summon_objects)
-                                     ";".join(f"{int(n)}:{_csv(gs)}" for n, gs in sorted((q.get("use") or {}).items())) or None
+                                     ";".join(f"{int(n)}:{_csv(gs)}" for n, gs in sorted((q.get("use") or {}).items())) or None,
+                                     n(q.get("craft")),   # (a crafted item it needs: _crafted_needs)
                                      ).rstrip("\t")   # (empty tail: nil; need: I's items)
     # NPCs, objects, items and drops: one TAB-separated string each (QuestDB.lua's row() splits them)
     L.append("-- N[id] = \"name<TAB>min level<TAB>max level<TAB>zone<TAB>friendly to (H, A, AH)<TAB>spawns zone:x,y,x,y|zone:x,y"

@@ -158,7 +158,7 @@ function ns.ProfCoachAdvice(prof, rank, max)
 	local spare = pl and ns.ProfSpare(pl) or {}
 	if #spare > 0 then
 		out = out or {}
-		out.spare = spare[1].text .. (#spare > 1 and string.format(" (+%d more: Details > Crafting)", #spare - 1) or "")
+		out.spare = spare[1].text .. (#spare > 1 and string.format(" (+%d more: Details > Professions > Crafting)", #spare - 1) or "")
 	end
 	local tl = ns.ProfessionTrainerLine and ns.ProfessionTrainerLine({ name = prof, rank = rank, max = max })
 	if tl and tl.due then

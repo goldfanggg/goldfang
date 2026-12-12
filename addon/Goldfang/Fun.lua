@@ -253,26 +253,56 @@ function ns.TrophyCheck(ctx)
 end
 
 -- Details > Trophies
+-- Details > Trophies (2026-12-10, docs/ui-review-plan.md step 1: it was 31 rows of the same shape): the few numbers
+-- at the top, the career with its bar, your personal bests as tiles, then every trophy as a grid of icons, lit once
+-- earned (hover one for what it takes and when you earned it)
 function ns.TrophyItems()
 	local have, items = ns.Trophies(), {}
 	local n = 0
 	for _, t in ipairs(ns.TROPHIES) do if have[t.id] then n = n + 1 end end
+	local career = ns.CareerRow()
+	local found = 0
+	for _ in pairs(type(ns.db and ns.db.hoard) == "table" and ns.db.hoard or {}) do found = found + 1 end
+	items[#items + 1] = { lead = "Things to collect while you play, on all your characters.", tiles = {
+		{ label = "Trophies", value = string.format("%d of %d", n, #ns.TROPHIES), tip = "Earned on any of your characters." },
+		{ label = "Merchant career", value = career.rank or "", tip = career.tip },
+		{ label = "Hoard", value = string.format("%d found", found), tip = "Rare world drops and recipes: Details > Hoard." },
+	} }
+	-- today's bounty and how you compare, with the ranking (the Gold page's until 2026-12-11, the cross-check: Gold and
+	-- this page both ranked your gold an hour, and the tip said the bounty was here)
+	local bounty = ns.BountyText and ns.BountyText()
+	if bounty then
+		items[#items + 1] = { title = "Today's bounty: " .. bounty:gsub("^Today's bounty: ", ""), sub = "A small gold challenge, new each day.",
+			icon = "Interface\\Icons\\INV_Misc_Note_01" }
+	end
 	items[#items + 1] = ns.RankedRow()   -- (ranked seasons, 2026-12-09)
-	items[#items + 1] = ns.CareerRow()   -- (merchant career, 2026-12-09)
+	local cmp = ns.CompareText and ns.CompareText()
+	if cmp then
+		items[#items + 1] = { title = cmp, sub = "How you compare this week, out in the world.", icon = "Interface\\Icons\\INV_Misc_Spyglass_02" }
+	end
+	items[#items + 1] = career   -- (merchant career, 2026-12-09)
+	if career.progress then
+		items[#items + 1] = { progress = career.progress, tip = career.tip }
+	end
 	local guildRow = ns.GuildRow and ns.GuildRow()   -- (guild goals, Guild.lua, 2026-12-10)
 	if guildRow then items[#items + 1] = guildRow end
 	-- (0.29.59: the week's line by a click, not only /gf brag; UI, not commands)
 	items[#items + 1] = { title = "Share my week", sub = "Your week in one line: gold earned, sales, trophies and your streak",
 		icon = "Interface\\Icons\\INV_Letter_15", click = "Click: copy it", onClick = function() ns.Brag() end }
-	local bests = ns.BestItems()
-	for _, b in ipairs(bests) do items[#items + 1] = b end
-	items[#items + 1] = { header = "Trophies", note = string.format("%d of %d, on all your characters", n, #ns.TROPHIES) }
+	local tiles = ns.BestTiles()
+	if #tiles > 0 then
+		items[#items + 1] = { header = "Personal bests", note = "on all your characters" }
+		items[#items + 1] = { tiles = tiles }
+	end
+	items[#items + 1] = { header = "Trophies", note = string.format("%d of %d, on all your characters: hover one for what it takes", n, #ns.TROPHIES) }
+	local grid = {}
 	for _, t in ipairs(ns.TROPHIES) do
 		local h = have[t.id]
-		items[#items + 1] = { title = t.title, sub = t.what .. (h and (" · " .. (date and date("%d %b %Y", h.t) or "") ..
-			(h.c and (", " .. h.c:match("^[^-]+"):gsub("%s+$", "")) or "")) or ""), icon = t.icon, dim = not h,
-			pill = h and "earned" or nil, pillStyle = h and "good" or nil }
+		local when = h and ("Earned " .. (date and date("%d %b %Y", h.t) or "") ..
+			(h.c and (", " .. h.c:match("^[^-]+"):gsub("%s+$", "")) or "")) or "Not earned yet"
+		grid[#grid + 1] = { icon = t.icon, lit = h and true or false, tip = { t.title, t.what, when }, title = t.title }
 	end
+	items[#items + 1] = { grid = grid, size = 34 }
 	return items
 end
 
@@ -348,6 +378,22 @@ function ns.BestItems()
 			local who = r.c and r.c:match("^[^-]+")
 			out[#out + 1] = { title = b.title .. ": " .. bestWords(b.kind, r.v), icon = b.icon,
 				sub = (date and date("%d %b %Y", r.t) or "") .. (who and (", " .. who:gsub("%s+$", "")) or "") }
+		end
+	end
+	return out
+end
+
+-- your personal bests as tiles (the Trophies page): the record and when, on all your characters
+function ns.BestTiles()
+	local out = {}
+	if not ns.db then return out end
+	local all = bests()
+	for _, b in ipairs(BESTS) do
+		local r = all[b.kind]
+		if r then
+			local who = r.c and r.c:match("^[^-]+")
+			out[#out + 1] = { label = b.title, value = bestWords(b.kind, r.v),
+				tip = (date and date("%d %b %Y", r.t) or "") .. (who and (", " .. who:gsub("%s+$", "")) or "") }
 		end
 	end
 	return out
@@ -910,8 +956,9 @@ function ns.CareerRow()
 	else
 		sub = plain(total) .. " earned in the world and on the AH · the top rank"
 	end
-	return { title = "Merchant career: " .. r.title, sub = sub, icon = CAREER_ICON,
-		pill = nextR and string.format("%d%%", math.floor(math.min(1, (total - r.at) / (nextR.at - r.at)) * 100)) or nil,
+	local share = nextR and math.min(1, (total - r.at) / (nextR.at - r.at)) or nil
+	return { title = "Merchant career: " .. r.title, sub = sub, icon = CAREER_ICON, rank = r.title, progress = share,
+		pill = share and string.format("%d%%", math.floor(share * 100)) or nil,
 		tip = "Your account's lifetime rank, never reset: Peddler, Hawker, Trader, Merchant, Broker, Magnate, Trade Prince." }
 end
 

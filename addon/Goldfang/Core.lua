@@ -13,6 +13,10 @@ local HEAVY_DAYS = 14              -- per-minute, loot-window and gathering rows
                                    -- 2026-11-29 memory pass, the owner: "do the memory follow-up too")
 -- ...and at most HEAVY_MAX of each (2026-11-27: 20,000 and 15,000, ~10 MB at the caps; the companion reads them hourly)
 local HEAVY_MAX = 5000
+-- ...but what the companion has already copied into its database (Data.lua's copied: each character's newest row of
+-- each log it has) goes once it's COPIED_KEEP old: the week a guild goal and the bounty look back over stays
+-- (2026-12-10, the owner: "do all" of the memory cuts; two weeks of each was ~1.4 MB on the owner's account)
+local COPIED_KEEP = 8 * 86400
 -- live prices (the AH's cheapest, from price scans and Snipe): the last LIVE_DAYS, the LIVE_MAX most recent items.
 -- Snipe auto-scan sees every item on the AH, so unpruned it reached 6,400 items (~1 MB) by 2026-11-16; the companion
 -- keeps the full history in its database.
@@ -75,6 +79,50 @@ function ns.LootRow(r)
 		n = countsOf(f[7]) }
 end
 -- a row's time, any list's (a session's start)
+-- the rows the companion has copied (Data.lua's copied), once COPIED_KEEP old, and the scans it has but the newest
+function ns.PruneCopied(db, now)
+	local cp = ns.data and ns.data.copied
+	if type(cp) ~= "table" then return end
+	local chars = type(cp.chars) == "table" and cp.chars or {}
+	local cutoff = (now or time()) - COPIED_KEEP
+	local function name(c) return c and (tostring(c):gsub(" %- .*$", "")) or nil end
+	local function keep(list, key, who)
+		if type(list) ~= "table" then return end
+		local out = {}
+		for _, r in ipairs(list) do
+			local t = ns.RowTime(r) or 0
+			local c = chars[name(who(r)) or ""]
+			if not (t < cutoff and c and c[key] and t <= c[key]) then out[#out + 1] = r end
+		end
+		if #out == #list then return end
+		for i = 1, #list do list[i] = nil end
+		for i, r in ipairs(out) do list[i] = r end
+	end
+	local function field2(r) return type(r) == "string" and r:match("^[^;]*;([^;]*)") or (type(r) == "table" and r.c) or nil end
+	keep(db.minutes, "m", field2)
+	keep(db.loot, "l", field2)
+	keep(db.gathered, "g", function(r) return type(r) == "table" and r.char or nil end)
+	-- (sessions, quest turn-ins and deposits too, 2026-12-11; an open session never: it's the one you're playing)
+	local function charOf(r) return type(r) == "table" and (r.char or r.c) or nil end
+	if type(db.sessions) == "table" then
+		local open = {}
+		for _, s in ipairs(db.sessions) do if type(s) == "table" and not s.stop then open[s] = true end end
+		keep(db.sessions, "s", function(r) return not open[r] and charOf(r) or nil end)
+	end
+	keep(db.quests, "q", charOf)
+	keep(db.deposits, "d", charOf)
+	-- scans: the companion's has them; the newest stays (the AH panel's last look)
+	if type(db.scans) == "table" and #db.scans > 1 and type(cp.scans) == "table" then
+		local have = {}
+		for _, t in ipairs(cp.scans) do have[t] = true end
+		local newest, out = 0, {}
+		for _, s in ipairs(db.scans) do newest = math.max(newest, s.t or 0) end
+		for _, s in ipairs(db.scans) do if (s.t or 0) == newest or not have[s.t] then out[#out + 1] = s end end
+		for i = 1, #db.scans do db.scans[i] = nil end
+		for i, s in ipairs(out) do db.scans[i] = s end
+	end
+end
+
 function ns.RowTime(r)
 	if type(r) == "string" then return tonumber(r:match("^(%d+)")) end
 	return type(r) == "table" and (r.start or r.t) or nil
@@ -475,6 +523,7 @@ local function InitDB()
 	prune(db.gathered, HEAVY_DAYS * 86400, HEAVY_MAX)
 	prune(db.minutes, HEAVY_DAYS * 86400, HEAVY_MAX)
 	prune(db.loot, HEAVY_DAYS * 86400, HEAVY_MAX)
+	ns.PruneCopied(db, now)
 	-- (older saved data: a table a row, made strings: ns.MinuteString, ns.LootString)
 	for i, r in ipairs(db.minutes) do if type(r) == "table" then db.minutes[i] = ns.MinuteString(r) end end
 	for i, r in ipairs(db.loot) do if type(r) == "table" then db.loot[i] = ns.LootString(r) end end

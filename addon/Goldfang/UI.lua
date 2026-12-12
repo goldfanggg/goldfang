@@ -309,6 +309,23 @@ local function newRow(parent)
 	sub:SetTextColor(0.6, 0.6, 0.58)
 	r.subFs = sub
 
+	-- a card: a gold edge round the row, for the one thing to do now (2026-12-10, docs/ui-review-plan.md)
+	r.edges = {}
+	for i, side in ipairs({ { "TOPLEFT", "TOPRIGHT", 0, 1 }, { "BOTTOMLEFT", "BOTTOMRIGHT", 0, 1 },
+			{ "TOPLEFT", "BOTTOMLEFT", 1, 0 }, { "TOPRIGHT", "BOTTOMRIGHT", 1, 0 } }) do
+		local e = r:CreateTexture(nil, "BORDER")
+		e:SetColorTexture(UI.GOLD[1], UI.GOLD[2], UI.GOLD[3], 0.55)
+		e:SetPoint(side[1], i == 4 and -4 or 4, 0)
+		e:SetPoint(side[2], i == 3 and 4 or -4, 0)
+		if side[3] == 1 then e:SetWidth(1) else e:SetHeight(1) end
+		e:Hide()
+		r.edges[i] = e
+	end
+	r.cardBg = r:CreateTexture(nil, "BACKGROUND")
+	r.cardBg:SetPoint("TOPLEFT", 4, 0)
+	r.cardBg:SetPoint("BOTTOMRIGHT", -4, 0)
+	r.cardBg:SetColorTexture(UI.GOLD[1], UI.GOLD[2], UI.GOLD[3], 0.06)
+	r.cardBg:Hide()
 	r:SetScript("OnEnter", rowTooltip)
 	r:SetScript("OnLeave", function() GameTooltip:Hide() end)
 	r:RegisterForClicks("LeftButtonUp", "RightButtonUp")
@@ -326,6 +343,8 @@ end
 
 local function layoutRow(r, d)
 	r.data = d
+	for _, e in ipairs(r.edges or {}) do e:SetShown(d.card and true or false) end
+	if r.cardBg then r.cardBg:SetShown(d.card and true or false) end
 	local x = 8
 	r.num:SetShown(d.num ~= nil)
 	if d.num then r.num:SetText(d.num .. "."); x = x + 18 end
@@ -478,13 +497,374 @@ local function layoutChart(c, d, width)
 	for k, f in pairs(c.labels) do f:SetText(ch[k] or "") end
 end
 
+-- ---------------------------------------------------------------- page shapes (2026-12-10)
+-- The owner: "a lot of the options have the exact same layout, and I'm not sure if it's always the best way to display
+-- the data or the objective of what the tab is trying to achieve" (docs/ui-review-plan.md). Besides rows, headers, text
+-- and charts, a list now takes:
+--   { tiles = { { label, value, tip }, ... }, lead = "what this page is for" }   a page's few numbers that matter
+--   { tabs = { { key, label }, ... }, active = key, onPick = function(key) }   a page's parts, one shown at a time
+--   { table = { cols = { { label, w (share of the width), right = true }, ... }, rows = { { cells = { ... },
+--       sort = { ... }, tip, onClick, dim }, ... }, sortBy, desc } }   columns lined up; a header click sorts
+--   { grid = { { icon, lit, tip = { title, line, ... }, onClick }, ... }, size }   things to collect, lit when you have them
+--   { progress = value (0 to 1), label, right, tip }   how far along, as a bar
+local TILE_H, TAB_H, TROW_H, THEAD_H = 46, 22, 18, 18
+
+local function showTip(self)
+	local t = self.tipLines
+	if self.item and GameTooltip and GameTooltip.SetItemByID then
+		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+		GameTooltip:SetItemByID(self.item)
+		for _, l in ipairs(type(t) == "table" and t or {}) do GameTooltip:AddLine(l, 0.85, 0.85, 0.85, true) end
+		GameTooltip:Show()
+		return
+	end
+	if not (t and GameTooltip) then return end
+	GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+	if type(t) == "string" then t = { t } end
+	for k, l in ipairs(t) do
+		if k == 1 then GameTooltip:AddLine(l, 1, 0.82, 0, true) else GameTooltip:AddLine(l, 0.85, 0.85, 0.85, true) end
+	end
+	GameTooltip:Show()
+end
+local function hideTip() if GameTooltip then GameTooltip:Hide() end end
+local function tipped(f)
+	f:EnableMouse(true)
+	f:SetScript("OnEnter", showTip)
+	f:SetScript("OnLeave", hideTip)
+	return f
+end
+
+local function newTiles(parent)
+	local f = CreateFrame("Frame", nil, parent)
+	f.lead = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	f.lead:SetJustifyH("LEFT")
+	f.lead:SetTextColor(0.62, 0.62, 0.60)
+	f.boxes = {}
+	return f
+end
+local function layoutTiles(f, d, width)
+	local list, gap = d.tiles or {}, 6
+	local top = 0
+	f.lead:ClearAllPoints()
+	if d.lead then
+		f.lead:SetPoint("TOPLEFT", 10, -2)
+		f.lead:SetPoint("RIGHT", f, "RIGHT", -10, 0)
+		f.lead:SetText(d.lead)
+		f.lead:Show()
+		top = num(f.lead:GetStringHeight(), 12) + 8
+	else
+		f.lead:Hide()
+	end
+	local n = math.max(1, #list)
+	local bw = (width - 16 - gap * (n - 1)) / n
+	for i, t in ipairs(list) do
+		local b = f.boxes[i]
+		if not b then
+			b = tipped(CreateFrame("Button", nil, f))
+			b:SetScript("OnClick", function(self) if self.onClick then self.onClick() end end)
+			local hl = b:CreateTexture(nil, "HIGHLIGHT")
+			hl:SetAllPoints()
+			hl:SetColorTexture(1, 1, 1, 0.04)
+			b.bg = b:CreateTexture(nil, "BACKGROUND")
+			b.bg:SetAllPoints()
+			b.bg:SetColorTexture(1, 1, 1, 0.05)
+			b.label = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+			b.label:SetPoint("TOPLEFT", 8, -6)
+			b.label:SetPoint("RIGHT", b, "RIGHT", -6, 0)
+			b.label:SetJustifyH("LEFT")
+			b.label:SetWordWrap(false)
+			b.label:SetTextColor(0.62, 0.62, 0.60)
+			b.value = b:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+			b.value:SetPoint("BOTTOMLEFT", 8, 6)
+			b.value:SetPoint("RIGHT", b, "RIGHT", -6, 0)
+			b.value:SetJustifyH("LEFT")
+			b.value:SetWordWrap(false)
+			f.boxes[i] = b
+		end
+		b:ClearAllPoints()
+		b:SetPoint("TOPLEFT", 8 + (i - 1) * (bw + gap), -top)
+		b:SetSize(math.max(20, bw), TILE_H)
+		b.label:SetText(t.label or "")
+		b.value:SetText(t.value or "")
+		b.value:SetTextColor(1, 1, 1)
+		b.tipLines = t.tip and { t.label or "", t.tip } or nil
+		if b.tipLines and t.click then b.tipLines[#b.tipLines + 1] = t.click end
+		b.onClick = t.onClick
+		if t.color then b.value:SetTextColor(t.color[1], t.color[2], t.color[3]) end
+		b:Show()
+	end
+	for i = #list + 1, #f.boxes do f.boxes[i]:Hide() end
+	f:SetSize(width, top + TILE_H)
+end
+
+local function newTabs(parent)
+	local f = CreateFrame("Frame", nil, parent)
+	f.buttons = {}
+	f.rule = f:CreateTexture(nil, "BORDER")
+	f.rule:SetColorTexture(1, 1, 1, 0.08)
+	f.rule:SetHeight(1)
+	f.rule:SetPoint("BOTTOMLEFT", 8, 0)
+	f.rule:SetPoint("BOTTOMRIGHT", -8, 0)
+	return f
+end
+local function layoutTabs(f, d, width)
+	local x = 8
+	for i, t in ipairs(d.tabs or {}) do
+		local b = f.buttons[i]
+		if not b then
+			b = UI.TextButton(f, t.label)
+			b:SetScript("OnClick", function(self) if self.onPick then self.onPick(self.key) end end)
+			f.buttons[i] = b
+		end
+		if b.text ~= t.label and b.SetLabel then b:SetLabel(t.label) end
+		b.text, b.key, b.onPick = t.label, t.key, d.onPick
+		b:ClearAllPoints()
+		b:SetPoint("TOPLEFT", x, 0)
+		if b.SetActive then b:SetActive(t.key == d.active) end
+		b:Show()
+		x = x + num(b:GetWidth(), 50) + 10
+	end
+	for i = #(d.tabs or {}) + 1, #f.buttons do f.buttons[i]:Hide() end
+	f:SetSize(width, TAB_H)
+end
+
+local function cellText(c) return type(c) == "table" and c.text or c end
+local function newTable(parent)
+	local f = CreateFrame("Frame", nil, parent)
+	f.heads, f.trows = {}, {}
+	f.hrule = f:CreateTexture(nil, "BORDER")
+	f.hrule:SetColorTexture(1, 1, 1, 0.10)
+	f.hrule:SetHeight(1)
+	return f
+end
+-- the columns' x and width in px: each column's share of the width
+local function columns(cols, width)
+	local total = 0
+	for _, c in ipairs(cols) do total = total + (c.w or 1) end
+	local out, x, inner = {}, 10, width - 20
+	for i, c in ipairs(cols) do
+		local w = inner * (c.w or 1) / total
+		out[i] = { x = x, w = w }
+		x = x + w
+	end
+	return out
+end
+local function sortRows(t)
+	local i = t.sortBy
+	if not i then return end
+	local function key(r)
+		local v = r.sort and r.sort[i]
+		if v == nil then v = UI.Plain(tostring(cellText(r.cells and r.cells[i]) or "")) end
+		return v
+	end
+	table.sort(t.rows, function(a, b)
+		local ka, kb = key(a), key(b)
+		if type(ka) ~= type(kb) then ka, kb = tostring(ka), tostring(kb) end
+		if t.desc then return ka > kb end
+		return ka < kb
+	end)
+end
+-- the rows of every table, and the cells of every grid, on a list come from one pool each, the list's (2026-12-10,
+-- the owner: "do all" of the memory cuts: each table kept its own, so Quest search's 45 rows and Flips' five tables
+-- each held theirs after you'd left the page). A row is moved to the table it's used in.
+local function take(L, kind, parent, make)
+	local pool = L and L[kind]
+	if not pool then return make(parent) end
+	pool.n = pool.n + 1
+	local b = pool[pool.n]
+	if not b then b = make(parent); pool[pool.n] = b end
+	if b.SetParent then b:SetParent(parent) end
+	return b
+end
+local function newTRow(parent)
+	local b = tipped(CreateFrame("Button", nil, parent))
+	local hl = b:CreateTexture(nil, "HIGHLIGHT")
+	hl:SetAllPoints()
+	hl:SetColorTexture(1, 1, 1, 0.05)
+	b.cells = {}
+	b:SetScript("OnClick", function(self) if self.onClick then self.onClick() end end)
+	return b
+end
+local function newCell(parent)
+	local b = tipped(CreateFrame("Button", nil, parent))
+	b.edge = b:CreateTexture(nil, "BACKGROUND")
+	b.edge:SetAllPoints()
+	b.icon = b:CreateTexture(nil, "ARTWORK")
+	b.icon:SetPoint("TOPLEFT", 2, -2)
+	b.icon:SetPoint("BOTTOMRIGHT", -2, 2)
+	b.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+	b:SetScript("OnClick", function(self) if self.onClick then self.onClick() end end)
+	return b
+end
+
+local function layoutTable(f, d, width, relayout, L)
+	local t = d.table
+	local cols, rows = t.cols or {}, t.rows or {}
+	local at = columns(cols, width)
+	for i, c in ipairs(cols) do
+		local h = f.heads[i]
+		if not h then
+			h = CreateFrame("Button", nil, f)
+			h.fs = h:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+			h.fs:SetAllPoints()
+			h.fs:SetTextColor(0.62, 0.62, 0.60)
+			h.fs:SetWordWrap(false)
+			h:SetScript("OnClick", function(self)
+				local tt = self.tbl
+				if tt.sortBy == self.col then tt.desc = not tt.desc else tt.sortBy, tt.desc = self.col, self.right end
+				if self.relayout then self.relayout() end
+			end)
+			f.heads[i] = h
+		end
+		h.tbl, h.col, h.right, h.relayout = t, i, c.right, relayout
+		h:ClearAllPoints()
+		h:SetPoint("TOPLEFT", at[i].x, 0)
+		h:SetSize(at[i].w - 4, THEAD_H)
+		h.fs:SetJustifyH(c.right and "RIGHT" or "LEFT")
+		local arrow = t.sortBy == i and (t.desc and " v" or " ^") or ""
+		h.fs:SetText((c.label or "") .. arrow)
+		h:Show()
+	end
+	for i = #cols + 1, #f.heads do f.heads[i]:Hide() end
+	f.hrule:ClearAllPoints()
+	f.hrule:SetPoint("TOPLEFT", 8, -THEAD_H)
+	f.hrule:SetPoint("RIGHT", f, "RIGHT", -8, 0)
+	sortRows(t)
+	local y = THEAD_H + 2
+	local used = {}
+	for r, row in ipairs(rows) do
+		local b = take(L, "tpool", f, newTRow)
+		used[r] = b
+		b:ClearAllPoints()
+		b:SetPoint("TOPLEFT", 0, -y)
+		b:SetSize(width, TROW_H)
+		for i, c in ipairs(cols) do
+			local fs = b.cells[i]
+			if not fs then
+				fs = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+				fs:SetWordWrap(false)
+				b.cells[i] = fs
+			end
+			fs:ClearAllPoints()
+			fs:SetPoint("LEFT", at[i].x, 0)
+			fs:SetWidth(at[i].w - 4)
+			fs:SetJustifyH(c.right and "RIGHT" or "LEFT")
+			fs:SetText(cellText(row.cells and row.cells[i]) or "")
+			local dim = row.dim and 0.55 or 0.9
+			fs:SetTextColor(dim, dim, dim * 0.97)
+			fs:Show()
+		end
+		for i = #cols + 1, #b.cells do b.cells[i]:Hide() end
+		b.tipLines, b.onClick, b.item = row.tip, row.onClick, row.item
+		b:Show()
+		y = y + TROW_H
+	end
+	f.trows = used   -- (this table's rows, for the tests: the pool is the list's)
+	f:SetSize(width, y + 2)
+end
+
+local function newGrid(parent)
+	local f = CreateFrame("Frame", nil, parent)
+	f.cells = {}
+	return f
+end
+local function layoutGrid(f, d, width, relayout, L)
+	local size, gap = d.size or 30, 5
+	local per = math.max(1, math.floor((width - 16 + gap) / (size + gap)))
+	local used = {}
+	for i, c in ipairs(d.grid or {}) do
+		local b = take(L, "cpool", f, newCell)
+		used[i] = b
+		local col, row = (i - 1) % per, math.floor((i - 1) / per)
+		b:ClearAllPoints()
+		b:SetPoint("TOPLEFT", 8 + col * (size + gap), -row * (size + gap))
+		b:SetSize(size, size)
+		b.icon:SetTexture(c.icon or "Interface\\Icons\\INV_Misc_QuestionMark")
+		b.icon:SetDesaturated(not c.lit)
+		b.icon:SetAlpha(c.lit and 1 or 0.35)
+		if c.lit then b.edge:SetColorTexture(UI.GOLD[1], UI.GOLD[2], UI.GOLD[3], 0.85) else b.edge:SetColorTexture(1, 1, 1, 0.08) end
+		b.tipLines, b.onClick, b.lit, b.item = c.tip, c.onClick, c.lit, c.item
+		b:Show()
+	end
+	local n = #(d.grid or {})
+	f.cells = used   -- (this grid's cells, for the tests: the pool is the list's)
+	local rowsN = math.max(1, math.ceil(n / per))
+	f:SetSize(width, rowsN * (size + gap))
+end
+
+local function newProgress(parent)
+	local f = tipped(CreateFrame("Frame", nil, parent))
+	f.label = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	f.label:SetPoint("TOPLEFT", 10, 0)
+	f.label:SetJustifyH("LEFT")
+	f.right = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	f.right:SetPoint("TOPRIGHT", -10, 0)
+	f.right:SetJustifyH("RIGHT")
+	f.right:SetTextColor(0.62, 0.62, 0.60)
+	f.track = f:CreateTexture(nil, "BACKGROUND")
+	f.track:SetColorTexture(1, 1, 1, 0.08)
+	f.track:SetHeight(6)
+	f.fill = f:CreateTexture(nil, "ARTWORK")
+	f.fill:SetColorTexture(UI.GOLD[1], UI.GOLD[2], UI.GOLD[3], 0.9)
+	f.fill:SetHeight(6)
+	return f
+end
+local function layoutProgress(f, d, width)
+	local v = math.max(0, math.min(1, tonumber(d.progress) or 0))
+	local top = 0
+	if d.label or d.right then
+		f.label:SetText(d.label or "")
+		f.right:SetText(d.right or "")
+		f.label:Show(); f.right:Show()
+		top = 15
+	else
+		f.label:Hide(); f.right:Hide()
+	end
+	local w = width - 20
+	f.track:ClearAllPoints()
+	f.track:SetPoint("TOPLEFT", 10, -top)
+	f.track:SetWidth(w)
+	f.fill:ClearAllPoints()
+	f.fill:SetPoint("TOPLEFT", 10, -top)
+	f.fill:SetWidth(math.max(1, w * v))
+	f.fill:SetShown(v > 0)
+	f.tipLines = d.tip
+	f:SetSize(width, top + 8)
+end
+
+local SHAPES = {
+	{ key = "tiles", new = newTiles, layout = layoutTiles },
+	{ key = "tabs", new = newTabs, layout = layoutTabs },
+	{ key = "table", new = newTable, layout = layoutTable },
+	{ key = "grid", new = newGrid, layout = layoutGrid },
+	{ key = "progress", new = newProgress, layout = layoutProgress },
+}
+
 function UI.List(parent)
-	local L = { rows = {}, heads = {}, texts = {}, charts = {}, parent = parent }
+	local L = { rows = {}, heads = {}, texts = {}, charts = {}, shapes = {}, parent = parent, tpool = { n = 0 }, cpool = { n = 0 } }
+	for _, s in ipairs(SHAPES) do L.shapes[s.key] = {} end
 	function L:Set(items)
 		local nr, nh, nt, nc, y = 0, 0, 0, 0, 0
+		local ns_ = {}   -- (how many of each shape this pass)
+		self.tpool.n, self.cpool.n = 0, 0
+		self.items = items
+		local function relayout() self:Set(self.items) end
 		for i, d in ipairs(items or {}) do
 			local f
-			if d.header then
+			local shape
+			for _, s in ipairs(SHAPES) do if d[s.key] ~= nil then shape = s; break end end
+			if shape and not d.header then
+				local k = shape.key
+				ns_[k] = (ns_[k] or 0) + 1
+				local pool = self.shapes[k]
+				f = pool[ns_[k]] or shape.new(parent)
+				pool[ns_[k]] = f
+				shape.layout(f, d, num(parent:GetWidth(), 440), relayout, self)
+				f:ClearAllPoints()
+				f:SetPoint("TOPLEFT", 0, -(y + 4))
+				f:Show()
+				y = y + num(f:GetHeight(), 20) + 8
+			elseif d.header then
 				nh = nh + 1
 				f = self.heads[nh]
 				if not f then
@@ -546,6 +926,13 @@ function UI.List(parent)
 		for i = nh + 1, #self.heads do self.heads[i]:Hide() end
 		for i = nt + 1, #self.texts do self.texts[i]:Hide() end
 		for i = nc + 1, #self.charts do self.charts[i]:Hide() end
+		for _, k in ipairs({ "tpool", "cpool" }) do
+			local pool = self[k]
+			for i = pool.n + 1, #pool do pool[i]:Hide() end
+		end
+		for k, pool in pairs(self.shapes) do
+			for i = (ns_[k] or 0) + 1, #pool do pool[i]:Hide() end
+		end
 		self.height = y + 6
 		parent:SetHeight(math.max(10, self.height))
 		return self.height

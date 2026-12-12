@@ -6,7 +6,6 @@
 local _, ns = ...
 
 local HOARD_ICON = "Interface\\Icons\\INV_Misc_Book_09"
-local index        -- item -> { set index, entry }
 local open = {}    -- set ids shown open on Details > Hoard
 
 -- each set's items unpacked from HoardData.lua's string the first time st.items is read: { id, name, one in N, level }
@@ -24,20 +23,39 @@ local lazy = { __index = function(st, k)
 	rawset(st, "packed", nil)
 	return items
 end }
+-- each set's item ids as one string, ",id,id,...,", made the first time an item is looked up: "is this a Hoard item?"
+-- is a find in it, and only that set is unpacked (2026-12-10, the owner: "do all" of the memory cuts: the first loot of
+-- a session unpacked all 799 items into an index, ~240 KB held for the session)
 for _, st in ipairs(ns.HOARD or {}) do setmetatable(st, lazy) end
+local function idsOf(st)
+	local ids = rawget(st, "ids")
+	if ids then return ids end
+	local list = {}
+	local packed = rawget(st, "packed")
+	if packed then
+		for id in packed:gmatch("(%d+)%^%d+%^%d+%^[^~]+") do list[#list + 1] = id end
+	else
+		for _, e in ipairs(st.items) do list[#list + 1] = tostring(e[1]) end
+	end
+	ids = "," .. table.concat(list, ",") .. ","
+	rawset(st, "ids", ids)
+	return ids
+end
+-- the set and entry an item is in, or nil
+local function lookup(id)
+	local key = "," .. tostring(id) .. ","
+	for si, st in ipairs(ns.HOARD or {}) do
+		if idsOf(st):find(key, 1, true) then
+			for _, e in ipairs(st.items) do if e[1] == tonumber(id) then return si, e end end
+		end
+	end
+	return nil
+end
+ns.HoardLookup = lookup   -- (tests)
 
 local function me() return ns.CharKey and ns.CharKey() or "?" end
 local function now() return time() end
 
-local function buildIndex()
-	if index then return index end
-	index = {}
-	for si, st in ipairs(ns.HOARD or {}) do
-		for _, e in ipairs(st.items) do index[e[1]] = { si, e } end
-	end
-	return index
-end
-ns.HoardIndex = buildIndex   -- (tests)
 
 local function found()
 	ns.db.hoard = ns.db.hoard or {}
@@ -66,14 +84,14 @@ local SEED_STEP = 100
 
 local function seedStep()
 	if not ns.db or ns.db.hoardSeeded then return false end
-	local idx, have, log = buildIndex(), found(), ns.db.loot or {}
+	local have, log = found(), ns.db.loot or {}
 	local at = ns.db.hoardSeedAt or 1
 	local stop = math.min(#log, at + SEED_STEP - 1)
 	for i = at, stop do
 		local l = ns.LootRow and ns.LootRow(log[i])
 		for id in pairs(l and l.items or {}) do
 			id = tonumber(id) or id
-			if idx[id] and not have[id] then
+			if not have[id] and lookup(id) then
 				have[id] = { t = l.t or (ns.RowTime and ns.RowTime(log[i])) or now(), c = l.c }
 				ns.db.hoardSeedN = (ns.db.hoardSeedN or 0) + 1
 			end
@@ -105,13 +123,14 @@ end
 -- loot, as Gold.lua's ns.OnLooted has it ({ [item] = count })
 function ns.HoardLoot(items)
 	if not (ns.db and ns.HOARD) then return end
-	local idx, have = buildIndex(), found()
+	local have = found()
 	for id in pairs(items or {}) do
 		id = tonumber(id) or id
-		local hit = idx[id]
-		if hit and not have[id] then
+		local si, e
+		if not have[id] then si, e = lookup(id) end
+		if si then
 			have[id] = { t = now(), c = me() }
-			local st, e = ns.HOARD[hit[1]], hit[2]
+			local st = ns.HOARD[si]
 			local n, total = setCount(st), #st.items
 			if ns.Print then
 				ns.Print(string.format("the Hoard: %s, %s (Classic's odds). %s: %d of %d.", e[2], oneIn(e[3]), st.title, n, total))
@@ -130,9 +149,18 @@ function ns.HoardItems()
 	if not (ns.db and ns.HOARD) then return items end
 	local have, all, got = found(), 0, 0
 	for _, st in ipairs(ns.HOARD) do all = all + #st.items; got = got + setCount(st) end
-	items[#items + 1] = { header = "The Hoard", note = string.format("%d of %d found, on all your characters", got, all) }
-	items[#items + 1] = { title = "Treasures worth finding", icon = HOARD_ICON, dim = true,
-		sub = "World drops that bind when worn, and recipes mobs drop. Loot one to collect it. The odds are Classic's: Forever may differ" }
+	-- (2026-12-10, docs/ui-review-plan.md step 4: it was a list, 799 rows with every set open): the numbers that
+	-- matter as tiles, each set with its bar, and an open set as a grid of its items, lit once found (hover one for the
+	-- item, its odds and when you found it)
+	local done = 0
+	for _, st in ipairs(ns.HOARD) do if setCount(st) == #st.items then done = done + 1 end end
+	items[#items + 1] = { lead = "Rare world drops and recipes to collect while you play, on all your characters. Loot one to add it.",
+		tiles = {
+			{ label = "Found", value = string.format("%d of %d", got, all) },
+			{ label = "Sets complete", value = string.format("%d of %d", done, #ns.HOARD) },
+			{ label = "Odds", value = "Classic's", tip = "The drop chances are Classic's own: Forever may differ." },
+		} }
+	items[#items + 1] = { header = "The Hoard", note = string.format("%d of %d found: click a set to see its items", got, all) }
 	for _, st in ipairs(ns.HOARD) do
 		local n = setCount(st)
 		local isOpen = open[st.id]
@@ -143,13 +171,17 @@ function ns.HoardItems()
 				if ns.RefreshDetails then ns.RefreshDetails() end
 			end }
 		if isOpen then
+			items[#items + 1] = { progress = #st.items > 0 and n / #st.items or 0 }
+			local grid = {}
 			for _, e in ipairs(st.items) do
 				local h = have[e[1]]
-				items[#items + 1] = { title = e[2], dim = not h, pill = h and "found" or nil, pillStyle = h and "good" or nil,
-					sub = oneIn(e[3]) .. ((e[4] or 0) > 0 and (" · level " .. e[4]) or "") ..
-						(h and (" · " .. (date and date("%d %b %Y", h.t) or "") .. (h.c and (", " .. (h.c:match("^[^-]+") or ""):gsub("%s+$", "")) or "")) or ""),
-					item = e[1] }
+				local tip = { oneIn(e[3]) .. ((e[4] or 0) > 0 and (" · level " .. e[4]) or "") }
+				tip[#tip + 1] = h and ("Found " .. (date and date("%d %b %Y", h.t) or "") ..
+					(h.c and (", " .. (h.c:match("^[^-]+") or ""):gsub("%s+$", "")) or "")) or "Not found yet"
+				grid[#grid + 1] = { icon = ns.UI.ItemIcon and ns.UI.ItemIcon(e[1]) or nil, item = e[1], lit = h and true or false,
+					tip = tip, title = e[2] }
 			end
+			items[#items + 1] = { grid = grid, size = 30 }
 		end
 	end
 	return items

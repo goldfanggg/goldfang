@@ -429,8 +429,9 @@ local function moneyItems()
 		function() s.tooltip = not (s.tooltip ~= false) end)
 	-- (Gold.lua's chat lines, 2026-11-29)
 	items[#items + 1] = { header = "Chat lines" }
-	items[#items + 1] = toggleRow("Worth keeping", s.lootAlerts ~= false, "A chat line when you loot something that sells " ..
-		"well on the auction house.", function() s.lootAlerts = s.lootAlerts == false end)
+	-- (2026-12-10, a reader of the store page: "flags valuable loot in chat so you don't accidentally sell it to a vendor")
+	items[#items + 1] = toggleRow("Worth keeping", s.lootAlerts ~= false, "Goldfang flags valuable loot in chat, so you " ..
+		"don't sell it to a vendor by accident.", function() s.lootAlerts = s.lootAlerts == false end)
 	items[#items + 1] = toggleRow("Last session at login", s.lastSession ~= false, "A chat line at login on what your last " ..
 		"session earned.", function() s.lastSession = s.lastSession == false end)
 	-- (Gold.lua's undercut check, 2026-11-30)

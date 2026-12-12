@@ -31,6 +31,36 @@ function ns.GuideGroupAsk()
 	return nil
 end
 
+-- a quest that needs an item only a profession makes, or the AH sells (2026-12-11 in game, the owner at Pixel: "I cant
+-- do this quest because I dont have the gun": Warsong Supplies, her saw blades for a Deadly Blunderbuss): asked once
+-- per quest, when a step of it is the one you're on and you don't hold the item. Not a profession's own quest (it
+-- needs the skill: you make it). { q, name, item, itemName, price } or nil
+function ns.GuideCraftAsk()
+	if not (ns.db and ns.GuideSteps) then return nil end
+	local g = ns.GuideSteps(1)[1]
+	for _, st in ipairs(g and (g.does or (g.st and { g.st })) or {}) do
+		local q = st.q
+		local Q = q and ns.Quest and ns.Quest(q)
+		if Q and Q.craft and not Q.skill and not (ns.db.craftChoice and ns.db.craftChoice[q])
+				and not (((C_Item and C_Item.GetItemCount and C_Item.GetItemCount(Q.craft, true)) or 0) > 0) then
+			return { q = q, name = Q.name or ("quest " .. q), item = Q.craft,
+				itemName = ns.ItemName and ns.ItemName(Q.craft) or ("item " .. Q.craft), price = ns.Price and ns.Price(Q.craft) }
+		end
+	end
+	return nil
+end
+
+-- your answer: true keeps it (you'll get the item), false leaves it out (on all your characters)
+function ns.GuideCraftChoice(yes, q)
+	local ask = q and { q = q } or ns.GuideCraftAsk()
+	if not ask then return false end
+	ns.db.craftChoice = ns.db.craftChoice or {}
+	ns.db.craftChoice[ask.q] = yes and "do" or "skip"
+	ns.GuideInvalidate()
+	if ns.GuideChanged then ns.GuideChanged() end
+	return true
+end
+
 -- dungeon quests in your route (2026-11-23, the owner: "all three routes should ask if dungeon and groups quests are
 -- included"): asked once, the first time the step you're on is a dungeon quest's accept; on all your characters, and
 -- Settings > Dungeon quests or /gf dungeons changes it. { q, name, dungeon } or nil

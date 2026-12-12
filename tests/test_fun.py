@@ -28,7 +28,11 @@ def test_trophies_are_earned_once_and_listed():
     assert not any("trophy:" in c for c in chat(L))                      # (once)
     items = list(ns.TrophyItems().values())
     head = next(i for i in items if i.header == "Trophies")
-    assert " of " in head.note and any(i.title == "Pocket change" and i.pill == "earned" for i in items)
+    grid = next(i for i in items if i.grid)                              # (a grid of icons since 2026-12-10)
+    cells = {c.title: c for c in grid.grid.values()}
+    assert " of " in head.note and cells["Pocket change"].lit and not cells["A hundred gold"].lit
+    assert "Not earned yet" in list(cells["A hundred gold"].tip.values())
+    assert items[0].tiles and items[0].tiles[1].value.endswith(" of 25")
 
 
 def test_a_valuable_loot_is_a_jackpot_once():
@@ -151,8 +155,10 @@ def test_how_you_compare_from_the_companion():
       ns.data.plan.compare = { [ns.PlayerName()] = { gph = 24000, earned = 96000, hours = 4, band = '30-49', pct = 71.6, players = 124 } }""", ns)
     s = ns.CompareText()[0]
     assert s == "2g 40s an hour out in the world this week: more than 72% of Goldfang players at level 30-49 (124 players)"
-    heads = [x.header for x in ns.GoldItems().values() if x.header]
-    assert "How you compare" in heads
+    # (on Trophies with the ranking since 2026-12-11, the cross-check: it was on Gold)
+    titles = [x.title for x in ns.TrophyItems().values() if x.title]
+    assert s in titles
+    assert "How you compare" not in [x.header for x in ns.GoldItems().values() if x.header]
     assert "ahead of 72% of players at my level" in ns.BragText()
 
 
@@ -252,7 +258,9 @@ def test_a_level_up_says_its_time_and_gold_and_counts_for_trophies():
 def test_ranked_row_and_news_at_login():
     L, ns = boot()
     items = list(ns.TrophyItems().values())
-    assert items[0].title == "Ranked seasons" and items[0].click == "Click: the leaderboard setting"
+    # (under the tiles, after today's bounty since 2026-12-11)
+    ranked = next(x for x in items[1:3] if x.title == "Ranked seasons")
+    assert ranked.click == "Click: the leaderboard setting"
     L.execute("""local ns = ...
       ns.data.plan = ns.data.plan or {}
       ns.data.plan.ranked = { [ns.PlayerName()] = { season = "Preseason", placement = 4, of = 5, matches = 4, wins = 3,

@@ -34,18 +34,23 @@ def test_stats_tab_shows_the_dashboards_sections_with_charts():
     L, ns = boot(STATS)
     rows = tab(L, "stats")
     heads = [d["header"] for d in rows if d.get("header")]
-    # the Review section (2026-11-15 layout): what you hold moved to Characters, price movers to Market
-    assert heads == ["Gold", "Selling", "Crafting margins", "Sessions", "Gathering", "Gold per /played hour"]
+    # the Review section (2026-11-15 layout): what you hold moved to Characters, price movers to Market; crafting
+    # margins to Crafting (2026-12-10, docs/ui-review-plan.md step 3)
+    assert heads == ["Gold", "Selling", "Sessions", "Gathering sessions", "Gold per /played hour"]
+    craft = tab(L, "crafting")
+    assert "Crafting margins" in [d.get("header") for d in craft]
     assert "What you hold" in [d.get("header") for d in tab(L, "characters")]
     assert "Price movers" in [d.get("header") for d in tab(L, "market")]
     text = "\n".join(line(d) for d in rows)
     assert "median 6.5 h from post to sale (19 sales)" in text
     assert "best hour and day to post show after 7 days of AH snapshots (6.2 so far)" in text
-    # charts: the gold line, the first craft's profit by day (it's picked by default), sessions' gold per hour
+    # charts: the gold line and sessions' gold per hour here; the first craft's profit by day on Crafting (picked by default)
     charts = [d for d in rows if d.get("chart")]
-    assert len(charts) == 3 and charts[0]["title"] == "Gold across your characters"
-    assert charts[1]["title"].endswith(": profit per craft by day") and charts[2]["title"] == "Gold per hour by session (oldest left)"
-    assert charts[0]["chart"]["kind"] == "line" and charts[1]["chart"]["kind"] == "bars"
+    assert len(charts) == 2 and charts[0]["title"] == "Gold across your characters"
+    assert charts[1]["title"] == "Gold per hour by session (oldest left)" and charts[0]["chart"]["kind"] == "line"
+    cchart = next(d for d in craft if d.get("chart"))
+    assert cchart["title"].endswith(": profit per craft by day") and cchart["chart"]["kind"] == "bars"
+    rows = tab(L, "stats")
     assert L.execute("return MOCK.lines") == 2                 # the gold line: 3 points, 2 segments
     # a session whose end the game read as 0 gold: unknown, not a loss
     ses = [d for d in rows if d.get("title", "").startswith("Tarn Ember · Thousand Needles") and "0.7 h" in d.get("sub", "")][0]
@@ -56,11 +61,11 @@ def test_stats_tab_shows_the_dashboards_sections_with_charts():
 
 def test_clicking_a_craft_shows_its_profit_by_day():
     L, ns = boot(STATS)
-    rows = tab(L, "stats")
+    rows = tab(L, "crafting")                                  # (the margins are on Crafting since 2026-12-10)
     crafts = [d for d in rows if d.get("pill") in ("+60%", "+11%")]
     assert crafts[0]["selected"] and not crafts[1]["selected"]
     L.execute("""for _, d in ipairs(GoldfangCurrentItems()) do if d.pill == '+11%' then d.onClick(d) end end""")
-    rows = tab(L, "stats")
+    rows = tab(L, "crafting")
     chart = next(d for d in rows if d.get("chart") and "profit per craft" in d["title"])
     assert list(chart["chart"]["values"].values()) == [50, 80, 100, 120]
     assert next(d for d in rows if d.get("pill") == "+11%")["selected"]
@@ -68,7 +73,7 @@ def test_clicking_a_craft_shows_its_profit_by_day():
 
 def test_stats_tab_says_what_failed_and_keeps_the_rest():
     L, ns = boot(STATS.replace("movers = {", "movers = { error = 'KeyError: x', ", 1))
-    text = "\n".join(line(d) for d in tab(L, "stats"))
+    text = "\n".join(line(d) for d in tab(L, "stats") + tab(L, "market") + tab(L, "crafting"))
     assert "Movers unavailable: KeyError: x" in text and "Crafting margins" in text
 
 

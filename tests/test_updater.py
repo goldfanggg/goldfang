@@ -343,7 +343,10 @@ def test_a_release_carries_its_players_notes_and_the_companion_keeps_and_shows_t
     P = importlib.util.module_from_spec(spec)
     sys.modules["publish_companion"] = P
     spec.loader.exec_module(P)
-    notes = P.release_notes("0.29.30").split("\n")
+    # (the version being built: Welcome.lua keeps the newest versions' lines only, since 2026-12-10)
+    import re
+    toc = (Path(__file__).resolve().parents[1] / "addon" / "Goldfang" / "Goldfang.toc").read_text(encoding="utf-8")
+    notes = P.release_notes(re.search(r"^## Version:\s*(\S+)", toc, re.M).group(1)).split("\n")
     assert len(notes) >= 2 and all(0 < len(n) <= 90 for n in notes)
     with pytest.raises(SystemExit, match="no release notes"):
         P.release_notes("0.0.1")

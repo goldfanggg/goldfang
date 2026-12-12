@@ -37,12 +37,9 @@ local function statsItems(me)
 				top = statShort(hi), bottom = statShort(lo), left = date("%b %d", first.t), right = date("%b %d", last.t) },
 				tip = string.format("%s on %s, %s on %s.", statShort(first.c), date("%b %d", first.t), statShort(last.c), date("%b %d %H:%M", last.t)) }
 		end
-		-- each character: your ruleset's only (2026-11-27, ns.Ruleset: another ruleset's are another world's)
-		for _, c in ipairs(g.chars or {}) do
-			if ns.SameRuleset(c.char) then
-				items[#items + 1] = { title = c.char, sub = "last seen " .. date("%b %d %H:%M", c.t), value = ns.UI.Coin(c.c, true) }
-			end
-		end
+		-- (each character's gold is on Characters, 2026-12-11, the cross-check: it was here as well)
+		items[#items + 1] = { title = "Each character's gold", sub = "Details > Characters", icon = "Interface\\Icons\\INV_Misc_GroupNeedMore",
+			click = "Click: Details > Characters.", onClick = function() if ns.ShowDetails then ns.ShowDetails("characters") end end }
 	end
 
 	-- what you hold
@@ -55,15 +52,25 @@ local function statsItems(me)
 		local total = 0
 		for _, c in ipairs(held) do total = total + (c.v or 0) end
 		items[#items + 1] = { header = "What you hold", note = statShort(total) .. " at what it sells for" }
+		-- (a table since 2026-12-10, docs/ui-review-plan.md step 2: where each character's goods are, lined up)
+		local function cell(v) return (v or 0) > 0 and statShort(v) or "-" end
+		local rows = {}
 		for _, c in ipairs(held) do
-			local parts = {}
-			for _, k in ipairs({ { "bags", "bags" }, { "bank", "bank" }, { "mail", "mail" }, { "ah", "on the AH" } }) do
-				if (c[k[1]] or 0) > 0 then parts[#parts + 1] = k[2] .. " " .. statShort(c[k[1]]) end
-			end
-			items[#items + 1] = { title = c.char, sub = table.concat(parts, " · "), value = ns.UI.Coin(c.v, true) }
+			rows[#rows + 1] = { cells = { c.char:match("^[^-]+"):gsub("%s+$", ""), cell(c.bags), cell(c.bank), cell(c.mail), cell(c.ah), statShort(c.v or 0) },
+				sort = { c.char, c.bags or 0, c.bank or 0, c.mail or 0, c.ah or 0, c.v or 0 } }
 		end
-		for _, x in ipairs(inv.top or {}) do
-			items[#items + 1] = { item = x.item, title = name(x.item) .. " x" .. x.qty, value = ns.UI.Coin(x.v, true), showItem = true }
+		items[#items + 1] = { table = { cols = { { label = "Character", w = 3 }, { label = "Bags", w = 2, right = true },
+			{ label = "Bank", w = 2, right = true }, { label = "Mail", w = 2, right = true }, { label = "On the AH", w = 2, right = true },
+			{ label = "All", w = 2, right = true } }, rows = rows } }
+		if inv.top and #inv.top > 0 then
+			local top = {}
+			for _, x in ipairs(inv.top) do
+				top[#top + 1] = { item = x.item, cells = { name(x.item), tostring(x.qty or 0), statShort(x.v or 0) },
+					sort = { name(x.item), x.qty or 0, x.v or 0 } }
+			end
+			items[#items + 1] = { header = "Your most valuable goods", note = "on all your characters, at what they sell for" }
+			items[#items + 1] = { table = { cols = { { label = "Item", w = 5 }, { label = "How many", w = 2, right = true },
+				{ label = "Worth", w = 2, right = true } }, rows = top } }
 		end
 	end
 
@@ -192,7 +199,7 @@ local function statsItems(me)
 			end
 		end
 		if ses.gathering and #ses.gathering > 0 then
-			items[#items + 1] = { header = "Gathering", note = "per session, at what it sells for now" }
+			items[#items + 1] = { header = "Gathering sessions", note = "per session, at what it sells for now" }
 			for _, x in ipairs(ses.gathering) do
 				items[#items + 1] = { item = x.top, title = x.char .. (x.zone and (" · " .. x.zone) or ""),
 					sub = string.format("%s · %.1f h · %d %s%s", date("%b %d %H:%M", x.t), x.h or 0, x.n or 0, (x.n == 1) and "item" or "items", x.top and (", mostly " .. name(x.top)) or ""),
@@ -232,9 +239,12 @@ function ns.ScorecardItems(me)
 	for _, k in ipairs({ "flip", "reset", "snipe", "hold", "vendor" }) do
 		local v = rs.by and rs.by[k]
 		if v and (v.bought or 0) > 0 then
+			-- (the verdict only: what they bought, sold and made is on Flips, "Did your flips pay?"; 2026-12-11, the cross-check)
 			local pill, style = judge(v.sold, (v.profit or 0) > 0)
-			items[#items + 1] = { title = LABEL[k], sub = string.format("%d bought, %d sold, last 30 days, after deposits", v.bought or 0, v.sold or 0),
-				value = gain(v.profit or 0), pill = pill, pillStyle = style, icon = "Interface\\Icons\\INV_Misc_Coin_02" }
+			items[#items + 1] = { title = LABEL[k], sub = (v.sold or 0) < MIN and "Not enough sold yet to judge." or
+					((v.profit or 0) > 0 and "They made money over the last 30 days." or "They lost money over the last 30 days."),
+				pill = pill, pillStyle = style, icon = "Interface\\Icons\\INV_Misc_Coin_02", click = "Click: the numbers (Details > Flips).",
+				onClick = function() if ns.ShowDetails then ns.ShowDetails("flips") end end }
 		end
 	end
 	local ex = rs.expect
@@ -340,15 +350,7 @@ local function weekItems(me)
 				tip = "In hand: coin, quest rewards and loot a vendor pays most for. To sell: loot worth more on the AH, at today's price after the cut." }
 		end
 	end
-	if rv.resale and #rv.resale > 0 then
-		items[#items + 1] = { header = "Did resale pay?", note = "flips, hold flips, snipes, resets" }
-		for _, r in ipairs(rv.resale) do
-			local judged = r.verdict ~= "too few sales to judge"
-			items[#items + 1] = { title = r.source:sub(1, 1):upper() .. r.source:sub(2), sub = string.format("%d bought, %d sold", r.bought or 0, r.sold or 0),
-				value = (r.sold or 0) > 0 and gain(r.profit or 0) or nil, pill = judged and r.verdict or "too early",
-				pillStyle = r.verdict == "paying" and "good" or r.verdict == "losing" and "warn" or "mute" }
-		end
-	end
+	-- (the resale results are on Flips, "Did your flips pay?": 2026-12-11, the owner: "any other menu items very similar?")
 	if rv.notes and #rv.notes > 0 then
 		items[#items + 1] = { header = "In short" }
 		for _, s in ipairs(rv.notes) do items[#items + 1] = { text = s } end
@@ -359,3 +361,64 @@ end
 
 P.statsItems = statsItems
 P.weekItems = weekItems
+
+-- ---------------------------------------------------------------- the page (2026-12-10, docs/ui-review-plan.md step 1)
+-- The owner: "a lot of the options have the exact same layout": Review was 133 rows in one scroll, eleven sections.
+-- Now its numbers that matter at the top (gold this week, the best spot and what it paid an hour), then its parts as
+-- tabs, one shown at a time: Week, Selling, Ledger, Sessions, Advice. A section this doesn't know goes on Week, so
+-- nothing is ever lost from the page.
+local REVIEW_TABS = {
+	{ key = "week", label = "Week" }, { key = "selling", label = "Selling" }, { key = "ledger", label = "Ledger" },
+	{ key = "sessions", label = "Sessions" }, { key = "advice", label = "Advice" },
+}
+local REVIEW_TAB_OF = {
+	["This week"] = "week", ["Where it came from"] = "week", ["Loot you sold"] = "week", ["Which spot pays best"] = "week",
+	["In short"] = "week", ["Gold"] = "week",
+	["Selling"] = "selling", ["By hour of day"] = "selling", ["Profit by item"] = "selling", ["Crafting margins"] = "selling",
+	["Ledger"] = "ledger",
+	["Sessions"] = "sessions", ["Gathering sessions"] = "sessions", ["Gold per /played hour"] = "sessions",
+	["Did resale pay?"] = "advice", ["Advice scorecard"] = "advice",
+}
+local function reviewTabStore()
+	ns.db.settings.details = ns.db.settings.details or {}
+	return ns.db.settings.details
+end
+function ns.ReviewTab() return ns.db and reviewTabStore().reviewTab or "week" end
+function ns.SetReviewTab(key)
+	reviewTabStore().reviewTab = key
+	if ns.RefreshDetails then ns.RefreshDetails() end
+end
+
+function ns.ReviewPage(all)
+	local parts, order = {}, {}
+	local cur = "week"
+	for _, s in ipairs(ns.SplitSections(all)) do
+		if s.header then cur = REVIEW_TAB_OF[s.header.header] or "week" end
+		if #s.items > 0 then
+			if not parts[cur] then parts[cur] = {}; order[#order + 1] = cur end
+			for _, d in ipairs(s.items) do parts[cur][#parts[cur] + 1] = d end
+		end
+	end
+	local tabs = {}
+	for _, t in ipairs(REVIEW_TABS) do if parts[t.key] then tabs[#tabs + 1] = t end end
+	local active = ns.ReviewTab()
+	local every = active == "all"   -- (every part at once, no tabs: the tests read the whole page)
+	if not every and not parts[active] then active = tabs[1] and tabs[1].key or "week" end
+	local out = {}
+	local rv = ns.data and ns.data.plan and ns.data.plan.review
+	if rv and not rv.error then
+		local best = rv.spots and rv.spots[1]
+		out[#out + 1] = { lead = "How your week went, and which places and ways of playing paid you best.", tiles = {
+			{ label = "Gold this week", value = gain(rv.change or 0), tip = "Every character's gold change over the last 7 days." },
+			{ label = "Best spot", value = best and best.zone or "-", tip = best and (best.label or best.mode or "") or "Play a while out in the world first." },
+			{ label = "It paid", value = best and (ns.UI.Coin(best.gph or 0, true) .. "/h") or "-", tip = "Gold an hour at your best spot, coin and loot together." },
+		} }
+	end
+	if every then
+		for _, k in ipairs(order) do for _, d in ipairs(parts[k]) do out[#out + 1] = d end end
+		return out
+	end
+	if #tabs > 1 then out[#out + 1] = { tabs = tabs, active = active, onPick = ns.SetReviewTab } end
+	for _, d in ipairs(parts[active] or {}) do out[#out + 1] = d end
+	return out
+end

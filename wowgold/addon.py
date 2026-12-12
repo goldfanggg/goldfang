@@ -285,6 +285,29 @@ def _compare(con, keep=None) -> dict:
         return {}
 
 
+def _copied(con) -> dict:
+    """how far this PC's database has your saved logs (2026-12-10, the owner: "do all" of the memory cuts): each
+    character's newest minute, loot window and gathering row ({name: {m, l, g}}), and the newest scans' times. The addon
+    lets go of what's here once it's older than a week (Core.lua: COPIED_KEEP): it kept two weeks of each in case the
+    companion hadn't read them yet, ~1.4 MB on the owner's account"""
+    out: dict = {}
+    # (and since 2026-12-11 sessions, quest turn-ins and deposits, kept 60 days: ~650 KB on the owner's account. Not the
+    # AH outcomes: two trophies count sales over two months; nor purchases: resale is told for 14 days)
+    for table, key, col in (("addon_minutes", "m", "t"), ("addon_loot", "l", "t"), ("addon_gathered", "g", "t"),
+                            ("addon_sessions", "s", "start"), ("addon_quests", "q", "t"), ("addon_deposits", "d", "t")):
+        try:
+            for c, t in con.execute(f"SELECT character, MAX({col}) FROM {table} GROUP BY character"):
+                if c and t:
+                    out.setdefault(str(c), {})[key] = int(t)
+        except Exception:  # noqa: BLE001  (an older database without the table: nothing copied of it)
+            pass
+    try:
+        scans = [int(r[0]) for r in con.execute("SELECT DISTINCT t FROM addon_scans ORDER BY t DESC LIMIT 12")]
+    except Exception:  # noqa: BLE001
+        scans = []
+    return {"chars": out, "scans": scans}
+
+
 def _ranked(keep=None) -> dict:
     """plan.ranked: {character: the server's standing (season, placement, tier, div, lp, fp, label, last)}, as the
     companion's last leaderboard post was answered; {} before one"""
@@ -940,7 +963,7 @@ def build_data(con: sqlite3.Connection, addons: str, chars: dict, share: float =
             for n in prof.get("nodes", []):
                 used |= {x["item"] for x in n["items"]}
             used |= {x["item"] for x in prof.get("items", [])}
-    return {"generated": int(time.time()), "version": 1,
+    return {"generated": int(time.time()), "version": 1, "copied": _copied(con),
             "plan": {"raidDays": (A.RAID_UNLOCK - dt.date.today()).days, "crafts": crafts, "flags": flags, "alts": alts,
                      "gathering": gathering, "advice": advice, "altPlans": alt_plans, "raid": raid, "review": review, "scorecard": scorecard,
                      "deposit": {"rate": round(dep_rate, 3), "min": dep_min, "source": dep_source, "duration": tsm_post_duration(con)},

@@ -94,7 +94,7 @@ def test_summary_is_short_and_decisive():
     t = re.sub(r"\|c[0-9a-f]{8}|\|r", "", ns.SummaryText(None, 2478))
     lines = [x for x in t.splitlines() if x.strip()]
     assert len(lines) <= 18 and len(re.findall(r"^\d+\. ", t, re.M)) <= 6
-    assert lines[0].startswith("Mount at 40: 10g 12s 79c / 100g 00s 00c")
+    assert lines[0].startswith("Mount at 40: 24s 78c / 100g  (+10g in items to sell; 10%")   # (your gold, the items beside: 2026-12-11)
     assert "Prices from " in t
     assert "1. Quest toward level 40, and mine every vein you pass. Sell it raw." in t
     assert "On other characters: Oro Ember: visit the Skinning trainer" in t     # not a numbered step on Tarn
@@ -250,7 +250,7 @@ def test_alt_gets_its_own_quest_and_gather_step():
     L.execute("MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')")
     t = re.sub(r"\|c[0-9a-f]{8}|\|r", "", ns.SummaryText("Lira Ember", 73))
     # the goal is Tarn's mount: shown as such, with Tarn's level; Lira just levels and skins
-    assert t.splitlines()[0] == "Mount at 40 (Tarn Ember): 9g 87s 27c / 100g 00s 00c  (10%, Tarn level 26 of 40)"
+    assert t.splitlines()[0] == "Mount at 40 (Tarn Ember): 9g / 100g  (10%, Tarn level 26 of 40)"
     assert "1. Level up: skin what you kill (Light Leather, Ruined Leather Scraps). Sell it raw." in t
     assert "On other characters: Oro Ember: visit the Skinning trainer (5s 00c)" in t
     assert "2." not in t        # Oro's trainer is not a step for Lira

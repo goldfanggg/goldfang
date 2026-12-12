@@ -29,7 +29,9 @@ OWN_KB = 7500
 # order packed, the guide's per-quest tables cut, the camps' names and the services' places kept smaller and the
 # decoded records at their size; no change in what the addon does, tests/test_memory_pass.py): the fresh install pinned
 # a little over that, so the headroom isn't spent unnoticed. Moved up with a feature that needs it, said in its commit
-FRESH_KB = 7100
+# 2026-12-11, the owner: "Sure raise it" (to 7,300 KB): the Details pages' new shapes, the tips and the crafted-item
+# question took the fresh install to ~7,100; comparable addons use tens of MB, so room for a few releases
+FRESH_KB = 7300
 # The installed (companion-written, live) files and the owner's saved data change by the hour as they play, so these
 # are loose bounds: growth still shows (each run's figures are listed at the end of the test run: conftest's summary),
 # a normal day's prices, plan and play don't fail the suite.

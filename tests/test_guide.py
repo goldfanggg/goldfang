@@ -203,7 +203,7 @@ def test_a_low_quest_from_your_log_far_away_does_not_take_over_and_each_step_say
     # (2026-11-25, the trimmed Today: the guide's step first, one row with "then ..." under it, the why on its hover;
     # 2026-11-29: after the gold row)
     guide = next(r for r in rows if r.get("guide"))
-    assert rows[0].get("goldCard") and rows.index(guide) == 1
+    assert rows[0].get("tiles") and guide.get("card") and rows.index(guide) <= 2   # (tiles, the goal's bar, then the step)
     assert "here in Thousand Needles" in guide["tip"] and str(guide.get("sub")).startswith("then ")
 
 
@@ -2758,3 +2758,24 @@ def test_a_skipped_train_step_comes_back_near_your_trainer_once_youve_been_away(
     t = ns.TrainDue()
     assert t is not None and t.here                                             # back, ahead of flying out
     L.execute("MOCK.trainYards = 600; MOCK.gametime = (MOCK.gametime or 0) + 5"); assert ns.TrainDue() is None            # across town: not dragged back
+
+
+def test_a_quest_needing_a_crafted_item_is_asked_about_once_and_left_out_on_no():
+    # 2026-12-11 in game, the owner at Pixel: "I cant do this quest because I dont have the gun": Warsong Supplies needs
+    # her saw blades, given only for a Deadly Blunderbuss, which nothing drops or sells (wowgold.questdb._crafted_needs)
+    quests = {**DB["quests"], 100: {**DB["quests"][100], "craft": 4369}}
+    L, ns = boot_with_steps("z400 a100 a102 c100 t102 t100 a101 c101 t101 z17 a103 t103", quests=quests)
+    assert ns.Quest(100).craft == 4369
+    first = ns.GuideSteps(1)[1]
+    assert first.st.q == 100
+    q = ns.NextQuestion()
+    assert q and "needs a" in q.title and q.title.endswith("Do it?") and "auction house" in q.sub
+    # holding one: not asked
+    L.execute("MOCK.counts[4369] = 1")
+    assert ns.GuideCraftAsk() is None
+    L.execute("MOCK.counts[4369] = 0")
+    # no: left out, and not asked again
+    assert ns.GuideCraftChoice(False)
+    assert L.eval("GoldfangDB.craftChoice[100]") == "skip"
+    assert all(s.st.q != 100 for s in ns.GuideSteps(5).values())
+    assert ns.GuideCraftAsk() is None

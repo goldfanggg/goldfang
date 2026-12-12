@@ -27,7 +27,7 @@ def test_summary_has_today_and_plan_and_details_has_every_section():
 
 def test_old_tab_names_open_their_details_section():
     L, ns = boot(ALTS)
-    for old, new in (("alts", "characters"), ("week", "review"), ("stats", "review"), ("smithing", "crafting"), ("flips", "flips")):
+    for old, new in (("alts", "characters"), ("week", "review"), ("stats", "review"), ("smithing", "professions"), ("flips", "flips")):
         ns.PlanTab(old)
         assert L.execute("return GoldfangDB.settings.details.section") == new
         assert ns.PlanTabIs(old)

@@ -189,17 +189,19 @@ def test_got_an_hour_posts_the_bags_first_then_the_best_gold_an_hour():
     rest = 60 - sum(int(s.mins) for s in steps[:-1])
     assert steps[-1].title.startswith("Farm Galak Scout") and int(steps[-1].mins) == rest
     assert int(steps[-1].gold) == 30000 * rest // 60           # the rest of the hour at 3g an hour
-    items = ns.GoldItems()
-    titles = [x.title for x in items.values() if x.title]
-    titles = [x for x in titles if not x.startswith(("Earn ", "Post ", "Sell ", "Gather "))]   # (today's bounty first)
-    assert titles[0].startswith("1 hour: about")
+    items = list(ns.GoldItems().values())
+    # (the session plan's first row under its header: today's steps come first since 2026-12-11, the cross-check)
+    at = next(i for i, x in enumerate(items) if x.header == "Got some time?")
+    assert items[at + 1].title.startswith("1 hour: about")
 
 
 def test_details_has_a_gold_section_and_gf_hour_prints_the_plan():
     L, ns = _boot(_TOWN, setup=_ITEMS)
     items = ns.DetailItems("gold", ns.PlayerName(), 100000)
     heads = [x.header for x in items.values() if x.header]
-    assert heads[:2] == ["Today's bounty", "Got some time?"] and "Cheap now" in heads   # (the bounty first, 2026-11-30)
+    # (the session plan first: the bounty is on Trophies since 2026-12-11, the cross-check)
+    assert heads[0] in ("Today's steps", "Got some time?") and "Got some time?" in heads and "Cheap now" in heads
+    assert "Today's bounty" not in heads and "Gathering that pays now" not in heads
     L.execute("SlashCmdList.GOLDFANG('hour 30')")
     chat = [str(c) for c in L.eval("MOCK.chat").values()]
     assert any("Got 30 minutes?" in c or "Got an hour? Nothing to plan" in c for c in chat)

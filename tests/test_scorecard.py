@@ -54,4 +54,6 @@ def test_review_shows_the_scorecard():
     text = "\n".join(line(d) for d in rows)
     assert "Advice scorecard" in text
     assert '"Dipped: hold, it bounces" calls | up or flat within 24 h: 58% of 3577 calls, vs 44% for any item | trust it' in text
-    assert "Snipes | 7 bought, 7 sold" in text and "1 post: 1 sold" in text
+    # (the verdict only since 2026-12-11; the numbers are Flips')
+    assert "Snipes | Not enough sold yet to judge. | too few" in text
+    assert "7 bought, 7 sold" not in text and "1 post: 1 sold" in text

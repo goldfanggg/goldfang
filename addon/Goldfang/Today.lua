@@ -5,6 +5,16 @@ local P = ns.P
 local num, GOLD, GREY, GREEN, RED, WHITE, have, name, adviceFor, crafted = P.num, P.GOLD, P.GREY, P.GREEN, P.RED, P.WHITE, P.have, P.name, P.adviceFor, P.crafted
 -- 2026-11-22: another character's goal by its own name ("Tarn's Mount at 40"): the bank and alt lines always said
 -- "Tarn's mount", whatever the goal was (it's settable)
+-- the goal's figures now and how they read (Gold.lua's ns.GoalNow and ns.GoalWords: the same everywhere, 2026-12-11)
+local function goalNow(g, me)
+	return (ns.GoalNow and ns.GoalNow(g, me)) or { total = g.total or 0, gold = g.gold or g.total or 0, goods = 0,
+		target = g.target or 0, pct = g.pct or 0, short = g.short or 0 }
+end
+local function goalWords(n)
+	return ns.GoalWords and ns.GoalWords(n) or (ns.UI.PlainShort(n.gold or 0) .. " / " .. ns.UI.PlainShort(n.target or 0))
+end
+P.goalNow, P.goalWords = goalNow, goalWords
+
 local function ownerGoal(g)
 	return (g.owner:match("^(%S+)") or g.owner) .. "'s " .. (g.name or "goal")
 end
@@ -114,10 +124,12 @@ function ns.SummaryText(me, money)
 	if a and a.goal then
 		local g = a.goal
 		local other = g.owner and g.owner ~= me
-		add(string.format("%s%s%s:|r %s%s|r / %s  %s(%d%%, %slevel %d of %d)|r", GOLD, g.name or "Goal",
-			other and (" (" .. g.owner .. ")") or "", WHITE, ns.Money(g.total), ns.Money(g.target), GREY,
-			math.floor((g.pct or 0) * 100 + 0.5), other and (g.owner:match("^(%S+)") .. " ") or "", g.level or 0, g.goalLevel or 0))
-		ns.headGoalPct = math.floor((g.pct or 0) * 100 + 0.5)
+		local n = goalNow(g, me)
+		local itemsW = ns.GoalItemsWords and ns.GoalItemsWords(n)
+		add(string.format("%s%s%s:|r %s%s|r  %s(%s%d%%, %slevel %d of %d)|r", GOLD, g.name or "Goal",
+			other and (" (" .. g.owner .. ")") or "", WHITE, goalWords(n), GREY, itemsW and (itemsW .. "; ") or "",
+			math.floor(n.pct * 100 + 0.5), other and (g.owner:match("^(%S+)") .. " ") or "", g.level or 0, g.goalLevel or 0))
+		ns.headGoalPct = math.floor(n.pct * 100 + 0.5)
 		if g.training and g.training > 0 then
 			local cls = (g.cls or ""):sub(1, 1) .. (g.cls or ""):sub(2):lower()
 			add(string.format("%s%s for the mount + %s %s spells to %d|r", GREY, ns.MoneyShort(g.mount or 0), ns.MoneyShort(g.training), cls,
@@ -663,18 +675,22 @@ local function stepClick(action)
 	elseif action == "quests" then
 		ns.questPick, ns.questSearch = nil, nil
 		ns.PlanTab("quests")
-	elseif action == "raid" then
+	elseif action == "raid" then   -- (Market's Raids tab, 2026-12-11: it opened whichever tab you'd used last)
+		local d = ns.db.settings.details or {}
+		ns.db.settings.details = d
+		d.tabs = d.tabs or {}
+		if d.tabs.market ~= "all" then d.tabs.market = "raids" end
 		ns.PlanTab("market")
 	end
 end
 
 local function clickHint(action)
 	if AH_TABS[action] then return "Click at the auction house: opens the AH panel's " .. AH_TABS[action] .. " tab." end
-	if action == "smithing" then return "Click: the whole plan (Crafting tab)." end
-	if action == "vendorflips" then return "Click: every vendor flip (Flips tab)." end
-	if action == "route" then return "Click: every mob farm and your rates (Route tab)." end
-	if action == "quests" then return "Click: every quest you can pick up, most gold first (Quests tab)." end
-	if action == "raid" then return "Click: raid prep, with each item's pre-raid price (Market)." end
+	if action == "smithing" then return "Click: the whole plan (Details > Professions > Crafting)." end
+	if action == "vendorflips" then return "Click: every vendor flip (Details > Flips)." end
+	if action == "route" then return "Click: every mob farm and your rates (Details > Where gold pays)." end
+	if action == "quests" then return "Click: every quest you can pick up, most gold first (Details > Quest search)." end
+	if action == "raid" then return "Click: raid prep, with each item's pre-raid price (Details > Market > Raids)." end
 end
 
 -- Is the pipeline's data current? Status.lua (written after every run) names a failed step; otherwise data that was
@@ -900,17 +916,19 @@ local function goalRow(me)
 	local g = a and a.goal
 	if not g then return nil end
 	local other = g.owner and g.owner ~= me
+	local n = goalNow(g, me)
 	local pill, style
-	if (ns.GoalReached and ns.GoalReached(me)) or (g.pct or 0) >= 1 then
+	if (ns.GoalReached and ns.GoalReached(me)) or n.pct >= 1 then
 		pill, style = "reached", "good"
-	elseif (g.short or 0) > 0 then   -- (the companion's projection: the gold at the goal level at what you earn now)
-		pill, style = ns.UI.PlainShort(g.short) .. " short", "warn"
+	elseif n.short > 0 then   -- (the companion's projection: the gold at the goal level at what you earn now)
+		pill, style = ns.UI.PlainShort(n.short) .. " short", "warn"
 	elseif g.projected then
 		pill, style = "on track", "good"
 	end
 	local right, route, extra = cardLines(me, g)
-	local tip = { string.format("%s / %s (%d%%) · level %d of %d", ns.UI.PlainShort(g.total or 0), ns.UI.PlainShort(g.target or 0),
-		math.floor((g.pct or 0) * 100 + 0.5), g.level or 0, g.goalLevel or 0) }
+	local items = ns.GoalItemsWords and ns.GoalItemsWords(n)
+	local tip = { string.format("%s%s (%d%%) · level %d of %d", goalWords(n), items and (" " .. items) or "",
+		math.floor(n.pct * 100 + 0.5), g.level or 0, g.goalLevel or 0) }
 	-- (a Paladin's or Warlock's mount goal: the class quest gives the mount, so the target is the training on the way, or
 	-- at 60 the class mount quest's own costs; wowgold.advisor.class_goal, 2026-12-08)
 	if g.classQuest then
@@ -919,31 +937,97 @@ local function goalRow(me)
 				.. (n > 0 and string.format(" (%d material%s not priced yet)", n, n == 1 and "" or "s") or "") .. ".")
 			or string.format("Your class quest gives the %s free: this is the class training on the way.", g.classQuest)
 	end
-	if (g.short or 0) > 0 then
-		tip[#tip + 1] = string.format("At what you earn now you'd be %s short at level %d%s.", ns.UI.PlainShort(g.short),
+	if n.short > 0 then
+		tip[#tip + 1] = string.format("At what you earn now you'd be %s short at level %d%s.", ns.UI.PlainShort(n.short),
 			g.goalLevel or 0, (g.topupHours or 0) > 0 and string.format(" (~%.1f h of farming covers it)", g.topupHours) or "")
 	end
 	if right and right ~= "" then tip[#tip + 1] = ns.UI.Plain(right) end
 	if route and route ~= "" then tip[#tip + 1] = ns.UI.Plain(route) end
 	for _, l in ipairs(extra) do tip[#tip + 1] = ns.UI.Plain(l) end
-	return { title = string.format("%s%s: %s / %s", g.name or "Goal", other and (" (" .. g.owner .. ")") or "",
-		ns.UI.PlainShort(g.total or 0), ns.UI.PlainShort(g.target or 0)), titleColor = { 1, 0.82, 0 },
+	return { title = string.format("%s%s: %s", g.name or "Goal", other and (" (" .. g.owner .. ")") or "", goalWords(n)),
+		titleColor = { 1, 0.82, 0 }, sub = items,
 		icon = "Interface\\Icons\\INV_Misc_Coin_01", pill = pill, pillStyle = style, tip = table.concat(tip, "\n"), goal = true,
-		click = "Click: your route and rates (Details).", onClick = function() ns.PlanTab("route") end }
+		click = "Click: your goal's plan (Details > Plan).", onClick = function() ns.PlanTab("plan") end }
 end
 
--- your other characters' errands (the old Alts tab, without you): their rows, and their names
+-- your other characters' errands (the old Alts tab, without you): their rows, their names, and one line each
+-- (2026-12-10, docs/ui-review-plan.md step 2: Today showed every alt's errands, the same rows as Characters; now a line
+-- each, "level 11 · 4s 45c · 2 things to do: Train Leatherworking, Sell Raw Brilliant Smallfish", a click to Characters)
 local function otherCharacters(me)
 	local alts = P.altsItems and P.altsItems(me) or {}
-	local mine, keep, names = false, {}, {}
+	local mine, keep, names, lines, cur = false, {}, {}, {}, nil
 	for _, d in ipairs(alts) do
 		if d.header then
 			mine = d.header:find("(you)", 1, true) ~= nil
-			if not mine then names[#names + 1] = d.header end
+			cur = nil
+			if not mine then
+				names[#names + 1] = d.header
+				cur = { name = d.header, note = d.note, todo = {} }
+				lines[#lines + 1] = cur
+			end
 		end
 		if not mine and not d.text then keep[#keep + 1] = d end
+		if cur and not d.header and not d.text and d.title then cur.todo[#cur.todo + 1] = ns.UI.Plain(d.title) end
 	end
-	return keep, names
+	local rows = {}
+	for _, c in ipairs(lines) do
+		local n = #c.todo
+		local first = {}
+		for i = 1, math.min(2, n) do first[i] = c.todo[i] end
+		local sub = (c.note and (c.note:gsub("^%l", string.upper)) or "") ..
+			(n > 0 and string.format(" · %d thing%s to do: %s%s", n, n == 1 and "" or "s", table.concat(first, ", "), n > 2 and " ..." or "")
+				or " · nothing to do")
+		rows[#rows + 1] = { title = c.name, sub = sub, icon = "Interface\\Icons\\INV_Misc_GroupNeedMore", dim = n == 0,
+			tip = n > 0 and table.concat(c.todo, "\n") or nil, click = "Click: Details > Characters",
+			onClick = function() if ns.ShowDetails then ns.ShowDetails("characters") end end }
+	end
+	return keep, names, rows
+end
+
+-- the top of Today (2026-12-10, step 2): your gold, this session and your goal as tiles, the goal's bar under them.
+-- nil when there's nothing to show (no money read yet)
+local function todayTop(me)
+	if not GetMoney then return nil end
+	local gold = ns.GoldCardRow and ns.GoldCardRow(me)
+	local tiles = { { label = "Your gold", value = ns.UI.Coin(GetMoney() or 0, true), tip = gold and gold.tip or nil,
+		click = "Click: the Gold page.", onClick = function() if ns.ShowDetails then ns.ShowDetails("gold") end end } }
+	local earned, eph
+	if ns.SessionEarned then
+		local e, _, _, h = ns.SessionEarned()
+		earned, eph = e, h
+	end
+	local secs = (ns.session and ns.session.start) and (time() - ns.session.start) or 0
+	tiles[#tiles + 1] = { label = "This session", value = (earned and earned > 0 and secs >= 60) and ("+" .. ns.UI.Coin(earned, true)) or "-",
+		color = (earned and earned > 0) and { 0.37, 0.75, 0.37 } or nil,
+		tip = (earned and earned > 0) and string.format("Coin and loot at what it sells for, about %s an hour.", ns.UI.PlainShort(math.floor(eph or 0)))
+			or "What you earn out in the world this session: coin, and loot at what it sells for." }
+	local a = adviceFor(me)
+	local g = a and a.goal
+	local bar
+	if g then
+		local other = g.owner and g.owner ~= me
+		local n = goalNow(g, me)
+		local pill
+		if (ns.GoalReached and ns.GoalReached(me)) or n.pct >= 1 then pill = "Reached"
+		elseif n.short > 0 then pill = ns.UI.PlainShort(n.short) .. " short at your pace"
+		elseif g.projected then pill = "On track" end
+		local row = goalRow(me)
+		tiles[#tiles + 1] = { label = (g.name or "Goal") .. (other and (" (" .. g.owner .. ")") or ""),
+			value = goalWords(n), tip = row and row.tip or nil,
+			click = "Click: your goal's plan.", onClick = function() ns.PlanTab("plan") end }
+		bar = { progress = n.pct, label = pill, right = (g.goalLevel and g.goalLevel > 0) and string.format("Level %d of %d", g.level or 0, g.goalLevel) or nil,
+			tip = row and row.tip or nil }
+	else
+		local m = ns.MountMoney and ns.MountMoney() and ns.MountProgress and ns.MountProgress()
+		if m and (m.target or 0) > 0 then
+			tiles[#tiles + 1] = { label = "Mount money", value = goalWords({ gold = m.gold or m.have or 0, target = m.target }),
+				tip = (m.short or 0) > 0 and string.format("Short about %s at your pace.", ns.UI.PlainShort(m.short)) or "On track.",
+				click = "Click: the Gold page.", onClick = function() if ns.ShowDetails then ns.ShowDetails("gold") end end }
+			bar = { progress = ((m.gold or m.have or 0) + (m.goods or 0)) / m.target,
+				label = (m.short or 0) > 0 and (ns.UI.PlainShort(m.short) .. " short at your pace") or "On track" }
+		end
+	end
+	return { tiles = tiles }, bar
 end
 
 -- Today in full. 2026-11-25, the trimmed default (the owner: "1/2/3/4/6 are good to go";
@@ -961,13 +1045,21 @@ local function todayFull(me)
 		onClick = function() ns.ShowSettings("goal") end } or nil
 	-- the first-run setup (AddonOnly.lua) until it's done or you've set a goal
 	local setup = ns.SetupItems and not (ns.GoalName and ns.GoalName(me)) and ns.SetupItems(me) or {}
-	local keep, names = otherCharacters(me)
+	local keep, names, altRows = otherCharacters(me)
 	if onGuide() then
-		-- (gold first, 2026-11-29, the owner: "Do all" of "gold leads the Today screen": your gold, this session, mount
-		-- money and the next quick win (Gold.lua), then the guide's step)
-		one(ns.GoldCardRow and ns.GoldCardRow(me))
-		add(ns.GuideTodayRows())
-		one(goalRow(me))
+		-- (gold first, 2026-11-29, the owner: "Do all" of "gold leads the Today screen": your gold, this session and your
+		-- goal, as tiles since 2026-12-10, then the guide's step as the one card on the page)
+		local top, bar = todayTop(me)
+		if top then
+			one(top)
+			one(bar)
+		else
+			one(ns.GoldCardRow and ns.GoldCardRow(me))
+		end
+		local steps = ns.GuideTodayRows()
+		if steps[1] then steps[1].card = true end
+		add(steps)
+		if not top then one(goalRow(me)) end
 		one(reached)
 		add(setup)
 		local model = ns.summaryModel or { steps = {} }
@@ -979,21 +1071,23 @@ local function todayFull(me)
 			tip[#tip + 1] = string.format("%d. %s", st.n or i, title)
 		end
 		tip[#tip + 1] = "What to post, buy, craft and mail today, with the companion's notes."
-		local row, open = foldRow("todayGoldOpen", string.format("Gold today (%d)", #model.steps),
-			#short > 0 and (table.concat(short, " · ") .. (#model.steps > 2 and " ..." or "")) or nil, table.concat(tip, "\n"))
-		one(row)
-		if open then add(todayItems(me)) end
+		-- (a line that opens the Gold page, where today's steps are with the rest of the gold plan: 2026-12-11, the
+		-- cross-check, four "what should I do for gold now" lists that could disagree. It folded open here)
+		if #model.steps > 0 then
+			one({ title = string.format("Gold today (%d)", #model.steps),
+				sub = #short > 0 and (table.concat(short, " · ") .. (#model.steps > 2 and " ..." or "")) or nil,
+				icon = "Interface\\Icons\\INV_Misc_Coin_02", tip = table.concat(tip, "\n"), click = "Click: Details > Gold.",
+				onClick = function() if ns.ShowDetails then ns.ShowDetails("gold") end end })
+		end
 	else
 		one(reached)
 		add(setup)
 		add(ns.GuideTodayRows())
 		add(todayItems(me))
 	end
-	if #keep > 0 then
-		local row, open = foldRow("todayAltsOpen", string.format("Your other characters (%d)", math.max(#names, 1)),
-			#names > 0 and table.concat(names, ", ") or nil, "What each should do when you log in on it.")
-		one(row)
-		if open then add(keep) end
+	if #altRows > 0 then
+		items[#items + 1] = { header = "Your other characters", note = "what each should do when you log in on it" }
+		add(altRows)
 	end
 	add(ns.HealthItems(false, true))   -- (Goldfang's own problems: one line, last)
 	return items
@@ -1008,8 +1102,10 @@ local function fillCard(me)
 	c:Show()
 	local other = g.owner and g.owner ~= me
 	c.name:SetText((g.name or "Goal") .. (other and (" (" .. g.owner .. ")") or ""))
-	c.gold:SetText(ns.UI.Coin(g.total, true) .. "  |cff8d8b85/ " .. ns.UI.PlainShort(g.target or 0) .. "|r")
-	c.bar:SetValue(g.pct or 0)
+	local n = goalNow(g, me)
+	local items = ns.GoalItemsWords and ns.GoalItemsWords(n)
+	c.gold:SetText(goalWords(n) .. (items and ("  |cff8d8b85" .. items .. "|r") or ""))
+	c.bar:SetValue(n.pct)
 	c.lvl:SetText(string.format("Level %d of %d", g.level or 0, g.goalLevel or 0))
 	c.lbar:SetValue((g.level or 0) / math.max(1, g.goalLevel or 1))
 	local right, route, extra = cardLines(me, g)
@@ -1027,3 +1123,4 @@ P.gain = gain
 P.splitStep = splitStep
 P.stepClick = stepClick
 P.todayFull = todayFull
+P.todayItems = todayItems

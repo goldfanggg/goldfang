@@ -723,6 +723,7 @@ local function soloOut(q, Q)   -- (a dungeon or group quest you've left out)
 	if not s then return false end
 	if s.dungeonQuests == false and ns.DungeonOfQuest and ns.DungeonOfQuest(q) then return true end
 	if Q and Q.grp and (s.groupQuests == false or (ns.db.groupChoice and ns.db.groupChoice[q] == "skip")) then return true end
+	if Q and Q.craft and ns.db.craftChoice and ns.db.craftChoice[q] == "skip" then return true end   -- (GuideCraftAsk)
 	return false
 end
 
@@ -915,6 +916,8 @@ local function state(st, log, level, skipped)
 		if Q.grp and ns.db and ns.db.settings.groupQuests == false then return "skip" end
 		-- (2026-11-23, the owner: "yes do all 4": asked once per group or elite quest, on all your characters)
 		if Q.grp and ns.db and ns.db.groupChoice and ns.db.groupChoice[q] == "skip" then return "skip" end
+		-- (2026-12-11: a crafted item it needs, and you said leave it out: GuideCraftAsk)
+		if Q.craft and ns.db and ns.db.craftChoice and ns.db.craftChoice[q] == "skip" then return "skip" end
 		-- its giver didn't offer it to you when you talked to them (ns.GuideNotOffered): passed over until you've gained a
 		-- level since (2026-11-23 in game: Pa'zula's A Pain in the Neck, an enchanters' quest, for a warlock)
 		local no = ns.db and ns.db.notOffered and ns.db.notOffered[ns.PlayerName and ns.PlayerName() or "?"]

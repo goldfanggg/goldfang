@@ -54,12 +54,17 @@ def test_tabs_switch_the_rows():
     ns.PlanTab("flips")
     heads = [d["header"] for d in items(L) if d.get("header")]
     assert heads == ["Did your flips pay?", "AH flips", "Vendor flips"]
-    flip = next(d for d in items(L) if d.get("title") == "Tin Ore x5")
-    assert flip["value"].startswith("+") and "resells ~2s 90c" in flip["sub"]
+    # (a table since 2026-12-10: item, qty, buy under, resells, a day, profit)
+    table = next(d for d in items(L) if d.get("table"))["table"]
+    assert [c.label for c in table.cols.values()] == ["Item", "Qty", "Buy under", "Resells", "A day", "Profit"]
+    flip = next(r for r in table.rows.values() if r.cells[1] == "Tin Ore")
+    assert flip.cells[2] == "5" and flip.cells[4] == "2s 90c" and strip(flip.cells[6]).startswith("+") and flip.item == 2771
     ns.PlanTab("crafting")                     # the shopping list lives with the crafting now (2026-11-15 layout)
     assert "Shopping list" in [d.get("header") for d in items(L)]
     ns.PlanTab("market")
-    assert "Best gold for your time" in [d.get("header") for d in items(L)] and "Shopping list" not in [d.get("header") for d in items(L)]
+    assert "Shopping list" not in [d.get("header") for d in items(L)]
+    ns.PlanTab("route")                        # gathering and farms live on Where gold pays (2026-12-11, the cross-check)
+    assert "Best gold for your time" in [d.get("header") for d in items(L)]
     ns.PlanTab("today")
     assert any(d.get("num") == 1 for d in items(L))
     assert L.execute("return GoldfangDB.settings.details.section") == "today"
@@ -101,9 +106,11 @@ def test_flips_that_havent_sold_yet_say_waiting_not_zero():
                         "expired = 0, by = { snipe = { profit = 0, bought = 7, sold = 0 } }, items = {} }, zones = {", 1)
     L, ns = load_addon(data, setup=SETUP)
     L.execute("MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN'); SlashCmdList.GOLDFANG('flips')")
-    rows = [d for d in items(L) if d.get("title")]
-    assert rows[0]["title"] == "Bought 7, sold 0" and rows[0]["pill"] == "waiting to sell" and rows[0].get("value") is None
-    assert rows[1]["title"] == "Snipe" and rows[1]["pill"] == "waiting"
+    rows = items(L)
+    tiles = [dict(t) for t in rows[1]["tiles"].values()]
+    assert [(t["label"], t["value"]) for t in tiles] == [("Bought", "7"), ("Sold", "0"), ("Profit", "waiting")]
+    kinds = list(rows[2]["table"]["rows"].values())
+    assert list(kinds[0].cells.values()) == ["Snipe", "7", "0", "waiting"]
 
 
 # ---------------------------------------------------------------- 0.10.1: polish and the extras
@@ -140,8 +147,10 @@ def test_vendor_flips_out_of_reach_go_under_later():
     rows = items(L)
     heads = [d.get("header") for d in rows if d.get("header")]
     assert heads[-1] == "Later"
-    raptor = next(d for d in rows if d.get("title") == "Pattern: Raptor Hide Harness")
-    assert raptor["dim"] and rows.index(raptor) > [d.get("header") for d in rows].index("Later")
+    later = [d.get("header") for d in rows].index("Later")
+    table = next(d for d in rows[later:] if d.get("table"))["table"]
+    raptor = next(r for r in table.rows.values() if r.cells[1] == "Pattern: Raptor Hide Harness")
+    assert raptor.dim
 
 
 def test_this_session_on_the_goal_card():
@@ -184,7 +193,9 @@ def test_route_labels_your_pace_apart_from_measured():
                         '{ label = "Mine Mithril", gph = 45000, source = "your pace over 0.6 h (18 nodes/h), valued as Mithril Deposits" }')
     L, ns = load_addon(plan)
     L.execute("MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN'); SlashCmdList.GOLDFANG('route')")
-    pills = {d["title"]: d.get("pill") for d in items(L) if d.get("title")}
+    # (your rates as a table since 2026-12-10: way of playing, gold an hour, from)
+    table = next(d for d in items(L) if d.get("table") and d["table"].cols[1].label == "Way of playing")["table"]
+    pills = {strip(r.cells[1]): strip(r.cells[3]) for r in table.rows.values()}
     assert pills["Mine Mithril"] == "your pace" and pills["Quest"] == "measured" and pills["Fish"] == "estimate"
 
 
