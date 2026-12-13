@@ -213,7 +213,28 @@ local function fieldOf(cont, g, src)
 	while #fields > FIELDS_KEPT do table.remove(fields) end
 	return f
 end
-function ns.WalkFieldsDrop() fields = {} end   -- (the play-through's resets; tests)
+-- where a search from about here starts: the last one's spot when it was within ORIGIN_YARDS and FIELD_FOR seconds
+-- ago (as long as its search is kept), so the nearest services' and the travel clock's searches share one kept search (fieldOf). 2026-12-12, the speed
+-- check's camp: the Next box's redraw over three frames had them asked a few yards apart, each a search of its own (7
+-- where it was 5), the walking searches 40% more work. Their answers are kept by 25 and 100 yard squares anyway
+local ORIGIN_YARDS, ORIGINS_KEPT = 75, 2   -- (a cell and a half: the walking map's cells are 50 yards)
+local origins = {}
+function ns.WalkOrigin(cont, wx, wy)
+	local now = nowSecs()
+	for k = #origins, 1, -1 do
+		local o = origins[k]
+		if now - o.at > FIELD_FOR then
+			table.remove(origins, k)
+		elseif o.cont == cont and (o.x - wx) ^ 2 + (o.y - wy) ^ 2 <= ORIGIN_YARDS * ORIGIN_YARDS then
+			return o.x, o.y
+		end
+	end
+	table.insert(origins, 1, { cont = cont, x = wx, y = wy, at = now })
+	while #origins > ORIGINS_KEPT do table.remove(origins) end
+	return wx, wy
+end
+function ns.WalkFieldsDrop() fields = {} end
+function ns.WalkOriginsDrop() origins = {} end   -- (tests)   -- (the play-through's resets; tests)
 function ns.WalkFieldsKept() return #fields end   -- (tests)
 -- the search carried on till cell j is reached or the next cell is past cap (cells): its cost in cells, or nil. In the
 -- old search's order exactly (it stopped at the same cell for the same question): one cell's look round done before it

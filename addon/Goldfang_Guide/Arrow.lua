@@ -395,8 +395,21 @@ local nameFor, nameLabel, nameNow, tailNow
 local CAMP_EVERY = 5
 local campFor, campAt, campNow
 
+-- the walk the arrow shows when it goes a way round (a door, a camp, the terrain): the target it was for and its yards.
+-- The guide box's place line says the same (2026-12-12 in game, the owner at Shadowfang Keep: the box "728 yd · ~1 min
+-- 40 s", the straight line, under the arrow's "1,000 yd · ~2 min 20 s the way around": "Is this right?")
+local walkFor, walkYards
+function ns.ArrowWalkYards(w)
+	if not (w and walkFor and frame and frame:IsShown()) then return nil end
+	if walkFor == w or (walkFor.x == w.x and walkFor.y == w.y and walkFor.area == w.area and walkFor.map == w.map) then
+		return walkYards
+	end
+	return nil
+end
+
 function ns.ArrowUpdate()
 	if not (frame and frame:IsShown()) then return end
+	walkFor = nil
 	-- on the way (Paths.lua): the way out of where you are, or the next bend of a route you've walked. This runs 20
 	-- times a second: if that fails, straight at the step, and the error is reported once, not a popup every tick
 	-- (2026-11-22, reviewing the learning)
@@ -465,6 +478,7 @@ function ns.ArrowUpdate()
 			local tc, tn, tw = ns.WorldPos(aimAt)
 			total = (vc and tc and vc == tc) and (yards + math.sqrt((vn - tn) ^ 2 + (vw - tw) ^ 2)) or yards
 		end
+		walkFor, walkYards = target, total
 		local ry = roundYards(total)
 		if ry ~= shown.ry or how ~= shown.how or tail ~= shown.tail or shown.mode ~= "via" then
 			shown.ry, shown.how, shown.tail, shown.mode = ry, how, tail, "via"

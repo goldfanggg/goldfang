@@ -648,6 +648,76 @@ class Store:
         finally:
             ro.close()
 
+    # -------------------------------------------------------------- the admin page (2026-12-11, goldfang.gg/admin.html)
+    def add_admin(self, prefix: str) -> str | None:
+        """mark an install (its id's first 6+ characters) as the author's: its account opens the admin page. The id, or
+        None when the prefix matches no install or more than one"""
+        p = str(prefix).strip().lower()
+        if len(p) < 6 or not p.isalnum():
+            return None
+        with self._writing() as c:
+            hits = [i for (i,) in c.execute("SELECT install FROM installs WHERE install LIKE ?", (p + "%",))]
+            if len(hits) != 1:
+                return None
+            got = dash.admin_installs(c)
+            if hits[0] not in got:
+                got.append(hits[0])
+            c.execute("INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)", (dash.ADMINS_KEY, json.dumps(got)))
+            c.commit()
+        return hits[0]
+
+    def admin_names(self, auth: str, now: int | None = None) -> tuple[int, dict]:
+        """the leaderboard names for the author to skim: those waiting (oldest first), each with the board rows using it,
+        and those already decided. 401 not logged in, 403 not the author"""
+        now = int(now or time.time())
+        ro = sqlite3.connect(f"{Path(self.path).resolve().as_uri()}?mode=ro", uri=True, timeout=BUSY_MS / 1000)
+        try:
+            ro.execute(f"PRAGMA busy_timeout = {int(BUSY_MS)}")
+            account = dash.session_account(ro, auth, now, key=self.ip_key)
+            if not account:
+                return 401, {"error": "not logged in"}
+            if not dash.is_admin(ro, account):
+                return 403, {"error": "not the author"}
+            rows: dict = {}
+            for name, region, level, earned, hours, streak, t, flagged in ro.execute(
+                    "SELECT name, region, level, earned, hours, streak, t, flagged FROM board ORDER BY t DESC"):
+                rows.setdefault(name.casefold(), []).append(
+                    {"region": region, "level": level, "earned": earned, "hours": round(hours or 0, 2),
+                     "streak": streak, "t": t, "flagged": bool(flagged),
+                     "over": suspicious(level, earned, hours, streak, now)})
+            out = {"ok": True, "pending": [], "decided": []}
+            for name, state, first in ro.execute(
+                    "SELECT name, state, first_seen FROM names ORDER BY state='pending' DESC, first_seen, name"):
+                item = {"name": name, "state": state, "first": first, "chars": rows.get(name.casefold(), [])}
+                out["pending" if state == "pending" else "decided"].append(item)
+            return 200, out
+        finally:
+            ro.close()
+
+    def admin_review(self, auth: str, body: bytes, now: int | None = None) -> tuple[int, dict]:
+        """one name approved ("ok"), turned down ("rejected") or put back to waiting ("pending"), from the admin page"""
+        now = int(now or time.time())
+        with self.lock:
+            account = dash.session_account(self.con, auth, now, key=self.ip_key)
+            admin = dash.is_admin(self.con, account)
+        if not account:
+            return 401, {"error": "not logged in"}
+        if not admin:
+            return 403, {"error": "not the author"}
+        try:
+            got = json.loads(body or b"{}")
+        except ValueError:
+            return 400, {"error": "not JSON"}
+        name, state = (got.get("name") if isinstance(got, dict) else None), (got.get("state") if isinstance(got, dict) else None)
+        if not isinstance(name, str) or not name.strip() or len(name) > 64 or state not in ("ok", "rejected", "pending"):
+            return 400, {"error": "name and state (ok, rejected or pending) needed"}
+        with self.lock:
+            known = self.con.execute("SELECT 1 FROM names WHERE name=? COLLATE NOCASE", (" ".join(name.split()),)).fetchone()
+        if not known:
+            return 404, {"error": "no such name"}
+        done = self.review_names([name], state, now)
+        return 200, {"ok": True, "name": done[0] if done else name, "state": state}
+
     # -------------------------------------------------------------- reports (2026-11-28)
     def report(self, install: str, token: str, body: bytes, now: int | None = None, ip: str = "") -> tuple[int, dict, dict | None]:
         """(HTTP status, answer, the report when it's new): a player's report, from a registered install"""
@@ -1186,7 +1256,8 @@ RANKED_KEEP_DAYS = 30          # a character's days kept (matches use the last r
 MAX_RANKED_DAYS = 8 * MAX_BOARD_CHARS   # day rows in one post: a week and today, each character
 BOUNTY_START = 1_795_824_000   # 2026-11-28 00:00 UTC: no bounty streak is longer than the days since (Goldfang 0.28.0)
 ANON = "A player"              # a name not approved (yet)
-DASH_PATHS = ("/v1/login", "/v1/logout", "/v1/me", "/v1/me/paths")   # (the dashboard's, called from the site)
+DASH_PATHS = ("/v1/login", "/v1/logout", "/v1/me", "/v1/me/paths", "/v1/admin/names")   # (the dashboard's and the
+# admin page's, called from the site)
 MAX_LOGIN = 512                # bytes, a login's body
 BOARD_ORIGINS = ("https://goldfang.gg", "http://localhost:8791")   # (the site, and its local preview)
 
@@ -2083,6 +2154,16 @@ def handler(store: Store, pub: Path, behind_proxy: bool = False, admin_key: str 
                     return self._send(200, b'{"ok":true}', headers=self._cors())
                 status, ans = store.login(body, ip=self._ip())
                 return self._send(status, json.dumps(ans).encode(), headers=self._cors())
+            if self.path == "/v1/admin/names":   # (the admin page: one name decided)
+                try:
+                    n = int(self.headers.get("Content-Length") or "0")
+                except ValueError:
+                    n = -1
+                if n < 0 or n > MAX_LOGIN:
+                    return self._send(413, b'{"error":"too big"}', headers=self._cors())
+                body = self._read(n)
+                status, ans = store.admin_review(self.headers.get("Authorization", ""), body)
+                return self._send(status, json.dumps(ans).encode(), headers=self._cors())
             if self.path == "/v1/register":
                 status, ans = store.register(self.headers.get("X-Install", ""), ip=self._ip())
                 return self._send(status, json.dumps(ans).encode())
@@ -2142,6 +2223,10 @@ def handler(store: Store, pub: Path, behind_proxy: bool = False, admin_key: str 
             if self.path == "/v1/me":   # your dashboard (the site's page, with its session)
                 with slot():
                     status, ans = store.me(self.headers.get("Authorization", ""), pub)
+                return self._send(status, json.dumps(ans).encode(), headers=self._cors())
+            if self.path == "/v1/admin/names":   # the admin page: the leaderboard names to review
+                with slot():
+                    status, ans = store.admin_names(self.headers.get("Authorization", ""))
                 return self._send(status, json.dumps(ans).encode(), headers=self._cors())
             if self.path.split("?", 1)[0] == "/v1/me/paths":   # your dashboard's map: where you've walked on one map
                 import urllib.parse
@@ -2279,6 +2364,8 @@ def main(argv=None) -> int:
                     help="list the leaderboard names waiting for review (and the rows over the caps) and exit")
     ap.add_argument("--approve", nargs="+", metavar="NAME", help="show these leaderboard names and exit")
     ap.add_argument("--reject", nargs="+", metavar="NAME", help="keep these leaderboard names hidden (\"A player\") and exit")
+    ap.add_argument("--admin", metavar="ID", help="let this install's account (first 6+ characters of the id) open the "
+                    "admin page on goldfang.gg (admin.html), and exit")
     ap.add_argument("--trust", action="store_true",
                     help="list how much each install counts, what the last publish held back or left out, and exit")
     ap.add_argument("--block", nargs="+", metavar="ID", help="leave these installs (first 6+ characters of the id) and their "
@@ -2289,7 +2376,7 @@ def main(argv=None) -> int:
     # the address hash's key (2026-11-29, the security pass): serving, the server won't start without it, because it
     # would run with the per-address limits on new installs and reports switched off (and those limits are part of what
     # keeps a burst of fake installs out of the published numbers). The listings, publish and backup don't need it
-    serving = not (a.reports or a.errors or a.publish or a.backup or a.names or a.approve or a.reject or a.trust
+    serving = not (a.reports or a.errors or a.publish or a.backup or a.names or a.approve or a.reject or a.trust or a.admin
                    or a.block or a.unblock or a.slow is not None)
     secret = ip_secret_from_env() if serving else None
     if serving and not secret:
@@ -2315,6 +2402,10 @@ def main(argv=None) -> int:
         for n in store.review_names(a.reject or [], "rejected"):
             print(f"turned down: {safe_text(n)}")
         return 0
+    if a.admin:   # (2026-12-11: the admin page's one account)
+        got = store.add_admin(a.admin)
+        print(f"admin: {got[:8]}" if got else "no single install starts with that")
+        return 0 if got else 1
     if a.block or a.unblock:   # (2026-12-01: an install whose numbers look made up)
         for i in store.block(a.block or [], a.why, on=True):
             print(f"blocked: {i[:8]} (and its family)")

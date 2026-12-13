@@ -1061,10 +1061,18 @@ local TOUR = {
 	{ title = "Details", text = "Details is where everything else lives: your plan, the Gold page (a gold plan for the time you have, your mount money and what to sell), the leveling guide's pages and your weekly review." },
 	{ title = "At the auction house", text = "When you open the auction house, Goldfang's panel opens beside it so you can post, buy, flip and snipe at today's prices. Each click does one thing, and nothing happens unless you click." },
 	{ title = "Help", text = "If something looks wrong, click Report at the top of Details and tell us what happened. Details > Settings > Help has more help, and you can take this tour again from there." },
+	-- (2026-12-12: for a player without the companion, where to get it; Details > Today has the link)
+	{ title = "The Goldfang companion", text = "Goldfang works on its own. The Goldfang companion, a small Windows app from goldfang.gg, adds your auction house's prices every hour, a plan for your goal and a weekly review. Details > Today has a link to it.",
+		only = function() return not (ns.HasCompanion and ns.HasCompanion()) end },
 }
 local tour
+local cards = TOUR
 local function tourShow(i)
-	local step = TOUR[i]
+	if i == 1 then   -- (the cards this player sees: the companion's only without it)
+		cards = {}
+		for _, c in ipairs(TOUR) do if not c.only or c.only() then cards[#cards + 1] = c end end
+	end
+	local step = cards[i]
 	if not step then
 		if tour then tour:Hide() end
 		ns.db.tourDone = true
@@ -1088,15 +1096,15 @@ local function tourShow(i)
 		tour.count:SetPoint("BOTTOMLEFT", 12, 10)
 		tour.next = UI.TextButton(tour, "Next", function() tourShow((tour.i or 1) + 1) end, "GameFontNormal")
 		tour.next:SetPoint("BOTTOMRIGHT", -12, 8)
-		tour.skip = UI.TextButton(tour, "Skip", function() tourShow(#TOUR + 1) end, "GameFontNormalSmall")
+		tour.skip = UI.TextButton(tour, "Skip", function() tourShow(#cards + 1) end, "GameFontNormalSmall")
 		tour.skip:SetPoint("RIGHT", tour.next, "LEFT", -14, 0)
 	end
 	tour.i = i
 	tour.title:SetText(GOLD .. step.title .. "|r")
 	tour.text:SetText(step.text)
-	tour.count:SetText(string.format("%d of %d", i, #TOUR))
+	tour.count:SetText(string.format("%d of %d", i, #cards))
 	tour:SetHeight(math.max(110, 30 + math.ceil(tour.text:GetStringHeight() or 0) + 40))   -- (the text, then the buttons' row)
-	tour.next.text = i == #TOUR and "Done" or "Next"
+	tour.next.text = i == #cards and "Done" or "Next"
 	if tour.next.SetLabel then tour.next:SetLabel(tour.next.text) end   -- (UI.TextButton's own label; 2026-11-30 review)
 	tour:ClearAllPoints()
 	local at = step.at and step.at()

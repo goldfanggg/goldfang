@@ -28,18 +28,19 @@ local function campsOf(area)
 	if A then return A end
 	parsedOrder[#parsedOrder + 1] = area
 	if #parsedOrder > PARSED_KEEP then parsed[table.remove(parsedOrder, 1)] = nil end
-	A = { n = 0, x = {}, y = {}, r = {}, lo = {}, hi = {}, e = {}, f = {}, name = {}, rec = {} }
+	A = { n = 0, x = {}, y = {}, r = {}, lo = {}, hi = {}, e = {}, u = {}, f = {}, name = {}, rec = {} }
 	local raw = ns.qdb and ns.qdb.camps and ns.qdb.camps[area]
 	local n = 0
 	for x, y, r, lo, hi, e, f, name in tostring(raw or ""):gmatch("([%d%.]+),([%d%.]+),([%d%.]+),(%d+),(%d+),(%d),(%a*),([^;]*)") do
 		n = n + 1
 		A.x[n], A.y[n], A.r[n], A.lo[n], A.hi[n] = tonumber(x), tonumber(y), tonumber(r), tonumber(lo), tonumber(hi)
-		A.e[n], A.f[n], A.name[n] = e == "1", f, name
+		-- (e: 1 elite, 2 underground, 3 both; wowgold.camps)
+		A.e[n], A.u[n], A.f[n], A.name[n] = e == "1" or e == "3", e == "2" or e == "3", f, name
 	end
 	A.n = n
 	-- (each list at its own size: ns.FitArray)
 	A.x, A.y, A.r, A.lo, A.hi = ns.FitArray(A.x, n), ns.FitArray(A.y, n), ns.FitArray(A.r, n), ns.FitArray(A.lo, n), ns.FitArray(A.hi, n)
-	A.e, A.f, A.name = ns.FitArray(A.e, n), ns.FitArray(A.f, n), ns.FitArray(A.name, n)
+	A.e, A.u, A.f, A.name = ns.FitArray(A.e, n), ns.FitArray(A.u, n), ns.FitArray(A.f, n), ns.FitArray(A.name, n)
 	parsed[area] = A
 	return A
 end
@@ -101,10 +102,14 @@ end
 
 -- the camps in your way at your level on a map: { A = its area's camps, k, k, ... } (the camps' numbers)
 local listed, listedN = {}, 0
+-- (an underground camp, in a cave or a crypt under the ground there, only while you're inside too: out on the surface
+-- you never meet it. 2026-12-12 in game, the owner at 28 in Hillsbrad, the way to Farmer Ray swinging north round the
+-- Ferocious Yetis' cave under the hill: "the quest was just straight forwards, there's no reason to go in the cave")
 local function dangers(map)
 	local level = UnitLevel and UnitLevel("player") or 1
 	local side = mine()
-	local key = map .. ":" .. level .. ":" .. tostring(side)
+	local inside = IsIndoors and IsIndoors() and true or false
+	local key = map .. ":" .. level .. ":" .. tostring(side) .. (inside and ":i" or "")
 	if listed[key] then return listed[key] end
 	listedN = listedN + 1
 	if listedN > PARSED_KEEP then listed, listedN = {}, 1 end   -- (each map at each level: a few at a time)
@@ -114,7 +119,9 @@ local function dangers(map)
 	if A then
 		out.A = A
 		for k = 1, A.n do
-			if A.f[k] ~= side and A.lo[k] + (A.e[k] and ELITE_PLUS or 0) >= level + DANGER_OVER then out[#out + 1] = k end
+			if A.f[k] ~= side and A.lo[k] + (A.e[k] and ELITE_PLUS or 0) >= level + DANGER_OVER and (inside or not A.u[k]) then
+				out[#out + 1] = k
+			end
 		end
 	end
 	listed[key] = out

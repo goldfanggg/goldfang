@@ -16,6 +16,36 @@ local addonName, ns = ...
 
 -- the lines for players, newest first; the version's own (Goldfang.toc) shows
 ns.WHATS_NEW = {
+	["0.29.75"] = {
+		"Without the companion, Today and Details now link to it and say what it adds",
+		"The first-time tour has a card about the companion for players who don't have it yet",
+	},
+	["0.29.74"] = {
+		"Logging in and /reload no longer freeze while the guide works out your route",
+		"The arrow sends you where one mob counts for two of your quests, like Hillsbrad's peasants",
+	},
+	["0.29.73"] = {
+		"When a named mob isn't at the spot you were sent to, the arrow moves on to his next one",
+		"Less searching for walking routes after each fight, so fights end more smoothly",
+	},
+	["0.29.72"] = {
+		"The arrow no longer goes around mobs that live in a cave under the hill you're crossing",
+		"Gray quests are judged the way the game shows them in your quest log",
+		"Quests that pay too little XP for their time are left out, even when you're right there",
+	},
+	["0.29.71"] = {
+		"The map's line from you goes to the step you're on, even when it's just off the map",
+		"The guide box shows the same walking distance and time as the arrow",
+		"You're no longer sent to train when your class trainer has nothing new for you",
+	},
+	["0.29.70"] = {
+		"Less stutter as a fight ends: the guide waits till you've looted, then updates once",
+		"The guide box redraws over a few frames instead of all in one",
+		"Walking routes no longer cross ridges and cliffs you can't climb, like Ashenvale's",
+		"Steep mountain roads that players really walk stay open on the routes",
+		"Training comes before a zeppelin, boat, flight or hearth when your trainer is close by",
+		"A quest started by a rare's drop is a step when its hand-in is in the zone you're in",
+	},
 	["0.29.69"] = {
 		"Your goal shows the same figure everywhere, counting what you've made since logging in",
 		"Today's gold steps, the best ways to make gold and a session plan are on the Gold page",
@@ -51,12 +81,6 @@ ns.WHATS_NEW = {
 	["0.29.63"] = {
 		"The guide no longer asks for flight paths you already have near where you've quested",
 		"Ranked: a session that runs past midnight now keeps all the gold it made",
-	},
-	["0.29.62"] = {
-		"The Hoard: collect 799 world-drop treasures and recipes in 12 sets (Details > Hoard)",
-		"Guild goals: one goal a week your whole guild works on together (Details > Trophies)",
-		"3 new trophies: Treasure hunter, Hoarder and All together",
-		"Which spot pays best: your gold an hour in each place you play (Details > Review)",
 	},
 	-- (older versions' lines: CHANGELOG.md and goldfang.gg/changelog.html. The window shows the newest nine lines,
 	-- so they never showed; 2026-12-10, a fresh install's memory: 70 KB of them)

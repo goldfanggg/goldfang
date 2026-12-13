@@ -341,3 +341,25 @@ def test_party_titles_go_both_ways_and_only_known_shapes_show():
     ns.TitleSend(True)
     ns.UnitTitleTooltip(tip)
     assert not list(L.execute("return MOCK.sent").values()) and not list(L.execute("return MOCK.tipLines").values())
+
+
+def test_without_the_companion_the_tour_and_screens_say_where_to_get_it():
+    # (2026-12-12: 76 CurseForge downloads, no new companion; the addon said where to get it nowhere a player could click)
+    L, ns = boot()
+    ns.Tour()
+    assert L.execute("return GoldfangTour.count:GetText()") == "1 of 4"   # (with the companion: no card for it)
+    L.execute("local ns = ...; ns.data = nil", ns)
+    ns.Tour()
+    assert L.execute("return GoldfangTour.count:GetText()") == "1 of 5"
+    for _ in range(4):
+        L.execute("GoldfangTour.next._scripts.OnClick(GoldfangTour.next)")
+    assert L.execute("return GoldfangTour.title:GetText()").find("The Goldfang companion") >= 0
+    assert L.execute("return GoldfangTour.next.text") == "Done"
+    rows = [r for r in ns.AddonOnlyToday(ns.PlayerName()).values() if r.title == "Get the Goldfang companion"]
+    assert len(rows) == 1
+    rows[0].onClick()
+    assert L.execute("return GoldfangCopyWindow:IsShown()")
+    assert L.execute("return GoldfangCopyWindow.box.edit:GetText()") == "https://goldfang.gg/download.html"
+    for key in ("route", "flips"):
+        assert any(r.title == "Get the Goldfang companion" for r in ns.NeedsCompanion(key).values())
+    assert any(r.title == "Get the Goldfang companion" for r in ns.AddonOnlyPlan(ns.PlayerName()).values())

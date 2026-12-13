@@ -49,7 +49,7 @@ BOARD_API = "https://share.goldfang.gg"
 RANKED = False
 # the Hoard's first finds (2026-12-10): the leaderboard page's First finds part, once the Hoard has shipped and has players
 # (the owner held Ranked "until we have users"; this waits the same)
-HOARD_FINDS = False
+HOARD_FINDS = True
 HOARD_DATA = ROOT / "addon" / "Goldfang" / "HoardData.lua"
 # your dashboard (2026-12-02, the owner: "a login process on the site and add dashboards for users based on their data"):
 # me.html and me.js, logged in from the companion (server/dash.py). Built (the owner: "yes do steps 1, 2 and 3"), not in
@@ -74,8 +74,16 @@ def css_hash() -> str:
 
 
 def version() -> str:
+    """the version the site offers: GF_SITE_VERSION when set (tools/deploy_site.py sets the Stable one, 2026-12-12: a
+    deploy after a beta-only publish offered everyone the beta), else the addon's own"""
+    if os.environ.get("GF_SITE_VERSION"):
+        return os.environ["GF_SITE_VERSION"]
     toc = (ROOT / "addon" / "Goldfang" / "Goldfang.toc").read_text(encoding="utf-8")
     return re.search(r"^## Version:\s*(\S+)", toc, re.M).group(1)
+
+
+def _vkey(v: str) -> tuple:
+    return tuple(int(x) for x in re.findall(r"\d+", v))
 
 
 # ----------------------------------------------------------------------------- a little Markdown (our docs' subset)
@@ -722,6 +730,42 @@ def dashboard() -> str:
         '<meta name="description"', '<meta name="robots" content="noindex">\n<meta name="description"', 1)
 
 
+ADMIN_JS = Path(__file__).with_name("admin.js")
+
+
+def admin() -> str:
+    """the admin page (2026-12-11, the owner: "can we add an admin dashboard to the site where I can skim through and click
+    accept?"): the leaderboard names waiting, approve or turn down with a click. Logged in as the dashboard is; the share
+    server answers only the author's account. Never linked, never in the sitemap"""
+    body = f"""
+<section class="doc board dashboard admin">
+  <h1>Admin</h1>
+  <div id="admin-wait"><p class="muted">Loading...</p></div>
+  <div id="admin-login" hidden>
+    <p>Log in on <a href="me.html">your dashboard</a> first, from the companion. This page uses the same login.</p>
+  </div>
+  <div id="admin-no" hidden>
+    <p>This account can't open the admin page.</p>
+  </div>
+  <div id="admin-main" hidden>
+    <h2>Leaderboard names</h2>
+    <p class="muted">A name shows on the boards only once you approve it. Until then it shows as "A player".</p>
+    <p><strong id="admin-count"></strong> <button type="button" class="btn" id="admin-refresh">Refresh</button></p>
+    <p class="err" id="admin-err"></p>
+    <div id="admin-pending"></div>
+    <details class="admin-decided">
+      <summary id="admin-decided-count">Already decided</summary>
+      <div id="admin-decided"></div>
+    </details>
+  </div>
+</section>
+<noscript><p class="muted">The admin page needs JavaScript.</p></noscript>
+<script src="admin.js?v={version()}"></script>
+"""
+    return page("admin.html", "Goldfang admin", body, "Goldfang admin.").replace(
+        '<meta name="description"', '<meta name="robots" content="noindex">\n<meta name="description"', 1)
+
+
 def names_files(out: Path) -> int:
     """names/quests.json and names/items-<n>.json (4,000 ids a file) for the dashboard: from QuestieDB on this PC (GPLv3,
     credited), the names the share server doesn't keep. How many names"""
@@ -780,7 +824,7 @@ RANKED_HTML = """
 FINDS_HTML = """
   <h2 id="hoard">First finds</h2>
   <p class="muted">The Hoard is Goldfang's book of treasures worth finding: world drops and recipes mobs drop. These are
-    the newest ones a leaderboard player found first in this region. Same opt-in as the leaderboard.</p>
+    the newest ones a leaderboard player found first in this region, with the same opt-in as the leaderboard.</p>
   <table class="lb">
     <thead><tr><th>Treasure</th><th>Found first by</th><th class="n">When</th><th class="n">Found by</th></tr></thead>
     <tbody id="hf-rows"></tbody>
@@ -790,17 +834,16 @@ FINDS_HTML = """
 
 
 def hoard_names() -> dict:
-    """{item: [name, set title]} from HoardData.lua (tools/make_hoard.py), for the First finds part"""
+    """{item: [name, set title]} from HoardData.lua (tools/make_hoard.py), for the First finds part: each set's items
+    packed as "id^odds^level^name" joined by ~ (2026-12-12: the packed rows came in after this was written, and the
+    page showed "Item 11165")"""
     import re
-    out, title = {}, ""
-    for line in HOARD_DATA.read_text(encoding="utf-8").splitlines():
-        m = re.search(r'title = "(.*?)", items', line)
-        if m:
-            title = m.group(1)
-            continue
-        m = re.match(r'\s*[{] (\d+), "(.*)", \d+, \d+ [}],$', line)
-        if m:
-            out[m.group(1)] = [m.group(2), title]
+    out = {}
+    for m in re.finditer(r'title = "(.*?)", packed = "(.*?)" [}]', HOARD_DATA.read_text(encoding="utf-8")):
+        for row in m.group(2).split("~"):
+            f = row.split("^")
+            if len(f) >= 4 and f[0].isdigit():
+                out[f[0]] = ["^".join(f[3:]), m.group(1)]
     return out
 
 
@@ -873,11 +916,13 @@ def changelog(open_n: int = 5) -> str:
                   lambda m: f'<h3 class="tag tag-{m.group(1).lower()}">{m.group(1)}</h3>', body)
     parts = re.split(r'(?=<h2 id=")', body)
     head, rels = parts[0], parts[1:]
-    cards = []
+    cards, site_v = [], _vkey(version())
     for r in rels:
         m = re.match(r'<h2 id="([^"]+)">(.*?)</h2>', r, re.S)
         title = m.group(2) if m else ""
         v = re.match(r"([\d.]+)\s*\(([^)]*)\):?\s*(.*)", re.sub(r"<[^>]+>", "", title))
+        if v and _vkey(v.group(1)) > site_v:   # still in beta: not on the site till it's Stable
+            continue
         hdr = (f'<header><span class="ver">{v.group(1)}</span><span class="date">{v.group(2)}</span>'
                f'<span class="what">{v.group(3)}</span></header>' if v else f"<header>{title}</header>")
         cards.append(f'<article class="rel" id="{m.group(1) if m else ""}">{hdr}{r[m.end():] if m else r}</article>')
@@ -983,6 +1028,9 @@ def build(out: Path = OUT) -> Path:
         (out / "me.js").write_text(DASH_JS.read_text(encoding="utf-8").replace("__GOLDFANG_API__", json.dumps(BOARD_API)),
                                    encoding="utf-8")
         names_files(out)
+        (out / "admin.html").write_text(admin() if GITHUB_PUBLIC else unlink_github(admin()), encoding="utf-8")
+        (out / "admin.js").write_text(ADMIN_JS.read_text(encoding="utf-8").replace("__GOLDFANG_API__", json.dumps(BOARD_API)),
+                                      encoding="utf-8")
         if (SRC / "maps").is_dir():   # (the zone maps its map of where you've walked is drawn on: tools/zone_maps.py)
             shutil.copytree(SRC / "maps", out / "maps")
     for name, text in pages.items():

@@ -23,7 +23,7 @@ AUTHOR = ("Vzi", "noreply@goldfang.gg")   # the project's own domain, no mailbox
 REMOTE = "https://github.com/goldfanggg/goldfang.git"
 # kept out of the public repository: the rename script holds the real names it replaced; the guide addons' readers
 # and their tests stay on the owner's PC (2026-11-22, the owner: "keep it on my PC only")
-PRIVATE = {"tools/rename_characters.py", "tools/pull_backups.py", "tests/test_pull_backups.py", "wowgold/zygor.py", "wowgold/guidehooks.py", "tests/test_zygor.py",
+PRIVATE = {"tools/perf_report.py", "tools/rename_characters.py", "tools/pull_backups.py", "tests/test_pull_backups.py", "wowgold/zygor.py", "wowgold/guidehooks.py", "tests/test_zygor.py",
            "tests/test_guidehooks.py",
            # (the walking map's builders: they read the game's own files on the owner's PC; WalkData.lua, what they make,
            # ships. 2026-12-01)
@@ -59,7 +59,8 @@ PRIVATE = {"tools/rename_characters.py", "tools/pull_backups.py", "tests/test_pu
            "tools/region_check.py"}
 # also kept out: copies of real SavedVariables and TSM's data (tests skip without them), and TSM-profile material
 PRIVATE_DIRS = ("tests/fixtures/", "docs/audit/", "exports/",
-                "reports/", "research_notes/", ".claude/")   # the owner's own research and tool settings
+                "reports/", "research_notes/", ".claude/",   # the owner's own research and tool settings
+                "dev/")   # (developer addons: dev/GoldfangPerf, 2026-12-11, never shipped)
 
 
 def _rmtree(path: Path) -> None:

@@ -49,11 +49,18 @@ def test_a_grey_quest_whose_objectives_are_off_over_here_is_dropped_and_not_rout
     assert ("c", 905) not in _steps(ns)
 
 
-def test_right_where_you_are_it_is_still_done():
+def test_right_where_you_are_it_is_still_done_when_whats_left_is_quick():
+    # (2026-12-12 in game, the owner 81 yards from Elixir of Suffering's camp, ~17 minutes for 144 XP: "got me killing
+    # grey mobs". Right here was enough before; now only when what's left takes LOW_QUICK minutes or less)
     L, ns = _boot(at=(34, 41))                          # among the scouts
-    _log(L, (905, False))
+    L.execute("""MOCK.log = { { id = 905, title = 'q905', complete = false, objs = { { text = 'Galak Scout slain: 4/5',
+        finished = false, numFulfilled = 4, numRequired = 5 } } } }""")
+    ns.QuestMinutes = L.eval("function() return 6 end")   # (6 minutes in all: a fifth of it left, 1.2)
     assert 905 not in _drops(ns)
     assert ("c", 905) in _steps(ns)
+    L.execute("""MOCK.log = { { id = 905, title = 'q905', complete = false, objs = { { text = 'Galak Scout slain: 0/5',
+        finished = false, numFulfilled = 0, numRequired = 5 } } } }""")
+    assert ("c", 905) not in _steps(ns)                  # (all 6 minutes of it: not worth it, even right here)
 
 
 def test_never_one_ready_to_hand_in_nor_one_a_quest_to_come_needs():
@@ -164,3 +171,40 @@ def test_a_gray_quest_is_kept_while_its_hand_in_beats_your_pace_and_says_why():
     ns.GuideInvalidate()                                 # (the guide's next pass: its steps no longer send you to it)
     ns.GuideSteps(3)
     assert ns.GuideLowPays(908, 27) is False and 908 in _drops(ns)
+
+
+def test_gray_is_the_games_own_line_and_the_level_your_quest_log_shows():
+    # 2026-12-12 in game, the owner at 28 on Elixir of Suffering (level 22 by the data): "the quest was grey for me".
+    # The guide's own formula had 21 the highest gray at 28; the game's green range (and the log's level) decide
+    L, ns = _boot()
+    L.execute("MOCK.lvl = 28; UnitQuestTrivialLevelRange = nil; GetQuestGreenRange = nil")
+    assert ns.QuestGreyLevel(28) == ns.GreyLevel(28) == 21              # (no number from the game: the formula)
+    L.execute("MOCK.lvl = 29; GetQuestGreenRange = function() return 5 end")
+    assert ns.QuestGreyLevel(29) == 23                                   # (29 less 5 less 1: 24 and up green)
+    assert ns.QuestGreyLevel(30) == ns.GreyLevel(30) + (23 - ns.GreyLevel(29))   # (another level: moved the same)
+    # the level your log shows wins over the data's
+    assert ns.QuestLevelOf(905) == 10
+    ns.QuestLogLevel(905, 12)
+    assert ns.QuestLevelOf(905) == 12
+
+
+def test_a_quest_with_its_xp_cut_is_judged_by_what_it_and_the_quests_after_it_pay():
+    # Elixir of Suffering at 28 (level 22: 80% of its XP): 180 XP and its follow-up's 1,750, ~17 and 1 minutes; its
+    # mobs mostly gray. Not paying your pace: its kills aren't a step, nor taking it; paying: they are
+    quests = {**_QUESTS,
+              496: _q("Elixir of Suffering", 22, 10, obj={"n": [20]}, counts={20: 10}, xp=180, mins=17.4, next=499),
+              499: _q("Elixir of Suffering", 22, 10, xp=1750, mins=1.0, pre1=[496])}
+    npcs = {**DB["npcs"], 20: {**DB["npcs"][20], "min": 20, "max": 21}}   # (Forest Moss Creepers: gray at 28)
+    L, ns = boot_with_steps("z400 a496 c496 t496 a499 t499 a100 c100 t100", quests, npcs)
+    L.execute("MOCK.lvl = 28; MOCK.px, MOCK.py = 0.60, 0.60; UnitQuestTrivialLevelRange = nil; GetQuestGreenRange = nil")
+    w = ns.GuideLowWorth(496, 28)
+    assert round(w.xp) == round(0.8 * 180 + 0.8 * 1750) and abs(w.mins - 18.4) < 0.01   # (its kills: gray, none)
+    assert ns.GuideKillXP(28, 20) == 0 and ns.GuideKillXP(28, 28) == 28 * 5 + 45
+    ns.XPPerHour = L.eval(f"function() return {w.xp / w.mins * 60 * 1.5} end")     # your pace over it
+    assert ns.GuideLowPays(496, 28) is False
+    ns.GuideInvalidate()
+    assert all(int(s.st.q) != 496 for s in ns.GuideSteps(5).values())             # (not taken)
+    _log(L, (496, False))
+    assert ("c", 496) not in _steps(ns)                                           # (in your log: its kills not a step)
+    ns.XPPerHour = L.eval(f"function() return {w.xp / w.mins * 60 * 0.5} end")    # your pace under it
+    assert ("c", 496) in _steps(ns)

@@ -18,6 +18,25 @@ local NEEDS = {
 
 function ns.HasCompanion() return ns.data ~= nil and ns.data.plan ~= nil end
 
+-- where to get the companion, by clicking (2026-12-12: 76 CurseForge downloads and no new companion in a week; the
+-- addon named the companion in a dozen places and said where to get it in none a player could click). One row for
+-- the screens a player without it sees; its click opens the link to copy, since the game can't open a browser.
+local COMPANION_URL = "https://goldfang.gg/download.html"
+function ns.CompanionLink()
+	if not ns.CopyWindow then return end
+	ns.CopyWindow("The Goldfang companion",
+		"The Goldfang companion is a small Windows app. Every hour it brings in your auction house's prices, with no " ..
+		"account or keys needed, and from your own play it builds a plan for your goal, your gold per hour by activity, " ..
+		"flips and a weekly review. It keeps Goldfang up to date too. Press Ctrl+C to copy the link, then open it in " ..
+		"your web browser.", COMPANION_URL)
+end
+function ns.CompanionRow()
+	return { title = "Get the Goldfang companion",
+		sub = "A small Windows app that adds your auction house's prices every hour, a plan for your goal and a weekly " ..
+			"review. Click for the link.",
+		icon = "Interface\\Icons\\INV_Misc_Note_01", pill = "optional", onClick = ns.CompanionLink }
+end
+
 local function scanAge()
 	local l = ns.LastScan and ns.LastScan()   -- (your ruleset's auction house: 2026-11-27)
 	return l and l.t and (time() - l.t) or nil
@@ -94,8 +113,9 @@ function ns.AddonOnlyToday(me)
 	items[#items + 1] = { title = "Mail, accounting, vendor and AH panels",
 		sub = "Take all gold at the mailbox, what you bought and sold, junk to vendors, posting at today's prices",
 		icon = "Interface\\Icons\\INV_Letter_15" }
-	items[#items + 1] = { text = GREY .. "The plan for your goal, your route, crafting, market moves, flips and the week's review come from the " ..
-		"Goldfang companion on your PC (hourly AH data and your history). Goldfang works without it.|r" }
+	items[#items + 1] = ns.CompanionRow()
+	items[#items + 1] = { text = GREY .. "Goldfang works without the companion. With it, you also get the plan for your goal, your route's " ..
+		"gold per hour, crafting, market moves, flips and the week's review.|r" }
 	return items
 end
 
@@ -113,7 +133,8 @@ function ns.AddonOnlyPlan(me)
 			onClick = function() ns.questPick = q.id; ns.PlanTab("quests") end }
 	end
 	if #here == 0 then items[#items + 1] = { text = GREY .. "Nothing to pick up in this zone at your level: see Quests for elsewhere.|r" } end
-	items[#items + 1] = { text = GREY .. "Your leveling route and the plan for your goal come from the Goldfang companion.|r" }
+	items[#items + 1] = { text = GREY .. "The plan for your goal and your route's gold per hour come from the Goldfang companion.|r" }
+	items[#items + 1] = ns.CompanionRow()
 	return items
 end
 
@@ -121,5 +142,6 @@ end
 function ns.NeedsCompanion(key)
 	return { { header = "Needs the Goldfang companion" },
 		{ text = string.format("%sThis section shows %s, from the companion's hourly AH data and your history. Everything " ..
-			"else in Goldfang works without it.|r", GREY, NEEDS[key] or "the plan") } }
+			"else in Goldfang works without it.|r", GREY, NEEDS[key] or "the plan") },
+		ns.CompanionRow() }
 end

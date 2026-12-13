@@ -69,6 +69,49 @@ def test_the_nearest_trainer_is_the_nearest_on_foot():
     assert best.who == "Tarshaw Jaggedscar" and 1800 < yards < 2300     # (not Frang, 848 yards over the mountains)
 
 
+def test_the_nearest_service_is_searched_again_only_once_you_have_moved_on():
+    # 2026-12-12, the owner's Goldfang Perf in Hillsbrad: "Walking routes" ~120 slices of searching after every fight. The
+    # answer was kept by the 100-yard square you were in and for 30 seconds: a step over a square's edge in a fight, or
+    # the next fight half a minute on, searched again. Now: within 100 yards of where it was worked out (or 15% of the
+    # walk), 5 minutes
+    from tests.test_addon_lua import load_addon
+    from tests.test_opportunities import DATA, SETUP as OPP_SETUP
+    L, ns = load_addon(DATA, setup=OPP_SETUP, walk=True)
+    places = {"Frang": FRANG, "Tarshaw Jaggedscar": TARSHAW, "Sorek": SOREK}
+    L.execute("MOCK.world = {}; MOCK.t = 100; GetTime = function() return MOCK.t end; MOCK.searches = 0")
+    for i, (name, (x, y)) in enumerate(places.items()):
+        L.execute(f"MOCK.world[{i + 1}] = {{ name = '{name}', x = {x}, y = {y} }}")
+    L.eval("""function(ns, mx, my)
+      MOCK.mx, MOCK.my = mx, my
+      ns.ServiceList = function()
+        local out = {}
+        for i, w in ipairs(MOCK.world) do out[i] = { id = i, name = w.name, spawns = { [14] = { i, i } } } end
+        return out
+      end
+      local function placeOf(t) return MOCK.world[t.x] end
+      ns.WorldPos = function(t) local w = placeOf(t); return 1, w.x, w.y end
+      ns.PlayerWorld = function() return 1, MOCK.mx, MOCK.my end
+      ns.ArrowBearing = function(t) local w = placeOf(t); return math.sqrt((w.x - MOCK.mx) ^ 2 + (w.y - MOCK.my) ^ 2) end
+      local later = ns.WalkLater
+      ns.WalkLater = function(key, ...) if key:sub(1, 4) == "svc:" then MOCK.searches = MOCK.searches + 1 end return later(key, ...) end
+    end""")(ns, ME[0], ME[1])
+    ns.NearestService("ClassWarrior")
+    ns.WalkPump(math.inf)
+    assert L.eval("MOCK.searches") == 1
+    # 60 yards on, over a 100-yard square's edge, and 40 seconds later: the same answer, no search
+    L.execute(f"MOCK.mx = {math.floor(ME[0] / 100) * 100 - 1}; MOCK.t = 140")
+    best, yards = ns.NearestService("ClassWarrior")
+    assert best.who == "Tarshaw Jaggedscar" and L.eval("MOCK.searches") == 1
+    # 400 yards on (past 15% of the ~2,000-yard walk): searched again
+    L.execute(f"MOCK.mx = {ME[0] - 400}")
+    ns.NearestService("ClassWarrior")
+    assert L.eval("MOCK.searches") == 2
+    # back where it was worked out, 5 minutes on: again
+    ns.WalkPump(math.inf)
+    L.execute(f"MOCK.mx = {ME[0] - 400}; MOCK.t = 140 + 301")
+    ns.NearestService("ClassWarrior")
+    assert L.eval("MOCK.searches") == 3
+
 def test_the_way_round_is_the_walk_and_the_arrow_points_along_it():
     # stage 3 (2026-12-01): from the Barrens' edge to Frang the straight line crosses the Valley of Trials' walls
     L, ns = lua()
@@ -323,7 +366,13 @@ def test_the_way_drawn_bends_where_its_walked_not_at_every_cell(a, b):
     way = [tuple(way[i].values()) for i in range(1, len(way) + 1)]
     assert same == length and way[0] == cells[0] == a and way[-1] == cells[-1] == b
     assert len(way) * 2 < len(cells) and _corners(way) * 2 < _corners(cells)        # (Frang: 34 cells, 11 corners -> 14, 4)
+    g = T.read_walkdata()[1]
+    n, w, R, C, cell, _, links = g
+    at = lambda pt: int((n - pt[0]) // cell) * C + int((w - pt[1]) // cell)
     for p, q in zip(way[1:-2], way[2:-1]):                                          # (the ends: your spot and the target's)
+        if any(j == at(q) for j, _ in links.get(at(p), ())):
+            continue   # (a link, a bridge or a lift: drawn straight from end to end, over what it spans; 2026-12-11, the
+            # Southfury's south bridge on the way to Frang once the map closed the ridges' gaps)
         assert ns.WalkLineClear(1, *p, *q) is True and ns.WalkLineOpen(1, *p, *q) is True
     walls = [w for _, m, w in T.WALLS if m == 1]
     assert not any(T._crosses(p, q, u, v) for p, q in zip(way, way[1:]) for w in walls for u, v in zip(w, w[1:]))
@@ -356,3 +405,26 @@ def test_the_arrow_and_the_line_go_on_from_the_piece_of_the_way_youre_on():
     assert ns.WalkNearestPiece(path, 0, -600) == 1           # (600 yd past its first point, 400 short of the bend)
     assert ns.WalkNearestPiece(path, -500, -1000) == 2
     assert ns.WalkNearestPiece(path, -1100, -1000) == 3      # (past its end: its end)
+
+
+def test_searches_asked_from_about_the_same_spot_start_from_one_and_share_it():
+    # 2026-12-12, the speed check's camp: the nearest services and the travel clock asked a cell apart, a few seconds
+    # on, each a fresh search (7 where 5 had been): asked within ORIGIN_YARDS of the last start, they start from it
+    L, ns = lua()
+    clock = L.eval("function(t) GetTime = function() return t end end")
+    clock(100)
+    ns.WalkFieldsDrop(); ns.WalkOriginsDrop()
+    assert tuple(ns.WalkOrigin(1, ME[0], ME[1])) == ME                      # (the first: from where you are)
+    assert tuple(ns.WalkOrigin(1, ME[0] + 40, ME[1] - 30)) == ME            # (50 yards on: the same start)
+    far = (ME[0] + 400, ME[1])
+    assert tuple(ns.WalkOrigin(1, *far)) == far                             # (well away: its own)
+    assert tuple(ns.WalkOrigin(530, ME[0], ME[1])) == ME                    # (another continent: its own too)
+    clock(140)                                                              # (past the kept search's 30 seconds)
+    assert tuple(ns.WalkOrigin(1, ME[0] + 40, ME[1] - 30)) == (ME[0] + 40, ME[1] - 30)
+    # and the two searches from it are one kept search, with the answers of a fresh one from there
+    ns.WalkFieldsDrop(); ns.WalkOriginsDrop()
+    t = L.table_from([L.table_from([FRANG[0], FRANG[1]])])
+    a = ns.WalkFrom(1, *ns.WalkOrigin(1, ME[0], ME[1]), t, 8000)
+    b = ns.WalkFrom(1, *ns.WalkOrigin(1, ME[0] + 40, ME[1] - 30), t, 8000)
+    assert ns.WalkFieldsKept() == 1
+    assert dict(a.items()) == dict(b.items()) == dict(ns.WalkFromFresh(1, ME[0], ME[1], t, 8000).items())

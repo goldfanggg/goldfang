@@ -52,7 +52,17 @@ local function mine() return ns.Side() or "H" end
 -- WALK_FEW nearest in a straight line on your continent, walked to at once (Walk.lua); one there's no way to on foot
 -- counts as UNWALKED times its straight line; without a walking map, the straight line as before
 local WALK_FEW, UNWALKED = 8, 2
-local WALK_AGAIN, WALK_FOR = 100, 30   -- yards moved, seconds: worked out again (2026-12-02: 25 and 10, the stutter)
+local WALK_AGAIN, WALK_FOR = 100, 300   -- yards moved, seconds: worked out again (2026-12-02: 25 and 10, the stutter)
+-- (2026-12-12, the owner's Goldfang Perf in Hillsbrad: "Walking routes" ~120 slices of searching after every fight, the
+-- eight kinds asked again each guide pass after one: the answer was kept by the 100-yard square you were in, so a step
+-- over a square's edge in a fight searched again, and for 30 seconds, though it hangs on where you are alone. Now kept
+-- while you're within WALK_AGAIN yards of where it was worked out, or WALK_SHARE of the walk when it's far, 5 minutes)
+local WALK_SHARE = 0.15
+local function walkKept(c, pc, px, py)
+	if not (c and c.pc == pc and c.px) then return false end
+	local d = math.sqrt((px - c.px) ^ 2 + (py - c.py) ^ 2)
+	return d <= math.max(WALK_AGAIN, (c.by or 0) * WALK_SHARE) and (GetTime and GetTime() or 0) - c.at < WALK_FOR
+end
 local walkCache = {}   -- kind -> { at, cx, cy, best, by }
 -- each kind's spawns you can use on your continent, where they are in the world, worked out once ({ north, west, which }
 -- in turn, which: the thing's place in ns.ServiceList's list, the area and the spawn's number there, in one number:
@@ -117,8 +127,7 @@ function ns.NearestService(kind, straight)
 	-- profiler while questing in a camp)
 	if mc and ns.WalkFrom and not straight then
 		local c = walkCache[kind]
-		if c and c.pc == mc and c.cx == math.floor(mn / WALK_AGAIN) and c.cy == math.floor(mw / WALK_AGAIN)
-			and (GetTime and GetTime() or 0) - c.at < WALK_FOR then return c.best, c.by end
+		if walkKept(c, mc, mn, mw) then return c.best, c.by end
 	end
 	if mc then
 		local p = placesOf(kind, mc, side)
@@ -197,9 +206,8 @@ function ns.NearestService(kind, straight)
 	-- guide asks often, and a walk to a town far off hardly changes in a few yards; 25 yards and 10 seconds before,
 	-- 2026-12-02: a search each time, the stutter)
 	local now = GetTime and GetTime() or 0
-	local cx, cy = math.floor(px / WALK_AGAIN), math.floor(py / WALK_AGAIN)
 	local c = walkCache[kind]
-	if c and c.cx == cx and c.cy == cy and now - c.at < WALK_FOR then return c.best, c.by end
+	if walkKept(c, pc, px, py) then return c.best, c.by end
 	local few, targets = {}, {}
 	for k = 1, math.min(WALK_FEW, #cands) do
 		local tc, tx, ty = ns.WorldPos(cands[k].t)
@@ -218,14 +226,16 @@ function ns.NearestService(kind, straight)
 			end
 			best, by = best or cands[1].t, by or cands[1].yards
 		end
-		walkCache[kind] = { at = now, pc = pc, cx = cx, cy = cy, best = best, by = by }
+		walkCache[kind] = { at = now, pc = pc, px = px, py = py, best = best, by = by }
 		return best, by
 	end
 	if #targets == 0 then return settle(nil) end
 	local limit = math.min(8000, math.max(3000, cands[1].yards * 4))
-	if not ns.WalkLater then return settle(ns.WalkFrom(pc, px, py, targets, limit)) end
+	local sx, sy = px, py   -- (from where the last search near here started: one search shared, Walk.lua)
+	if ns.WalkOrigin then sx, sy = ns.WalkOrigin(pc, px, py) end
+	if not ns.WalkLater then return settle(ns.WalkFrom(pc, sx, sy, targets, limit)) end
 	-- (a frame at a time, Walk.lua: the last answer meanwhile, or the nearest in a straight line)
-	ns.WalkLater("svc:" .. kind, function() return ns.WalkFrom(pc, px, py, targets, limit) end, function(walked)
+	ns.WalkLater("svc:" .. kind, function() return ns.WalkFrom(pc, sx, sy, targets, limit) end, function(walked)
 		settle(walked)   -- (the guide's next look has it: not worked out again for it, that's the dear part)
 	end)
 	if c then return c.best, c.by end

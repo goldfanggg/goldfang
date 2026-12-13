@@ -1766,8 +1766,15 @@ def run(addon_dir: Path, sv: Path | None, char: tuple[str, str] = ("Tarn", "Embe
     if clock:
         L.execute(f"MOCK.now = {int(clock)}")
     loaded = mem()
+    L.globals().GOLDFANG_NS = ns   # (the login's frames ask whether the guide's first pass is done)
     held_at_load = L.eval(HEAPWALK)(dbg, ns, gns, attribute == "deep") if attribute else None
-    step("ADDON_LOADED + PLAYER_LOGIN", "MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN'); MOCK.fire('PLAYER_ENTERING_WORLD', true, false); MOCK.runTimers()")
+    # (and the login's next frames till the guide's first pass is done: since 0.29.74 it runs a frame at a time after a
+    # login, GuideWarm, and the moment after paid for it all, /gf today +4,000%. Every version gets the same frames)
+    step("ADDON_LOADED + PLAYER_LOGIN", "MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN'); MOCK.fire('PLAYER_ENTERING_WORLD', true, false); MOCK.runTimers()"
+         "; for i = 1, LOGIN_FRAMES do MOCK.gametime = MOCK.gametime + 0.02; for _, f in ipairs(MOCK.frames) do"
+         " local u = f._scripts.OnUpdate; if u then u(f, 0.02) end end"
+         " if not (GOLDFANG_NS and GOLDFANG_NS.GuideWarming and GOLDFANG_NS.GuideWarming()) and i >= 10 then break end end"
+         .replace("LOGIN_FRAMES", "300"))
     logged_in = mem()   # after Goldfang's own prune of the saved data
     if attribute:   # (where the memory is: each file's load, and what each table holds after login)
         files, last = {}, loaded_from

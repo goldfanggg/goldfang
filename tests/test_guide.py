@@ -78,7 +78,7 @@ C_QuestLog = {
   IsQuestFlaggedCompleted = function(id) return MOCK.done[id] or false end,
   GetLogIndexForQuestID = function(id) for i, e in ipairs(MOCK.log) do if e.id == id then return i end end end,
   GetNumQuestLogEntries = function() return #MOCK.log end,
-  GetInfo = function(i) local e = MOCK.log[i]; return e and { questID = e.id, title = e.title, level = 25, isHeader = false } end,
+  GetInfo = function(i) local e = MOCK.log[i]; return e and { questID = e.id, title = e.title, level = e.level, isHeader = false } end,
   IsComplete = function(id) for _, e in ipairs(MOCK.log) do if e.id == id then return e.complete end end return false end,
   GetQuestObjectives = function(id) for _, e in ipairs(MOCK.log) do if e.id == id then return e.objs end end return {} end,
 }
@@ -583,7 +583,10 @@ def test_the_guide_keeps_up_with_your_log_and_where_you_walk_in_the_open_window_
       MOCK.redraws = 0; local plan = ns.RefreshPlan
       ns.RefreshPlan = function(...) MOCK.redraws = MOCK.redraws + 1; return plan(...) end
       MOCK.changes = 0; local changed = ns.GuideChanged
-      ns.GuideChanged = function(...) MOCK.changes = MOCK.changes + 1; return changed(...) end""")
+      ns.GuideChanged = function(...) MOCK.changes = MOCK.changes + 1; return changed(...) end
+      -- (a pass's redraw in three frames since 2026-12-11, its first the box's dear parts: ns.TrackerPrep)
+      local prep = ns.TrackerPrep
+      if prep then ns.TrackerPrep = function(...) MOCK.changes = MOCK.changes + 1; return prep(...) end end""")
     ns.ShowDetails("today")                                            # (Details open: Today shows the guide's step)
     L.execute("MOCK.redraws = 0")
     ns.GuideChanged()
@@ -1144,6 +1147,7 @@ def _train_boot(px, py, trained, steps="z400 c300 t300"):
     L.execute("MOCK.fire('PLAYER_LOGIN')")
     L.execute("MOCK.log = { { id = 300, title = 'East Job', complete = false, "
               "objs = { { text = 'East Mob slain: 0/5', finished = false } } } }")
+    ns.GuideSteps(1)   # (the first pass: after a login it runs a frame at a time, GuideWarm; asked for, at once)
     L.execute(f"for k in pairs(GoldfangDB.trained) do GoldfangDB.trained[k] = {trained} end; MOCK.px, MOCK.py = {px}, {py}")
     ns.GuideReplanReset()
     ns.GuideInvalidate()
@@ -1167,6 +1171,25 @@ def test_training_comes_first_before_a_long_trip_with_the_trainer_near_you():
     assert [s.st.k for s in ns.GuideSteps(2).values()] == ["train", "c"]
     L, ns = _train_boot(0.50, 0.80, 25)                                  # Thork 290 yd off, the kills 470: not worth it
     assert [s.st.k for s in ns.GuideSteps(2).values()] == ["c", "train"]
+
+
+def test_training_near_you_comes_before_a_zeppelin_even_when_the_dock_is_nearer():
+    # 2026-12-12 in game, the owner at 28 in Orgrimmar, six spells due, the trainer ~600 yards off and the zeppelin tower
+    # nearer: "guide sent me to a city but didn't say to train?"; "the guide is saying something different to the map"
+    # (the box at the tower, the map's line to the trainer, its step 2). Before a long trip out, a flight, a boat or
+    # zeppelin or the hearth, training at a trainer within TRAIN_LEAVE goes first
+    L, ns = _train_boot(0.50, 0.80, 25)                                  # Thork 290 yd off, the kills 470
+    L.globals().GoldfangNS = ns
+    L.execute("""local ns = GoldfangNS
+      ns.TravelSteps = function() return { { st = { k = "boat", q = 0 }, key = "travel",
+        special = { title = "Take the zeppelin to Undercity", where = { area = 400, x = 50, y = 90 } } } } end""")
+    ns.GuideInvalidate()
+    assert [s.st.k for s in ns.GuideSteps(3).values()][:2] == ["train", "boat"]
+    L.execute("""local ns = GoldfangNS
+      ns.TravelSteps = function() return { { st = { k = "getfp", q = 0 }, key = "travel",
+        special = { title = "Get the flight path", where = { area = 400, x = 50, y = 90 } } } } end""")
+    ns.GuideInvalidate()
+    assert [s.st.k for s in ns.GuideSteps(3).values()][0] == "getfp"      # (not a trip out: as before)
 
 
 def test_the_train_step_checks_your_spellbook_from_level_1():
@@ -1952,6 +1975,37 @@ def test_an_item_that_starts_a_quest_off_the_route_isnt_a_step():
     assert all(s.st.k != "use" for s in ns.GuideSteps(3).values())
 
 
+def test_an_item_that_starts_a_quest_off_the_route_handed_in_here_is_a_step_and_then_its_hand_in():
+    # 2026-12-11 in game, the owner at 27 in Ashenvale, the Befouled Water Globe from Tideress (a rare, so off the route):
+    # "Why isn't this quest included". Nothing to do but hand it in, its NPC in the zone you're in: start it, then the
+    # hand-in comes with this zone's steps (ns.GuideHandinsFirst). Elsewhere (Thork in the Barrens, above) it waits
+    quests = {**DB["quests"], 141: _q("The Befouled Element", 27, None, finish=10)}
+    L, ns = boot_with_steps("z400 a100 c100 t100", quests)
+    L.execute("""C_Container = C_Container or {}
+      C_Container.GetContainerNumSlots = function(bag) return bag == 0 and 1 or 0 end
+      C_Container.GetContainerItemID = function() return 16408 end
+      C_Container.GetContainerItemQuestInfo = function() return { isQuestItem = true, questID = 141, isActive = false } end
+      GetItemInfo = function(id) if id == 16408 then return 'Befouled Water Globe' end end""")
+    ns.GuideInvalidate()
+    first = ns.GuideSteps(1)[1]
+    assert first.title == "Start The Befouled Element: use Befouled Water Globe" and first.st.k == "use"
+    L.execute("MOCK.log = { { id = 141, title = 'The Befouled Element', complete = true, objs = {} } }")   # taken
+    ns.GuideInvalidate()
+    steps = list(ns.GuideSteps(5).values())
+    assert all(s.st.k != "use" for s in steps)
+    assert any(s.st.k == "t" and s.st.q == 141 for s in steps)            # and its hand-in, at Cliffwatcher Longhorn
+    # one with something to do first isn't started off the route: the guide has no steps for its objectives
+    quests2 = {**DB["quests"], 142: _q("Kill Things First", 27, None, finish=10, obj={"n": [20]})}
+    L2, ns2 = boot_with_steps("z400 a100 c100 t100", quests2)
+    L2.execute("""C_Container = C_Container or {}
+      C_Container.GetContainerNumSlots = function(bag) return bag == 0 and 1 or 0 end
+      C_Container.GetContainerItemID = function() return 7777 end
+      C_Container.GetContainerItemQuestInfo = function() return { isQuestItem = true, questID = 142, isActive = false } end
+      GetItemInfo = function(id) if id == 7777 then return 'Odd Note' end end""")
+    ns2.GuideInvalidate()
+    assert all(s.st.k != "use" for s in ns2.GuideSteps(3).values())
+
+
 def test_an_item_that_starts_a_quest_you_cant_take_yet_waits_in_your_bags():
     # 2026-12-03 in game, the owner at level 18: "Start The Offering Stone: use Note Scrap" (level 23, needs 20; the
     # item too), so the game wouldn't take it
@@ -2264,7 +2318,7 @@ def test_in_a_camp_the_deepest_target_comes_first_with_the_rest_on_the_way():
     L, ns = load_addon(DATA, setup=OPP_SETUP + SETUP)
     L.eval("loadstring")(QD.render(db, 0), "@Quests.lua")("Goldfang", ns)
     L.execute("MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')")
-    L.execute("""MOCK.log = { { id = 790, title = 'Vanquish the Betrayers', complete = false, objs = {
+    L.execute("""MOCK.lvl = 8; MOCK.log = { { id = 790, title = 'Vanquish the Betrayers', complete = false, objs = {
         { text = 'Kul Tiras Sailor slain: 3/10', finished = false }, { text = 'Lieutenant Benedict slain: 0/1', finished = false } } } }
       MOCK.px, MOCK.py = 0.46, 0.56""")                                     # at the edge of the camp
     ns.GuideInvalidate()
@@ -2291,7 +2345,7 @@ def test_an_item_from_many_mobs_isnt_a_camp_target_because_one_of_them_is_rare()
     L, ns = load_addon(DATA, setup=OPP_SETUP + SETUP)
     L.eval("loadstring")(QD.render(db, 0), "@Quests.lua")("Goldfang", ns)
     L.execute("MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')")
-    L.execute("""MOCK.log = { { id = 791, title = 'A Solvent Spirit', complete = false, objs = {
+    L.execute("""MOCK.lvl = 8; MOCK.log = { { id = 791, title = 'A Solvent Spirit', complete = false, objs = {
         { text = 'Intact Makrura Eye: 0/4', finished = false } } } }
       MOCK.px, MOCK.py = 0.58, 0.66""")
     ns.GuideInvalidate()
@@ -2606,7 +2660,7 @@ def test_a_camp_across_two_quests_puts_the_named_target_first():
     L, ns = load_addon(DATA, setup=OPP_SETUP + SETUP)
     L.eval("loadstring")(QD.render(db, 0), "@Quests.lua")("Goldfang", ns)
     L.execute("MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')")
-    L.execute("""MOCK.log = {
+    L.execute("""MOCK.lvl = 8; MOCK.log = {
         { id = 792, title = 'Rite of Strength', complete = false, objs = { { text = 'Bristleback Belt: 1/12', finished = false } } },
         { id = 793, title = 'Break Sharptusk!', complete = false, objs = { { text = "Chief Sharptusk Thornmantle's Head: 0/1", finished = false } } } }
       MOCK.px, MOCK.py = 0.46, 0.56""")                                      # at the edge of the camp
@@ -2779,3 +2833,40 @@ def test_a_quest_needing_a_crafted_item_is_asked_about_once_and_left_out_on_no()
     assert L.eval("GoldfangDB.craftChoice[100]") == "skip"
     assert all(s.st.q != 100 for s in ns.GuideSteps(5).values())
     assert ns.GuideCraftAsk() is None
+
+
+def test_an_item_many_mobs_drop_is_got_where_another_quests_mobs_are_that_drop_it_too():
+    # 2026-12-12 in game, the owner at Tarren Mill with Battle of Hillsbrad (15 Hillsbrad Peasants, the Fields) and
+    # Souvenirs of Death (30 Hillsbrad Human Skulls, from every human in Hillsbrad): the arrow went 785 yards back to a
+    # Syndicate Shadow Mage at Durnholde, the nearest that drops a skull, "couldn't these have been done together?". The
+    # peasants drop them too, and you're going to them anyway: there
+    npcs = {**DB["npcs"],
+            40: {"name": "Hillsbrad Peasant", "min": 25, "max": 26, "zone": 400, "f": None,
+                 "spawns": {400: [(43.0, 50.0), (42.5, 50.5), (43.0, 51.0)]}},
+            41: {"name": "Syndicate Shadow Mage", "min": 25, "max": 26, "zone": 400, "f": None,
+                 "spawns": {400: [(55.0, 50.0), (55.5, 50.5), (56.0, 50.0)]}}}
+    items = {**DB["items"], 50: {"name": "Hillsbrad Human Skull", "n": [41, 40], "o": None}}
+    quests = {**DB["quests"],
+              528: _q("Battle of Hillsbrad", 25, 10, obj={"n": [40]}, counts={40: 15}),
+              546: _q("Souvenirs of Death", 25, 10, obj={"i": [50]}, counts={50: 30})}
+    db = dict(DB, maps={400: 1441, 17: 1413}, steps={"H": "z400 a528 a546 c546 c528 t528 t546"}, quests=quests,
+              npcs=npcs, items=items)
+    L, ns = load_addon(DATA, setup=OPP_SETUP + SETUP)
+    L.eval("loadstring")(QD.render(db, 0), "@Quests.lua")("Goldfang", ns)
+    L.execute("MOCK.fire('ADDON_LOADED', 'Goldfang')")
+    asked(L, ns)
+    L.execute("MOCK.fire('PLAYER_LOGIN')")
+    L.execute("""MOCK.log = {
+        { id = 528, title = 'Battle of Hillsbrad', complete = false, objs = { { text = 'Hillsbrad Peasant slain: 0/15', finished = false } } },
+        { id = 546, title = 'Souvenirs of Death', complete = false, objs = { { text = 'Hillsbrad Human Skull: 0/30', finished = false } } } }
+      MOCK.px, MOCK.py = 0.50, 0.50""")                       # (the mages 50 yards east, the peasants 70 west: 1.5 times at most)
+    ns.GuideInvalidate()
+    w = ns.GuideText(L.table_from({"k": "c", "q": 546}), L.eval("MOCK.log[2]"))[2]
+    assert w.who == "Hillsbrad Peasant"                                     # (they drop it, and they're Battle's)
+    first = ns.GuideSteps(1)[1]
+    assert first.where.who == "Hillsbrad Peasant"
+    # Battle of Hillsbrad done: the skulls from the nearest, the mages
+    L.execute("MOCK.log[1].objs[1].finished = true; MOCK.log[1].complete = true")
+    ns.GuideInvalidate()
+    w = ns.GuideText(L.table_from({"k": "c", "q": 546}), L.eval("MOCK.log[2]"))[2]
+    assert w.who == "Syndicate Shadow Mage"

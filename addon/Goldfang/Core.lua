@@ -588,6 +588,25 @@ function ns.InGroup() return known(IsInGroup and IsInGroup()) end
 function ns.InCombat()
 	return known(InCombatLockdown and InCombatLockdown()) or known(UnitAffectingCombat and UnitAffectingCombat("player")) or false
 end
+-- the moment after a fight: SETTLE_SECS from its end, and while the loot window's open (2026-12-11, the owner: stutters
+-- "when I init a fight or end a fight"; Goldfang Perf in game: the guide's work in single frames of 8-18 ms 0.1 and 1.1 s
+-- after a fight, on top of the game's own combat-end work, the loot window and other addons'). The guide's pass and the
+-- walking searches wait for it: one pass after the loot's in, not one before it and a redraw after
+local SETTLE_SECS = 1.0
+local fightEnded, looting = -100, false
+local settle = CreateFrame and CreateFrame("Frame")
+if settle then
+	for _, e in ipairs({ "PLAYER_REGEN_ENABLED", "LOOT_OPENED", "LOOT_READY", "LOOT_CLOSED" }) do pcall(settle.RegisterEvent, settle, e) end
+	settle:SetScript("OnEvent", function(_, event)
+		if event == "PLAYER_REGEN_ENABLED" then fightEnded = GetTime and GetTime() or 0
+		elseif event == "LOOT_CLOSED" then looting = false
+		else looting = true end
+	end)
+end
+function ns.Settling()
+	if looting then return true end
+	return ((GetTime and GetTime() or 0) - fightEnded) < SETTLE_SECS
+end
 -- party messages (party sync, its walked paths, the gold race): a sender's name without its realm ("Name-Realm"), and
 -- whether it's you: your own messages come back to you, and Forever's names have surnames, so both your full name
 -- (ns.PlayerName) and the game's first name count (2026-12-08: each file had its own copy of both)

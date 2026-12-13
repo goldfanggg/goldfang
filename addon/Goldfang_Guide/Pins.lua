@@ -149,6 +149,11 @@ local lines, marks, shades, unders = {}, {}, {}, {}
 
 -- the next steps on this map: its own, and (2026-12-03, the owner: "sometimes its just pieces or not at all") any on
 -- another map that falls inside it, where it is on this one (a city's on its zone, the next zone's on a continent)
+-- (the step you're on off this map, within OFF_MAP of its size past an edge: there too, off = true, so the line from you
+-- heads for it, the arrow's way, out over the edge. 2026-12-12 in game, the owner in north Silverpine, the step Krusk at
+-- Tarren Mill in Hillsbrad, off the Silverpine map: the line from you ran to the first step on it, one at the Sepulcher
+-- for after, while the guide and the arrow walked you to Krusk: "the map doesn't align with what the guide is telling me")
+local OFF_MAP = 1
 function ns.GuideMapPoints(mapID)
 	local out = {}
 	if not (ns.GuideStepsCached and ns.GuideOn and ns.GuideOn()) then return out end
@@ -160,8 +165,11 @@ function ns.GuideMapPoints(mapID)
 			elseif ns.WorldPos and ns.MapPosOfWorld then
 				local c, wn, ww = ns.WorldPos(w)
 				local x, y = nil, nil
-				if c then x, y = ns.MapPosOfWorld(mapID, c, wn, ww) end
-				if x then out[#out + 1] = { n = i, x = x, y = y, title = s.title, where = w } end
+				if c then x, y = ns.MapPosOfWorld(mapID, c, wn, ww, i == 1 and OFF_MAP or nil) end
+				if x then
+					out[#out + 1] = { n = i, x = x, y = y, title = s.title, where = w,
+						off = x < 0 or x > 100 or y < 0 or y > 100 or nil }
+				end
 			end
 		end
 	end
@@ -331,7 +339,9 @@ function ns.GuideWay(mapID)
 	local pts = ns.GuideMapPoints(mapID)
 	local way = { pts = pts }
 	local yx, yy = youAt(mapID)
-	if yx and pts[1] then
+	-- (from you only to the step you're on: never past it to a later one that happens to be on this map, as if it were
+	-- next; the step you're on too far off it, the later steps' legs alone)
+	if yx and pts[1] and pts[1].n == 1 then
 		local first = string.format("%.2f:%.2f", pts[1].x, pts[1].y)
 		local old, size = yourLeg[mapID], ns.MapYards and ns.MapYards(mapID)
 		local now = GetTime and GetTime() or 0
@@ -425,33 +435,35 @@ local function drawGuide(canvas, mapID, w, h, scale)
 				local alpha = leg == 1 and 0.9 or 0.55
 				for i = 2, #line do seg(line[i - 1], line[i], alpha) end
 			end
-			nm = nm + 1
-			local m = marks[nm]
-			if not m then
-				m = CreateFrame("Frame", nil, canvas)
-				m.tex = m:CreateTexture(nil, "OVERLAY")
-				m.tex:SetAllPoints()
-				m.tex:SetTexture(SHADE)
-				m.text = m:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-				m.text:SetPoint("CENTER")
-				m:EnableMouse(true)
-				m:SetScript("OnEnter", function(self)
-					GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-					GameTooltip:AddLine("Guide step " .. (self.n or ""), 1, 0.82, 0)
-					GameTooltip:AddLine(self.title or "", 0.9, 0.9, 0.9, true)
-					GameTooltip:Show()
-				end)
-				m:SetScript("OnLeave", function() GameTooltip:Hide() end)
-				marks[nm] = m
+			if not p.off then   -- (off the map: its line heads there, no mark out past the edge)
+				nm = nm + 1
+				local m = marks[nm]
+				if not m then
+					m = CreateFrame("Frame", nil, canvas)
+					m.tex = m:CreateTexture(nil, "OVERLAY")
+					m.tex:SetAllPoints()
+					m.tex:SetTexture(SHADE)
+					m.text = m:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+					m.text:SetPoint("CENTER")
+					m:EnableMouse(true)
+					m:SetScript("OnEnter", function(self)
+						GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+						GameTooltip:AddLine("Guide step " .. (self.n or ""), 1, 0.82, 0)
+						GameTooltip:AddLine(self.title or "", 0.9, 0.9, 0.9, true)
+						GameTooltip:Show()
+					end)
+					m:SetScript("OnLeave", function() GameTooltip:Hide() end)
+					marks[nm] = m
+				end
+				m.n, m.title = p.n, p.title
+				m.tex:SetVertexColor(0.15, 0.12, 0.05, 0.85)
+				m.text:SetText("|cffffd200" .. p.n .. "|r")
+				m:SetSize(18 * scale, 18 * scale)
+				m:SetFrameLevel(2020)
+				m:ClearAllPoints()
+				m:SetPoint("CENTER", canvas, "TOPLEFT", p.x / 100 * w, -p.y / 100 * h)
+				m:Show()
 			end
-			m.n, m.title = p.n, p.title
-			m.tex:SetVertexColor(0.15, 0.12, 0.05, 0.85)
-			m.text:SetText("|cffffd200" .. p.n .. "|r")
-			m:SetSize(18 * scale, 18 * scale)
-			m:SetFrameLevel(2020)
-			m:ClearAllPoints()
-			m:SetPoint("CENTER", canvas, "TOPLEFT", p.x / 100 * w, -p.y / 100 * h)
-			m:Show()
 		end
 		-- the current step's objective spawns, shaded
 		local first = ns.GuideStepsCached(1)[1]

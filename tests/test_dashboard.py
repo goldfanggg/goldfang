@@ -292,3 +292,54 @@ def test_the_install_token_is_kept_encrypted_on_windows(tmp_path):
     assert S.state(tmp_path)["token"] == "old-plain"
     if os.name == "nt":
         assert "old-plain" not in (tmp_path / "data" / "share.json").read_text(encoding="utf-8")
+
+
+def _session(st, inst, token):
+    _, ans = st.login_start(inst, token)
+    return "Bearer " + st.login(json.dumps({"code": ans["code"]}).encode(), ip="10.0.0.9")[1]["session"]
+
+
+def test_the_admin_page_shows_names_to_the_author_only_and_a_click_decides_one(tmp_path):
+    # (2026-12-11, the owner: "can we add an admin dashboard to the site where I can skim through and click accept?")
+    st = Store(tmp_path / "s.sqlite", ip_secret=SECRET)
+    me, my_token = _install(st, "authorinstall1")
+    other, other_token = _install(st, "someoneelse01")
+    mine, theirs = _session(st, me, my_token), _session(st, other, other_token)
+    assert st.board_post(other, other_token, json.dumps({"chars": [["0123456789abcdef", "Big Tusk", "us", 30, 120_000, 3.0, 2]]}).encode())[0] == 200
+    assert st.admin_names("Bearer " + "x" * 43)[0] == 401
+    assert st.admin_names(mine)[0] == 403                     # (no admin yet: no one)
+    assert st.add_admin("author") == "authorinstall1"
+    assert st.add_admin("xyz") is None and st.add_admin("nosuchinstall") is None
+    assert st.admin_names(theirs)[0] == 403                   # (only the marked install's account)
+    status, got = st.admin_names(mine)
+    assert status == 200 and [n["name"] for n in got["pending"]] == ["Big Tusk"] and got["decided"] == []
+    assert got["pending"][0]["chars"][0]["level"] == 30
+    # deciding: only the author, only a known name, only the three states
+    body = json.dumps({"name": "big tusk", "state": "ok"}).encode()
+    assert st.admin_review(theirs, body)[0] == 403
+    assert st.admin_review(mine, json.dumps({"name": "Nobody", "state": "ok"}).encode())[0] == 404
+    assert st.admin_review(mine, json.dumps({"name": "Big Tusk", "state": "shown"}).encode())[0] == 400
+    assert st.admin_review(mine, b"not json")[0] == 400
+    assert st.admin_review(mine, body)[0] == 200
+    status, got = st.admin_names(mine)
+    assert got["pending"] == [] and [(n["name"], n["state"]) for n in got["decided"]] == [("Big Tusk", "ok")]
+    assert st.admin_review(mine, json.dumps({"name": "Big Tusk", "state": "pending"}).encode())[0] == 200
+    assert [n["name"] for n in st.admin_names(mine)[1]["pending"]] == ["Big Tusk"]
+
+
+def test_the_admin_page_is_called_across_origins(tmp_path):
+    st = Store(tmp_path / "s.sqlite")
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), A.handler(st, tmp_path / "pub"))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{srv.server_address[1]}"
+    try:
+        req = urllib.request.Request(url + "/v1/admin/names", method="OPTIONS", headers={"Origin": "https://goldfang.gg"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            assert r.status == 204 and "Authorization" in r.headers["Access-Control-Allow-Headers"]
+        for req in (urllib.request.Request(url + "/v1/admin/names"),
+                    urllib.request.Request(url + "/v1/admin/names", data=b"{}", method="POST")):
+            with pytest.raises(urllib.error.HTTPError) as e:
+                urllib.request.urlopen(req, timeout=10)
+            assert e.value.code == 401
+    finally:
+        srv.shutdown()

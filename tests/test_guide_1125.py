@@ -279,22 +279,29 @@ def test_no_guide_pass_on_a_flight_or_in_a_fight_and_one_after():
       UnitOnTaxi = function() return MOCK.taxi end
       UnitAffectingCombat = function() return MOCK.fight end
       MOCK.changes = 0; local changed = ns.GuideChanged
-      ns.GuideChanged = function(...) MOCK.changes = MOCK.changes + 1; return changed(...) end""")
+      ns.GuideChanged = function(...) MOCK.changes = MOCK.changes + 1; return changed(...) end
+      -- (a pass's redraw in three frames since 2026-12-11, its first the box's dear parts: ns.TrackerPrep)
+      local prep = ns.TrackerPrep
+      if prep then ns.TrackerPrep = function(...) MOCK.changes = MOCK.changes + 1; return prep(...) end end""")
+
+    def tick(t):
+        L.execute(f"MOCK.gametime = {t}")
+        ns.GuideTick(t)
     L.execute("MOCK.fight = true; MOCK.gametime = 100; MOCK.fire('QUEST_LOG_UPDATE')")
-    ns.GuideTick(101.5); ns.GuideTick(104)
+    tick(101.5); tick(104)
     assert L.eval("MOCK.changes") == 0                                          # in combat: waits
-    L.execute("MOCK.fight = false; MOCK.fire('PLAYER_REGEN_ENABLED')")
-    # out of it: one pass, a second on as after any event (2026-12-05, the owner's profiler: so the loot after a kill is
-    # in it, not a second pass), a frame at a time, its redraw on the frame after
-    ns.GuideTick(105); ns.GuideTick(105.5)
-    assert L.eval("MOCK.changes") == 0
-    ns.GuideTick(106); ns.GuideTick(106.05); ns.GuideTick(106.1)
+    L.execute("MOCK.fight = false; MOCK.gametime = 104.2; MOCK.fire('PLAYER_REGEN_ENABLED')")
+    # out of it: the moment after the fight first (ns.Settling: a second, and while the loot window's open; 2026-12-11,
+    # Goldfang Perf in game), then one pass with the loot in, a frame at a time, its redraw on the frames after
+    tick(104.5); tick(105)
+    assert L.eval("MOCK.changes") == 0                                          # settling: waits
+    tick(105.3); tick(105.6); tick(105.65); tick(105.7); tick(105.75)
     assert L.eval("MOCK.changes") == 1
     L.execute("MOCK.taxi = true; MOCK.px = 0.9")
-    ns.GuideTick(110); ns.GuideTick(114); ns.GuideTick(118)
+    tick(110); tick(114); tick(118)
     assert L.eval("MOCK.changes") == 1                                          # flying: none
     L.execute("MOCK.taxi = false")
-    ns.GuideTick(120); ns.GuideTick(121); ns.GuideTick(121.05); ns.GuideTick(121.1)
+    tick(120); tick(121); tick(121.05); tick(121.1)
     assert L.eval("MOCK.changes") == 2                                          # landed: one
 
 

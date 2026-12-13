@@ -224,13 +224,15 @@ function ns.CopyWindow(title, note, text)
 		anyCopy.note:SetPoint("TOPLEFT", 12, -32)
 		anyCopy.note:SetPoint("TOPRIGHT", -12, -32)
 		anyCopy.note:SetJustifyH("LEFT")
+		anyCopy.note:SetWordWrap(true)
 		local box = textBox(anyCopy, 120, 2000)
-		box:SetPoint("TOPLEFT", 10, -56)
-		box:SetPoint("TOPRIGHT", -10, -56)
+		box:SetPoint("TOPLEFT", anyCopy.note, "BOTTOMLEFT", -2, -10)   -- (below the note, however long: 2026-12-12)
+		box:SetPoint("TOPRIGHT", anyCopy.note, "BOTTOMRIGHT", 2, -10)
 		anyCopy.box = box
 	end
 	if anyCopy.titleBar and anyCopy.titleBar.title then anyCopy.titleBar.title:SetText(title or "Copy") end
 	anyCopy.note:SetText(note or "Press Ctrl+C to copy it.")
+	anyCopy:SetHeight(32 + math.ceil(anyCopy.note:GetStringHeight() or 14) + 10 + 120 + 14)
 	local edit = anyCopy.box.edit
 	edit:SetText(text or "")
 	anyCopy:Show()

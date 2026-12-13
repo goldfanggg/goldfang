@@ -82,3 +82,27 @@ def test_the_guide_moves_the_arrow_on_once_a_group_is_worked_out():
         ns.GuideTick(t + 0.02)   # (the pass, a frame at a time)
     w = ns.GuideSteps(1)[1].where
     assert abs(w.x - 45.5) < 0.2 and abs(w.y - 45.2) < 0.2               # worked out: the next camp
+
+
+def test_a_named_mob_not_at_the_nearer_of_its_spots_sends_the_arrow_to_the_next():
+    # 2026-12-12 in game, the owner in Durnholde Keep's building at Jailor Eston's nearer spot (75.3, 41.7), the jailor
+    # at the other (79.6, 41.8): "telling me to go here but the jailor isnt here?". Two spots make no group; the nearer
+    # one is watched as a group is, and 15 seconds there with him not in view sets it aside
+    L, ns = boot()
+    L.execute("""MOCK.gametime = 1000; GetCVar = function() return '1' end
+      UnitAffectingCombat = function() return false end""")
+    ns.WantedInView = L.eval("function() return 0 end")
+    pts = L.table_from([79.6, 41.8, 75.3, 41.7])
+    assert ns.SpawnGroup(pts, 75.0, 41.7, 400) is None                   # (two spots: no group)
+    s = ns.SpawnSpot(pts, 75.0, 41.7, 400)
+    assert (s.x, s.y) == (75.3, 41.7)
+    where = L.eval("function(x, y) return { area = 400, x = x, y = y, group = true, spot = true } end")(s.x, s.y)
+    ids = L.eval("{ [2427] = true }")
+    assert not ns.SpawnWatch(where, ids, 75.0, 41.7, 1000)              # there, nobody in view: 15 s starts
+    assert not ns.SpawnWatch(where, ids, 75.0, 41.7, 1010)
+    assert ns.SpawnWatch(where, ids, 75.0, 41.7, 1016)                   # not here: set aside
+    L.execute("MOCK.gametime = 1016")
+    s2 = ns.SpawnSpot(pts, 75.0, 41.7, 400)
+    assert (s2.x, s2.y) == (79.6, 41.8)                                  # the other spot
+    # not at the spot (3 map percent off): never set aside
+    assert not ns.SpawnWatch(where, ids, 72.0, 41.7, 1100) and not ns.SpawnWatch(where, ids, 72.0, 41.7, 1200)

@@ -59,8 +59,23 @@ local function slow(tag, ev, d)
 end
 P.slow = slow
 ns.SpeedSlow = function(tag, d) slow(tag, nil, d) end   -- (a moment timed by its own code: the guide pass's stretches)
+-- every timed call's running total, by tag and event: { ms, calls } (2026-12-11, the owner on stutters as fights end,
+-- "maybe we can build something separate to monitor performance of addons that's useful to you??": the developer addon
+-- dev/GoldfangPerf reads it before and after each fight's end, GoldfangSpeedTotals, to say which of Goldfang's parts ran)
+-- (kept only once a tool has asked for them, the first call to GoldfangSpeedTotals: a player without one pays a test a
+-- call, tests/test_speed.py's limits)
+local totals, keeping = {}, false
+local function add(tag, ev, d)
+	local t = totals[tag]
+	if not t then t = {}; totals[tag] = t end
+	local r = t[ev or ""]
+	if not r then r = { 0, 0 }; t[ev or ""] = r end
+	r[1], r[2] = r[1] + d, r[2] + 1
+end
+GoldfangSpeedTotals = function() keeping = true; return totals end
 local function done(tag, ev, t0, ...)
 	local d = debugprofilestop() - t0
+	if keeping then add(tag, ev, d) end
 	if d > SLOW_MS then slow(tag, ev, d) end
 	return ...
 end
@@ -89,6 +104,7 @@ function P.update(tag, fn)
 		local t0 = debugprofilestop()
 		fn(self, dt)
 		local d = debugprofilestop() - t0
+		if keeping then add(tag, nil, d) end
 		if d > SLOW_MS then slow(tag, nil, d) end
 	end
 	P.wrapped[w] = true

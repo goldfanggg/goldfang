@@ -164,7 +164,7 @@ local function stillUsed(id)
 	local buckets = mt and mt.packed
 	if not buckets then return true end   -- (no quest rows to judge by: kept)
 	local level = UnitLevel and UnitLevel("player") or 1
-	local grey = ns.GreyLevel and ns.GreyLevel(level) or 0
+	local grey = ns.QuestGreyLevel and ns.QuestGreyLevel(level) or 0
 	local key = tostring(id)
 	local seen = {}
 	for _, b in ipairs(buckets) do

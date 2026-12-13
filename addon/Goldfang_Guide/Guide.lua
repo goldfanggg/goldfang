@@ -23,7 +23,9 @@ local cache
 -- a pass a frame at a time (2026-12-02 in game, the owner: "the latest releases ... are making me stutter": a pass took
 -- 100 ms at 20 and 570 at 55, a second after every kill for a quest and each 60 yards you went): the steps on show
 -- (showing) stay till the new ones are worked out, PASS_MS a frame (ns.GuideRefreshLater, GuideTick)
-local PASS_MS = 4   -- (5 before 2026-12-07: with the walk searches, the pins and the minimap in the same frame, ~9 ms)
+local PASS_MS = 4   -- (5 before 2026-12-07: with the walk searches, the pins and the minimap in the same frame, ~9 ms.
+-- 2.5 tried 2026-12-12, the owner's Goldfang Perf, ~6 slices of 4-5 ms after each fight: worst frames -37%, but +23 to
+-- +35% work running around, the passes' leftovers spread over more frames; 3 the same work and no better frames)
 local PASS_MIN = 1   -- ms: the least share a frame, whatever else took the frame (ns.FrameUsed: the pins, the Next box)
 local showing, pass, slicing, sliceEnd
 local holdAgain = false   -- (a pass working its list out again for a hold it began)
@@ -89,6 +91,9 @@ end
 function ns.GuideSteps(n)
 	if not ns.GuideOn() then return {} end
 	n = n or 3
+	-- (asked outright while the first pass is still on its way (GuideWarm): worked out now, as before it, that pass
+	-- dropped. Only the Next box's first draw waits for it, Tracker.lua)
+	if showing and showing.warming and not slicing then showing, pass = nil, nil end
 	if cache and cache.n >= n then return fromCache(cache, n) end
 	if showing and not slicing and showing.n >= n then return fromCache(showing, n) end
 	-- (8 at least, whoever asks: the map's and the minimap's route lines too. A pass for 3 cached 3, and their 8 found
@@ -105,6 +110,7 @@ function ns.GuideSteps(n)
 	-- every step that's yours to do now, and per leg of the route what's left in it: quests, gold and XP (all in); your
 	-- class quests aside: here, a trainer or a hand-in elsewhere, objectives elsewhere
 	local todo, legs, clsHere, clsAway, clsLater = {}, {}, {}, {}, {}
+	local trainT   -- (the training step, when one's due: a long trip out waits for it when the trainer's near)
 	local held, heldSeen = {}, {}   -- (steps held for a camp well over you, in the route's order: heldAt)
 	-- (each zone's quests left, gold and XP: legs, from the steps in todo)
 	local function addToLeg(lg, t)
@@ -209,13 +215,16 @@ function ns.GuideSteps(n)
 			where = w
 			if not (w and here and w.area == here) then
 				s = "skip"
-			elseif st.k == "c" and not neededLater(level)[st.q] and not ns.GuideLowPays(st.q, level) then
+			-- (needed later by the quest after it in its chain alone: that one's in what it pays, GuideLowWorth)
+			elseif st.k == "c" and not (neededLater(level)[st.q] and not ns.GuideChainNext(st.q))
+				and not ns.GuideLowPays(st.q, level) then
 				-- (over-levelled, the levelling route: its objectives only when they're right here, LOW_NEAR; else the
 				-- cleanup offers to drop it. 2026-11-27, the owner: "If we over-level an area and the quests are no longer
 				-- optimal we can drop them (if plan is levelling)". Grey is where the route itself stops taking a quest:
 				-- wowgold.journey's available(), Q.lvl > grey_level)
+				-- (and right here only when what's left of it is quick: ns.GuideLowQuick, 2026-12-12)
 				local y = ns.ArrowBearing and ns.ArrowBearing(w)
-				if not (y and y <= LOW_NEAR) then s = "skip" end
+				if not (y and y <= LOW_NEAR and ns.GuideLowQuick(st.q, log[st.q])) then s = "skip" end
 			end
 		end
 		-- (the steps a light pass looks at again)
@@ -331,6 +340,7 @@ function ns.GuideSteps(n)
 	local train = ns.TrainDue and ns.TrainDue()
 	if train then
 		local t = { st = { k = "train", q = 0 }, key = "train", special = train, where = train.where, train = true }
+		trainT = t
 		-- (at the trainer: ahead of the class quests here too, 2026-11-27 in game, the owner at Dark Cleric Beryl: "it's not
 		-- asking me to train"; Garments of Darkness's Deathguard Kel, 223 yards off, came first, and the accepts by you
 		-- before that walk)
@@ -582,6 +592,25 @@ function ns.GuideSteps(n)
 		-- the guide sent you 4,900 yards back)
 		local at = handinsHere
 		while order[at + 1] and order[at + 1].beforeTravel do at = at + 1 end
+		-- (and before a long trip out, a flight, a boat or zeppelin or your hearth, training due at a trainer a short way
+		-- off, GuideTrain.lua's TRAIN_LEAVE: 2026-12-12 in game, the owner in Orgrimmar, the zeppelin to Undercity
+		-- first and the trainer ~600 yards off after it, so the map's line went to the trainer and the box to the tower)
+		local leaving = false
+		for _, s in ipairs(tr) do
+			local k = s.st and s.st.k
+			if k == "fly" or k == "boat" or k == "hearth" then leaving = true end
+		end
+		if leaving and trainT and trainT.special and trainT.special.near and not trainT.beforeTravel then
+			for i, t in ipairs(order) do
+				if t == trainT then
+					table.remove(order, i)
+					if i <= at then at = at - 1 end
+					break
+				end
+			end
+			table.insert(order, at + 1, trainT)
+			at = at + 1
+		end
 		for i = #tr, 1, -1 do table.insert(order, at + 1, tr[i]) end
 	end
 	-- an item in your bags that starts a quest you don't have: use it first (2026-11-24 in game, the owner: "do we have
@@ -593,11 +622,24 @@ function ns.GuideSteps(n)
 	-- Stone: use Note Scrap", the quest level 23 needing 20 and the item too, so the game wouldn't take it): its
 	-- required level, the quests before it, your class and race (ns.QuestEligible), and no more than RED_GAP over you.
 	-- Till then it waits in your bags
+	-- (2026-12-11 in game, the owner at 27 in Ashenvale with the Befouled Water Globe, from Tideress, a rare, so off the
+	-- route: "Why isn't this quest included". One off the route with nothing to do but hand it in, its NPC on the map
+	-- you're on, is started too: its hand-in comes with this map's steps, ns.GuideHandinsFirst, as any quest of yours
+	-- there that's ready. Elsewhere, or with objectives first, it waits in your bags)
 	ns.GuideSlice("items that start quests")
 	for _, s in ipairs(questStarters(log)) do
 		local lvl = ns.QuestLevelOf(s.q)
 		local Q = ns.Quest(s.q)
-		if not skipped[s.q] and GS.InGuide(s.q) and not (lvl and grey(lvl, level)) and ns.GuideCanTake(Q, level) then
+		local handedInHere = false
+		if not GS.InGuide(s.q) and Q and here then
+			local o = Q.obj or {}
+			local nothing = not ((o[1] and o[1][1]) or (o[2] and o[2][1]) or (o[3] and o[3][1]))
+			if nothing then
+				local _, _, w = ns.GuideText({ k = "t", q = s.q, leg = 0 }, nil)
+				handedInHere = w ~= nil and w.area == here
+			end
+		end
+		if not skipped[s.q] and (GS.InGuide(s.q) or handedInHere) and not (lvl and grey(lvl, level)) and ns.GuideCanTake(Q, level) then
 			local item = ns.ItemInfo(s.item) or "the item"
 			table.insert(order, 1, { st = { k = "use", q = s.q }, key = "use", special = {
 				title = "Start " .. (Q and Q.name or "a quest") .. ": use " .. item,
@@ -1202,7 +1244,8 @@ function ns.GuideChanged()
 	if ns.QBatch then return ns.QBatch(changed) end
 	return changed()
 end
-changed = function()
+-- the box and the arrow (the redraw's first frame after a pass: changedBox; the rest the frame after, changedRest)
+local function changedBox()
 	if ns.RefreshTracker then
 		local ok, err = pcall(ns.RefreshTracker)
 		if not ok then guideError(err) end
@@ -1211,12 +1254,18 @@ changed = function()
 		local ok, err = pcall(pointArrow)
 		if not ok then guideError(err) end
 	end
+end
+local function changedRest()
 	if ns.UpdateGuideButtons then pcall(ns.UpdateGuideButtons) end   -- the quest item and target buttons (Buttons.lua)
 	if ns.GuideMapStale then ns.GuideMapStale() end                  -- the open world map's way, drawn again (Pins.lua)
 	if ns.PartySend then ns.PartySend() end                          -- your group's Goldfang (Party.lua)
 	-- the Next box opened out into the window shows the guide too (2026-11-22 in game: three Training Weapons looted, the
 	-- window still said 2/6: only the folded box, hidden then, was redrawn)
 	if GoldfangDetailsFrame and GoldfangDetailsFrame:IsShown() and ns.RefreshPlan then pcall(ns.RefreshPlan) end   -- (Today shows the guide's step)
+end
+changed = function()
+	changedBox()
+	changedRest()
 end
 
 -- your quests changed, or your level: work the step out again (a second later: the log settles after an event)
@@ -1228,6 +1277,7 @@ for _, e in ipairs({ "QUEST_ACCEPTED", "QUEST_TURNED_IN", "QUEST_REMOVED", "QUES
 	pcall(f.RegisterEvent, f, e)
 end
 local due   -- when to work it out again (no timer: the frame's update checks)
+local anyEvents = 0   -- (each of the guide's events: a staged redraw dropped when one came between its frames)
 -- (2026-11-22: once due, more events don't push it back: the log can update every moment while you loot and fight, and
 -- the step waited for a quiet second that didn't come)
 -- (what quests to come need, neededLater, goes by the quests you've done, your level and the route: worked out again when
@@ -1236,6 +1286,7 @@ local due   -- when to work it out again (no timer: the frame's update checks)
 local COUNTS_FOR_NEED = { QUEST_LOG_UPDATE = false, BAG_UPDATE_DELAYED = false, PLAYER_REGEN_ENABLED = false,
 	PLAYER_CONTROL_GAINED = false }
 f:SetScript("OnEvent", function(_, event)
+	anyEvents = anyEvents + 1
 	if COUNTS_FOR_NEED[event] ~= false then GS.needDirty, GS.doneGen = true, (GS.doneGen or 0) + 1 end
 	if COUNTS_FOR_NEED[event] ~= false or event == "BAG_UPDATE_DELAYED" then GS.eventGen = (GS.eventGen or 0) + 1 end   -- (GuideUnneeded's kept maps: a quest's, your bags')
 	if ns.db and not due then due = (GetTime and GetTime() or 0) + 1 end
@@ -1248,7 +1299,14 @@ local moveAt, lastPos = 0, nil
 -- a second after each loot in combat; at 60 fps that's a dropped frame): what came in waits, and one pass runs once
 -- you've landed or the fight's over
 local held
+local movedAgain = false   -- (asked again while a pass was on its way: another once it's done, GuideRefreshLater)
+local stage, stageGen
+local skippedLast = false   -- (a pass's redraw left to the next one: GuidePassStep)
+local changedGen   -- (the guide's events when the redraw due was asked for, anyEvents)
 local changedDue   -- (a pass ended a frame at a time: its redraw on the next frame, GuidePassStep)
+-- (that redraw in three frames: the box's dear parts worked out, ns.TrackerPrep; the box and the arrow; the buttons, the
+-- map, your group and the window. 2026-12-11, Goldfang Perf in game: the whole redraw in one frame, 8-18 ms)
+stage = nil
 local redrawWaited = false   -- (and a frame more if that one was already taken: GuideTick)
 local PASS_WAITS, passWaits = 3, 0   -- (a pass's share waits for a frame that isn't taken: GuideTick)
 -- this frame's taken: another big job claimed it (the map pins, after waiting for one) or already took a whole share
@@ -1258,8 +1316,9 @@ end
 -- (nor in a raid, a battleground or an arena: no quests to route there; the pass once you're out, 2026-12-09)
 local function busy()
 	return ns.Known(UnitOnTaxi and UnitOnTaxi("player")) or ns.InCombat()   -- (guarded: Core.lua; 2026-12-08)
-		or (ns.InBigInstance and ns.InBigInstance()) or false
+		or (ns.InBigInstance and ns.InBigInstance()) or (ns.Settling and ns.Settling()) or false
 end
+local settled = false   -- (held by the moment after a fight, ns.Settling: the pass at once once it's over, the loot in)
 -- work the steps out again a frame at a time (the steps of now on show meanwhile); none on show: on the next look
 function ns.GuideRefreshLater()
 	-- (nothing worked out and nothing on show: at once, but not in a fight or on a flight, where it was a whole pass in
@@ -1268,13 +1327,29 @@ function ns.GuideRefreshLater()
 		if busy() then held = true; return end
 		ns.GuideInvalidate(true); ns.GuideChanged(); return
 	end
+	-- (a pass on its way: finished, then another, not thrown away and begun again. Each MOVE_YARDS on the move and each
+	-- of the guide's events began one afresh, wasted work, 2026-12-12. GuideInvalidate still drops it at once)
+	if pass then movedAgain = true; return end
 	showing = cache or showing
 	cache = nil
 	holdAgain = false   -- (a pass replaced mid-way can't leave it on: 2026-12-05, the review)
 	-- (its own spare quests and path while it runs: a pass between its frames sees the ones of the steps on show)
-	pass = { co = coroutine.create(function() return ns.GuideSteps(showing.n) end), spare = GS.spareOn, comp = GS.completionist }
+	pass = { co = coroutine.create(function() return ns.GuideSteps(showing.n) end), spare = GS.spareOn, comp = GS.completionist,
+		events = anyEvents }
 end
 ns.GuideRefreshBusy = function() return pass ~= nil end   -- (tests)
+-- the first pass after a login or /reload a frame at a time too, nothing on show meanwhile but "working out" (the Next
+-- box's line, Tracker.lua): it was the whole route in the login's frame, 2026-12-12, the owner's Goldfang Perf and
+-- Details > Speed, PLAYER_LOGIN up to 207 ms and the box's first draw 230. GuideTodo and the class list say nothing yet
+-- (nil, as before anything was worked out), so nothing's dropped or kept by an empty list
+function ns.GuideWarm()
+	if cache or showing or pass or not ns.GuideOn() then return false end
+	showing = { n = 8, list = {}, warming = true }
+	pass = { co = coroutine.create(function() return ns.GuideSteps(8) end), spare = GS.spareOn, comp = GS.completionist,
+		events = anyEvents }
+	return true
+end
+function ns.GuideWarming() return cache == nil and showing ~= nil and showing.warming == true end
 -- something that decides the steps changed as you play (a flight path learned, your hearth used, a town visit's stop
 -- done, your gear worn out, a giver away or back, your group's steps): all of them worked out again, a whole pass as
 -- GuideInvalidate has it, but a frame at a time with the steps of now on show meanwhile (GuideRefreshLater; none on show:
@@ -1289,8 +1364,9 @@ end
 -- the guide will redraw the Next box in a moment (a pass running or due, out of a fight and off a flight): its own
 -- timed redraw waits for it (Tracker.lua)
 function ns.GuideRedrawSoon()
-	if busy() then return false end
-	return changedDue or pass ~= nil or due ~= nil
+	-- (in a fight, on a flight or in a raid nothing's drawn till it's over; after a fight's end, held, it is: soon)
+	if ns.Known(UnitOnTaxi and UnitOnTaxi("player")) or ns.InCombat() or (ns.InBigInstance and ns.InBigInstance()) then return false end
+	return changedDue or pass ~= nil or due ~= nil or held == true or stage ~= nil
 end
 -- the pass's next share (ms: PASS_MS less what Goldfang's other big jobs took of this frame, ns.FrameUsed; tests:
 -- math.huge)
@@ -1318,6 +1394,7 @@ function ns.GuidePassStep(ms)
 		return
 	end
 	pass, showing = nil, nil
+	if movedAgain then movedAgain = false; due = due or ((GetTime and GetTime() or 0)) end   -- (asked again meanwhile)
 	if not ok then
 		cache, holdAgain = nil, false
 		error(err)
@@ -1325,20 +1402,49 @@ function ns.GuidePassStep(ms)
 	-- (the redraw it brings, the Next box, the arrow and the buttons, on the next frame: not on top of this frame's share of
 	-- the pass. 2026-12-05, the owner's profiler while questing in a camp: the two together were the guide's biggest
 	-- frame after a kill. Tests asking for a share (ms) get it at once)
-	if ms then ns.GuideChanged() else changedDue = true end
+	-- (your quests changed while it was worked out and the next pass is due: its redraw left to that one, once in a row.
+	-- Drawn, the box worked the new log out cold in one frame: the speed check's camp, its log swapped in, ~7 M
+	-- instructions; 2026-12-11)
+	if not ms and p.events ~= anyEvents and due and not skippedLast then skippedLast = true; return end
+	skippedLast = false
+	if ms then ns.GuideChanged() else changedDue, changedGen = true, anyEvents end
 end
 
 function ns.GuideTick(now)
 	now = now or (GetTime and GetTime() or 0)
 	-- (a pass that ended last frame: GuidePassStep. Not in a frame the pins or the Next box already took, ns.FrameUsed)
+	local timed = ns.FrameTimed or function(fn) return fn() end
+	if stage == "box" then
+		-- (your quests or bags changed since the frame before: dropped, the pass due for that change redraws it. Drawn,
+		-- the box worked the new log out cold in one frame, ~7 M instructions in the speed check's camp)
+		if anyEvents ~= stageGen then stage = nil; return end
+		stage = "rest"
+		timed(function() if ns.QBatch then ns.QBatch(changedBox) else changedBox() end end)
+		return
+	elseif stage == "rest" then
+		stage = nil
+		timed(function() if ns.QBatch then ns.QBatch(changedRest) else changedRest() end end)
+		return
+	end
 	if changedDue then
 		-- (a frame at most: then whatever the frame holds)
 		if not redrawWaited and frameTaken() then redrawWaited = true; return end
 		changedDue, redrawWaited = false, false
-		if ns.FrameTimed then ns.FrameTimed(ns.GuideChanged) else ns.GuideChanged() end
+		-- (your quests changed since its pass ended and the next is due: that one redraws, as above)
+		if changedGen ~= anyEvents and due and not skippedLast then skippedLast = true; return end
+		if ns.TrackerPrep then
+			stage, stageGen = "box", anyEvents
+			timed(ns.TrackerPrep)
+		else
+			timed(ns.GuideChanged)
+		end
 		return
 	end
-	if busy() then held = true; return end
+	if busy() then
+		held = true
+		settled = not ns.InCombat() and ns.Settling and ns.Settling() or settled
+		return
+	end
 	-- (not in a fight or on a flight: the steps on show wait till then. Nor in a frame another big job claimed or already
 	-- took a whole share of, ns.FrameClaimed, ns.FrameUsed: the next one, PASS_WAITS frames in a row at most)
 	if pass then
@@ -1351,8 +1457,10 @@ function ns.GuideTick(now)
 	end
 	if held then   -- (landed, or out of combat: a second on, as after any event, so the loot's bags and coin that follow
 		-- a kill are in the same pass and not a second one: 2026-12-05, the owner's profiler while questing in a camp)
+		-- (after a fight's settled, ns.Settling, the loot's in already: a moment on, 2026-12-11)
 		held = nil
-		if ns.db then due = now + 1 end
+		if ns.db then due = now + (settled and 0.25 or 1) end
+		settled = false
 	end
 	if due and now >= due then
 		due = nil
@@ -1376,6 +1484,9 @@ function ns.GuideTick(now)
 	if not c then return end
 	if lastPos and (c ~= lastPos[1] or (n - lastPos[2]) ^ 2 + (w - lastPos[3]) ^ 2 > MOVE_YARDS ^ 2) then
 		lastPos = { c, n, w }
+		-- (a pass on its way: finished, then one from where you are by then, not thrown away and begun again. Each
+		-- MOVE_YARDS on the move began one afresh, and with the pass's share smaller it rarely got done: the speed
+		-- check's level 60 running around +23% work, 2026-12-12)
 		ns.GuideRefreshLater()
 	elseif not lastPos then
 		lastPos = { c, n, w }

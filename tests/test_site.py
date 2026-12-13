@@ -8,7 +8,10 @@ def test_the_site_builds_says_nothing_of_other_addons_and_links_this_version(tmp
     out = S.build(tmp_path / "site")
     pages = {p.name: p.read_text(encoding="utf-8") for p in out.glob("*.html")}
     assert set(pages) == {"index.html", "download.html", "guide.html", "privacy.html", "changelog.html", "credits.html"} | (
-        {"leaderboard.html"} if S.LEADERBOARD else set()) | ({"me.html"} if S.DASHBOARD else set())
+        {"leaderboard.html"} if S.LEADERBOARD else set()) | ({"me.html", "admin.html"} if S.DASHBOARD else set())
+    if S.DASHBOARD:   # (2026-12-11: the admin page, never linked or listed)
+        assert 'name="robots" content="noindex"' in pages["admin.html"] and "admin.html" not in (out / "sitemap.xml").read_text()
+        assert not any('href="admin.html"' in t for n, t in pages.items())
     if S.DASHBOARD and not S.DASHBOARD_LINKED:   # (2026-12-02: built, reached from the companion, not listed anywhere)
         assert 'name="robots" content="noindex"' in pages["me.html"] and "me.html" not in (out / "sitemap.xml").read_text()
         assert not any('href="me.html"' in t for n, t in pages.items() if n != "me.html")
@@ -62,3 +65,18 @@ def test_a_link_in_the_docs_cant_break_out_of_its_address():
     assert 'href="https://a.com/&quot;onmouseover=&quot;alert(1"' in out and '"onmouseover="' not in out
     assert 'href="https://a.com/?a=1&amp;b=2"' in S.markdown("[x](https://a.com/?a=1&b=2)")
     assert '<a href="https://goldfang.gg/me.html">' in S.markdown("at https://goldfang.gg/me.html, then")
+
+
+def test_first_finds_names_every_hoard_item():
+    # (2026-12-12: HoardData.lua's packed rows came in after the parser, which then found none: "Item 11165" on the page)
+    names = S.hoard_names()
+    assert len(names) > 500 and names["11165"] == ["Formula: Enchant Weapon - Lesser Elemental Slayer",
+                                                   "Enchanting recipes in the wild"]
+
+
+def test_the_site_offers_the_version_it_is_told_and_hides_later_changelog_entries(monkeypatch):
+    # (2026-12-12: a deploy after a beta-only publish offered everyone the beta; deploy_site now sets the Stable one)
+    monkeypatch.setenv("GF_SITE_VERSION", "0.29.69")
+    assert S.version() == "0.29.69"
+    vers = re.findall(r'class="ver">([^<]+)', S.changelog())
+    assert vers[0] == "0.29.69" and all(S._vkey(v) <= S._vkey("0.29.69") for v in vers)

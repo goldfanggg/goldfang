@@ -323,6 +323,26 @@ local lastTo, lastN = {}, 0   -- (the places -> the walks there last worked out,
 -- ahead of the arrow's and the map's; 2026-12-07, the speed check. The next pass asks from where you are by then)
 local trvWaiting
 local WALK_AGAIN, WALK_FOR = 100, 30
+-- (kept while you're within WALK_AGAIN yards of where they were worked out: by the 100-yard square you were in before,
+-- and 30 seconds, so a step over a square's edge in a fight searched again. 2026-12-12, the owner's Goldfang Perf,
+-- "Walking routes" after every fight; Services.lua the same. Not a share of a long walk as there, nor 5 minutes: walks
+-- kept from a kilometre off, or from minutes before, swung the clock's walk-or-fly and the guide planned again and
+-- again, the speed check's level 60 +956% and the owner's Tauren at 28 +230%)
+-- (the walks to the same places from a few starts, FROM_KEPT: the clock asks from you, a dock and a flight master in
+-- one pass, and one kept answer a place had each start push out the last: a search every pass, the speed check's level
+-- 60 +956%, 2026-12-12)
+local FROM_KEPT = 4
+-- the kept answer in list (each { at, px, py, v }) from within reach of (px, py) and not older than WALK_FOR, or nil
+local function keptFrom(list, px, py, reach, now)
+	for _, e in ipairs(list or {}) do
+		if now - e[1] < WALK_FOR and math.sqrt((px - e[2]) ^ 2 + (py - e[3]) ^ 2) <= reach then return e[4] end
+	end
+	return nil
+end
+local function keepFrom(list, px, py, v, now)
+	table.insert(list, 1, { now, px, py, v })
+	while #list > FROM_KEPT do table.remove(list) end
+end
 -- (both had one more each time you'd gone 100 yards or the places changed, kept for the session: 2026-12-04, the owner:
 -- "trim and optimize". Past WALK_KEEP, the walks older than WALK_FOR go, and lastTo starts again)
 local WALK_KEEP = 128
@@ -350,17 +370,16 @@ local function walksFrom(p, points, cap)
 	-- (the same walks while you're within WALK_AGAIN yards, to the same places, for WALK_FOR seconds: the guide asks
 	-- often; 25 yards and 15 seconds before, 2026-12-02: a search each time, the stutter)
 	local to = table.concat(parts, ":")
-	local key = math.floor(px / WALK_AGAIN) .. ":" .. math.floor(py / WALK_AGAIN) .. ":" .. to
-		.. (cap and (":" .. math.floor(cap / 100)) or "")
+	local key = pc .. ":" .. to .. (cap and (":" .. math.floor(cap / 100)) or "")
 	-- (the last walks there from about here, LAST_NEAR: from the dock, not from you; 2026-12-05, the review: keyed by the
 	-- places alone, a zeppelin's dock-to-step walk could stand in for yours to the same step)
 	local near = math.floor(px / LAST_NEAR) .. ":" .. math.floor(py / LAST_NEAR) .. ":" .. to
 	local now = GetTime and GetTime() or 0
-	local c = walkCache[key]
-	if c and now - c.at < WALK_FOR then return c.out, true end
-	if #targets == 0 then return out, true end
 	local far = 0
 	for _, v in pairs(out) do if v and v > far then far = v end end
+	local kept = keptFrom(walkCache[key], px, py, WALK_AGAIN, now)
+	if kept then return kept, true end
+	if #targets == 0 then return out, true end
 	-- (8,000 yards at most: a walk longer than that is a flight anyway, and a search that far is slow)
 	local limit = math.min(8000, math.max(4000, far * 3))
 	if cap then limit = math.min(limit, cap) end
@@ -373,10 +392,11 @@ local function walksFrom(p, points, cap)
 		if not walkCache[key] then
 			walkN = walkN + 1
 			if walkN > WALK_KEEP then
-				for k, v in pairs(walkCache) do if now - v.at >= WALK_FOR then walkCache[k] = nil; walkN = walkN - 1 end end
+				for k, v in pairs(walkCache) do if now - v[1][1] >= WALK_FOR then walkCache[k] = nil; walkN = walkN - 1 end end
 			end
+			walkCache[key] = {}
 		end
-		walkCache[key] = { at = now, out = got }
+		keepFrom(walkCache[key], px, py, got, now)
 		if not lastTo[near] then
 			lastN = lastN + 1
 			if lastN > WALK_KEEP then lastTo, lastN = {}, 1 end
@@ -384,11 +404,13 @@ local function walksFrom(p, points, cap)
 		lastTo[near] = got
 		return got
 	end
-	if not ns.WalkLater then return settle(ns.WalkFrom(pc, px, py, targets, limit)), true end
+	local sx, sy = px, py   -- (from where the last search near here started: one search shared, Walk.lua)
+	if ns.WalkOrigin then sx, sy = ns.WalkOrigin(pc, px, py) end
+	if not ns.WalkLater then return settle(ns.WalkFrom(pc, sx, sy, targets, limit)), true end
 	-- (a frame at a time, Walk.lua: the last walks to the same places meanwhile, or the straight lines)
 	if not (trvWaiting and ns.WalkBusy and ns.WalkBusy(trvWaiting)) then
 		trvWaiting = "trv:" .. key
-		ns.WalkLater(trvWaiting, function() return ns.WalkFrom(pc, px, py, targets, limit) end, function(walked)
+		ns.WalkLater(trvWaiting, function() return ns.WalkFrom(pc, sx, sy, targets, limit) end, function(walked)
 			settle(walked)   -- (the guide's next look has it: not worked out again for it, that's the dear part)
 		end)
 	end
@@ -399,7 +421,7 @@ end
 -- search to it (Walk.lua's WalkPath, the same cells and costs as WalkFrom's), nothing of it kept but the number
 -- (2026-12-05, the speed check: the clock's first look at each step, a WalkFrom from you each time, kept a search's
 -- field of up to 60,000 cells after the session, +1.3 MB). Past the same limit as walksFrom's, UNWALKED times the line
-local oneY, oneAt, oneN = {}, {}, 0
+local oneY, oneN = {}, 0
 local CAP_SLACK = 50   -- yards over the walk to the step a leg's search goes (the two searches add the same steps in another order)
 local function walkTo(p, q)
 	local straight = between(p, q)
@@ -409,17 +431,21 @@ local function walkTo(p, q)
 	-- (no walking map there: the straight line, as walksFrom)
 	if not (pc and qc == pc and ns.WalkPath and ns.WalkHasMap and ns.WalkHasMap(pc)) then return straight, true end
 	local f = math.floor
-	local key = f(px / WALK_AGAIN) .. ":" .. f(py / WALK_AGAIN) .. ":" .. pc .. ":" .. f(qx / 25) .. "," .. f(qy / 25)
+	-- (by the place, from where it was worked out: kept while you're within WALK_AGAIN yards of there
+	-- of the walk, from a few starts: keptFrom)
+	local key = pc .. ":" .. f(qx / 25) .. "," .. f(qy / 25)
 	local now = GetTime and GetTime() or 0
-	if oneY[key] and now - oneAt[key] < WALK_FOR then return oneY[key], true end
+	local kept = keptFrom(oneY[key], px, py, WALK_AGAIN, now)
+	if kept then return kept, true end
 	local limit = math.min(8000, math.max(4000, straight * 3))
 	local function settle(_, len)
 		local y = (len and len <= limit) and len or straight * UNWALKED
 		if not oneY[key] then
 			oneN = oneN + 1
-			if oneN > WALK_KEEP then oneY, oneAt, oneN = {}, {}, 1 end
+			if oneN > WALK_KEEP then oneY, oneN = {}, 1 end
+			oneY[key] = {}
 		end
-		oneY[key], oneAt[key] = y, now
+		keepFrom(oneY[key], px, py, y, now)
 		return y
 	end
 	if not ns.WalkLater then return settle(ns.WalkPath(pc, px, py, qx, qy)), true end

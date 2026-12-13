@@ -3,6 +3,7 @@ on a lit card, the detail on hover). 2026-11-25, the trimmed default and a Skip 
 to go"; work/night/guide_screen_proposal.html): four rows with the guide on, the step with where it is (place, yards,
 coordinates), one row of context, "then X · then Y", a status line with Skip and Open; everything else on hover or in
 Open. With the guide off the box stays the gold plan."""
+import math
 import re
 
 from tests.test_guide import boot_with_steps
@@ -132,6 +133,15 @@ def test_the_step_says_where_place_yards_and_coordinates_and_follows_you():
     L.execute("MOCK.yd = 4")                                                       # there: "here", as the arrow's tick
     upd(None, 0.6)
     assert live() == "Cliffwatcher Longhorn · here" + MAP_ICON
+    # the arrow going the way round: its walk, not the straight line, rounded as it rounds (2026-12-12 in game, the
+    # owner at Shadowfang Keep: the box "728 yd · ~1 min 40 s" under the arrow's "1,000 yd · ~2 min 20 s the way
+    # around": "Is this right?")
+    L.execute("MOCK.yd = 728")
+    ns.ArrowWalkYards = L.eval("function() return 1003 end")
+    upd(None, 0.6)
+    assert live() == "Cliffwatcher Longhorn · %s" % plain(ns.ArrowHowFar(1000)) + MAP_ICON
+    assert plain(ns.ArrowHowFar(1000)).startswith("1,000 yd · ~")
+    ns.ArrowWalkYards = None
     # no distance (another continent): the zone and its coordinates, one decimal as everywhere
     ns.ArrowBearing = L.eval("function() return nil end")
     assert place(rows(L, ns)[0]) == "Cliffwatcher Longhorn · Thousand Needles 45.7, 50.7" + MAP_ICON
@@ -606,6 +616,10 @@ def test_the_map_the_minimap_and_the_arrow_share_one_way():
     assert searches.count("arrow") == 1          # the way from you: the arrow's own search, once, for both maps
     via = ns.ArrowTerrainVia(ns.GuideMapPoints(1441)[1].where)
     assert via is not None and via.kind == "terrain"                   # (and the arrow points along that same way)
+    step = ns.GuideMapPoints(1441)[1].where
+    ns.ArrowTarget(step, "Past the hill")
+    assert ns.ArrowWalkYards(step) == 400                              # (its walk, for the guide box's place line)
+    assert ns.ArrowWalkYards(ns.GuideMapPoints(1441)[2].where) is None   # (not another step's)
     way = ns.GuideWay(1441)
     assert len(list(way[1].values())) == 4 and len(list(way.fromYou.values())) == 4   # (round the hill, as the arrow)
     legs = L.eval("MOCK.legs")
@@ -692,6 +706,40 @@ def test_the_world_maps_first_leg_runs_from_you_to_the_step_you_are_on_when_the_
     ns.DrawMiniRoute(M, 1441, 0.40, 0.45, size, 300, 70, False, 0, 1)
     way = ns.GuideWay(1441)
     assert [(round(p.x), round(p.y)) for p in way.fromYou.values()] == [(40, 45), (60, 45)]
+
+
+def test_the_line_from_you_heads_for_the_step_you_are_on_even_off_this_map_never_a_later_one_on_it():
+    # 2026-12-12 in game, the owner in north Silverpine, the step Krusk at Tarren Mill in Hillsbrad (off the Silverpine
+    # map), a later step at the Sepulcher: the map's line from you ran to the Sepulcher while the guide and the arrow
+    # walked you to Krusk, "the map doesn't align with what the guide is telling me"
+    L, ns = boot(log=False)
+    L.execute("GoldfangDB.settings.learn = false")
+    ns.WalkLater = L.eval("function() return false end")              # (straight legs here)
+    L.execute(MAP_LINES)
+    # (1441 world 0-1000 yards; 1442 the zone to its east, the next 1000 yards; 1500 one far off on the same continent)
+    L.execute("""C_Map.GetWorldPosFromMapPos = function(map, v)
+        local east = map == 1442 and 1000 or map == 1500 and 5000 or 0
+        return 1, { x = (1 - v.y) * 1000, y = (1 - v.x) * 1000 - east } end
+      C_Map.GetBestMapForUnit = function() return 1441 end
+      C_Map.GetPlayerMapPosition = function(map) return { GetXY = function() return 0.40, 0.45 end } end""")
+    L.eval("""function(ns) ns.GuideSteps = function() return {
+        { title = 'Accept from Krusk', where = { map = 1442, x = 30, y = 45 } },
+        { title = 'Hand in at the Sepulcher', where = { area = 400, x = 20, y = 60 } } } end end""")(ns)
+    pts = list(ns.GuideMapPoints(1441).values())
+    assert [(p.n, round(p.x), round(p.y), bool(p.off)) for p in pts] == [(1, 130, 45, True), (2, 20, 60, False)]
+    way = ns.GuideWay(1441)
+    assert [(round(p.x), round(p.y)) for p in way.fromYou.values()] == [(40, 45), (130, 45)]   # (toward Krusk)
+    _, marks, _ = ns.DrawGuideMap(L.eval("CreateFrame('Frame')"), 1441, 1000, 1000, 1)
+    assert marks == 1                                                 # (no mark out past the map's edge)
+    # the step you're on far off this map (not even near it): no line from you, never one to the later step
+    L.eval("""function(ns) ns.GuideSteps = function() return {
+        { title = 'Far east', where = { map = 1500, x = 30, y = 45 } },
+        { title = 'Hand in at the Sepulcher', where = { area = 400, x = 20, y = 60 } },
+        { title = 'Then north', where = { area = 400, x = 20, y = 30 } } } end end""")(ns)
+    ns.GuideWayReset()
+    way = ns.GuideWay(1441)
+    assert way.fromYou is None
+    assert [(round(p.x), round(p.y)) for p in way[1].values()] == [(20, 60), (20, 30)]   # (the later steps' leg)
 
 
 def test_the_minimap_button_opens_details_and_settings_and_can_be_hidden():
@@ -781,3 +829,32 @@ def test_the_gold_button_and_the_mount_money_bar_open_the_gold_page():
     L.eval("function(f) f._scripts.OnMouseUp(f, 'LeftButton') end")(L.eval("GoldfangTracker.spine"))
     assert L.execute("return GoldfangDB.settings.details.section") in ("gold", "guide")
     assert "Click:" in L.eval("GoldfangTracker.spine.tip")[len(L.eval("GoldfangTracker.spine.tip"))]
+
+
+def test_after_a_login_the_route_is_worked_out_a_frame_at_a_time_the_box_saying_so():
+    # 2026-12-12, the owner's Goldfang Perf and Details > Speed: PLAYER_LOGIN up to 207 ms, the box's first draw 230: the
+    # whole route worked out in the login's frame. Now its first pass runs a frame at a time (GuideWarm), the box saying
+    # so meanwhile, and anything asking for the steps outright gets them at once, as before
+    L, ns = boot(log=False)
+    quiet(L, ns)
+    ns.GuideInvalidate()
+    assert ns.GuideWarm() and ns.GuideWarming()
+    assert titles(L, ns)[0] == "Working out your route..."
+    assert ns.GuideTodo() is None                                       # (nothing's dropped by an empty list meanwhile)
+    while ns.GuideWarming():
+        ns.GuidePassStep(math.inf)
+    assert titles(L, ns)[0] == "Accept Pacify the Centaur"
+    # asked for outright while it's on its way: at once
+    ns.GuideInvalidate()
+    ns.GuideWarm()
+    assert ns.GuideSteps(1)[1].title == "Accept Pacify the Centaur" and not ns.GuideWarming()
+
+
+def test_camp_holds_are_kept_from_one_session_to_the_next_for_the_same_data():
+    # (~40% of the first pass after a login was working every quest's camp hold out again: GoldfangDB.holdKept)
+    L, ns = boot(log=False)
+    ns.GuideSteps(8)
+    kept = L.eval("GoldfangDB.holdKept")
+    assert kept is not None and kept.stamp and len(list(kept.h.keys())) > 0
+    q = next(iter(kept.h.keys()))
+    assert L.eval("function(ns, q) return GoldfangDB.holdKept.h[q] == ns.GuideCampOf(q) end")(ns, q)   # (read back)

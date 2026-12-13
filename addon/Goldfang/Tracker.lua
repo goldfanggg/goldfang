@@ -102,6 +102,8 @@ function ns.QuestLogRead()
 			failed = isComplete == -1
 		end
 		if id and not header and not secret(id) then
+			-- (the level the game shows: over the data's for gray and XP cuts, QuestDB.lua's ns.QuestLogLevel)
+			if ns.QuestLogLevel and type(level) == "number" and not secret(level) then ns.QuestLogLevel(id, level) end
 			local objs = {}
 			if Q and Q.GetQuestObjectives then
 				for _, o in ipairs(Q.GetQuestObjectives(id) or {}) do
@@ -521,6 +523,11 @@ function ns.NextWhereParts(g, coords)
 		if yards <= HERE_YD then
 			parts[#parts + 1] = "here"
 		else
+			-- (the arrow's walk when it goes a way round: the same yards and time as the arrow, not the straight line)
+			local walk = ns.ArrowWalkYards and ns.ArrowWalkYards(w)
+			if walk and walk > yards then yards = walk end
+			-- (rounded as the arrow rounds them, so the two read the same)
+			if ns.ArrowRoundYards then yards = ns.ArrowRoundYards(yards) end
 			parts[#parts + 1] = ns.YardsText(yards)
 			local t = ns.WalkTimeText and ns.WalkTimeText(yards)
 			if t then parts[#parts + 1] = t end
@@ -1623,12 +1630,14 @@ ns.NextQuiet = function() return quietNow end   -- (tests)
 
 local function contextRows(me, g, log, note, full)
 	local ctx = {}
-	local q = ns.NextQuestion()
+	-- (the route still being worked out: no question yet, they look at the steps; the versions' lines all the same)
+	local q = not (g and g.warming) and ns.NextQuestion()
 	if q then ctx[#ctx + 1] = { key = "question", question = q, plain = "The guide asks: " .. q.title } end
 	local vr = versionsRow()
 	if vr then ctx[#ctx + 1] = vr end
 	local er = entriesRow()
 	if er then ctx[#ctx + 1] = er end
+	if g and g.warming then return ctx end
 	if note then   -- (the step's quest note: it's how the step gets done)
 		ctx[#ctx + 1] = { key = "note", text = WHITE .. "Note: |r" .. GREY .. note .. "|r", icon = ICONS.note, wrap = true,
 			tip = { "Note", note, "From the Classic server's own data: Forever may differ." }, plain = "Note: " .. note }
@@ -2015,6 +2024,20 @@ local function planDue(me)
 	local now = GetTime and GetTime() or 0
 	return key ~= planKey or not ns.summaryModel or (held ~= planHeld and (now - planAt >= PLAN_SOON or now < planAt)), key, held, now
 end
+-- the box's dear parts a frame ahead of its redraw (the guide's, after a pass: Guide.lua's stage): the gold plan when
+-- it's due, the bags row and the restock line, each kept by its own (the plan: planKey; the bags: Bags.lua's kept least
+-- worth; restock: Services.lua's RESTOCK_FOR). 2026-12-11, Goldfang Perf in game: the box's redraw after a fight 8-18 ms
+-- in one frame, those three most of it
+function ns.TrackerPrep()
+	if not ns.db or ns.db.settings.questTracker == false or quietNowIs() then return end
+	local me = ns.PlayerName and ns.PlayerName()
+	if me and ns.data and ns.data.plan and ns.SummaryText then
+		local due, key, held, now = planDue(me)
+		if due then pcall(ns.SummaryText, me, GetMoney()); planKey, planHeld, planAt = key, held, now end
+	end
+	if ns.BagsRow then pcall(ns.BagsRow) end
+	if ns.RestockLine then pcall(ns.RestockLine) end
+end
 function ns.RefreshTracker()   -- (each NPC decoded once for the whole redraw: ns.QBatch)
 	if ns.QBatch then return ns.QBatch(refresh) end
 	return refresh()
@@ -2059,9 +2082,14 @@ refresh = function()
 	local model = (companion and ns.summaryModel) or { steps = {} }
 	-- the levelling guide (Guide.lua): the step you're on (the arrow points at it), then the two after it. With it, the
 	-- guide's box; without, the gold plan's
-	local steps = ns.GuideSteps and ns.GuideSteps(8) or {}   -- (8: the loop strip's; a pass always has 8)
+	local warming = ns.GuideWarming and ns.GuideWarming()   -- (the first pass after login on its way: Guide.lua)
+	local steps = (not warming and ns.GuideSteps and ns.GuideSteps(8)) or {}   -- (8: the loop strip's; a pass always has 8)
 	local guide = {}
 	for i = 1, math.min(3, #steps) do guide[i] = steps[i] end
+	-- (the first pass after login still running, a frame at a time: a line saying so, the guide's box, not the gold one)
+	if #guide == 0 and warming then
+		guide[1] = { title = "Working out your route...", sub = "", why = "", warming = true }
+	end
 	local compact = #guide > 0
 	local log, gold = sortedLog()
 	local max = ns.QuestLogMax and ns.QuestLogMax() or 20
@@ -2105,6 +2133,7 @@ refresh = function()
 end
 
 local pending, waits = false, 0
+local deferred = false   -- (the box's draw left to the guide's redraw once: due's draw)
 -- at most every 2 s (money, bags, XP); not again if the box was drawn since the last of them, and up to 2 s more while
 -- the guide is about to draw it (its pass a second after a kill or a loot ends with the box redrawn: two redraws a kill
 -- for one change. 2026-12-05, the owner's profiler while questing in a camp)
@@ -2122,13 +2151,41 @@ local function due()
 	local me = shown and not quietNowIs() and ns.data and ns.data.plan and ns.SummaryText and ns.PlayerName and ns.PlayerName()
 	local planNow, key, held, now
 	if me then planNow, key, held, now = planDue(me) end
+	-- (and the bags row and the restock line a frame ahead of the box too, each kept by its own: 2026-12-11, Goldfang
+	-- Perf in game, the box's redraw 8-18 ms in one frame. Three frames: the plan, those two, the box)
+	local function warm()
+		if ns.BagsRow then pcall(ns.BagsRow) end
+		if ns.RestockLine then pcall(ns.RestockLine) end
+	end
+	-- (the box's draw a frame or two on: should something have changed meanwhile that the guide's working out, the
+	-- guide's own redraw does it, worked out, and this one waits its turn again; the speed check's camp: the box drew a
+	-- new log cold, ~7 M instructions in a frame)
+	local function draw()
+		if stale and not deferred and ns.GuideRedrawSoon and ns.GuideRedrawSoon() then
+			deferred, pending = true, true
+			-- (just the draw then, its parts worked out already: not the whole of due's frames again. 2026-12-12, the
+			-- speed check's test client, a moment's timers 5 rounds deep: the Next box's redraw spilled into the loot's)
+			C_Timer.After(2, function()
+				pending = false
+				if stale then draw() else deferred = false end
+			end)
+			return
+		end
+		deferred = false   -- (once: then drawn, the guide's or not)
+		pcall(timed, ns.RefreshTracker)
+	end
 	if me and C_Timer and C_Timer.After and planNow then
 		pcall(timed, ns.SummaryText, me, GetMoney())
 		planKey, planHeld, planAt = key, held, now
-		C_Timer.After(0, function() pcall(timed, ns.RefreshTracker) end)
+		C_Timer.After(0, function() pcall(timed, warm); C_Timer.After(0, draw) end)
 		return
 	end
-	pcall(timed, ns.RefreshTracker)
+	if shown and C_Timer and C_Timer.After then
+		pcall(timed, warm)
+		C_Timer.After(0, draw)
+		return
+	end
+	draw()
 end
 local function later()
 	stale = true
@@ -2175,6 +2232,7 @@ f:SetScript("OnEvent", function(_, event)
 	if event == "PLAYER_LOGIN" then
 		-- (a login or /reload in a fight: no REGEN event till it ends; 2026-12-07, the review)
 		inCombat = ns.Known(InCombatLockdown and InCombatLockdown()) == true
+		if ns.GuideWarm then pcall(ns.GuideWarm) end   -- (the guide's first pass a frame at a time: Guide.lua)
 		pcall(ns.RefreshTracker)
 		ns.NextFadeUpdate()
 	else later() end

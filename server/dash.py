@@ -158,6 +158,28 @@ def session_account(c, auth: str, now: int, key: bytes | None = None) -> str | N
     return row[0] if row and row[1] >= now else None
 
 
+ADMINS_KEY = "admins"   # meta: the installs whose accounts may open the admin page (JSON list; --admin adds one)
+
+
+def admin_installs(c) -> list[str]:
+    row = c.execute("SELECT v FROM meta WHERE k=?", (ADMINS_KEY,)).fetchone()
+    try:
+        got = json.loads(row[0]) if row else []
+    except ValueError:
+        return []
+    return [str(i) for i in got if isinstance(i, str)]
+
+
+def is_admin(c, account: str | None) -> bool:
+    """an account the author marked (2026-12-11, the owner: "can we add an admin dashboard to the site where I can skim
+    through and click accept?"): one of its installs is in meta's admins. Only the author's own command adds one"""
+    if not account:
+        return False
+    admins = set(admin_installs(c))
+    return bool(admins) and any(i in admins for (i,) in
+                                c.execute("SELECT install FROM account_installs WHERE account=?", (account,)))
+
+
 def logout(c, auth: str, key: bytes | None = None) -> None:
     sid = _bearer(auth)
     if sid:

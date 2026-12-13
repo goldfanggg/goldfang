@@ -7,6 +7,10 @@ local GS = ns.GuideShared
 -- priest halfway through the Deathknell zombies was sent back to train, with the hand-in beside the trainer anyway; it
 -- went first whenever the trainer was within 600 yards): first only when you're at the trainer (TRAIN_HERE)
 local TRAIN_HERE, TRAIN_BEHIND = 40, 4
+-- yards: a trainer this near goes ahead of a long trip out (a flight, a boat or zeppelin, your hearth): Guide.lua's
+-- travel. 2026-12-12 in game, the owner at 28 in Orgrimmar, six spells due, the trainer ~600 yards off: "guide sent me to a
+-- city but didn't say to train?", the zeppelin to Undercity first and the trainer the step after it
+local TRAIN_LEAVE = 1000
 -- a Skip is "not now", not "not till next level": back when you're this near your class trainer again, ahead of
 -- leaving (2026-12-07 in game, the owner, skipped while questing, then beside the warrior trainers at Thunder Bluff's
 -- flight master: "I feel like it should tell me while I'm here to train?")
@@ -34,6 +38,7 @@ function ns.TrainedNow()   -- /gf skip on the train step: not until a level with
 	ns.db.trainSkip[me] = t[me]
 	ns.db.trainAway = ns.db.trainAway or {}
 	ns.db.trainAway[me] = nil   -- (back near a trainer only once you've been away from one: TRAIN_BACK)
+	if ns.db.trainNoBack then ns.db.trainNoBack[me] = nil end   -- (your Skip: it does come back)
 	ns.GuideInvalidate()
 	if ns.GuideChanged then ns.GuideChanged() end
 end
@@ -147,7 +152,7 @@ end
 ns.TrainBookReset = function() book = nil end   -- (tests; SPELLS_CHANGED)
 -- what you could learn by level upTo from the recorded lists (the saved one's rows over the companion's): { {name,
 -- level, cost}, ... }, and the highest level they cover
-local function missingRecorded(own, shipped, upTo)
+local function missingRecorded(own, shipped, upTo, ignore)
 	local out, top = {}, 0
 	local function row(k, v, marks)
 		local name, sub = k:match("^(.-)|(.*)$")
@@ -158,7 +163,7 @@ local function missingRecorded(own, shipped, upTo)
 		-- ("u": the character who read it knew it; what it needs first follows, "u:a;b")
 		local used = rest == "u" or rest:sub(1, 2) == "u:"
 		local reqs = used and rest:sub(3) or rest
-		local ok = lv <= upTo and not (used and marks) and not knowsNamed(name, sub)
+		local ok = lv <= upTo and not (used and marks) and not (ignore and ignore[k]) and not knowsNamed(name, sub)
 		if ok then
 			for r in reqs:gmatch("[^;]+") do
 				-- (a lower rank of the same spell on the list comes with it: due too, or known)
@@ -184,7 +189,7 @@ function ns.TrainMissing(upTo)
 	local ignore = ns.db and ns.db.trainIgnore and ns.db.trainIgnore[me] or {}
 	local out, top = {}, -1
 	-- your trainer's own list where it reaches; the Classic list only for levels past what it showed
-	if rec or shipped then out, top = missingRecorded(rec, shipped, upTo) end
+	if rec or shipped then out, top = missingRecorded(rec, shipped, upTo, ignore) end
 	for e in (raw or ""):gmatch("[^,]+") do
 		-- (need: its first rank when the trainer doesn't teach that one, a talent's or a quest's: only if you have it)
 		local lv, c, id, races, need = e:match("^(%d+):(%d+):(%d+):?(%d*):?(%d*)$")
@@ -287,23 +292,43 @@ function ns.TrainerSeen()
 	-- says (2026-11-27 in game, the owner: a level 8 paladin at Hilda the Breaker, every spell listed needing level 10+,
 	-- "nothing to train"; the step stayed)
 	if not showsAvailable then return end
+	-- what Goldfang has as due that the trainer doesn't offer you is passed over from now on, the Classic list's by id and
+	-- the recorded list's by name and rank; back if the trainer offers it again. (2026-12-12 in game, the owner at 28 in
+	-- Brill, the trainer with nothing till 30, told "Learn new spells at your class trainer": a spell of the recorded list
+	-- read as unknown from the spellbook, a passive it doesn't list by that name. The trainer's window is the word on it)
+	ns.db.trainIgnore = ns.db.trainIgnore or {}
+	ns.db.trainIgnore[me] = ns.db.trainIgnore[me] or {}
+	local ignore = ns.db.trainIgnore[me]
+	for k, kind in pairs(listed) do
+		if kind == "available" and k:find("|", 1, true) then ignore[k] = nil end
+	end
+	for _, m in ipairs(ns.TrainMissing(UnitLevel and UnitLevel("player") or 1) or {}) do
+		if m.name then
+			local key = m.name .. "|" .. (m.sub or "")
+			local kind = listed[key]
+			if kind == nil then kind = listed[m.name] end
+			if kind ~= "available" then ignore[key] = true end
+		else
+			local name = m.id and ns.SpellName(m.id)   -- (the Classic list's: a recorded one is the trainer's own)
+			local sub = GetSpellSubtext and GetSpellSubtext(m.id) or ""
+			local kind = name and listed[name .. "|" .. sub]
+			if name and kind == nil then kind = listed[name] end
+			if name and (kind == nil or kind == "used") then ignore[m.id] = true end
+		end
+	end
 	local any = false
 	for k, kind in pairs(listed) do if kind == "available" and k:find("|", 1, true) then any = true; break end end
 	if not any and next(listed) then
 		ns.db.trainSkip = ns.db.trainSkip or {}
 		ns.db.trainSkip[me] = UnitLevel and UnitLevel("player") or 1
 		if ns.db.trainAway then ns.db.trainAway[me] = nil end
+		-- (the trainer said nothing, not you: not back when you're near a trainer again, only at a level with something
+		-- new; TRAIN_BACK is for your own Skip)
+		ns.db.trainNoBack = ns.db.trainNoBack or {}
+		ns.db.trainNoBack[me] = true
 		return
 	end
-	ns.db.trainIgnore = ns.db.trainIgnore or {}
-	ns.db.trainIgnore[me] = ns.db.trainIgnore[me] or {}
-	for _, m in ipairs(ns.TrainMissing(UnitLevel and UnitLevel("player") or 1) or {}) do
-		local name = m.id and ns.SpellName(m.id)   -- (the Classic list's: a recorded one is the trainer's own)
-		local sub = GetSpellSubtext and GetSpellSubtext(m.id) or ""
-		local kind = name and listed[name .. "|" .. sub]
-		if name and kind == nil then kind = listed[name] end
-		if name and (kind == nil or kind == "used") then ns.db.trainIgnore[me][m.id] = true end
-	end
+	if ns.db.trainNoBack then ns.db.trainNoBack[me] = nil end
 end
 
 -- /gf train: what's due by your level and where that comes from (your trainer's list, or the Classic one), and what
@@ -404,6 +429,8 @@ function ns.TrainDue()
 		end
 		if n == 0 then return nil end
 	end
+	-- (put off by the trainer itself, nothing to learn there: only at a level with something new, not near one again)
+	if skippedOnly and ns.db.trainNoBack and ns.db.trainNoBack[me] then return nil end
 	local kind = "Class" .. file:sub(1, 1) .. file:sub(2):lower()
 	local where, yards = nil, nil
 	-- (a skipped step asks how far your trainer is every few seconds, not every guide pass: asked each pass while
@@ -432,7 +459,8 @@ function ns.TrainDue()
 	return { title = "Learn new spells at your class trainer", where = where,
 		sub = where and string.format("%s · %s %.1f, %.1f", where.who or "", ns.ZoneName(where.area) or "", where.x, where.y) or "your capital",
 		why = string.format("%s, about %s%s (Skip: not now)", what, money, rest),
-		here = yards ~= nil and (yards <= TRAIN_HERE or back), behind = level - oldest >= TRAIN_BEHIND, yards = yards }
+		here = yards ~= nil and (yards <= TRAIN_HERE or back), behind = level - oldest >= TRAIN_BEHIND, yards = yards,
+		near = yards ~= nil and yards <= TRAIN_LEAVE }
 end
 
 -- is the trainer you're talking to one of your class's? (older quest data, with no spell list to tell by: a weapon

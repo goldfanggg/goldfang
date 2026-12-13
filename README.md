@@ -141,8 +141,6 @@ shared data. If you'd like to help:
 - **Turn on sharing** in the companion. Your anonymous numbers make the prices, drop rates and gold-per-hour figures
   better for everyone.
 - **Report bugs and ideas** on the Discord or GitHub.
-- **Donate**, if you want to: <!-- donation link: add once the page exists --> a one-off thank-you, nothing more. It
-  unlocks nothing; everyone gets the same Goldfang.
 
 ## License
 

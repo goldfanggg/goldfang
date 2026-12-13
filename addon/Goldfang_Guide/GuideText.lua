@@ -6,6 +6,8 @@ local GS = ns.GuideShared
 local trigOf, parse, ownDrop, haveItem, startItemStep = GS.trigOf, GS.parse, GS.ownDrop, GS.haveItem, GS.startItemStep
 local state, nearest, myArea, giver = GS.state, GS.nearest, GS.myArea, GS.giver
 local nearestWithin = GS.nearestWithin
+local logMobs   -- (below: your log's mobs on a map, and the quests that need each)
+local SHARE_FAR = 1.5   -- (an item's spot where another quest's mobs drop it too: this many times as far as the nearest at most)
 
 -- a camp's deepest target (GuideWhere): a quest's objective with this many spots or fewer (a named mob, a few objects)
 -- within CAMP_PCT map percent of one with CAMP_SPREAD or more (mobs all over the camp) is gone for first
@@ -176,7 +178,14 @@ function ns.GuideWhere(st, entry)
 				-- (a group of mobs: watched, and set aside once worked out: ns.SpawnWatch)
 				p = { area = area, x = grp.x, y = grp.y, group = true, ids = isNpc[i] and c.id and { [c.id] = true } or nil }
 			else
-				p = nearest(c, area, px, py)
+				-- (a few spots that make no group, a named mob's: the nearest not set aside, watched as a group's are,
+				-- so the arrow moves on from one it isn't at; ns.SpawnSpot)
+				local spot = isNpc[i] and c.id and area and ns.SpawnSpot and ns.SpawnSpot(pts, px, py, area)
+				if spot then
+					p = { area = area, x = spot.x, y = spot.y, group = true, spot = true, ids = { [c.id] = true } }
+				else
+					p = nearest(c, area, px, py)
+				end
 			end
 			if p then
 				local d = (p.area == area and px) and ((p.x - px) ^ 2 + (p.y - py) ^ 2) or 1e9
@@ -184,6 +193,34 @@ function ns.GuideWhere(st, entry)
 				-- (l: where players found it, not the data's: Learn.lua's spawns, or a record of only those)
 				local l = (pts ~= nil and pts ~= (c.spawns or {})[area]) or c.learned == true
 				seen[#seen + 1] = { p = p, c = c, d = d, npc = isNpc[i], n = math.floor(#(pts or {}) / 2), g = goal[i], nm = gname[i], i = i, l = l }
+			end
+		end
+		-- an item many mobs drop, some of them mobs another quest of yours needs too (its kills, or its own drop): where
+		-- those are, both done in one go, not the nearest that serves this quest only. 2026-12-12 in game, the owner at
+		-- Tarren Mill with Battle of Hillsbrad's peasants and Souvenirs of Death's skulls, which every human in Hillsbrad
+		-- drops: the arrow went 785 yards back to a Syndicate Shadow Mage at Durnholde, "couldn't these have been done
+		-- together?"
+		if who and #seen > 1 and area then
+			local _, needs = logMobs(area)
+			local function other(s)
+				local qs = s.npc and s.c and s.c.id and needs and needs[s.c.id]
+				if not qs then return false end
+				for q in pairs(qs) do if q ~= st.q then return true end end
+				return false
+			end
+			local cur
+			for _, s in ipairs(seen) do if s.c == who and s.p == pt then cur = s; break end end
+			if cur and not other(cur) then
+				local alt
+				-- (SHARE_FAR times as far as the nearest at most: farther, the other quest isn't one you're on now; the
+				-- play-through to 60, Human: no limit or 3 times +1.5 h, 1.5 times the same as without the rule)
+				for _, s in ipairs(seen) do
+					if s.g and s.g:sub(1, 1) == "i" and other(s) and s.p.area == area and s.d <= cur.d * SHARE_FAR ^ 2
+						and (not alt or s.d < alt.d) then
+						alt = s
+					end
+				end
+				if alt then pt, who, bd, npc = alt.p, alt.c, alt.d, alt.npc; pt.buy, pt.goal, pt.summons = buy[alt.i], alt.g, summon[alt.i] end
 			end
 		end
 		-- a camp with a target of its own (a named mob, a few objects) among mobs all over it: the deepest target first,
@@ -905,12 +942,12 @@ end
 -- (2026-12-06, the owner's profiler at 23 in the Barrens with 27 quests: the target row each second and the target button
 -- each redraw went through every quest's mobs, decoding them, ~2 ms a time)
 local mobsKept
-local function logMobs(area)
+logMobs = function(area)
 	local entries = ns.QuestLogEntries and ns.QuestLogEntries() or {}
 	local v = ns.QuestLogVersion and ns.QuestLogVersion()
 	local c = mobsKept
-	if c and v and c.v == v and c.area == area and c.qdb == ns.qdb and c.db == ns.db then return c.list end
-	local list, seenN = {}, {}
+	if c and v and c.v == v and c.area == area and c.qdb == ns.qdb and c.db == ns.db then return c.list, c.quests end
+	local list, seenN, quests = {}, {}, {}   -- (quests: a mob -> the quests of yours that need it, by id)
 	for _, e in ipairs(entries) do
 		local Q = not e.complete and ns.Quest(e.id)
 		if Q and Q.obj then
@@ -922,9 +959,14 @@ local function logMobs(area)
 			end
 			local function mob(nid, key, word)
 				local n = ns.QNpc(nid)
-				if n and n.spawns and n.spawns[area] and not seenN[nid] and not done(key, word or n.name) then
-					seenN[nid] = true   -- (a mob two quests need: once, its place is the same)
-					list[#list + 1], list[#list + 2] = nid, n
+				if n and n.spawns and n.spawns[area] and not done(key, word or n.name) then
+					local qs = quests[nid] or {}
+					quests[nid] = qs
+					qs[e.id] = true
+					if not seenN[nid] then
+						seenN[nid] = true   -- (a mob two quests need: once, its place is the same)
+						list[#list + 1], list[#list + 2] = nid, n
+					end
 				end
 			end
 			for _, nid in ipairs(Q.obj[1] or {}) do mob(nid, "n" .. nid) end
@@ -934,10 +976,10 @@ local function logMobs(area)
 			end
 		end
 	end
-	mobsKept = v and { v = v, area = area, qdb = ns.qdb, db = ns.db, list = list } or nil
-	return list
+	mobsKept = v and { v = v, area = area, qdb = ns.qdb, db = ns.db, list = list, quests = quests } or nil
+	return list, quests
 end
-ns.GuideLogMobs = logMobs   -- (tests)
+ns.GuideLogMobs = function(area) return (logMobs(area)) end   -- (tests: the list)
 
 -- "as you go" (2026-11-23, the owner: "yes do all 4", from the review of how good guides route: kill objectives in an
 -- area you're passing through are done as you meet the mobs, not as a stop of their own): quests in your log, other

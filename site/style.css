@@ -385,3 +385,11 @@ details.cmds > summary { border-top: 0; padding-top: 4px; }
 }
 .place .at { display: block; margin: -2px 0 8px; color: var(--muted); font-size: 12.5px; }
 .place .at code { font-size: 0.9em; }
+/* the admin page (2026-12-11): the leaderboard names to review */
+.admin .admin-name { border: 1px solid var(--line); padding: 14px 18px; margin: 12px 0; }
+.admin .admin-name.busy { opacity: 0.5; pointer-events: none; }
+.admin .admin-name p { margin: 6px 0; }
+.admin .admin-buttons { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
+.admin .admin-buttons .btn { padding: 10px 20px; }
+.admin .admin-decided { margin-top: 30px; }
+.admin .admin-decided summary { cursor: pointer; }

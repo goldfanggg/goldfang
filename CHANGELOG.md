@@ -2,6 +2,66 @@
 
 ## Unreleased
 
+## 0.29.75 (2026-12-12): where to get the companion, from the game
+
+### Added
+- A "Get the Goldfang companion" row (ns.CompanionRow, AddonOnly.lua) on Today, Plan and each Details page that needs the companion, for a player without it (76 CurseForge downloads, no new companion since launch: the addon named the companion in a dozen places and said where to get it in none a player could click). Its click opens what the companion adds and goldfang.gg/download.html to copy (the game can't open a browser).
+- The first-time tour's fifth card, for a player without the companion: what it adds and where the link is.
+
+### Changed
+- The copy window grows to fit its note (Report.lua's ns.CopyWindow).
+- The play-through has a pace of its own (tools/playthrough.py: ns.XPPerHour from its own clock's last hour; GF_SIM_PACE=0 for none): what goes by your pace (a gray quest's worth) went by the route's. Human 144.2 to 143.9 h, Orc the same.
+- Tried and left out: extras, quests off the route offered by their giver when they pay more than your own pace (Elixir of Pain at Tarren Mill). The play-through, at its own pace: Human +4 to +7 h, Orc +1 to +3.5 h, whatever the margin (1.1 to 2 times your pace) or the log's room (15 to 40): each took 18-40 more quests and 50-160k more yards; what a quest pays by its own minutes leaves out the walking and carrying it adds round the route.
+
+## 0.29.74 (2026-12-12): no freeze at login, the arrow where two quests meet
+
+### Fixed
+- A freeze at login and /reload (the owner's Goldfang Perf and Details > Speed: PLAYER_LOGIN up to 207 ms, the box's first draw 230): the guide worked the whole route out in the login's frame, 97% of Goldfang's work there. Its first pass now runs a frame at a time (ns.GuideWarm), the Next box saying "Working out your route..." meanwhile; anything asking for the steps outright gets them at once, as before. The speed check's login: -48 to -76% in the login's frame.
+- Camp holds (~40% of a first pass) are kept from one session to the next (GoldfangDB.holdKept), for the same quest data and Goldfang version.
+
+- An item many mobs drop was sought at the nearest of them, though another quest of yours needs some of those mobs (2026-12-12 in game, the owner at Tarren Mill with Battle of Hillsbrad's peasants and Souvenirs of Death's skulls, which every human in Hillsbrad drops: the arrow went 785 yards back to a Syndicate Shadow Mage at Durnholde, "couldn't these have been done together?"). Now the mobs another open quest needs win, when they're no more than 1.5 times as far as the nearest (the play-through to 60: with no limit or 3 times, the Human +1.5 h; 1.5 times, the same as without).
+
+### Changed
+- A guide pass on its way is finished before the next begins (each 60 yards on the move and each of the guide's events began one afresh, the last one's work thrown away).
+- The speed check's login takes the login's next frames, till the guide's first pass is done (wowgold/dryrun.py), every version alike.
+- Tried and left out: the guide's pass at 2.5 ms a frame (not 4): worst frames -37%, but +23 to +35% work running around.
+
+## 0.29.73 (2026-12-12): the arrow moves on from an empty spot, less searching after fights
+
+### Fixed
+- The arrow stayed at the nearer of a named mob's few spots when he was at another (2026-12-12 in game, the owner in Durnholde Keep at Jailor Eston's nearer spot of two, the jailor at the other: "telling me to go here but the jailor isnt here?"). A mob whose spots make no group is sent to the nearest spot not set aside, watched as a group is: 15 seconds there with it not in view and that spot's set aside for 5 minutes, the arrow on to the next (ns.SpawnSpot, where.spot).
+- Walking searches after every fight (2026-12-12, the owner's Goldfang Perf in Hillsbrad: "Walking routes" ~120 slices of searching each fight's end, 119 of Goldfang's 135 ms). The nearest services' and the travel clock's walks were kept by the 100-yard square you were in and for 30 seconds, so a step over a square's edge, or the next fight, searched again; now kept while you're within 100 yards of where they were worked out: the services' for 5 minutes (or within 15% of the walk, a far one), the travel clock's for 30 seconds, from up to 4 starts a place (it asks from you, a dock and a flight master in one pass).
+
+## 0.29.72 (2026-12-12): no detours round caves, gray quests as the game shows them
+
+### Fixed
+- The arrow and the map's line went round camps in caves under the ground as if they stood on the hill above (2026-12-12 in game, the owner at 28 in Hillsbrad, the way to Farmer Ray swinging north round "a level 31-32 camp", the Ferocious Yetis, all 17 spawns 44-123 yards under the hill: "the quest was just straight forwards, there's no reason to go in the cave"). tools/terrain.py underground reads Classic's spawn heights against the game's ground: 203 mobs with 3 in 4 or more of their spawns 10 yards or more under it (caves, mines, crypts) make underground camps (wowgold/underground_data.py; the camps' e field 2, 3 with elite), gone round only while you're inside. The guide's holds still count them; the planner walks over them too.
+- A quest gray in the game was taken for a green one (2026-12-12 in game, the owner at 28 on Elixir of Suffering, level 22 by the data: "the quest was grey for me"; the guide's formula had 21 the highest gray). Gray is the game's own line (ns.QuestGreyLevel: UnitQuestTrivialLevelRange, else GetQuestGreenRange, else the formula), and a quest in your log goes by the level your log shows (ns.QuestLogLevel).
+- A gray quest's objectives were kept whenever you were within 150 yards of them, however long they'd take (the owner 81 yards from Elixir of Suffering's camp, ~17 minutes for 144 XP: "got me killing grey mobs"). Right here counts only when what's left takes 2 minutes or less (ns.GuideLowQuick, by your log's counts).
+- Quests whose XP the game cuts (6 or more levels under you) are judged as gray ones are: taken, and their objectives kept, while what they pay beats your pace. What a quest pays counts the quests after it in its chain (up to 3) and the kills that still give XP (ns.GuideKillXP), not its own hand-in alone: Elixir of Suffering's 180 XP with its follow-up's 1,750. The play-through to 60: Orc 154.2 -> 151.1 h, Human 144.1 -> 144.2.
+
+## 0.29.71 (2026-12-12): the map, the box and the arrow agree; no training when there's nothing to learn
+
+### Fixed
+- The map's line from you ran to the first step on the map you were viewing, a later one, when the step you were on was off it (2026-12-12 in game, the owner in north Silverpine, Krusk at Tarren Mill the step, a line to the Sepulcher: "the map doesn't align with what the guide is telling me"). The line from you goes only to the step you're on: off the map but near, out over its edge the arrow's way, with no mark past the edge; far off, no line from you, the later steps' legs alone. The minimap's the same.
+- "Learn new spells at your class trainer" with nothing to learn (2026-12-12 in game, the owner at 28 in Brill, the trainer with nothing till 30). A spell on the recorded trainer list read as unknown from the spellbook (a passive it doesn't list by that name); what's due that the trainer's window doesn't offer you is now passed over, by name and rank as well as by id, until the trainer offers it again. And a step the trainer put off (nothing to learn) doesn't come back near a trainer; that's for your own Skip.
+- The guide box's place line gave the straight-line yards and time while the arrow gave its walk the way round (2026-12-12 in game, the owner at Shadowfang Keep: "728 yd · ~1 min 40 s" in the box, "1,000 yd · ~2 min 20 s the way around" on the arrow: "Is this right?"). The box takes the arrow's walk when the arrow goes a way round (ns.ArrowWalkYards), rounded as the arrow rounds.
+
+## 0.29.70 (2026-12-12): less stutter after fights, routes that don't climb cliffs
+
+### Fixed
+- Stutter as a fight ends (the owner: "it's more when I init a fight or end a fight"; Goldfang Perf in game: Goldfang and the guide 221 ms of the addons' 373 ms in the 3 s after a fight, in single frames of 8-18 ms). The guide's pass waits for the moment after a fight (ns.Settling: 1 s after combat ends, and while the loot window's open), then one pass with the loot in.
+- The guide box's redraw after a pass is three frames: the gold plan, bags row and restock line worked out first (ns.TrackerPrep), then the box and the arrow, then the item buttons, map pins, party and window. The box's own timed redraw works the bags row and restock line out a frame ahead too. On the owner's saved character over 10 kills: the worst frame after a kill 1,176k -> ~800k instructions, the box's redraws 15.6M -> 7.9M.
+- Walking routes crossed ridges and cliff lines the game doesn't let you over (Ashenvale by Maestra's Post, Dun Morogh over the mountains into the Wetlands, Durotar's northern hills into Azshara): a cliff line's one-quad gaps at 50 degrees or steeper are closed; bridges are found on the ground as it is; ground along the ways players have walked stays open (Stonetalon's mountain road). The guide's leveling time on paper is ~2% longer for it, the shortcuts it took not being walkable.
+
+- Training due came after a long trip out when the trainer was farther than the dock (2026-12-12, the owner at 28 in Orgrimmar: "guide sent me to a city but didn't say to train?", the zeppelin to Undercity first, the trainer ~600 yards off as the step after it, the map's line to the trainer). Before a flight, a boat or zeppelin or the hearth, training at a trainer within 1,000 yards goes first (GuideTrain.lua TRAIN_LEAVE).
+- An item that starts a quest off the route was never a step (2026-12-11, the owner with the Befouled Water Globe from Tideress, a rare: "Why isn't this quest included"). One with nothing to do but hand it in, its NPC on the map you're on, is started too; its hand-in comes with that map's steps.
+- A redraw due from a pass that ended before your quests changed is left to the next pass (once in a row): drawn, it worked a new log out cold in one frame.
+- Walking searches for the nearest services and the travel clock asked within 75 yards and 30 seconds of the last one start from its spot (ns.WalkOrigin), so they share one kept search: with the box's redraw over three frames they were asked a cell apart, each a fresh search, and the speed check's camp did 40% more walking-search work. The box's timed redraw, when it waits for the guide, then just draws (not its three frames again).
+
+### Changed
+- Goldfang keeps each timed handler's running total (GoldfangSpeedTotals) for a developer's profiling addon.
+
 ## 0.29.69 (2026-12-11): one place for each thing, and clicks that open the right page
 
 ### Fixed

@@ -310,3 +310,40 @@ def test_the_companion_never_ships_rows_read_the_wrong_way_round(tmp_path):
     ingest.ingest_addon(con, p)
     con.execute("INSERT INTO addon_trainer_lists VALUES ('WARRIOR:Orc', 'Charge|unavailable', 46, 32000, '', 1)")
     assert ingest.trainer_lists(con) == {"WARRIOR:Orc": {"Battle Shout|Rank 2": "12:900:Battle Shout (Rank 1)"}}
+
+
+def test_what_the_trainer_doesnt_offer_is_passed_over_and_its_nothing_to_learn_doesnt_come_back_near_one():
+    # 2026-12-12 in game, the owner at 28 in Brill, 35 yards from the warrior trainer, whose window had nothing till 30:
+    # "telling me to train when I have nothing to train". A spell on the recorded list (a passive) read as unknown from
+    # the spellbook, and the step the trainer had put off came back on walking up to one (the Skip's TRAIN_BACK)
+    L, ns = boot(20)
+    L.execute("GetMoney = function() return 100000 end")
+    L.execute(TRAINER + """MOCK.services = {
+        { 'Immolate', 'Rank 1', 'used', 1, 10 },
+        { 'Dual Wield', '', 'available', 20, 3400 },
+        { 'Berserker Rage', '', 'unavailable', 30, 12000 } }
+      MOCK.fire('TRAINER_SHOW')""")
+    assert ns.TrainerList().s["Dual Wield|"] == "20:3400"
+    # learned, but the spellbook doesn't list it by that name (a passive): due by the list
+    L.execute("MOCK.lvl = 28"); ns.GuideInvalidate()
+    assert train(ns) is not None and "Dual Wield" in train(ns).why
+    # at the trainer: nothing to learn till 30 (Forever's window hides what you know)
+    L.execute("""MOCK.services = { { 'Immolate', 'Rank 1', 'used', 1, 10 }, { 'Berserker Rage', '', 'unavailable', 30, 12000 } }
+      MOCK.fire('TRAINER_SHOW')""")
+    ns.GuideInvalidate()
+    assert train(ns) is None and not any(m.name == "Dual Wield" for m in ns.TrainMissing(28).values())
+    # off questing, then back by a trainer: still nothing (it was the trainer that said so, not your Skip)
+    L.execute("MOCK.trainYards = 2000")
+    ns.NearestService = L.eval("function(kind) return { who = 'Thork', area = 400, x = 50, y = 50 }, MOCK.trainYards end")
+    for yards in (2000, 30):
+        L.execute("MOCK.trainYards = %d; MOCK.gametime = (MOCK.gametime or 0) + 5" % yards)
+        assert ns.TrainDue() is None
+    # at 30, something new: the step, without the spell the trainer didn't offer
+    L.execute("MOCK.lvl = 30"); ns.GuideInvalidate()
+    t = ns.TrainDue()
+    assert t is not None and "Berserker Rage" in t.why and "Dual Wield" not in t.why
+    # offered again (a reset, a respec): due again
+    L.execute("""MOCK.services = { { 'Immolate', 'Rank 1', 'used', 1, 10 }, { 'Dual Wield', '', 'available', 20, 3400 },
+        { 'Berserker Rage', '', 'available', 30, 12000 } }
+      MOCK.fire('TRAINER_SHOW')""")
+    assert any(m.name == "Dual Wield" for m in ns.TrainMissing(30).values())

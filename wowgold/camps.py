@@ -7,14 +7,20 @@ map percent of each other, two or more. A camp is a circle (the middle of its sp
 levels; Goldfang's arrow goes round the camps 3 or more levels over you (Paths.lua, ns.DangerVia). Neutral beasts
 (plainstriders, kodos: friendly to both sides in the data) aren't camps: they leave you alone.
 
-Quests.lua carries them per area: "x,y,r,min,max,e,f,name;..." (map percent; e: 1 elite; f: the side it's friendly to,
-"" for none)."""
+Quests.lua carries them per area: "x,y,r,min,max,e,f,name;..." (map percent; e: 1 elite, 2 underground, 3 both; f: the
+side it's friendly to, "" for none).
+
+Underground (2026-12-12 in game, the owner at 28 in Hillsbrad, the arrow round "a level 31-32 camp", the Ferocious Yetis
+in their cave under the hill: "the quest was just straight forwards, there's no reason to go in the cave"): a mob whose
+Classic spawns are nearly all well under the ground (wowgold/underground_data.py, tools/terrain.py underground) makes
+camps you meet only inside: the way on the surface doesn't go round them; a step inside still counts them."""
 from __future__ import annotations
 
 import math
 from collections import defaultdict
 
 from . import questie as Q
+from .underground_data import UNDERGROUND
 
 LINK = 4.0        # map percent: spawns of one mob this close are one camp
 MIN_SPAWNS = 2    # a lone spawn isn't a camp (a wanderer, a rare)
@@ -104,7 +110,7 @@ def build(addons: str) -> dict[int, str]:
                 rad = max(((p[0] - cx) ** 2 + (p[1] - cy) ** 2) ** 0.5 for p in g)
                 if rad > MAX_R:
                     continue
-                elite = 1 if rank in (1, 2, 3) else 0
+                elite = (1 if rank in (1, 2, 3) else 0) + (2 if nid in UNDERGROUND else 0)
                 camps[area].append((round(cx, 1), round(cy, 1), round(rad, 1), lo, hi, elite, friend or "",
                                     str(name).replace(";", " ").replace(",", " "), nid))
     for area, v in camps.items():   # (ODD_OVER: an area's usual mob, the middle of its camps' top levels)
@@ -125,19 +131,20 @@ DANGER_OVER, ELITE_PLUS, PAD, SIDE, DEPTH = 3, 3, 20.0, 1.3, 3
 
 
 def parse(s: str) -> list[tuple]:
-    """Quests.lua's string for an area -> [(x, y, r, lo, hi, elite, friendly to, name), ...]"""
+    """Quests.lua's string for an area -> [(x, y, r, lo, hi, elite, friendly to, name, underground), ...]"""
     out = []
     for c in (s or "").split(";"):
         p = c.split(",")
         if len(p) >= 8:
-            out.append((float(p[0]), float(p[1]), float(p[2]), int(p[3]), int(p[4]), p[5] == "1", p[6], p[7]))
+            out.append((float(p[0]), float(p[1]), float(p[2]), int(p[3]), int(p[4]), p[5] in ("1", "3"), p[6], p[7],
+                        p[5] in ("2", "3")))
     return out
 
 
 def dangers(camps: list[tuple], level: int, side: str, w: float, h: float) -> list[tuple]:
-    """the camps well over you, in yards: [(x, y, R), ...]"""
+    """the camps well over you, in yards: [(x, y, R), ...] (not the underground ones: the way's on the surface)"""
     return [(c[0] * w / 100, c[1] * h / 100, c[2] * (w + h) / 200 + PAD) for c in camps
-            if c[6] != side and c[3] + (ELITE_PLUS if c[5] else 0) >= level + DANGER_OVER]
+            if c[6] != side and c[3] + (ELITE_PLUS if c[5] else 0) >= level + DANGER_OVER and not (len(c) > 8 and c[8])]
 
 
 def _first_in(lst, a, b):

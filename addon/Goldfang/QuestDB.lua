@@ -199,7 +199,15 @@ end
 -- a quest's level without decoding the rest of it (the guide checks hundreds of steps; kept for a packed table, whose
 -- rows can't change: 2026-12-05, a guide pass asked for the same ones again each time)
 local levels, levelsT, levelsN, LEVELS_MAX = {}, nil, 0, 1500
+-- (the level your quest log shows for a quest you have, over the data's: Forever's can differ. Tracker.lua's
+-- ns.QuestLogRead keeps them; 2026-12-12, "the quest was grey for me")
+local logLevels = {}
+function ns.QuestLogLevel(id, lvl)
+	if type(id) == "number" and type(lvl) == "number" and lvl > 0 then logLevels[id] = lvl end
+end
 function ns.QuestLevelOf(id)
+	local own = logLevels[id]
+	if own then return own end
 	local t = db().quests
 	if not isPacked(t) then return questLevel(t[id]) end
 	if t ~= levelsT then levels, levelsT, levelsN = {}, t, 0 end
@@ -740,6 +748,30 @@ function ns.GreyLevel(level)
 	return level - 9
 end
 
+-- ...a quest's, as the game itself draws it: its quest log colours a quest gray once it's more than the game's green
+-- range under you (UnitQuestTrivialLevelRange, else GetQuestGreenRange), so the highest gray level is your level less
+-- that range less one. At another level, GreyLevel moved by the same. GreyLevel alone without the game's number.
+-- (2026-12-12 in game, the owner at 28 on Elixir of Suffering, level 22 by the data: "the quest was grey for me";
+-- GreyLevel had 21 the highest gray, so the guide took it for a green one and kept its gray mobs' kills)
+local greyFor, greyOff = nil, 0
+function ns.QuestGreyLevel(level)
+	local me = UnitLevel and UnitLevel("player")
+	if type(me) ~= "number" then return ns.GreyLevel(level) end
+	if greyFor ~= me then
+		greyFor, greyOff = me, 0
+		local r
+		for k = 1, 2 do
+			local fn = (k == 1) and UnitQuestTrivialLevelRange or GetQuestGreenRange   -- (either may be missing)
+			if type(r) ~= "number" and fn then
+				local ok, v = pcall(fn, "player")
+				if ok and type(v) == "number" and not (ns.Secret and ns.Secret(v)) then r = v end
+			end
+		end
+		if r then greyOff = (me - r - 1) - ns.GreyLevel(me) end
+	end
+	return ns.GreyLevel(level) + greyOff
+end
+
 -- is your race one of these (race bits, 2^(race id - 1))? (the guide's starting zones; true if the game won't say)
 function ns.RaceIn(mask)
 	local race = me()
@@ -1251,7 +1283,7 @@ local function npcOpened(id, itemStart)
 	if (QuestIsDaily and QuestIsDaily()) or (QuestIsWeekly and QuestIsWeekly()) then return false end
 	local lvl = id and ns.QuestLevelOf and ns.QuestLevelOf(id)
 	local me = UnitLevel and UnitLevel("player") or 1
-	if lvl and lvl > 0 and lvl <= ns.GreyLevel(me) then return false end
+	if lvl and lvl > 0 and lvl <= ns.QuestGreyLevel(me) then return false end
 	return true
 end
 

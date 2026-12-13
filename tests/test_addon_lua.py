@@ -45,6 +45,16 @@ def load_addon(data_lua: str | None, setup: str = "", guide: bool = True, walk: 
             chunk = L.eval("loadstring")((GUIDE / name).read_text(encoding="utf-8"), "@" + name)
             assert chunk is not None, f"{name} failed to compile"
             chunk("Goldfang_Guide", gns)
+    # (the guide's first pass after a login runs a frame at a time in the game, GuideWarm; the tests' world has no frames
+    # ticking, so it's run to its end as the login's frames would)
+    L.eval("""function(ns)
+      local fire = MOCK.fire
+      MOCK.fire = function(event, ...)
+        local r = fire(event, ...)
+        if event == 'PLAYER_LOGIN' and ns.GuideWarming and ns.GuideWarming() and ns.GuidePassStep then ns.GuidePassStep(math.huge) end
+        return r
+      end
+    end""")(ns)
     return L, ns
 
 

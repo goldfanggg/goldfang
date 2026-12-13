@@ -835,6 +835,24 @@ function ns.SpawnAside(area, x, y, secs)
 	aside[#aside + 1] = { area, x, y, now + (secs or ASIDE_FOR) }
 end
 
+-- a mob whose spots here make no group (a named one at one of a few places: 2026-12-12 in game, the owner in the
+-- building at Jailor Eston's nearer spot of two, the jailor at the other: "telling me to go here but the jailor isnt
+-- here?"): the nearest spot not set aside (every one is: the nearest), { x, y }; watched as a group is (ns.SpawnWatch,
+-- where.spot), SPOT_QUIET seconds at it with the mob not in view and it's set aside, the next one then
+local SPOT_R, SPOT_QUIET = 1.5, 15   -- map percent round the spot that's "at it"; seconds there with nothing in view
+function ns.SpawnSpot(pts, px, py, area)
+	if not pts or #pts < 4 then return nil end
+	local now = GetTime and GetTime() or 0
+	local bi, bd, ai, ad
+	for i = 1, #pts - 1, 2 do
+		local d = px and ((pts[i] - px) ^ 2 + (pts[i + 1] - py) ^ 2) or 0
+		if not ad or d < ad then ai, ad = i, d end
+		if not (area and isAside(area, pts[i], pts[i + 1], now)) and (not bd or d < bd) then bi, bd = i, d end
+	end
+	local i = bi or ai
+	return { x = pts[i], y = pts[i + 1] }
+end
+
 -- the group of spawn points on your map (x, y in percent) worth going to: the most spawns for the walk (n / (1 + d /
 -- GROUP_D); 2026-11-23 in game: the arrow went to 3 Scorpid Worker spawns by the Den while the valley had 7),
 -- passing over groups set aside (area: your map's) unless every one is; nil if no group (the nearest point instead).
@@ -921,12 +939,13 @@ function ns.SpawnWatch(where, ids, px, py, now)
 	now = now or (GetTime and GetTime() or 0)
 	if not (where and where.group and ids and px) then quiet = nil; return false end
 	local key = where.area .. ":" .. where.x .. "," .. where.y
-	local here = (where.x - px) ^ 2 + (where.y - py) ^ 2 <= GROUP_R ^ 2
+	local r = where.spot and SPOT_R or GROUP_R
+	local here = (where.x - px) ^ 2 + (where.y - py) ^ 2 <= r ^ 2
 	local plates = not GetCVar or GetCVar("nameplateShowEnemies") ~= "0"
 	local busy = known(UnitAffectingCombat and UnitAffectingCombat("player")) or (ns.WantedInView and ns.WantedInView(ids) > 0)
 	if not here or not plates or busy then quiet = nil; return false end
 	if not quiet or quiet.key ~= key then quiet = { key = key, since = now }; return false end
-	if now - quiet.since < ASIDE_QUIET then return false end
+	if now - quiet.since < (where.spot and SPOT_QUIET or ASIDE_QUIET) then return false end
 	quiet = nil
 	ns.SpawnAside(where.area, where.x, where.y)
 	return true

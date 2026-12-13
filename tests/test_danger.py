@@ -164,3 +164,36 @@ def test_forevers_own_nameless_side_npcs_far_over_their_area_are_not_camps(monke
     monkeypatch.setattr(CM.Q, "zone_map", lambda v: v)
     names = [c[7] for c in CM.parse(CM.build("x")[85])]
     assert "Harvest Golem V000-A" not in names and "Classic Ogre" in names and "Scarlet Warrior" in names
+
+
+def test_a_camp_in_a_cave_under_the_ground_is_gone_round_only_from_inside():
+    # 2026-12-12 in game, the owner at 28 in Hillsbrad, the way to Farmer Ray swinging north round "a level 31-32 camp":
+    # the Ferocious Yetis, all 17 spawns 44-123 yards under the hill in their cave. "the quest was just straight
+    # forwards, there's no reason to go in the cave"
+    L, ns = boot()
+    L.execute("MOCK.px, MOCK.py = 0.30, 0.50")
+    tgt = lambda: L.table_from({"area": 400, "x": 70.0, "y": 50.0})
+    at(L, ns, 28, "50,50,5,31,32,2,,Ferocious Yeti")                            # (e 2: underground)
+    assert ns.PathVia(tgt()) is None                                            # straight over the hill
+    at(L, ns, 28, "50,50,5,31,32,3,,Ferocious Yeti")                            # (3: an elite one underground)
+    assert ns.PathVia(tgt()) is None
+    assert ns.CampElite(400, "Ferocious Yeti") is True
+    # inside (the cave itself): it's there
+    at(L, ns, 28, "50,50,5,31,32,2,,Ferocious Yeti")
+    L.execute("IsIndoors = function() return true end")
+    assert ns.DangerVia(1441, 30, 50, 70, 50) is not None
+    L.execute("IsIndoors = function() return false end")
+    assert ns.DangerVia(1441, 30, 50, 70, 50) is None
+    # the planner walks over it too
+    from wowgold import camps as CM
+    c = CM.parse("50,50,5,31,32,2,,Ferocious Yeti;20,20,3,31,32,1,,Elite Yeti")
+    assert [x[8] for x in c] == [True, False] and [x[5] for x in c] == [False, True]
+    assert len(CM.dangers(c, 28, "H", 1000, 1000)) == 1
+
+
+def test_the_underground_mobs_are_read_from_the_terrain():
+    # (tools/terrain.py underground: Classic's spawn heights against the game's ground) the Ferocious Yetis are in the
+    # list, the Cave Yetis (7 of 17 on the surface by the cave's mouth) and the farmers out in the fields aren't
+    from wowgold.underground_data import UNDERGROUND
+    assert 2249 in UNDERGROUND and 2248 not in UNDERGROUND and 2266 not in UNDERGROUND
+    assert 80 in UNDERGROUND                                                    # (Kobold Laborers, Northshire's mine)

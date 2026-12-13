@@ -273,7 +273,7 @@ function ns.DungeonWorth(d, level, log)
 			seen[s.q] = true
 			local Q = ns.Quest(s.q)
 			local lvl = ns.QuestLevelOf(s.q) or (Q and Q.lvl)
-			if Q and lvl and (log[s.q] or (lvl > ns.GreyLevel(level) and lvl <= level + RED_GAP and ns.QuestEligible(Q, level))) then
+			if Q and lvl and (log[s.q] or (lvl > ns.QuestGreyLevel(level) and lvl <= level + RED_GAP and ns.QuestEligible(Q, level))) then
 				qxp, n = qxp + cut(Q.gx or Q.xp or 0, level, lvl), n + 1
 			end
 		end

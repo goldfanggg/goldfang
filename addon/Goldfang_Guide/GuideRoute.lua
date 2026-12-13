@@ -17,8 +17,8 @@ ns.HasGuide = true   -- (Common.lua: the gold side works without it)
 local GS = {}
 ns.GuideShared = GS
 
--- a quest you haven't started is skipped once it's grey for you (ns.GreyLevel: the game's steps)
-local function grey(lvl, level) return lvl <= ns.GreyLevel(level) end
+-- a quest you haven't started is skipped once it's grey for you (ns.QuestGreyLevel: the game's own line)
+local function grey(lvl, level) return lvl <= ns.QuestGreyLevel(level) end
 -- levels over yours: a quest that far above isn't for you yet, whatever it lets you take it at (2026-11-17 with the real
 -- data: world PvP and event quests at level 60 that you can take at 1 sent a level 13 to Silithus)
 -- (2026-12-03, tools/route_explore.py: 5 played to 60 3.9 h quicker for the Human, 1.9 the Night Elf, 0.7 the Orc and
@@ -469,7 +469,7 @@ ns.GuideStartItemStep = startItemStep
 -- login"; it held every decoded quest under your level, ~1.1 MB at 60, the quest cache's weak entries kept alive)
 local function passedOver(q, level, log)
 	local lvl = ns.QuestLevelOf(q)
-	if not lvl or lvl > ns.GreyLevel(level) or log[q] then return nil end
+	if not lvl or lvl > ns.QuestGreyLevel(level) or log[q] then return nil end
 	local P = passedCache[q]
 	if P == nil then
 		local Q = ns.Quest(q)
@@ -499,17 +499,85 @@ local LOW_PAYS = 7
 -- exp?" Its hand-in, 1,160 XP for ~7-11 minutes, beat his ~5.9k an hour; at 26 its 870 wouldn't. So: kept while its
 -- hand-in's XP a minute is at least your own pace (the XP per hour bar, ns.XPPerHour: the last hour, 5 minutes of it at
 -- least), else the route's at your level (ns.RoutePace); with neither, LOW_PAYS levels as before)
--- what a gray quest pays: its hand-in at your level, the minutes it takes, that an hour and the pace it beat or not
+-- (2026-12-12 in game, the owner at 28 on Elixir of Suffering, 180 XP, its follow-up 1,750: what it pays counts the
+-- quests after it in its chain that need it (CHAIN_ON at most) and the kills that still give you XP, not its own
+-- hand-in alone)
+local CHAIN_ON = 3
+-- a kill's XP at your level (the game's: a mob over you 5% more a level, 4 at most; one under you less by its share of
+-- the zero difference; gray, none)
+local function zeroDiff(l)
+	return (l < 8 and 5) or (l < 10 and 6) or (l < 12 and 7) or (l < 16 and 8) or (l < 20 and 9) or (l < 30 and 11)
+		or (l < 40 and 12) or (l < 45 and 13) or (l < 50 and 14) or (l < 55 and 15) or 16
+end
+local function killXP(level, mob)
+	if mob <= ns.GreyLevel(level) then return 0 end
+	local base = level * 5 + 45
+	if mob >= level then return base * (1 + 0.05 * math.min(mob - level, 4)) end
+	return base * (1 - (level - mob) / zeroDiff(level))
+end
+-- the kills a quest's objectives take (a kill a mob or an item) and what they pay at your level, their mobs' middle
+local function questKillXP(Q, level)
+	local n = 0
+	for _, list in ipairs({ Q.obj and Q.obj[1] or {}, Q.obj and Q.obj[3] or {} }) do
+		for _, id in ipairs(list) do n = n + ((Q.counts and Q.counts[id]) or 1) end
+	end
+	if n == 0 then return 0 end
+	local sum, k = 0, 0
+	for nid in pairs(ns.QuestMobSet and ns.QuestMobSet(Q.id) or {}) do
+		local m = ns.QNpc(nid)
+		if m and m.min then
+			sum, k = sum + killXP(level, ((m.min) + (m.max or m.min)) / 2), k + 1
+		end
+	end
+	return k > 0 and n * sum / k or 0
+end
+ns.GuideKillXP = killXP   -- (tests)
+-- what a gray quest pays: its hand-in at your level, the minutes it takes, that an hour and the pace it beat or not.
+-- Its XP and minutes kept WORTH_FOR seconds a quest at a level (the guide's passes ask for each quest with its XP cut, each pass: the speed
+-- check's stress camp +27% work without it, 2026-12-12)
+local WORTH_FOR, worthKept, worthN = 30, {}, 0
+local worthOf
 function ns.GuideLowWorth(q, level)
-	local lvl, Q = ns.QuestLevelOf(q), ns.Quest(q)
-	if not (lvl and Q and Q.xp and Q.xp > 0 and ns.QuestXPCut) then return nil end
-	local xp = ns.QuestXPCut(Q.xp, level, lvl)
-	local mins = Q.mins
+	local now = GetTime and GetTime() or 0
+	local k = worthKept[q]
+	local base
+	if k and k.level == level and now - k.at < WORTH_FOR then
+		base = k.w
+	else
+		base = worthOf(q, level) or false
+		if not k then
+			worthN = worthN + 1
+			if worthN > 400 then worthKept, worthN = {}, 1 end
+		end
+		worthKept[q] = { level = level, at = now, w = base }
+	end
+	if not base then return nil end
+	-- (your pace each time: it moves as you play)
+	local xp, mins = base.xp, base.mins
 	local pace, own = ns.XPPerHour and ns.XPPerHour() or nil, true
 	if not pace then pace, own = ns.RoutePace and ns.RoutePace(level) or nil, false end
-	if not (mins and mins > 0 and pace and pace > 0) then return { xp = xp, lvl = lvl, mins = mins } end
+	if not (mins and mins > 0 and pace and pace > 0) then return { xp = xp, lvl = base.lvl, mins = mins } end
 	local perHour = xp / mins * 60
-	return { xp = xp, lvl = lvl, mins = mins, perHour = perHour, pace = pace, own = own, pays = perHour >= pace }
+	return { xp = xp, lvl = base.lvl, mins = mins, perHour = perHour, pace = pace, own = own, pays = perHour >= pace }
+end
+ns.GuideLowWorthReset = function() worthKept, worthN = {}, 0 end   -- (tests)
+worthOf = function(q, level)
+	local lvl, Q = ns.QuestLevelOf(q), ns.Quest(q)
+	if not (lvl and Q and Q.xp and Q.xp > 0 and ns.QuestXPCut) then return nil end
+	local xp = ns.QuestXPCut(Q.xp, level, lvl) + questKillXP(Q, level)
+	local mins = Q.mins
+	-- (the quests after it that need it: their hand-ins and minutes too)
+	local nq, seen = Q.nxt, { [q] = true }
+	for _ = 1, CHAIN_ON do
+		if not nq or seen[nq] or ns.QuestDone(nq) then break end
+		seen[nq] = true
+		local N, nl = ns.Quest(nq), ns.QuestLevelOf(nq)
+		if not (N and nl and N.xp) then break end
+		xp = xp + ns.QuestXPCut(N.xp, level, nl) + questKillXP(N, level)
+		if mins and N.mins then mins = mins + N.mins end
+		nq = N.nxt
+	end
+	return { xp = xp, lvl = lvl, mins = mins }
 end
 function ns.GuideLowPays(q, level)
 	local w = ns.GuideLowWorth(q, level)
@@ -517,6 +585,32 @@ function ns.GuideLowPays(q, level)
 	local lvl = ns.QuestLevelOf(q)
 	return lvl ~= nil and level - lvl <= LOW_PAYS
 end
+-- the quest after it in its chain, still to do (its XP in what this one pays: GuideLowWorth), or nil
+function ns.GuideChainNext(q)
+	local Q = ns.Quest(q)
+	local n = Q and Q.nxt
+	return (n and n ~= q and not ns.QuestDone(n)) and n or nil
+end
+-- a quest whose objectives are right here doesn't pay its time unless what's left of it is quick: LOW_QUICK minutes
+-- or less, its minutes by the share of its objectives still to do (your quest log's counts). 2026-12-12 in game, the
+-- owner 81 yards from Elixir of Suffering's camp, about 17 minutes for 144 XP: "got me killing grey mobs"
+local LOW_QUICK = 2
+function ns.GuideLowQuick(q, e)
+	local Q = ns.Quest(q)
+	local mins = Q and Q.mins
+	if not mins then return false end
+	local have, need = 0, 0
+	for _, o in ipairs(e and e.objectives or {}) do
+		local n = type(o.need) == "number" and o.need or 1
+		local h = o.done and n or (type(o.have) == "number" and math.min(o.have, n)) or 0
+		have, need = have + h, need + n
+	end
+	local left = need > 0 and (1 - have / need) or 1
+	return mins * left <= LOW_QUICK
+end
+-- the game cuts a quest's XP from this many levels under you (80%, then 60, 40, 20, 10): such a quest's objectives and
+-- its taking are judged as a gray one's are (GuideLowPays), not only once it's gray
+GS.CUT_FROM = 6
 -- are a quest's mobs gray for you (no XP each kill)? true when every one it kills or loots from is at GreyLevel or under
 function ns.QuestMobsGray(q, level)
 	local any = false
@@ -744,6 +838,20 @@ local HOLDS = {
 ns.GuideHolds = HOLDS   -- (tests, the play-through's experiments)
 local HOLD = true
 local holdCache, holdFor = {}, nil   -- (for the quest data it was worked out from)
+-- (kept from one session to the next, GoldfangDB.holdKept, for the same quest data and Goldfang version: a quest's hold
+-- hangs on the data alone, and working them all out again was ~40% of the first pass after a login, 2026-12-12)
+local function holdStore()
+	if not ns.db then return {} end
+	local meta = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
+	local stamp = tostring(ns.qdbAt) .. ":" .. tostring(ns.qdbGuideAt) .. ":"
+		.. tostring(meta and meta("Goldfang_Guide", "Version") or "")
+	local k = ns.db.holdKept
+	if not (k and k.stamp == stamp and type(k.h) == "table") then
+		k = { stamp = stamp, h = {} }
+		ns.db.holdKept = k
+	end
+	return k.h
+end
 -- the level you fight at for a quest's objectives: its kill objectives' mobs and its items' droppers, each kind by how
 -- many of it there are (a named one, under FIGHT_POP spawns, only when there's nothing else), at the middle of its
 -- levels; and the lowest and highest of them, and the commonest's name. nil when it has no mobs to fight
@@ -787,7 +895,7 @@ local function fightLevel(Q, q)
 end
 
 local function holdOf(q)
-	if holdFor ~= ns.qdb then holdCache, holdFor = {}, ns.qdb end
+	if holdFor ~= ns.qdb then holdCache, holdFor = holdStore(), ns.qdb end
 	local h = holdCache[q]
 	if h ~= nil then return h end
 	h = false
@@ -874,7 +982,7 @@ end
 ns.GuideHeldAt = function(q, k, level)   -- (tests, the play-through's count)
 	return heldAt({ k = k or "a", q = q }, level or (UnitLevel and UnitLevel("player") or 1))
 end
-ns.GuideHoldReset = function() holdCache = {} end   -- (tests: the camps changed)
+ns.GuideHoldReset = function() holdCache, holdFor = {}, nil; if ns.db then ns.db.holdKept = nil end end   -- (tests: the camps changed)
 ns.GuideCampOf = holdOf   -- (Leave.lua: objectives in a camp well over you aren't offered before you leave)
 
 -- is this step done, or not for you now? (log: your quest log by id)
@@ -911,6 +1019,10 @@ local function state(st, log, level, skipped)
 		local keep = (st.cls and (GS.before[q] or (Q and Q.nxt and Q.nxt ~= q))) or GS.completionist or st.dungeon
 		-- (an event's quests are filed at 60 whatever they ask: the level you need is the game's, below)
 		if lvl and ((grey(lvl, level) and not keep) or (not st.event and lvl > level + (st.cls and (level < CLASS_LOW_UNDER and CLASS_AHEAD_LOW or CLASS_AHEAD) or RED_GAP))) then return "skip" end
+		-- (its XP cut and not paying its time, with the quests after it: not taken. GS.CUT_FROM, GuideLowPays)
+		if lvl and not keep and not st.event and level - lvl >= GS.CUT_FROM and not ns.GuideLowPays(q, level) then
+			return "skip"
+		end
 		if not (Q and ns.QuestEligible(Q, level)) then return "skip" end
 		-- a group or elite quest when you play solo (Settings: Group quests off)
 		if Q.grp and ns.db and ns.db.settings.groupQuests == false then return "skip" end
@@ -959,6 +1071,13 @@ local function state(st, log, level, skipped)
 		if not st.dungeon and forRun(q, e) then return "skip" end   -- (done in its dungeon's run: forRun above)
 	elseif not ns.ReadyToHandIn(e) then   -- t: its objectives step comes first
 		return "skip"
+	end
+	-- (its XP cut, not gray yet, and not paying its time: its objectives as a gray one's, right here and quick only.
+	-- GS.CUT_FROM; 2026-12-12, the owner: "do the gray quest fixes too")
+	-- (the quests after it in its chain are in what it pays: GuideLowWorth)
+	if not low and st.k == "c" and lvl and level - lvl >= GS.CUT_FROM and not st.cls and not GS.completionist
+		and not ns.GuideLowPays(q, level) then
+		low = true
 	end
 	if low and not st.cls and not GS.completionist then return "low" end
 	-- (in your log, its objectives in a camp well over you: the rest first, back here when you're clear of it)
@@ -1086,7 +1205,7 @@ function ns.GuideLoopFuture(st, s, level, log)
 	if st.k ~= "a" or log[q] or (GS.steps and GS.steps.spare[q]) or ns.QuestDone(q) then return false end
 	if soloOut(q, ns.Quest(q)) then return false end
 	local lvl = ns.QuestLevelOf(q)
-	return lvl ~= nil and lvl > ns.GreyLevel(level)
+	return lvl ~= nil and lvl > ns.QuestGreyLevel(level)
 end
 -- the steps yours to do now (GuideSteps' todo) without the accepts that wait (GS.loopWait: quest -> true)
 function ns.GuideLoopFilter(todo, level, fut)
