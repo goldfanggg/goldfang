@@ -376,12 +376,21 @@ def test_the_bags_row_shows_when_nearly_full_and_a_shift_click_deletes():
     ns.RefreshTracker()
     # (2026-12-07, UI step 2: the bags row is one of the context rows, in their order; here the town visit and "Sell 1
     # gray at Duokna" come first, and it's on the status line's hover)
+    # (one bags row, 2026-12-13 in game, the owner: "Bags full" with slots left, beside "Bags: 1 slot free: sell 2 grays
+    # at the next vendor". Grays to sell and a slot free: the vendor line says it, not this row)
     from tests.test_next_box import rows
-    assert L.eval("GoldfangTracker.bagsRow") is None and "Bags full: Linen Cloth x1" in plain(rows(L, ns)[-1].tip)
-    ns.RestockLine = L.eval("function() return nil end")                    # (the grays sold)
+    assert L.eval("GoldfangTracker.bagsRow") is None and "Linen Cloth" not in plain(rows(L, ns)[-1].tip)
+    _bags(L, {50001: 1}, {50001: 1})                                        # (the grays sold)
+    L.execute("MOCK.free = 4")
     ns.RefreshTracker()
     row = L.eval("GoldfangTracker.bagsRow")
-    assert plain(row.title.GetText(row.title)) == "Bags full: Linen Cloth x1 · 13c · Shift-click twice deletes"
+    if row is None:
+        assert "4 slots left: Linen Cloth x1 · 13c · Shift-click twice deletes" in plain(rows(L, ns)[-1].tip)
+        L.execute("MOCK.free = 0")
+        ns.RefreshTracker()
+        row = L.eval("GoldfangTracker.bagsRow")
+        L.execute("MOCK.free = 4")
+    assert plain(row.title.GetText(row.title)).endswith("Linen Cloth x1 · 13c · Shift-click twice deletes")
     assert "Shift-click: delete it" in "\n".join(row.tip.values())
     # a plain click away from a vendor does nothing
     L.execute("MOCK.calls = {}")
@@ -440,3 +449,21 @@ def test_gf_bags_shows_the_row_always():
     assert any("cheapest now Linen Cloth x1" in str(m) for m in L.eval("MOCK.chat").values())
     text = ns.BagsRow()[0]
     assert plain(text).startswith("Cheapest in your bags: Linen Cloth x1")
+
+
+def test_one_bags_row_grays_first_then_the_cheapest_stack_with_the_slots_left():
+    # (2026-12-13 in game, the owner: "Bags full" with slots left, beside "Bags: 1 slot free: sell 2 grays at the next
+    # vendor": two rows for one thing, and the first word wrong)
+    L, ns = _boot(_TOWN, setup=_ITEMS)
+    _bags(L, {50001: 1, 50002: 9}, {50001: 1, 50002: 0})
+    L.execute("MOCK.free = 1")
+    _at(L, ns, 10, 90)                                               # (no vendor near)
+    assert ns.BagsRow() is None                                     # grays to sell: the vendor line says it
+    line = ns.RestockLine()
+    assert line and line[0] == "1 bag slot left: sell 1 gray at the next vendor"
+    _bags(L, {50001: 1}, {50001: 1})                                 # the grays sold
+    L.execute("MOCK.free = 1")
+    assert plain(ns.BagsRow()[0]).startswith("1 slot left: Linen Cloth x1")
+    assert ns.RestockLine() is None                                  # (no second row)
+    L.execute("MOCK.free = 0")
+    assert plain(ns.BagsRow()[0]).startswith("Bags full: Linen Cloth x1")

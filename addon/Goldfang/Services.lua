@@ -364,8 +364,8 @@ function ns.BagState()
 	if not (C_Container and C_Container.GetContainerNumSlots and C_Container.GetContainerNumFreeSlots) then return nil end
 	local k = stateKept
 	if k and k.gen == bagsGen then return k.free, k.greys, k.value end   -- (kept till a bag changes: foodCount above)
+	free = ns.BagsFree and ns.BagsFree() or 0   -- (general bags only, as the bags row counts: 2026-12-13)
 	for bag = 0, NUM_BAG_SLOTS or 4 do
-		free = free + (C_Container.GetContainerNumFreeSlots(bag) or 0)
 		for slot = 1, C_Container.GetContainerNumSlots(bag) or 0 do
 			local info = ns.BagSlot(bag, slot)
 			if info and info.quality == 0 and not info.hasNoValue and info.itemID then
@@ -430,8 +430,9 @@ local function townLine()
 				ns.UI.Plain(ns.Money(net)), math.floor(mby + 0.5)), mb, "mail"
 		end
 	end
-	if free and free <= BAGS_FULL then
-		return string.format("Bags: %d slot%s free%s", free, free == 1 and "" or "s",
+	-- (grays to sell: said here; none, the bags row says it with the cheapest stack, Bags.lua. 2026-12-13, two rows at once)
+	if free and ((greys > 0 and free <= BAGS_LOW) or (free <= BAGS_FULL and not (ns.BagsRow and ns.BagsRow()))) then
+		return string.format("%d bag slot%s left%s", free, free == 1 and "" or "s",
 			greys > 0 and string.format(": sell %d gray%s at the next vendor", greys, greys == 1 and "" or "s") or ""), nil
 	end
 end

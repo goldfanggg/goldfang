@@ -75,7 +75,8 @@ RELEASE = ROOT / "release-data"   # (not "release": run from source, resource_ro
 # (the shipped quest data, as the CurseForge zip has it: QuestsShipped.lua and GuideDataShipped.lua since 2026-12-07,
 # wowgold.dataformat; kept here under their old names, which wowgold.addon.install puts in the shipped names)
 RELEASE_FILES = (("Goldfang/QuestsShipped.lua", "Quests.lua"), ("Goldfang_Guide/GuideDataShipped.lua", "GuideData.lua"),
-                 ("route.json", "route.json"))
+                 ("route.json", "route.json"),
+                 ("Goldfang/PricesShipped.lua", "PricesShipped.lua"))   # (the price snapshot, 2026-12-13)
 
 
 def release_data(ci: bool = False) -> list:

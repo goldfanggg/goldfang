@@ -344,6 +344,14 @@ local function merchantOpen() return ns.VendorOpen and ns.VendorOpen() or false 
 function ns.BagsRow()
 	local full, free = false, nil
 	if ns.BagsNearlyFull then full, free = ns.BagsNearlyFull() end
+	-- (one bags row, 2026-12-13 in game, the owner: "Bags full" with slots left, beside "Bags: 1 slot free: sell 2
+	-- grays at the next vendor". Grays to sell and a slot free: the vendor line says it, not this row; none free: this
+	-- row, whatever else)
+	if full and free and free > 0 and not (ns.db and ns.db.settings.bagsRow) and not merchantOpen() then   -- (at a vendor: its sell click)
+		local _, greys = nil, 0
+		if ns.BagState then _, greys = ns.BagState() end
+		if (greys or 0) > 0 then full = false end
+	end
 	local always = full or (ns.db and ns.db.settings.bagsRow)
 	-- (a quest item no quest needs any more shows the row too: worked out again when your bags or quests change)
 	local x
@@ -376,7 +384,8 @@ function ns.BagsRow()
 	local del = x.grey and "Shift-click deletes" or "Shift-click twice deletes"
 	local text = merchantOpen() and string.format("Sell %s: click (%s)", worth, del:lower())
 		or (x.leftover and string.format("%s: quest done%s · %s", item, value and (" · " .. value) or "", del))
-		or string.format("%s%s · %s", full and "Bags full: " or "Cheapest in your bags: ", worth, del)
+		or string.format("%s%s · %s", not full and "Cheapest in your bags: " or (free and free > 0)
+			and string.format("%d slot%s left: ", free, free == 1 and "" or "s") or "Bags full: ", worth, del)
 	local tip = { (x.leftover and "A quest item no quest needs any more (none in your log, none you can still take): " or "Cheapest in your bags: ") .. worth,
 		(free and string.format("%d bag slot%s free. ", free, free == 1 and "" or "s") or "") ..
 			"Worth: the better of a vendor's price and the AH's where it sells. Quest items, tools, reagents, food, " ..

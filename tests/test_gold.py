@@ -425,3 +425,17 @@ def test_mount_money_shows_your_gold_with_the_items_to_sell_beside_it():
     assert tip[1] == "Mount money: 10g gold + 34g in items to sell of 141g by level 40"   # (rounded; the bar shows whole gold)
     assert "Not counted: ~6g of materials your profession climbs will use" in list(tip.values())
     assert ns.SpendWords(20000).startswith("Mount money 9g -> 7g of 140g")
+
+
+def test_loot_the_companion_hasnt_priced_yet_is_on_the_post_list_from_the_price_file():
+    # 2026-12-13, the owner: a recipe looted that hour, priced in its tooltip, "why aren't these on my post tab?": the
+    # post list read only the companion's items; new loot is in the price file (Prices.lua) before the next run
+    L, ns = _boot(_TOWN, setup=_ITEMS)
+    _bags(L, {50001: 2}, {50001: 1})
+    L.execute("local ns = ...; ns.data.items[50001] = nil; ns.prices = ns.prices or {}; ns.prices[50001] = '12000,,12000,8'", ns)
+    ns.BagsForAHReset()
+    sell = [(int(x.item), int(x.qty), int(x.value)) for x in ns.SellFromBags(L.eval("{}")).values()]
+    assert sell == [(50001, 2, 24000)]
+    L.execute("local ns = ...; ns.prices[50001] = '12000,,12000,0.2'", ns)   # (hardly sells: not posted)
+    ns.BagsForAHReset()
+    assert len(ns.SellFromBags(L.eval("{}"))) == 0

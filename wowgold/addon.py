@@ -1255,6 +1255,10 @@ def install(root: Path, cfg: dict) -> Path:
             tmp = folder / (DF.SHIPPED[kind] + ".tmp")
             tmp.write_text(DF.shipped_text(rel.read_text(encoding="utf-8"), kind), encoding="utf-8")
             os.replace(tmp, folder / DF.SHIPPED[kind])
+    # (the release's price snapshot, as the CurseForge zip has it: used in game only without this companion's Prices.lua)
+    rel = resource_root() / "release" / "PricesShipped.lua"
+    if rel.is_file() and dst.is_dir():
+        shutil.copy2(rel, dst / "PricesShipped.lua")
     return dst
 
 

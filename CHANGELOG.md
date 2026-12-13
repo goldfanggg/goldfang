@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+## 0.29.78 (2026-12-13): the arrow round a nearby cliff, prices without the companion
+
+### Fixed
+- The arrow pointed straight up a cliff at a step on a hilltop 66 yards away while the map's line went round it (2026-12-13 in game, a vial spot in Hillsbrad: "I cant scale this hill, I thought we fixed this?"): under 120 yards the arrow didn't look for a way round (ROUND_MIN). Now, from 15 yards, when the straight line crosses a cliff or ridge (Walk.lua's WalkLineOpen) it follows the same way round as the line; in the open, straight as before.
+- In a town, a quest ready to hand in 150-600 yards off waited while the route's next step was over the sea (2026-12-13 in game, Undercity: Elixir of Agony ready at Faranell 245 yards off, sent out to the zeppelin for Orgrimmar, then to the trainer, then back for it: "wtf?"). A next step you can't walk to from here (Walk.lua's YardsBetween: none) counts as leaving, as a hearth or a flight did: hand-ins within LEAVE_NEAR (600) go first. The play-through to 60: the same (Orc 151.1 h, Human 143.9 h).
+- The AH panel's post list skipped loot the companion hadn't seen yet (2026-12-13 in game: Recipe: Elixir of Shadow Power, priced in its tooltip, "why aren't these on my post tab?"): it read only the companion's items (Data.lua). An item not there now goes on it as the bags row judges it (Bags.lua's ns.BagsForAH: sells every day on the price file, clearly over a vendor's price, nothing of yours needs it), priced from the price file.
+
+### Added
+- Each release carries each region's auction prices as the price feed has them when it's built (PricesShipped.lua, wowgold/pricesnapshot.py: the region sale price and sold a day for the ~7,300 items a region sells 0.3 a day or more). Used only without the companion's own Prices.lua (Core.lua's ns.UseShippedPrices, by GetCurrentRegion: the Americas or Europe), so a player without the companion has prices for their bags, tooltips and "Got an hour?"; their own AH scans come first while two days old or newer (ns.AHWorth).
+- "Got an hour?" without the companion: a first step, "Scan prices at the auction house", when your last scan is over two days old or there's none; and a line under the plan on what the companion adds (flips, crafts, your realm's prices every hour) with its link. An empty plan says "Nothing to plan for your level yet", not that the companion's data fills it in.
+
+## 0.29.77 (2026-12-13): one bags row, saying how many slots are left
+
+### Fixed
+- The guide box said "Bags full" with slots left (it shows from 4 free), and beside it "Bags: 1 slot free: sell 2 grays at the next vendor": two rows for one thing (2026-12-13 in game). Now one: grays to sell and a slot free, the vendor line ("1 bag slot left: sell 2 grays at the next vendor", from 4 free); no grays, the cheapest stack with the slots left ("1 slot left: Rough Stone x7 · 53c · ..."); none free, "Bags full: ..." on the box whatever else is there. At a vendor the row's sell click stays.
+- The vendor line counted a herb or soul bag's free slots as room for loot: it counts general bags only now, as the bags row did (ns.BagsFree).
+
 ## 0.29.76 (2026-12-12): the companion's link can be hidden, a trophy's icon
 
 ### Added

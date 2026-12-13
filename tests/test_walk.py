@@ -428,3 +428,47 @@ def test_searches_asked_from_about_the_same_spot_start_from_one_and_share_it():
     b = ns.WalkFrom(1, *ns.WalkOrigin(1, ME[0] + 40, ME[1] - 30), t, 8000)
     assert ns.WalkFieldsKept() == 1
     assert dict(a.items()) == dict(b.items()) == dict(ns.WalkFromFresh(1, ME[0], ME[1], t, 8000).items())
+
+
+def test_close_by_the_arrow_goes_round_a_cliff_as_the_line_does():
+    # 2026-12-13 in game, the owner 66 yards under a hilltop spot, the arrow straight up the cliff and the map's line
+    # round it: "I cant scale this hill, I thought we fixed this?" Under 120 yards the arrow didn't look for a way round
+    from tests.test_addon_lua import load_addon
+    from tests.test_opportunities import DATA, SETUP as OPP_SETUP
+    L, ns = load_addon(DATA, setup=OPP_SETUP, walk=True)
+    L.execute("MOCK.t = 100; GetTime = function() return MOCK.t end")
+    # a spot 40-110 yards from you across a closed cliff side, with a way round on foot; and one in the open
+    # (along the way to the Valley of Trials, whose walls the straight line crosses)
+    blocked = opened = origin = None
+    for t in range(0, 21):
+        ox, oy = ME[0] + (FRANG[0] - ME[0]) * t / 20, ME[1] + (FRANG[1] - ME[1]) * t / 20
+        for r in range(40, 111, 10):
+            for k in range(24):
+                a = 2 * math.pi * k / 24
+                x, y = ox + r * math.cos(a), oy + r * math.sin(a)
+                line = ns.WalkLineOpen(1, ox, oy, x, y)
+                if line is False and blocked is None and ns.WalkPath(1, ox, oy, x, y):
+                    blocked, origin = (x, y), (ox, oy)
+            if blocked:
+                break
+        if blocked:
+            break
+    for k in range(24):
+        a = 2 * math.pi * k / 24
+        x, y = origin[0] + 60 * math.cos(a), origin[1] + 60 * math.sin(a)
+        if ns.WalkLineOpen(1, origin[0], origin[1], x, y) is True:
+            opened = (x, y)
+            break
+    assert blocked and opened
+    L.eval("function(ns, mx, my) ns.PlayerWorld = function() return 1, mx, my end end")(ns, *origin)
+    set_target = L.eval("function(ns, x, y) ns.WorldPos = function(t) return 1, x, y end end")
+    set_target(ns, *opened)
+    ns.ArrowTerrainVia(L.table_from({"n": 0}))
+    ns.WalkPump(math.inf)
+    assert ns.ArrowTerrainVia(L.table_from({"n": 0})) is None           # (in the open: straight at it, no search)
+    set_target(ns, *blocked)
+    L.execute("MOCK.t = 101")
+    ns.ArrowTerrainVia(L.table_from({"n": 0}))
+    ns.WalkPump(math.inf)
+    via = ns.ArrowTerrainVia(L.table_from({"n": 0}))
+    assert via is not None and via.kind == "terrain"                    # (across the cliff: along the way round)

@@ -249,13 +249,23 @@ function ns.SellFromBags(plan)
 	local reserved = ns.CraftReserved and ns.CraftReserved(ns.PlayerName()) or {}
 	-- (what's in your bags, each looked up: every priced item was unpacked and looked through, ~15,000, twice a guide
 	-- pass; 2026-12-04, the owner: "trim and optimize")
-	local items = d and d.items
-	for item, bags in pairs(items and tradable or {}) do
+	local items = d and d.items or {}
+	-- an item the companion's data doesn't have (loot since its last run: 2026-12-13, the owner, a recipe looted that
+	-- hour "why aren't these on my post tab?"): the bags' own call on it (ns.BagsForAH: sells every day on the price
+	-- file, clearly over a vendor's price, nothing of yours needs it), its price before the AH's cut as the plan's are
+	local fromBags = {}
+	if ns.BagsForAH then
+		for _, x in ipairs((ns.BagsForAH())) do
+			if not items[x.item] and x.qty > 0 then fromBags[x.item] = x.value / x.qty / (ns.AH_KEEP or 1) end
+		end
+	end
+	for item, bags in pairs(tradable) do
 		local it = items[item]
+		local p = it and not it.ns and it.p or (not it and fromBags[item])
 		local spare = math.min(bags, plan.left and plan.left(item) or bags)
 		if reserved[item] then spare = math.min(spare, math.max(0, have(item) - reserved[item])) end   -- your crafting needs it
-		if it and spare > 0 and it.p and not it.ns and spare * it.p >= 50 and not (ns.QuestNeedsItem and ns.QuestNeedsItem(item)) then
-			out[#out + 1] = { item = item, qty = spare, value = spare * it.p }
+		if p and spare > 0 and spare * p >= 50 and not (ns.QuestNeedsItem and ns.QuestNeedsItem(item)) then
+			out[#out + 1] = { item = item, qty = spare, value = spare * p }
 		end
 	end
 	table.sort(out, function(a, b) return a.value > b.value or (a.value == b.value and a.item < b.item) end)

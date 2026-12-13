@@ -2457,7 +2457,7 @@ def test_before_you_head_out_it_says_repair_sell_greys_and_mind_your_bags():
     assert ns.RestockLine()[0].startswith("Repair (gear at 30%) at Cliffwatcher Longhorn")
     # far from any vendor: nothing, unless the bags are nearly full
     L.execute("MOCK.worn = 100; MOCK.quality = { [9001] = 0 }; MOCK.px, MOCK.py = 0.9, 0.9; MOCK.free = 2")
-    assert ns.RestockLine()[0] == "Bags: 2 slots free: sell 1 gray at the next vendor"
+    assert ns.RestockLine()[0] == "2 bag slots left: sell 1 gray at the next vendor"
     L.execute("MOCK.free = 6")
     assert ns.RestockLine() is None
     # by a mailbox with things for the AH, and a bank character: mail them (the owner: "Can also suggest mailing
@@ -2870,3 +2870,17 @@ def test_an_item_many_mobs_drop_is_got_where_another_quests_mobs_are_that_drop_i
     ns.GuideInvalidate()
     w = ns.GuideText(L.table_from({"k": "c", "q": 546}), L.eval("MOCK.log[2]"))[2]
     assert w.who == "Syndicate Shadow Mage"
+
+
+def test_a_hand_in_in_town_comes_first_when_the_next_step_is_a_trip_you_cant_walk():
+    # 2026-12-13 in game, the owner in Undercity, Elixir of Agony ready at Faranell 245 yards off and the route's next
+    # step over the sea by zeppelin: sent out to the zeppelin, then the trainer, then back for the hand-in. "wtf?"
+    quests = {**DB["quests"], 780: _q("Lost But Not Forgotten", 26, 10, finish=21)}   # (handed in to the spy, 15, 30)
+    L, ns = boot_with_steps("z400 a100 c100 t780", quests)
+    L.execute("""MOCK.log = { { id = 780, title = 'Lost But Not Forgotten', complete = true, objs = {} } }
+      MOCK.px, MOCK.py = 0.30, 0.45""")                                    # ~210 yards from the spy
+    ns.GuideInvalidate()
+    assert ns.GuideSteps(1)[1].title == "Accept Pacify the Centaur"        # (the next step a walk away: the route's order)
+    ns.YardsBetween = L.eval("function() return nil end")                  # the next step over the sea: no walk there
+    ns.GuideInvalidate()
+    assert ns.GuideSteps(1)[1].title == "Hand in Lost But Not Forgotten"   # done before you leave

@@ -21,7 +21,7 @@ def test_the_build_server_uses_the_committed_release_data(tmp_path, monkeypatch)
         BC.release_data(ci=True)
     for _, name in BC.RELEASE_FILES:
         (tmp_path / name).write_text("x")
-    assert [f.name for f in BC.release_data(ci=True)] == ["Quests.lua", "GuideData.lua", "route.json"] and ran == []
+    assert [f.name for f in BC.release_data(ci=True)] == ["Quests.lua", "GuideData.lua", "route.json", "PricesShipped.lua"] and ran == []
 
 
 def test_the_committed_release_data_and_the_workflow_are_there():

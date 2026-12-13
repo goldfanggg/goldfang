@@ -124,6 +124,7 @@ local ROUND_OVER, ROUND_MIN, ROUND_LOOK, ROUND_CELL, ROUND_EVERY = 1.25, 120, 15
 -- that far took 180 ms in one go (a frame at a time since): the Barrens to Sun Rock, 3,260 yd, was drawn straight over
 -- the hills. And no way found isn't looked for again for ROUND_NONE seconds)
 local ROUND_MAX, ROUND_NONE = 6000, 30
+local ROUND_NEAR = 15   -- yards: closer, straight at it whatever (ARRIVED is 10)
 local ROUND_STALE = 20   -- seconds: a target's way older than this isn't followed while its new one's searched (2026-12-05)
 local roundCache, roundN, ROUND_KEEP = {}, 0, 16
 -- the walk from you to a target, round what's in the way: the one search for it (2026-12-04, the owner: "why arent the
@@ -137,7 +138,11 @@ function ns.WayTerrain(t)
 	local tc, tn, tw = ns.WorldPos(t)
 	if not (pc and tc) or pc ~= tc then return nil end
 	local straight = math.sqrt((tn - pn) ^ 2 + (tw - pw) ^ 2)
-	if straight < ROUND_MIN or straight > ROUND_MAX then return nil end
+	if straight < ROUND_NEAR or straight > ROUND_MAX then return nil end
+	-- (closer than ROUND_MIN: the way round only when the straight line crosses a cliff or a ridge, so the arrow and the
+	-- map's line agree at any distance. 2026-12-13 in game, the owner 66 yards under a vial spot on a Hillsbrad hilltop,
+	-- the arrow straight up the cliff and the line round it: "I cant scale this hill, I thought we fixed this?")
+	if straight < ROUND_MIN and not (ns.WalkLineOpen and ns.WalkLineOpen(tc, pn, pw, tn, tw) == false) then return nil end
 	local now = GetTime and GetTime() or 0
 	-- (by the target's 50-yard square: a walked route's nearest point moves as you do, and a key to the yard ran the
 	-- search several times a second)

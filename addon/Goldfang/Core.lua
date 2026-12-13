@@ -707,6 +707,25 @@ end
 local AH_KEEP = 0.95
 ns.AH_KEEP = AH_KEEP
 
+-- the release's price snapshot (PricesShipped.lua, wowgold/pricesnapshot.py; 2026-12-13, the owner: the hour plan
+-- without the companion): your region's auction prices as the price feed had them when this version was built. Used
+-- only when there's no companion price file for you (ns.pricesAt unset), so a CurseForge-only player still has prices
+-- for their bags, tooltips and "Got an hour?"; their own AH scans come first where fresh (ns.AHWorth). Built once, for
+-- your region only (GetCurrentRegion: 1 the Americas, 3 Europe), then the snapshot's dropped
+local SHIPPED_REGIONS, OWN_FRESH = { [1] = "us", [3] = "eu" }, 2 * 86400
+function ns.UseShippedPrices()
+	local snap = ns.pricesShipped
+	if type(snap) ~= "table" or ns.pricesAt then return false end
+	local r = GetCurrentRegion and SHIPPED_REGIONS[GetCurrentRegion()]
+	local build = r and snap[r]
+	ns.pricesShipped = nil
+	if type(build) ~= "function" then return false end
+	local ok, t = pcall(build)
+	if not (ok and type(t) == "table") then return false end
+	ns.prices, ns.pricesAt, ns.pricesSource, ns.pricesFeed = t, snap.at, "snapshot", true
+	return true
+end
+
 -- one unit's worth on the AH, after the cut, where it really sells (minSold sales a day or more: 1 unless given), held to
 -- a vendor's selling price (ns.WorthCap); not an item your posts of mostly come back unsold (xp). The companion's price
 -- first, then the feed's or your own scans' (ns.PriceInfo). nil where it doesn't sell; and its sales a day.
@@ -716,6 +735,13 @@ function ns.AHWorth(id, minSold)
 	local it = ns.data and ns.data.items and ns.data.items[id]
 	if it and it.p and (it.s or 0) >= minSold and not it.xp then return ns.WorthCap(id, it.p) * AH_KEEP, it.s end
 	local p = ns.PriceInfo and ns.PriceInfo(id)
+	-- (no companion: your own scan of your auction house, OWN_FRESH old or newer, before the release's region snapshot)
+	if ns.pricesSource == "snapshot" and ns.Live then
+		local lp, at = ns.Live(id)
+		if lp and lp > 0 and time() - (at or 0) <= OWN_FRESH and (not p or (p.spd or 0) >= minSold) then
+			return ns.WorthCap(id, lp) * AH_KEEP, (p and p.spd) or minSold
+		end
+	end
 	if p and p.price and (p.spd or 0) >= minSold and p.xp ~= 1 then return ns.WorthCap(id, p.price) * AH_KEEP, p.spd end
 	return nil
 end
@@ -975,7 +1001,8 @@ local function NoteCharacter()
 end
 
 On("PLAYER_LOGIN", function()
-	if ns.PickRulesetSets then ns.PickRulesetSets() end   -- (Pack.lua: when the ruleset wasn't known as the files loaded)
+	if ns.PickRulesetSets then ns.PickRulesetSets() end
+	if ns.UseShippedPrices then ns.UseShippedPrices() end   -- (no companion prices: the release's snapshot)   -- (Pack.lua: when the ruleset wasn't known as the files loaded)
 	pcall(NoteCharacter)
 	StartSession()
 	moneyBefore = GetMoney()

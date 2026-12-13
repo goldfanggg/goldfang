@@ -16,6 +16,17 @@ local addonName, ns = ...
 
 -- the lines for players, newest first; the version's own (Goldfang.toc) shows
 ns.WHATS_NEW = {
+	["0.29.78"] = {
+		"The arrow goes round a cliff or hill even when the step is close, as the map's line does",
+		"Without the companion, Goldfang now knows your region's auction prices out of the box",
+		"Got an hour? suggests a quick AH scan first when your own prices are old",
+		"Quests ready to hand in around town now come first before a zeppelin or boat trip",
+		"New loot worth posting shows on the Post tab right away, before the companion runs",
+	},
+	["0.29.77"] = {
+		"Bag warnings are one row that says how many slots are left, not Bags full",
+		"Free bag slots no longer count herb or soul bags, which can't hold your loot",
+	},
 	["0.29.76"] = {
 		"The Better than ever trophy shows its icon instead of an empty square",
 		"Don't want the companion? Its link window has a Don't show this again button",

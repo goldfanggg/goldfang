@@ -1,6 +1,6 @@
 # Goldfang: the store page (CurseForge and Wago)
 
-A draft for the day testing is done: nothing is submitted until the owner says so. Updated 2026-12-08 for 0.29.52.
+Live on both stores. Updated 2026-12-13: the companion section second, with its download link (the owner: "make this a more focused piece").
 
 | Field | Value |
 |---|---|
@@ -23,6 +23,18 @@ The description says where to get it.
 
 **Goldfang** is a gold planner for World of Warcraft Forever. It shows you the best way to make gold with the time you
 have, puts your next steps on screen, and keeps track of what actually paid.
+
+**Get the most from Goldfang: the companion app**
+Goldfang works on its own, but it only knows what you've seen in game. The Goldfang companion, a small app for
+Windows, turns it into a planner:
+- Your auction house's prices arrive every hour, with no account or API keys needed, so tooltips, posting and flips are always current.
+- Your plan is built from your own play: the best gold an hour for your level, your mount money, a crafting plan at today's prices, and a weekly review of what actually paid.
+- Flips and market moves (what's rising, what's falling, what to sell before raids) are found for you in the hourly data.
+- It keeps Goldfang up to date by itself, and opens your dashboard on goldfang.gg with your gold and leveling over time.
+
+**Download the companion: https://goldfang.gg/download.html**
+Run the installer and choose your World of Warcraft folder if it asks. The companion then runs quietly in the tray and
+updates itself. Sharing your play data is off unless you turn it on.
 
 **Your gold, on screen**
 - The guide box keeps your mount money on screen as you play: your gold, the items you'd sell, and what the route still pays on the way. With the leveling guide off, the box is your next gold steps instead.
@@ -71,12 +83,6 @@ Goldfang Guide comes in the same download: step by step along a route built from
 your quest log wherever you are. Town visits come in order, escorts and timed quests come first once they've started,
 and a mob you have to summon says how. Dungeon, event and reputation guides too. Untick it in the AddOns list to keep
 your usual guide; the gold side works the same.
-
-**The companion (optional, Windows, recommended)**
-A small app from goldfang.gg that turns Goldfang into a planner. Every hour it brings in your auction house's prices
-(no accounts or keys) and builds your plan from your own play. It opens your dashboard on goldfang.gg (your gold,
-leveling and auctions over time, beside everyone else's), puts you on the leaderboards, and keeps itself and the addon
-up to date. If you turn sharing on, your play makes the routes and prices better for everyone.
 
 **Privacy**
 The addon makes no internet connections. Sharing from the companion is off unless you turn it on, and you choose what

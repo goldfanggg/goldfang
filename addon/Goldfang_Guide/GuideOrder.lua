@@ -400,8 +400,13 @@ function ns.GuideHandinsFirst(order, log, skipped, here, chosen)
 				-- escort done at the foot of Ratchet's hill, hand-in up in Ratchet: "would make more sense to hand it in at
 				-- ratchet and then hearth"; "and you need to run back")
 				-- (or one Travel.lua's clock sent you off to by a flight or the hearth, nearer than that: ns.TravelLeaves)
-				local leaving = nextY and ((ns.HEARTH_FAR and nextY >= ns.HEARTH_FAR) or (ns.TravelLeaves and ns.TravelLeaves(nextW)))
-					and yards and yards <= LEAVE_NEAR
+				-- (or the next step can't be walked to from here at all, another continent's by zeppelin or boat: 2026-12-13 in
+				-- game, the owner in Undercity with Elixir of Agony ready at Faranell 245 yards off, sent out to the zeppelin
+				-- for Orgrimmar and back again: "just had me run out of undercity ... then swapped to hand in a quest at
+				-- undercity... wtf?")
+				local away = nextW and ns.YardsBetween and ns.YardsBetween(w, nextW) == nil
+				local leaving = nextY and ((ns.HEARTH_FAR and nextY >= ns.HEARTH_FAR) or (ns.TravelLeaves and ns.TravelLeaves(nextW))
+					or away) and yards and yards <= LEAVE_NEAR
 				if yards and (yards <= HANDIN_NEAR or leaving or (on and yards + on - nextY <= HANDIN_DETOUR * nextY)) then
 					first[#first + 1] = { t = t, y = yards }
 				else

@@ -180,6 +180,9 @@ def build(root: Path | None = None, out: Path | None = None, addons: str | None 
     from .dataformat import SHIPPED, shipped_text
     (pkg / SHIPPED["quests"]).write_text(shipped_text(core, "quests"), encoding="utf-8")
     (gpkg / SHIPPED["guide"]).write_text(shipped_text(guide_part, "guide"), encoding="utf-8")   # (the guide's part)
+    # each region's auction prices as the feed has them now, for a player without the companion (2026-12-13)
+    from .pricesnapshot import build as price_snapshot
+    snapshot = price_snapshot(pkg / "PricesShipped.lua", root)
     for f in ("LICENSE", "CREDITS.md", "PRIVACY.md", "CHANGELOG.md"):
         shutil.copy2(root / f, pkg / f)
     (pkg / "README.md").write_text(package_readme(root), encoding="utf-8")
@@ -197,7 +200,8 @@ def build(root: Path | None = None, out: Path | None = None, addons: str | None 
             for f in sorted(folder.rglob("*")):
                 if f.is_file():
                     z.write(f, Path(folder.name) / f.relative_to(folder))
-    return {"folder": pkg, "guide": gpkg, "zip": zpath, "version": ver, "size_kb": zpath.stat().st_size // 1024}
+    return {"folder": pkg, "guide": gpkg, "zip": zpath, "version": ver, "size_kb": zpath.stat().st_size // 1024,
+            "prices": snapshot}
 
 
 def main(argv=None) -> int:

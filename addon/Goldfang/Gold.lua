@@ -603,7 +603,7 @@ end
 -- your bags, the flips that fit your gold, the crafts your plan makes), then the rest of the time on the best gold an
 -- hour there is for you (the companion's ranked ways, the best farm or gathering at your level). { steps = { {title, sub,
 -- mins, gold} }, total, mins }
-local POST_MINS, FLIP_MINS, CRAFT_MINS = 5, 10, 10
+local POST_MINS, FLIP_MINS, CRAFT_MINS, SCAN_MINS, SCAN_OLD = 5, 10, 10, 3, 2 * 86400
 local SUSTAINED = { mine = true, level = true }   -- the companion's ways (wowgold.advisor) that fill an hour
 function ns.HourPlan(mins)
 	mins = math.max(15, math.min(240, tonumber(mins) or 60))
@@ -616,6 +616,15 @@ function ns.HourPlan(mins)
 		local s = { title = title, sub = sub, mins = m, gold = gold }
 		for k, v in pairs(extra or {}) do s[k] = v end
 		steps[#steps + 1] = s
+	end
+	-- (no companion: your own auction house's prices first, when your last scan is over SCAN_OLD old or there's none;
+	-- the release's snapshot meanwhile. 2026-12-13)
+	if not (ns.HasCompanion and ns.HasCompanion()) then
+		local l = ns.LastScan and ns.LastScan()
+		if not (l and l.t and time() - l.t <= SCAN_OLD) then
+			add("Scan prices at the auction house", "the AH panel's Scan prices: your realm's own prices for what you post",
+				SCAN_MINS, 0, { where = "ah" })
+		end
 	end
 	local list, value = {}, 0
 	if ns.BagsForAH then list, value = ns.BagsForAH() end
@@ -683,7 +692,7 @@ function ns.HourPrint(mins)
 	local p = ns.HourPlan(mins)
 	if not ns.Print then return end
 	if #p.steps == 0 then
-		ns.Print("Got an hour? Nothing to plan yet: the companion's data fills this in.")
+		ns.Print("Got an hour? Nothing to plan for your level yet.")
 		return
 	end
 	ns.Print(string.format("Got %d minutes? About %s:", p.mins, plain(p.total)))
@@ -832,7 +841,7 @@ function ns.GoldItems()
 			if ns.RefreshDetails then ns.RefreshDetails() end
 		end }
 	if #p.steps == 0 then
-		items[#items + 1] = { text = "Nothing to plan yet: the companion's data fills this in." }
+		items[#items + 1] = { text = "Nothing to plan for your level yet." }
 	end
 	for i, s in ipairs(p.steps) do
 		items[#items + 1] = { title = string.format("%d. %s", i, s.title), sub = string.format("%d min%s", s.mins,
@@ -841,6 +850,12 @@ function ns.GoldItems()
 	end
 	for _, o in ipairs(p.others or {}) do
 		items[#items + 1] = { title = "Or: " .. o.title, sub = o.sub, value = "~" .. ns.UI.Coin(o.gph, true) .. "/h", dim = true }
+	end
+	-- (what the companion adds to this plan, for a player without it: 2026-12-13)
+	if not (ns.HasCompanion and ns.HasCompanion()) then
+		items[#items + 1] = { text = GREY .. "With the Goldfang companion, this plan also has flips, crafts and your realm's " ..
+			"prices every hour.|r" }
+		if ns.CompanionRow then items[#items + 1] = ns.CompanionRow() end
 	end
 	-- a rogue's pickpocket lap, and this hour's dungeon entries (Pickpocket.lua, Instances.lua)
 	if ns.PickpocketItems then ns.PickpocketItems(items) end
