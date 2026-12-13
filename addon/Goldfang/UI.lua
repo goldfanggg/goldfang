@@ -14,6 +14,16 @@ UI.MARK_W, UI.MARK_H = 23, 46   -- the big one, over a window's top-left corner 
 UI.GOLD = { 0.83, 0.69, 0.22 }
 local BG, BORDER, BAR_BG = { 0.06, 0.06, 0.07, 0.92 }, { 0.24, 0.24, 0.26, 1 }, { 0.11, 0.11, 0.12, 1 }
 local QUESTION = "Interface\\Icons\\INV_Misc_QuestionMark"
+-- an icon the game has, else a coin (2026-12-12 in game: the "Better than ever" trophy's INV_Misc_Trophy_03, a later
+-- expansion's, drew as an empty square). Each path asked once (GetFileIDFromPath; without it, as given)
+local COIN, iconHas = "Interface\\Icons\\INV_Misc_Coin_02", {}
+function UI.Icon(path)
+	if type(path) ~= "string" or path == "" then return COIN end
+	if not GetFileIDFromPath or not path:lower():find("^interface\\icons\\") then return path end
+	local ok = iconHas[path]
+	if ok == nil then ok = GetFileIDFromPath(path) ~= nil; iconHas[path] = ok end
+	return ok and path or COIN
+end
 
 -- pill colours: background, text
 UI.PILL = {
@@ -351,7 +361,7 @@ local function layoutRow(r, d)
 	r.icon:ClearAllPoints()
 	r.icon:SetShown(d.icon ~= nil or d.item ~= nil)
 	if d.icon or d.item then
-		r.icon:SetTexture(d.icon or UI.ItemIcon(d.item))
+		r.icon:SetTexture(d.icon and UI.Icon(d.icon) or UI.ItemIcon(d.item))
 		r.icon:SetPoint("LEFT", x, 0)
 		r.icon:SetDesaturated(d.dim and true or false)
 		x = x + 26
@@ -779,7 +789,7 @@ local function layoutGrid(f, d, width, relayout, L)
 		b:ClearAllPoints()
 		b:SetPoint("TOPLEFT", 8 + col * (size + gap), -row * (size + gap))
 		b:SetSize(size, size)
-		b.icon:SetTexture(c.icon or "Interface\\Icons\\INV_Misc_QuestionMark")
+		b.icon:SetTexture(c.icon and UI.Icon(c.icon) or QUESTION)
 		b.icon:SetDesaturated(not c.lit)
 		b.icon:SetAlpha(c.lit and 1 or 0.35)
 		if c.lit then b.edge:SetColorTexture(UI.GOLD[1], UI.GOLD[2], UI.GOLD[3], 0.85) else b.edge:SetColorTexture(1, 1, 1, 0.08) end

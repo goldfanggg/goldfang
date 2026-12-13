@@ -1041,7 +1041,7 @@ local function todayFull(me)
 	local function one(d) if d then items[#items + 1] = d end end
 	local reached = ns.GoalReached and ns.GoalReached(me) and { title = "Goal reached: pick the next one",
 		sub = "Level 60, your next crafting milestone, the epic mount... (" .. ns.SettingPath("goal") .. ")",
-		icon = "Interface\\Icons\\Achievement_Quests_Completed_08", pill = "done", pillStyle = "good",
+		icon = "Interface\\Icons\\INV_Misc_Book_09", pill = "done", pillStyle = "good",
 		onClick = function() ns.ShowSettings("goal") end } or nil
 	-- the first-run setup (AddonOnly.lua) until it's done or you've set a goal
 	local setup = ns.SetupItems and not (ns.GoalName and ns.GoalName(me)) and ns.SetupItems(me) or {}

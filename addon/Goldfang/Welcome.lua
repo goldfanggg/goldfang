@@ -16,6 +16,11 @@ local addonName, ns = ...
 
 -- the lines for players, newest first; the version's own (Goldfang.toc) shows
 ns.WHATS_NEW = {
+	["0.29.76"] = {
+		"The Better than ever trophy shows its icon instead of an empty square",
+		"Don't want the companion? Its link window has a Don't show this again button",
+		"The companion app has a Show notifications setting to turn its pop-ups off",
+	},
 	["0.29.75"] = {
 		"Without the companion, Today and Details now link to it and say what it adds",
 		"The first-time tour has a card about the companion for players who don't have it yet",

@@ -363,3 +363,39 @@ def test_without_the_companion_the_tour_and_screens_say_where_to_get_it():
     for key in ("route", "flips"):
         assert any(r.title == "Get the Goldfang companion" for r in ns.NeedsCompanion(key).values())
     assert any(r.title == "Get the Goldfang companion" for r in ns.AddonOnlyPlan(ns.PlayerName()).values())
+
+
+def test_an_icon_the_game_lacks_falls_back_to_a_coin():
+    # (2026-12-12 in game: the "Better than ever" trophy's INV_Misc_Trophy_03, a later expansion's, an empty square)
+    L, ns = boot()
+    L.execute("GetFileIDFromPath = function(p) if p:find('Missing') then return nil end return 1 end")
+    assert ns.UI.Icon(r"Interface\Icons\INV_Misc_Missing_01") == r"Interface\Icons\INV_Misc_Coin_02"
+    assert ns.UI.Icon(r"Interface\Icons\Ability_Warrior_BattleShout") == r"Interface\Icons\Ability_Warrior_BattleShout"
+    assert ns.UI.Icon(r"Interface\AddOns\Goldfang\Assets\icon.png") == r"Interface\AddOns\Goldfang\Assets\icon.png"
+    # no trophy is drawn with an icon from after Classic
+    src = open("addon/Goldfang/Fun.lua", encoding="utf-8").read()
+    assert "Trophy_0" not in src and "Achievement_" not in src
+
+
+def test_the_companion_row_can_be_hidden_and_brought_back():
+    # (2026-12-12, the owner: "is there a way to remove the row for someone that doesn't want it?")
+    L, ns = boot()
+    L.execute("local ns = ...; ns.data = nil", ns)
+    me = ns.PlayerName()
+
+    def row():
+        return [r for r in ns.AddonOnlyToday(me).values() if r.title == "Get the Goldfang companion"]
+    row()[0].onClick()
+    assert L.execute("return GoldfangCopyWindow.extra:IsShown()")
+    L.execute("GoldfangCopyWindow.extra._scripts.OnClick(GoldfangCopyWindow.extra)")     # Don't show this again
+    assert not L.execute("return GoldfangCopyWindow:IsShown()")
+    assert row() == [] and L.execute("return GoldfangDB.settings.companionPrompt") is False
+    assert any("Some pages need the Goldfang companion" in str(r.text) for r in ns.NeedsCompanion("route").values())
+    # Settings > Help brings it back
+    t = [r for r in ns.SettingsItems("help", me).values() if r.title == "Where to get the companion"]
+    assert len(t) == 1 and t[0].pill == "off"
+    t[0].onClick()
+    assert len(row()) == 1
+    # another copy window (the brag card) has no such button
+    ns.Brag()
+    assert not L.execute("return GoldfangCopyWindow.extra:IsShown()")

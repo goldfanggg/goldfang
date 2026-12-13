@@ -559,11 +559,17 @@ local function helpItems()
 		onClick = function() if ns.PrintSelfCheck then ns.PrintSelfCheck() end end }
 	items[#items + 1] = { title = "What's new", sub = "The latest changes.", icon = "Interface\\Icons\\INV_Misc_Book_11",
 		click = "Click: show them.", onClick = function() if ns.WhatsNewOpen then ns.WhatsNewOpen(true) end end }
-	items[#items + 1] = { title = "The tour", sub = "Where everything is, in four steps.", icon = "Interface\\Icons\\INV_Misc_Map_01",
+	items[#items + 1] = { title = "The tour", sub = "Where everything is, step by step.", icon = "Interface\\Icons\\INV_Misc_Map_01",
 		click = "Click: show it again.", onClick = function() if ns.Tour then ns.Tour() end end }
 	items[#items + 1] = toggleRow("Tips", ns.TipsOn and ns.TipsOn() or false, "Once a session, a line in the guide box " ..
 		"about a page of Details you haven't opened yet. Right-click a tip to hide it.",
 		function() if ns.SetTips then ns.SetTips(not ns.TipsOn()) end end)
+	-- (without the companion: the "Get the Goldfang companion" row, which its link window can hide; 2026-12-12)
+	if ns.CompanionPromptOn and not (ns.HasCompanion and ns.HasCompanion()) then
+		items[#items + 1] = toggleRow("Where to get the companion", ns.CompanionPromptOn(), "A row on Today, Plan and the " ..
+			"pages that need the Goldfang companion, with the link to get it.",
+			function() ns.SetCompanionPrompt(not ns.CompanionPromptOn()) end)
+	end
 	-- (Speed.lua, 2026-12-06: Goldfang times its own work; anything over 5 ms at a time is listed)
 	items[#items + 1] = { title = "Speed: Goldfang's slow moments", sub = "Anything Goldfang took more than 5 ms to do, and when.",
 		icon = "Interface\\Icons\\INV_Misc_PocketWatch_02", click = "Click: show them.",

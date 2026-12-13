@@ -206,7 +206,9 @@ end
 
 -- any text to copy (2026-11-30: the brag card, /gf brag): its own window, Report's box
 local anyCopy
-function ns.CopyWindow(title, note, text)
+-- (extra: { label, onClick }, a button under the box that also closes the window; 2026-12-12, the companion link's
+-- "Don't show this again")
+function ns.CopyWindow(title, note, text, extra)
 	local UI = ns.UI
 	if not anyCopy then
 		anyCopy = CreateFrame("Frame", "GoldfangCopyWindow", UIParent, "BackdropTemplate")
@@ -229,10 +231,19 @@ function ns.CopyWindow(title, note, text)
 		box:SetPoint("TOPLEFT", anyCopy.note, "BOTTOMLEFT", -2, -10)   -- (below the note, however long: 2026-12-12)
 		box:SetPoint("TOPRIGHT", anyCopy.note, "BOTTOMRIGHT", 2, -10)
 		anyCopy.box = box
+		anyCopy.extra = UI.TextButton(anyCopy, "", function()
+			local x = anyCopy.extraFn
+			anyCopy:Hide()
+			if x then x() end
+		end, "GameFontNormalSmall")
+		anyCopy.extra:SetPoint("TOPRIGHT", box, "BOTTOMRIGHT", 0, -6)
 	end
+	anyCopy.extraFn = extra and extra.onClick or nil
+	if anyCopy.extra.SetLabel then anyCopy.extra:SetLabel(extra and extra.label or "") end
+	anyCopy.extra:SetShown(extra ~= nil)
 	if anyCopy.titleBar and anyCopy.titleBar.title then anyCopy.titleBar.title:SetText(title or "Copy") end
 	anyCopy.note:SetText(note or "Press Ctrl+C to copy it.")
-	anyCopy:SetHeight(32 + math.ceil(anyCopy.note:GetStringHeight() or 14) + 10 + 120 + 14)
+	anyCopy:SetHeight(32 + math.ceil(anyCopy.note:GetStringHeight() or 14) + 10 + 120 + 14 + (extra and 22 or 0))
 	local edit = anyCopy.box.edit
 	edit:SetText(text or "")
 	anyCopy:Show()

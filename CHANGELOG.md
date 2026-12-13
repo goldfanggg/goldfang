@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.29.76 (2026-12-12): the companion's link can be hidden, a trophy's icon
+
+### Added
+- "Don't show this again" in the companion's link window (ns.CopyWindow's new extra button): the "Get the Goldfang companion" row becomes one plain line, on all your characters (GoldfangDB.settings.companionPrompt = false); Details > Settings > Help > "Where to get the companion" brings it back (the owner: "is there a way to remove the row for someone that doesn't want it?").
+- The companion's "Show notifications" (its window, under Start with Windows, and its tray menu; settings' notifications = false): off, none of its pop-ups (updates, sharing changes, problems); the window still shows them (the owner: "can we also add something to hide notifications from the companion app?").
+
+### Fixed
+- The "Better than ever" trophy drew as an empty square (2026-12-12 in game): INV_Misc_Trophy_03 is a later expansion's icon. It's Battle Shout's now; the ranked row's (INV_Misc_Trophy_02), the merchant career's (INV_Misc_Coin_17) and Today's goal-reached row's (Achievement_Quests_Completed_08) are Classic's too, and any icon the game doesn't have is drawn as a coin (UI.Icon, GetFileIDFromPath).
+- Settings > Help's tour row said "in four steps" (five without the companion).
+
 ## 0.29.75 (2026-12-12): where to get the companion, from the game
 
 ### Added

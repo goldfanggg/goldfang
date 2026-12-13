@@ -171,3 +171,24 @@ def test_while_updating_the_window_says_what_its_doing(api, tmp_path):
     assert C.stage_words(tmp_path) == "Building your guide and leveling route"
     api._tray.busy.acquire()
     assert api.state()["stage"] == "Building your guide and leveling route"
+
+
+def test_notifications_can_be_turned_off(api, tmp_path):
+    # (2026-12-12, the owner: "can we also add something to hide notifications from the companion app?")
+    shown = []
+
+    class Icon:
+        def notify(self, text, title):
+            shown.append(text)
+    tray = api._tray
+    tray.icon = Icon()
+    assert api.state()["notifications"] is True
+    tray.notify("Goldfang", "one")
+    api.set_notifications(False)
+    assert api.state()["notifications"] is False and tray.notifications() is False
+    tray.notify("Goldfang", "two")
+    tray.toggle_notifications()                 # (the tray menu's "Show notifications")
+    tray.notify("Goldfang", "three")
+    assert shown == ["one", "three"]
+    page = (ROOT / "wowgold" / "ui" / "app.html").read_text(encoding="utf-8")
+    assert 'id="notify"' in page and "set_notifications" in page

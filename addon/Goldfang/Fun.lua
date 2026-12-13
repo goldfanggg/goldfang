@@ -64,7 +64,7 @@ end
 function ns.FunToast(title, text, icon, kind)
 	if not setting("fun") then return end
 	local f = toastFrame()
-	f.icon:SetTexture(icon or "Interface\\Icons\\INV_Misc_Coin_02")
+	f.icon:SetTexture(ns.UI.Icon(icon))
 	f.title:SetText(GOLD .. (title or "") .. "|r")
 	f.text:SetText(WHITE .. (text or "") .. "|r")
 	f.age = 0
@@ -192,7 +192,7 @@ ns.TROPHIES = {
 	{ id = "prof300", title = "Artisan", what = "Reach 300 in a profession", added = true,
 		icon = "Interface\\Icons\\Trade_Engineering", check = function() return ns.BestProfession() >= 300 end },
 	{ id = "best", title = "Better than ever", what = "Beat one of your personal bests", added = true,
-		icon = "Interface\\Icons\\INV_Misc_Trophy_03", check = function(ctx) return ctx and ctx.best end },
+		icon = "Interface\\Icons\\Ability_Warrior_BattleShout", check = function(ctx) return ctx and ctx.best end },
 	-- (the Hoard, Hoard.lua, 2026-12-10)
 	{ id = "hoard1", title = "Treasure hunter", what = "Find a treasure for the Hoard", added = true,
 		icon = "Interface\\Icons\\INV_Misc_Book_09", check = function(ctx)
@@ -458,7 +458,7 @@ end
 -- out in the world is a match against your level band. A row on Details > Trophies, and at login what changed since
 -- you last looked: a match's Fang Points, placement done, a new division. GoldfangDB.rankSeen[character] = { season,
 -- day, label, fp }
-local RANK_ICON = "Interface\\Icons\\INV_Misc_Trophy_02"
+local RANK_ICON = "Interface\\Icons\\INV_Misc_Head_Dragon_01"
 local LADDER_URL = "https://goldfang.gg/leaderboard.html#ranked"
 
 function ns.RankedMine()
@@ -822,7 +822,7 @@ ns.CAREER = {
 	{ title = "Magnate", at = 100000000 },       -- 10,000g
 	{ title = "Trade Prince", at = 250000000 },  -- 25,000g
 }
-local CAREER_ICON = "Interface\\Icons\\INV_Misc_Coin_17"
+local CAREER_ICON = "Interface\\Icons\\INV_Misc_Coin_05"
 
 local function sessionKey(s) return s and s.start and (tostring(s.char or "?") .. "@" .. tostring(s.start)) or nil end
 

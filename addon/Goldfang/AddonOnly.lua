@@ -22,15 +22,28 @@ function ns.HasCompanion() return ns.data ~= nil and ns.data.plan ~= nil end
 -- addon named the companion in a dozen places and said where to get it in none a player could click). One row for
 -- the screens a player without it sees; its click opens the link to copy, since the game can't open a browser.
 local COMPANION_URL = "https://goldfang.gg/download.html"
+-- (a player who doesn't want it hides the row: the link window's "Don't show this again", on all their characters;
+-- Details > Settings > Help brings it back. 2026-12-12, the owner: "is there a way to remove the row for someone that
+-- doesn't want it?")
+function ns.CompanionPromptOn() return not (ns.db and ns.db.settings.companionPrompt == false) end
+function ns.SetCompanionPrompt(on)
+	if on then ns.db.settings.companionPrompt = nil else ns.db.settings.companionPrompt = false end
+	if ns.RefreshPlan then ns.RefreshPlan() end
+	if ns.RefreshDetails then ns.RefreshDetails() end
+end
 function ns.CompanionLink()
 	if not ns.CopyWindow then return end
 	ns.CopyWindow("The Goldfang companion",
 		"The Goldfang companion is a small Windows app. Every hour it brings in your auction house's prices, with no " ..
 		"account or keys needed, and from your own play it builds a plan for your goal, your gold per hour by activity, " ..
 		"flips and a weekly review. It keeps Goldfang up to date too. Press Ctrl+C to copy the link, then open it in " ..
-		"your web browser.", COMPANION_URL)
+		"your web browser.", COMPANION_URL,
+		{ label = "Don't show this again", onClick = function() ns.SetCompanionPrompt(false) end })
 end
 function ns.CompanionRow()
+	if not ns.CompanionPromptOn() then
+		return { text = GREY .. "Some pages need the Goldfang companion. Details > Settings > Help can show where to get it again.|r" }
+	end
 	return { title = "Get the Goldfang companion",
 		sub = "A small Windows app that adds your auction house's prices every hour, a plan for your goal and a weekly " ..
 			"review. Click for the link.",

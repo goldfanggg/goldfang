@@ -307,6 +307,7 @@ class Tray:
         menu = pystray.Menu(
             pystray.MenuItem("Open Goldfang", self.open_window, default=True),
             pystray.MenuItem("Refresh now", lambda *a: threading.Thread(target=self.run_now, daemon=True).start()),
+            pystray.MenuItem("Show notifications", self.toggle_notifications, checked=self.notifications),
             pystray.MenuItem("Quit", lambda *a: self.quit()))
         self.icon = pystray.Icon(APP, icon_image(), "Goldfang", menu)
         threading.Thread(target=self.icon.run, daemon=True).start()
@@ -479,8 +480,23 @@ class Tray:
                 self.icon.title = f"Goldfang: last run {self.last}"
 
     def notify(self, title: str, text: str):
+        # (none with "Show notifications" off: the window and the tray menu, settings' notifications = false; 2026-12-12,
+        # the owner: "can we also add something to hide notifications from the companion app?". The window still shows
+        # updates and problems)
+        if not self.notifications():
+            return
         with contextlib.suppress(Exception):
             self.icon.notify(text, title)
+
+    def notifications(self, *_) -> bool:
+        with contextlib.suppress(Exception):
+            return read_settings(self.root).get("notifications") is not False
+        return True
+
+    def toggle_notifications(self, *_):
+        s = read_settings(self.root)
+        s["notifications"] = not self.notifications()
+        write_settings(self.root, s)
 
     def loop(self):
         # a first run now when the data is stale (just set up, or the PC was off), then at :35 every hour
@@ -538,6 +554,7 @@ class Tray:
                 pystray.MenuItem(words.split(" (")[0], self.toggle_part(k), checked=self.part_on(k))
                 for k, (words, _) in S.PARTS.items()])),
             pystray.MenuItem("Open the data folder", lambda *a: os.startfile(str(self.root))),   # noqa: S606
+            pystray.MenuItem("Show notifications", self.toggle_notifications, checked=self.notifications),
             pystray.MenuItem("Quit", lambda *a: self.quit()))
         self.icon = pystray.Icon(APP, icon_image(), "Goldfang companion", menu)
         threading.Thread(target=self.loop, daemon=True).start()
@@ -843,6 +860,7 @@ class Api:
         from . import updater as UP
         u = UP.load_state(root)
         out["auto_update"] = s.get("auto_update") is not False
+        out["notifications"] = s.get("notifications") is not False
         out["early"] = s.get("update_track") == "early"
         # (the newest update's notes, 2026-12-04: What's new in it, shown under Check for updates)
         out["update"] = {"status": u.get("status") or "", "latest": u.get("latest") or "", "at": u.get("at"),
@@ -987,6 +1005,12 @@ class Api:
     def set_auto_update(self, on: bool) -> None:
         s = read_settings(self._root)
         s["auto_update"] = bool(on)
+        write_settings(self._root, s)
+
+    @ours_only
+    def set_notifications(self, on: bool) -> None:
+        s = read_settings(self._root)
+        s["notifications"] = bool(on)
         write_settings(self._root, s)
 
     @ours_only

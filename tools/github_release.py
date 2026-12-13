@@ -49,7 +49,7 @@ def main(argv=None) -> int:
         print(f"{tag} is released already")
         return 0
     head = gh("api", f"repos/{REPO}/commits/main", "--jq", ".commit.message")
-    if not head.startswith(f"{v}:"):
+    if not head.startswith((f"{v}:", f"Goldfang {v}:")):   # (2026-12-12: 0.29.75 was pushed as "Goldfang 0.29.75: ...")
         raise SystemExit(f"the public repository's newest commit isn't {v}'s (make_public_repo.py --update, push, first)")
     sha = gh("api", f"repos/{REPO}/commits/main", "--jq", ".sha")
     with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8") as f:
