@@ -42,7 +42,7 @@ local SLOTS = {
 }
 
 local function info(id)
-	local get = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+	local get = C_Item and C_Item.GetItemInfo
 	if not get then return nil end
 	return get(id)
 end
@@ -427,7 +427,7 @@ function ns.BagsClick(x)
 			return
 		end
 		armed = nil
-		local pick = (C and C.PickupContainerItem) or PickupContainerItem
+		local pick = C and C.PickupContainerItem
 		if not (pick and DeleteCursorItem) then return end
 		pick(x.bag, x.slot)
 		local kind, id = nil, nil

@@ -80,7 +80,7 @@ function R.snapshot()
 	local db = ns.db
 	if not db then return nil end
 	local me = ns.PlayerName and ns.PlayerName()
-	local meta = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
+	local meta = C_AddOns and C_AddOns.GetAddOnMetadata
 	local s = { t = time(), v = meta and meta(addonName, "Version") or nil }
 	-- (at logout the game can read a level lower: the session's last, as Core.lua's logout does)
 	s.level = (ns.session and num(ns.session.lastLevel)) or num(UnitLevel and UnitLevel("player"))

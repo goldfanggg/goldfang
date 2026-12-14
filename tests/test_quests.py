@@ -135,22 +135,6 @@ def test_tracker_lists_your_quests_with_progress_gold_and_where_next():
     assert nxt[101] == "Hand in: Cliffwatcher Longhorn (Thousand Needles 45.7, 50.7)"  # done: who to hand it in to
 
 
-def test_tracker_reads_the_classic_quest_log_too():
-    classic = """
-C_QuestLog.GetInfo = nil; C_QuestLog.GetNumQuestLogEntries = nil; C_QuestLog.GetQuestObjectives = nil
-GetNumQuestLogEntries = function() return 1 end
-GetQuestLogTitle = function(i) return 'Pacify the Centaur', 25, nil, false, false, 1, nil, 100 end
-GetNumQuestLeaderBoards = function() return 1 end
-GetQuestLogLeaderBoard = function() return 'Galak Scout slain: 12/12', 'monster', true end
-"""
-    L, ns = load_addon(DATA, setup=OPP_SETUP + SETUP + classic)
-    L.eval("loadstring")(QD.render(DB, 0), "@Quests.lua")("Goldfang", ns)
-    L.execute("MOCK.fire('ADDON_LOADED', 'Goldfang')")
-    e = list(ns.QuestLogEntries().values())[0]
-    assert (e.id, e.complete, e.objectives[1].done) == (100, True, True)
-    assert ns.QuestNext(e)[0].startswith("Hand in: Cliffwatcher Longhorn")
-
-
 PINS = """
 UIParent.GetEffectiveScale = function() return 1 end
 local canvas = CreateFrame('Frame'); canvas:SetSize(1000, 700); canvas.GetEffectiveScale = function() return 1 end

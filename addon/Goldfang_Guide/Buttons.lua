@@ -160,11 +160,11 @@ function ns.GuideItemFor(q)
 	local starter = ns.GuideStartItem and ns.GuideStartItem(q)
 	if starter and ns.QuestInLog and ns.QuestInLog(q) then starter = nil end
 	for _, id in pairs(cands) do
-		local have = (C_Item and C_Item.GetItemCount and C_Item.GetItemCount(id)) or (GetItemCount and GetItemCount(id)) or 0
+		local have = (C_Item and C_Item.GetItemCount and C_Item.GetItemCount(id)) or 0
 		if id and have > 0 and (ns.ItemSpell(id) or id == starter) then return id end
 	end
 	if starter then
-		local have = (C_Item and C_Item.GetItemCount and C_Item.GetItemCount(starter)) or (GetItemCount and GetItemCount(starter)) or 0
+		local have = (C_Item and C_Item.GetItemCount and C_Item.GetItemCount(starter)) or 0
 		if have > 0 then return starter end
 	end
 end

@@ -13,7 +13,7 @@ local function has(t, ...)
 	return true
 end
 local function loaded(name)
-	local f = (C_AddOns and C_AddOns.IsAddOnLoaded) or IsAddOnLoaded
+	local f = C_AddOns and C_AddOns.IsAddOnLoaded
 	return f and f(name) and true or false
 end
 -- (2026-11-22: never under 0, a PC clock behind the data's timestamp printed "-3 min old"; ns.Ago since 2026-12-08)
@@ -212,8 +212,7 @@ function ns.SelfCheck()
 		mailOk and ((AutoLootMailItem and "takes whole mails" or "takes one item per click (no AutoLootMailItem)")
 			.. (has(C_Mail, "IsCommandPending") and "" or "; can't tell when the mailbox is busy")) or "mail functions missing")
 	local modern = has(C_QuestLog, "GetInfo") and has(C_QuestLog, "GetQuestObjectives")
-	local classic = GetQuestLogTitle and GetQuestLogLeaderBoard
-	add((modern or classic) and OK or BAD, "Quest log", modern and "C_QuestLog" or classic and "classic quest log" or "can't read the quest log")
+	add(modern and OK or BAD, "Quest log", modern and "C_QuestLog" or "can't read the quest log")
 	add(has(C_QuestLog, "IsQuestFlaggedCompleted") and OK or WARN, "Done quests",
 		has(C_QuestLog, "IsQuestFlaggedCompleted") and "known" or "can't tell which quests you've done: they'll show as available")
 	local canvas = has(WorldMapFrame, "ScrollContainer", "Child")
@@ -260,7 +259,7 @@ function ns.PrintSelfCheck()
 	local list = ns.SelfCheck()
 	local bad, warn = 0, 0
 	-- (the version heads the list: bug reports quote it; 2026-11-28, for the beta testers)
-	local meta = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
+	local meta = C_AddOns and C_AddOns.GetAddOnMetadata
 	local v = meta and meta(addonName, "Version")
 	ns.Print(v and ("check, version " .. v .. ":") or "check:")
 	for _, c in ipairs(list) do

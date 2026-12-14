@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+## 0.29.81 (2026-12-13): no deprecated game calls
+
+### Changed
+- The old game calls kept as fallbacks behind the newer ones are gone (r/wowaddons' rule 1 audits releases with Ketho's WoW API extension, which flags them even where they never run): GetItemInfo, GetItemCount, GetItemSpell, GetItemIcon and GetItemCooldown (C_Item, C_Container), GetAddOnMetadata and IsAddOnLoaded (C_AddOns), PickupContainerItem (C_Container), GetSpellInfo and GetSpellSubtext (C_Spell), the Classic spellbook (C_SpellBook), IsSpellKnown (IsPlayerSpell), GetMerchantItemInfo (C_MerchantFrame), and the Classic quest log's GetQuestLogTitle, GetQuestLogLeaderBoard, GetQuestLogIndexByID, GetNumQuestLogEntries and quest timers (C_QuestLog). Forever's client has every newer one. tests/test_no_deprecated.py keeps them out.
+- GitHub releases carry the companion's signed installer beside the addon's zip (tools/github_release.py; r/wowaddons' rule 2 takes links to GitHub, not goldfang.gg); 0.29.78's was added.
+
+## 0.29.80 (2026-12-13): quest items from mobs at your level, less work after fights
+
+### Fixed
+- A quest item many mobs drop sent you to the nearest of them, whatever its level (2026-12-13 in game, the owner's level 29 warrior in the Shimmering Flats: Hardened Shells' Sparkleshell Borers of 32-33 among level 35 basilisks, "they're clearly too high level for me and the mobs in the area are too high", while the Sparkleshell Tortoises of 30-31 up the Flats drop the same shells). Now droppers at your level or under first, then up to 2 over (GuideText.lua's DROP_OVER, the hold's margin), then any (GuideWhere).
+- A quest whose items drop from neutral beasts was never held for its mobs' level: the hold's fight level (GuideRoute.lua's fightLevel) passed over every mob marked no faction's enemy, as it does a friendly NPC to speak to. What drops a quest's items counts now, whatever its reaction. The play-through to 60 with both: Orc 151.6 h (+0.5), Human 145.2 h (+1.3). The route planner's twin (wowgold.camps.fight_level) left as it was: the route planned round the new holds was Human +5.5 h.
+- Every fight's end worked the guide's steps out again (2026-12-13, the owner's Goldfang Perf: over each fight's last 3 s Goldfang Guide 69 ms and Goldfang 42 ms, the biggest addon share then: a guide pass, then the arrow's walk; "why are we re-planning after every fight?", "it should be fairly rare, only if something goes off plan or changes it"). Every frame in a fight marked a pass for after it, and the fight's end and its loot each asked for one. Now a pass comes when the plan can change: your log's quests, an objective or a quest done (QUEST_LOG_UPDATE's state, logState), an item that starts a quest or one a quest in your log needs first (guideBags), your level, where you are (MOVE_YARDS) and the rest as before. A kill or loot that only moves a count makes the steps' words again from your log and redraws (ns.GuideRetitle), no pass.
+
+## 0.29.79 (2026-12-13): the spellbook read on Forever
+
+### Fixed
+- "Learn new spells at your class trainer" with nothing to learn, by every trainer (2026-12-13 in game, the owner's level 29 warrior by Undercity: "I've been to a trainer, and I have no skills to learn"; /gf train had every spell from 18 to 28 due, Execute and Revenge among them). Forever's spellbook is today's game's, read with C_SpellBook (GetNumSpellBookSkillLines, GetSpellBookSkillLineInfo, GetSpellBookItemName); the Classic calls gave nothing, so no spell on the recorded trainer list read as known. The newer calls first now, the Classic ones where they're missing; and a spellbook that can't be read is "can't tell" (ns.TrainBookRead): no spell on the recorded list is due then, and /gf train says so.
+
 ## 0.29.78 (2026-12-13): the arrow round a nearby cliff, prices without the companion
 
 ### Fixed

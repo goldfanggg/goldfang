@@ -27,7 +27,7 @@ local function safe(v)
 end
 
 local function version()
-	local meta = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
+	local meta = C_AddOns and C_AddOns.GetAddOnMetadata
 	return meta and meta(addonName, "Version") or "?"
 end
 

@@ -430,7 +430,7 @@ function ns.ItemFromText(text)
 	text = strtrim and strtrim(text or "") or (text or "")
 	local id = tonumber(text:match("item:(%d+)")) or tonumber(text:match("^(%d+)$"))
 	if not id and text ~= "" then
-		local get = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+		local get = C_Item and C_Item.GetItemInfo
 		local link = get and select(2, get(text))
 		id = type(link) == "string" and tonumber(link:match("item:(%d+)")) or nil
 	end
@@ -967,14 +967,14 @@ function ns.OnLooted(items)
 		local worth = math.max((unit or 0) * q, vendor * q)
 		if ns.Jackpot and ns.JackpotWorth and not jackpotSaid[id] and worth >= ns.JackpotWorth(level) then
 			jackpotSaid[id] = true
-			local get = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+			local get = C_Item and C_Item.GetItemInfo
 			local link = get and select(2, get(id))
 			pcall(ns.Jackpot, (type(link) == "string" and link) or (ns.ItemName and ns.ItemName(id)) or ("item " .. id),
 				math.floor(worth))
 		end
 		if alerts and unit and not lootSaid[id] and unit * q >= floor and unit >= vendor * 2 then
 			lootSaid[id] = true
-			local get = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+			local get = C_Item and C_Item.GetItemInfo
 			local link = get and select(2, get(id))
 			ns.Print(string.format("worth keeping: %s%s, ~%s on the AH%s%s.",
 				(type(link) == "string" and link) or (ns.ItemName and ns.ItemName(id)) or ("item " .. id),
@@ -1111,8 +1111,6 @@ if hooksecurefunc and GameTooltip then
 		if C_MerchantFrame and C_MerchantFrame.GetItemInfo then
 			local info = C_MerchantFrame.GetItemInfo(i)
 			cost = info and info.price
-		elseif GetMerchantItemInfo then
-			cost = select(3, GetMerchantItemInfo(i))
 		end
 		if type(cost) == "number" and not secret(cost) then addSpend(tt, cost) end
 	end)

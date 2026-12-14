@@ -223,3 +223,33 @@ function hooksecurefunc(a, b, c)
 		return unpack(r)
 	end
 end
+
+-- (2026-12-13, the deprecated calls taken out of Goldfang: Forever's client is today's, and r/wowaddons audits for the old
+-- ones. Goldfang asks the newer calls only; here they hand over to the old names a test may have set, so tests that
+-- stand in a GetItemInfo, a GetAddOnMetadata and the like keep working)
+C_Item.GetItemInfo = C_Item.GetItemInfo or function(...) if GetItemInfo then return GetItemInfo(...) end end
+C_AddOns = C_AddOns or {}
+C_AddOns.GetAddOnMetadata = C_AddOns.GetAddOnMetadata or function(...) if GetAddOnMetadata then return GetAddOnMetadata(...) end end
+C_AddOns.IsAddOnLoaded = C_AddOns.IsAddOnLoaded or function(...) if IsAddOnLoaded then return IsAddOnLoaded(...) end return false end
+C_Container.PickupContainerItem = C_Container.PickupContainerItem or function(...) if PickupContainerItem then return PickupContainerItem(...) end end
+C_Spell = C_Spell or {}
+C_Spell.GetSpellSubtext = C_Spell.GetSpellSubtext or function(...) if GetSpellSubtext then return GetSpellSubtext(...) end end
+-- (the spellbook and the merchant the same way: C_SpellBook's lines over a GetNumSpellTabs a test set, C_MerchantFrame's
+-- item over a GetMerchantItemInfo)
+C_SpellBook = C_SpellBook or {}
+C_SpellBook.GetNumSpellBookSkillLines = C_SpellBook.GetNumSpellBookSkillLines
+	or function() return GetNumSpellTabs and GetNumSpellTabs() or 0 end
+C_SpellBook.GetSpellBookSkillLineInfo = C_SpellBook.GetSpellBookSkillLineInfo or function(t)
+	if not GetSpellTabInfo then return nil end
+	local _, _, offset, count = GetSpellTabInfo(t)
+	return { itemIndexOffset = offset or 0, numSpellBookItems = count or 0 }
+end
+C_SpellBook.GetSpellBookItemName = C_SpellBook.GetSpellBookItemName
+	or function(i) if GetSpellBookItemName then return GetSpellBookItemName(i, "spell") end end
+C_MerchantFrame = C_MerchantFrame or {}
+C_MerchantFrame.GetItemInfo = C_MerchantFrame.GetItemInfo or function(i)
+	if not GetMerchantItemInfo then return nil end
+	local _, _, price, stack, available = GetMerchantItemInfo(i)
+	return { price = price, stackCount = stack, numAvailable = available }
+end
+C_Spell.GetSpellName = C_Spell.GetSpellName or function(id) if GetSpellInfo then return (GetSpellInfo(id)) end end

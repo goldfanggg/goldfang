@@ -4,8 +4,8 @@ Live on both stores. Updated 2026-12-13: the companion section second, with its 
 
 | Field | Value |
 |---|---|
-| Name | Goldfang |
-| Summary | A gold planner for WoW Forever: your next gold steps on screen, an auction house panel, mail and vendor help, and an optional leveling guide. |
+| Name | Goldfang – Gold Planner & Leveling Guide (both stores, 2026-12-13; CurseForge's its rule: no category or game name in the title, so not "for WoW Forever") |
+| Summary | Got an hour? Goldfang plans the most gold for the time you have, then shows whether its advice paid, with mount money and an optional leveling guide in the same download. (both stores, 2026-12-13; CurseForge asks for one line) |
 | Main category | Auction & Economy |
 | Other categories | Quests & Leveling, Professions, Map & Minimap |
 | Game version | WoW Forever (Interface 16001) |
@@ -13,7 +13,7 @@ Live on both stores. Updated 2026-12-13: the companion section second, with its 
 | Logo | `dist/store-images/logo-400x400.png` (from docs/goldfang-icon.png) |
 | Screenshots | `dist/store-images/screenshot-0*.png` (1280x720, from the website's shots) |
 | Links | Website https://goldfang.gg, Discord https://discord.gg/FWYU4E5hZf, source https://github.com/goldfanggg/goldfang (once public) |
-| Description | docs/store-description.html (paste into the editor's source view), or the text below |
+| Description | docs/store-description.html (CurseForge: the editor's source view); docs/store-description.md (Wago's Markdown editor: click in it, Ctrl+A, then type or paste; made by `python tools/store_md.py docs/store-description.html docs/store-description.md`) |
 | File | `dist/Goldfang-<version>.zip` (`python -m wowgold.release`): the `Goldfang` and `Goldfang_Guide` folders |
 
 The companion isn't uploaded to the addon stores: it's a Windows program, so it goes on the website's Download page.
@@ -25,8 +25,8 @@ The description says where to get it.
 have, puts your next steps on screen, and keeps track of what actually paid.
 
 **Get the most from Goldfang: the companion app**
-Goldfang works on its own, but it only knows what you've seen in game. The Goldfang companion, a small app for
-Windows, turns it into a planner:
+Goldfang works on its own with your region's auction prices from when it was released. The Goldfang companion, a
+small app for Windows, turns it into a planner:
 - Your auction house's prices arrive every hour, with no account or API keys needed, so tooltips, posting and flips are always current.
 - Your plan is built from your own play: the best gold an hour for your level, your mount money, a crafting plan at today's prices, and a weekly review of what actually paid.
 - Flips and market moves (what's rising, what's falling, what to sell before raids) are found for you in the hourly data.

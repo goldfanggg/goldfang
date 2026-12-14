@@ -224,7 +224,8 @@ def test_shipped_trainer_lists_are_english_only():
     L, ns = _boot("z400 a800 c800 t800")
     q = L.eval("function(ns) return ns.qdb end")(ns)
     q.trainerLists = L.eval("{ ['WARRIOR:Orc'] = { ['Battle Shout|Rank 1'] = '1:10' } }")
-    L.execute("GetNumSpellTabs = function() return 0 end; IsPlayerSpell = function() return true end")
+    L.execute("GetNumSpellTabs = function() return 1 end; GetSpellTabInfo = function() return 'General', nil, 0, 1 end; "
+              "GetSpellBookItemName = function() return 'Attack', '' end; IsPlayerSpell = function() return true end")   # (a spellbook with only Attack)
     ns.TrainBookReset()
     assert len(ns.TrainMissing(60) or {}) == 0
     L.execute("MOCK.locale = 'enUS'")

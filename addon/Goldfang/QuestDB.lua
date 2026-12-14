@@ -809,7 +809,7 @@ local function startOK(q)
 	if not s then return false end
 	if (s[1] and s[1][1]) or (s[2] and s[2][1]) then return true end
 	if not (s[3] and s[3][1]) then return false end
-	local count = (C_Item and C_Item.GetItemCount) or GetItemCount
+	local count = C_Item and C_Item.GetItemCount
 	if not count then return true end
 	for _, item in ipairs(s[3]) do
 		if (count(item) or 0) > 0 then return true end

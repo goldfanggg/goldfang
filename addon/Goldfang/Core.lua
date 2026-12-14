@@ -255,15 +255,15 @@ end
 -- C_Item ones and not the old globals: GetItemSpell was nil, so no quest item ever had a use and the item button never
 -- showed; as GetItemCooldown, 2026-11-28, Travel.lua). Looked up when called (tests and the client set them late)
 function ns.ItemInfo(item)
-	local f = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+	local f = C_Item and C_Item.GetItemInfo
 	if f then return f(item) end
 end
 function ns.ItemSpell(item)
-	local f = (C_Item and C_Item.GetItemSpell) or GetItemSpell
+	local f = C_Item and C_Item.GetItemSpell
 	if f then return f(item) end
 end
 function ns.ItemIcon(item)
-	local f = (C_Item and C_Item.GetItemIconByID) or GetItemIcon
+	local f = C_Item and C_Item.GetItemIconByID
 	if f then return f(item) end
 end
 
@@ -273,7 +273,7 @@ function ns.ItemName(itemID)
 	local n = d and d.names and d.names[itemID]
 	-- the pipeline's "item 1234" (an item Blizzard's API doesn't know) is no name: ask the game
 	if n and not n:match("^item %d+$") then return n end
-	local get = (C_Item and C_Item.GetItemNameByID) or (C_Item and C_Item.GetItemInfo) or GetItemInfo
+	local get = (C_Item and C_Item.GetItemNameByID) or (C_Item and C_Item.GetItemInfo)
 	local ok = function(g) return type(g) == "string" and not (issecretvalue and issecretvalue(g)) and g ~= "" end
 	local g = get and get(itemID)
 	if ok(g) then return g end
@@ -926,7 +926,7 @@ function ns.NoteError(msg)
 	for _, e in ipairs(ns.db.errors) do
 		if e.m == m then e.n, e.t = (e.n or 1) + 1, time(); return end
 	end
-	local meta = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
+	local meta = C_AddOns and C_AddOns.GetAddOnMetadata
 	table.insert(ns.db.errors, { t = time(), m = m, n = 1, v = meta and meta(addonName, "Version") or nil })
 	while #ns.db.errors > 20 do table.remove(ns.db.errors, 1) end
 end
@@ -935,7 +935,7 @@ end
 -- 2026-11-24 in game: an error already fixed kept showing all day, the version number unchanged between builds)
 local loadedAt = time and time() or 0
 function ns.RecentErrors(since)
-	local out, meta = {}, (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
+	local out, meta = {}, C_AddOns and C_AddOns.GetAddOnMetadata
 	local v = meta and meta(addonName, "Version") or nil
 	for _, e in ipairs(ns.db and ns.db.errors or {}) do
 		if time() - (e.t or 0) < 86400 and (not v or e.v == v) and (e.t or 0) >= (since or 0) then out[#out + 1] = e end

@@ -60,7 +60,7 @@ function ns.ForTheAH()
 			local it = id and ns.data.items[id]
 			if it and it.p and not it.ns and not keep[id] and not info.isBound and (info.quality or 0) >= 1
 					and not secret(info.isBound) and not secret(info.stackCount) and ns.PostVerdict(id) ~= "vendor" then
-				local get = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+				local get = C_Item and C_Item.GetItemInfo
 				local classID = get and select(12, get(id))
 				local net = ns.AHNet(id, it.p)
 				local count = info.stackCount or 1

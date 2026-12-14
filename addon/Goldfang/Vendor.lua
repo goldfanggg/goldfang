@@ -60,9 +60,6 @@ local function merchantItem(i)   -- also ns.MerchantItem (Accounting.lua)
 	if C_MerchantFrame and C_MerchantFrame.GetItemInfo then
 		local info = C_MerchantFrame.GetItemInfo(i)
 		if info then price, stack, available = info.price, info.stackCount, info.numAvailable end
-	elseif GetMerchantItemInfo then
-		local _
-		_, _, price, stack, available = GetMerchantItemInfo(i)
 	end
 	return id, price, stack, available
 end

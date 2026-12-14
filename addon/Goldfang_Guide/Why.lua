@@ -52,7 +52,7 @@ end
 
 function ns.GuideWhy()
 	if not ns.db then return nil end
-	local meta = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
+	local meta = C_AddOns and C_AddOns.GetAddOnMetadata
 	local s = { t = time and time() or 0, v = meta and meta("Goldfang", "Version") or nil }
 	s.char = ns.CharKey and ns.CharKey() or nil
 	s.me = ns.PlayerName and ns.PlayerName() or nil   -- (the guide's own lists are kept by this name)

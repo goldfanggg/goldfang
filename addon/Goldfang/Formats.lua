@@ -106,7 +106,7 @@ function ns.DataMismatch()
 		if memo[1] then return memo[1], memo[2], memo[3] end
 		return nil
 	end
-	local meta = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
+	local meta = C_AddOns and C_AddOns.GetAddOnMetadata
 	local av = meta and meta(addonName, "Version") or nil
 	local cv = st and type(st.companion) == "string" and st.companion or nil
 	local old, new = false, false

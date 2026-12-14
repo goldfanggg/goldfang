@@ -16,6 +16,19 @@ local addonName, ns = ...
 
 -- the lines for players, newest first; the version's own (Goldfang.toc) shows
 ns.WHATS_NEW = {
+	["0.29.81"] = {
+		"Goldfang now uses only the game's current functions, with the old fallbacks taken out",
+		"Each GitHub release now includes the companion's signed installer as well",
+	},
+	["0.29.80"] = {
+		"For a quest item many mobs drop, the guide sends you to the ones at your level",
+		"Quests whose items drop from neutral beasts now wait until you can fight them",
+		"Less work after each fight: the guide only re-plans when something changes the plan",
+	},
+	["0.29.79"] = {
+		"Goldfang now reads your spellbook on Forever, so it knows which spells you've learned",
+		"No more trips to the class trainer when there's nothing new for you to learn there",
+	},
 	["0.29.78"] = {
 		"The arrow goes round a cliff or hill even when the step is close, as the map's line does",
 		"Without the companion, Goldfang now knows your region's auction prices out of the box",
@@ -116,7 +129,7 @@ local SHARE_WHY = "Goldfang plans the route from how long quests really take and
 	"combined from 3 or more players are published, never one player's, and never your name."
 
 local function version()
-	local meta = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
+	local meta = C_AddOns and C_AddOns.GetAddOnMetadata
 	return meta and meta(addonName, "Version") or "?"
 end
 local function me() return ns.PlayerName and ns.PlayerName() or "?" end

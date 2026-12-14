@@ -347,3 +347,34 @@ def test_what_the_trainer_doesnt_offer_is_passed_over_and_its_nothing_to_learn_d
         { 'Berserker Rage', '', 'available', 30, 12000 } }
       MOCK.fire('TRAINER_SHOW')""")
     assert any(m.name == "Dual Wield" for m in ns.TrainMissing(30).values())
+
+
+def test_forevers_spellbook_is_read_with_the_newer_calls_and_an_unread_one_isnt_nothing_known():
+    # 2026-12-13 in game, the owner's level 29 warrior, "/gf train": every spell from 18 to 28 due (Execute, Revenge,
+    # Thunder Clap Rank 3...) and "Learn new spells at your class trainer" by every trainer. Forever's spellbook is read
+    # with C_SpellBook; the Classic calls gave nothing, so nothing read as known
+    L, ns = boot(20)
+    L.execute("GetMoney = function() return 100000 end")
+    L.execute(TRAINER + """MOCK.services = {
+        { 'Immolate', 'Rank 1', 'used', 1, 10 },
+        { 'Holy Strike', 'Rank 2', 'available', 12, 800, 'Holy Strike (Rank 1)' },
+        { 'Execute', 'Rank 1', 'available', 20, 3400 } }
+      MOCK.fire('TRAINER_SHOW')""")
+    # learned since; the game's spellbook is today's: no GetNumSpellTabs, C_SpellBook instead
+    L.execute("""GetNumSpellTabs, GetSpellTabInfo, GetSpellBookItemName = nil, nil, nil
+      MOCK.book = { { 'Attack', '' }, { 'Immolate', 'Rank 1' }, { 'Holy Strike', 'Rank 2' }, { 'Execute', 'Rank 1' } }
+      Enum = Enum or {}; Enum.SpellBookSpellBank = { Player = 0, Pet = 1 }
+      C_SpellBook = { GetNumSpellBookSkillLines = function() return 1 end,
+        GetSpellBookSkillLineInfo = function(t) return { itemIndexOffset = 0, numSpellBookItems = #MOCK.book } end,
+        GetSpellBookItemName = function(i, bank) return MOCK.book[i][1], MOCK.book[i][2] end }
+      MOCK.lvl = 29""")
+    ns.TrainBookReset(); ns.GuideInvalidate()
+    assert ns.TrainBookRead()
+    assert [m.name for m in ns.TrainMissing(29).values() if m.name] == []
+    # a spell you really haven't learned is still due
+    L.execute("table.remove(MOCK.book)"); ns.TrainBookReset(); ns.GuideInvalidate()
+    assert [m.name for m in ns.TrainMissing(29).values() if m.name] == ["Execute"]
+    # a spellbook that can't be read at all: can't tell, so nothing on the recorded list is due
+    L.execute("C_SpellBook = nil"); ns.TrainBookReset(); ns.GuideInvalidate()
+    assert not ns.TrainBookRead()
+    assert [m.name for m in ns.TrainMissing(29).values() if m.name] == []

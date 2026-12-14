@@ -41,7 +41,7 @@ function ns.IsRogue()
 	return cls == "ROGUE"
 end
 function ns.KnowsPickPocket()
-	local f = IsPlayerSpell or IsSpellKnown
+	local f = IsPlayerSpell
 	if not f then return false end
 	local ok, v = pcall(f, PICK_POCKET)
 	return ok and v == true

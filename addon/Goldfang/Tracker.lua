@@ -86,7 +86,7 @@ end
 function ns.QuestLogRead()
 	local out = {}
 	local Q = C_QuestLog
-	local n = (Q and Q.GetNumQuestLogEntries and Q.GetNumQuestLogEntries()) or (GetNumQuestLogEntries and GetNumQuestLogEntries()) or 0
+	local n = (Q and Q.GetNumQuestLogEntries and Q.GetNumQuestLogEntries()) or 0
 	for i = 1, n do
 		local id, title, level, header, complete, failed
 		if Q and Q.GetInfo then
@@ -96,10 +96,6 @@ function ns.QuestLogRead()
 				complete = Q.IsComplete and id and Q.IsComplete(id) or false
 				failed = Q.IsFailed and id and Q.IsFailed(id) or false
 			end
-		elseif GetQuestLogTitle then
-			local t, lvl, _, isHeader, _, isComplete, _, qid = GetQuestLogTitle(i)
-			id, title, level, header, complete = qid, t, lvl, isHeader, isComplete == 1 or isComplete == true
-			failed = isComplete == -1
 		end
 		if id and not header and not secret(id) then
 			-- (the level the game shows: over the data's for gray and XP cuts, QuestDB.lua's ns.QuestLogLevel)
@@ -110,11 +106,6 @@ function ns.QuestLogRead()
 					objs[#objs + 1] = { text = o.text, done = o.finished, type = type(o.type) == "string" and o.type or nil,
 						have = type(o.numFulfilled) == "number" and o.numFulfilled or nil,
 						need = type(o.numRequired) == "number" and o.numRequired or nil }
-				end
-			elseif GetNumQuestLeaderBoards and GetQuestLogLeaderBoard then
-				for j = 1, GetNumQuestLeaderBoards(i) or 0 do
-					local text, kind, done = GetQuestLogLeaderBoard(j, i)
-					objs[#objs + 1] = { text = text, done = done and true or false, type = type(kind) == "string" and kind or nil }
 				end
 			end
 			out[#out + 1] = { id = id, title = title, level = level, complete = complete and true or false, objectives = objs,

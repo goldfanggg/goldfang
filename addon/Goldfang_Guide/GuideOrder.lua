@@ -923,14 +923,6 @@ function ns.QuestTimeLeft(q)
 		local ok, total, elapsed = pcall(Q.GetTimeAllowed, q)
 		if ok and type(total) == "number" and type(elapsed) == "number" and total > 0 then return math.max(0, total - elapsed) end
 	end
-	if GetQuestTimers and GetQuestIndexForTimer and GetQuestLogTitle then
-		local timers = { GetQuestTimers() }
-		for i, secs in ipairs(timers) do
-			local idx = GetQuestIndexForTimer(i)
-			local id = idx and select(8, GetQuestLogTitle(idx))
-			if id == q and type(secs) == "number" then return secs end
-		end
-	end
 	return nil
 end
 

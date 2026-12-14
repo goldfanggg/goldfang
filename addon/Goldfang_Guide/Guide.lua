@@ -682,15 +682,19 @@ function ns.GuideSteps(n)
 			at = at + #group
 		end
 		local title, sub, where, lines   -- (lines: several objectives, one a line on the Next box; else nil)
+		local words   -- (how they were made: ns.GuideRetitle makes them again from your log, the plan as it is)
 		if t.special then
 			title, sub, where = t.special.title, t.special.sub, t.special.where
 		elseif talk then
 			title, sub, where, lines = ns.GuideTalkText(group, log)
+			words = { kind = "talk", group = group }
 		elseif #group > 1 then
 			title, sub, where, lines = ns.GuideGroupText(group, log)
+			words = { kind = "group", group = group }
 		else
 			title, sub, where, lines = ns.GuideText(t.st, log[t.st.q])
 			where = t.where or where
+			words = { kind = "one", where = t.where }
 		end
 		local w
 		-- (the next step walked when a flight or the hearth was weighed for it: the times, Travel.lua's clock)
@@ -758,7 +762,7 @@ function ns.GuideSteps(n)
 		end
 		list[#list + 1] = { st = t.st, i = t.i, title = title, lines = lines, sub = sub, where = where, why = w, quests = qs,
 			cls = t.key == "class" or nil, special = t.special, does = does, spread = t.spread,
-			pull = t.pullThr, held = t.held, visit = t.visit, plan = plan }
+			pull = t.pullThr, held = t.held, visit = t.visit, plan = plan, words = words }
 	end
 	ns.GuideSlice("the steps' list")
 	-- objectives right beside you go first (2026-11-22 in game, the owner: "why doesn't it combo these quests? I'm next to
@@ -784,6 +788,27 @@ function ns.GuideSteps(n)
 		cls = { clsHere, clsAway, clsLater }, visit = order.visit, held = held }
 	sayHeld(held, chosen)
 	return fromCache(cache, want)
+end
+
+-- the steps' words made again from your quest log, the plan as the last pass had it (2026-12-13, the owner, of a pass
+-- after every fight: "I feel like it should be fairly rare, only if something goes off plan or changes it"): a kill or
+-- a loot that moves a count, 3/9 to 4/9, changes no step, only its words. The where stays the pass's (the nearest of
+-- the objective's mobs: the next pass, as you walk, MOVE_YARDS)
+function ns.GuideRetitle()
+	local log = {}
+	for _, e in ipairs(ns.QuestLogEntries and ns.QuestLogEntries() or {}) do log[e.id] = e end
+	for _, c in ipairs({ cache, showing }) do
+		for _, s in ipairs(c and c.list or {}) do
+			local w = s.words
+			if w then
+				local ok, title, sub, _, lines
+				if w.kind == "talk" then ok, title, sub, _, lines = pcall(ns.GuideTalkText, w.group, log)
+				elseif w.kind == "group" then ok, title, sub, _, lines = pcall(ns.GuideGroupText, w.group, log)
+				else ok, title, sub, _, lines = pcall(ns.GuideText, s.st, log[s.st.q]) end
+				if ok and title then s.title, s.sub, s.lines = title, sub, lines end
+			end
+		end
+	end
 end
 
 -- the steps the last pass found, never a pass of its own (the map and the minimap, drawn often: a pass is the Next
@@ -1035,13 +1060,6 @@ function ns.AbandonNow(questID)
 		C_QuestLog.SetAbandonQuest()
 		C_QuestLog.AbandonQuest()
 		return true
-	elseif GetQuestLogIndexByID and SelectQuestLogEntry and SetAbandonQuest and AbandonQuest then
-		local i = GetQuestLogIndexByID(questID)
-		if not i or i == 0 then return false end
-		SelectQuestLogEntry(i)
-		SetAbandonQuest()
-		AbandonQuest()
-		return true
 	end
 	return false
 end
@@ -1285,7 +1303,49 @@ local anyEvents = 0   -- (each of the guide's events: a staged redraw dropped wh
 -- the owner's profiler at 23 in the Barrens, "getting stutters": ~17 ms of the Next box's redraw after each kill)
 local COUNTS_FOR_NEED = { QUEST_LOG_UPDATE = false, BAG_UPDATE_DELAYED = false, PLAYER_REGEN_ENABLED = false,
 	PLAYER_CONTROL_GAINED = false }
+-- (a fight's end and the loot after it work the steps out again only when something the steps go by changed: 2026-12-13,
+-- the owner's Goldfang Perf, every fight's end a guide pass and the arrow's walk worked out again, Goldfang Guide 69 ms
+-- and Goldfang 42 ms over its 3 s, the biggest addon share then, after a mob no quest of yours needs too. A kill or loot
+-- for a quest is QUEST_LOG_UPDATE's; the bags count when an item that starts a quest, or one a quest in your log needs
+-- first, came or went, or a profession changed: ns.GuideHeldSig and the log's Q.need)
+local logSig
+local function logState()
+	local parts = {}
+	for _, e in ipairs(ns.QuestLogEntries and ns.QuestLogEntries() or {}) do
+		local p = tostring(e.id) .. (e.complete and "!" or ":")
+		for _, o in ipairs(e.objectives or {}) do p = p .. (o.done and "1" or "0") end
+		parts[#parts + 1] = p
+	end
+	table.sort(parts)
+	return table.concat(parts, ",")
+end
+local bagsSig
+local function guideBags()
+	local parts = { ns.GuideHeldSig(parse()) }
+	for _, e in ipairs(ns.QuestLogEntries and ns.QuestLogEntries() or {}) do
+		local Q = ns.Quest(e.id)
+		for _, iid in ipairs(Q and Q.need or {}) do parts[#parts + 1] = iid .. (haveItem(iid) and "+" or "-") end
+	end
+	return table.concat(parts, ",")
+end
 f:SetScript("OnEvent", function(_, event)
+	if event == "PLAYER_REGEN_ENABLED" then return end   -- (what came in the fight is due already: GuideTick)
+	-- (your log's quests, each one's objectives done or not and whether it's complete: as they were, a count moved, and
+	-- the steps' words only are made again, ns.GuideRetitleSoon; else a pass, as before)
+	if event == "QUEST_LOG_UPDATE" or event == "PLAYER_LOGIN" or event == "QUEST_ACCEPTED" or event == "QUEST_REMOVED"
+			or event == "QUEST_TURNED_IN" then
+		local ok, sig = pcall(logState)
+		if event == "QUEST_LOG_UPDATE" and ok and sig == logSig and logSig then
+			if ns.GuideRetitleSoon then ns.GuideRetitleSoon() end
+			return
+		end
+		logSig = ok and sig or nil
+	end
+	if event == "BAG_UPDATE_DELAYED" or event == "PLAYER_LOGIN" then
+		local ok, sig = pcall(guideBags)
+		if event == "BAG_UPDATE_DELAYED" and ok and sig == bagsSig then GS.eventGen = (GS.eventGen or 0) + 1; return end
+		bagsSig = ok and sig or nil
+	end
 	anyEvents = anyEvents + 1
 	if COUNTS_FOR_NEED[event] ~= false then GS.needDirty, GS.doneGen = true, (GS.doneGen or 0) + 1 end
 	if COUNTS_FOR_NEED[event] ~= false or event == "BAG_UPDATE_DELAYED" then GS.eventGen = (GS.eventGen or 0) + 1 end   -- (GuideUnneeded's kept maps: a quest's, your bags')
@@ -1304,6 +1364,15 @@ local stage, stageGen
 local skippedLast = false   -- (a pass's redraw left to the next one: GuidePassStep)
 local changedGen   -- (the guide's events when the redraw due was asked for, anyEvents)
 local changedDue   -- (a pass ended a frame at a time: its redraw on the next frame, GuidePassStep)
+local retitleDue   -- (a count moved, nothing else: the steps' words made again and drawn, no pass; ns.GuideRetitle)
+-- (once for the log's updates of a kill and its loot, which come several at a time: RETITLE_GAP on from the first, as a
+-- pass's due waits for the log to settle; the speed check's camp, 34 box redraws for 10 kills without it)
+local RETITLE_GAP = 1
+-- (not while a pass is due or on its way: its own redraw has the words, made from the log as it is then)
+function ns.GuideRetitleSoon()
+	if due or pass then return end
+	retitleDue = retitleDue or ((GetTime and GetTime() or 0) + RETITLE_GAP)
+end
 -- (that redraw in three frames: the box's dear parts worked out, ns.TrackerPrep; the box and the arrow; the buttons, the
 -- map, your group and the window. 2026-12-11, Goldfang Perf in game: the whole redraw in one frame, 8-18 ms)
 stage = nil
@@ -1394,6 +1463,11 @@ function ns.GuidePassStep(ms)
 		return
 	end
 	pass, showing = nil, nil
+	-- (the bags and the log as this pass saw them: what a later change is told by, guideBags and logState)
+	local okB, sigB = pcall(guideBags)
+	if okB then bagsSig = sigB end
+	local okL, sigL = pcall(logState)
+	if okL and not movedAgain then logSig = sigL end
 	if movedAgain then movedAgain = false; due = due or ((GetTime and GetTime() or 0)) end   -- (asked again meanwhile)
 	if not ok then
 		cache, holdAgain = nil, false
@@ -1440,8 +1514,18 @@ function ns.GuideTick(now)
 		end
 		return
 	end
+	-- (a count moved: the words again and the redraw, once out of a fight and with no pass on its way, whose own redraw
+	-- has them)
+	if retitleDue and (due or pass) then retitleDue = nil end   -- (a pass came: its redraw has them)
+	if retitleDue and now >= retitleDue and not busy() then
+		retitleDue = false
+		ns.GuideRetitle()
+		changedDue, changedGen = true, anyEvents
+		return
+	end
 	if busy() then
-		held = true
+		-- (a pass once it's over only when something came in meanwhile: an event (due), not every fight)
+		if due then held = true end
 		settled = not ns.InCombat() and ns.Settling and ns.Settling() or settled
 		return
 	end

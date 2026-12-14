@@ -443,7 +443,7 @@ function startItem(q)
 end
 ns.GuideStartItem = startItem
 local function haveItem(id)
-	return ((C_Item and C_Item.GetItemCount and C_Item.GetItemCount(id)) or (GetItemCount and GetItemCount(id)) or 0) > 0
+	return ((C_Item and C_Item.GetItemCount and C_Item.GetItemCount(id)) or 0) > 0
 end
 -- a quest an item starts, not in your log, on its first step in the route (the step to get the item, "a" where the
 -- route takes it, wowgold.journey's Quest.objstart; else its objectives' or its hand-in's) when that item isn't one its own objectives' mobs drop (ownDrop's): the step gets you the item from an object
@@ -842,7 +842,7 @@ local holdCache, holdFor = {}, nil   -- (for the quest data it was worked out fr
 -- hangs on the data alone, and working them all out again was ~40% of the first pass after a login, 2026-12-12)
 local function holdStore()
 	if not ns.db then return {} end
-	local meta = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
+	local meta = C_AddOns and C_AddOns.GetAddOnMetadata
 	local stamp = tostring(ns.qdbAt) .. ":" .. tostring(ns.qdbGuideAt) .. ":"
 		.. tostring(meta and meta("Goldfang_Guide", "Version") or "")
 	local k = ns.db.holdKept
@@ -864,11 +864,21 @@ local OWN_OVER = 2      -- levels: objectives whose fight is more than this over
 local function fightLevel(Q, q)
 	local kinds = ns.QuestMobSet(q)
 	local rows, common = {}, false
+	-- (what drops its items is fought whatever its reaction: a neutral beast is marked as no faction's enemy, as a friendly
+	-- NPC is. 2026-12-13 in game, the owner's level 29 warrior sent to Hardened Shells, its shells off Sparkleshell
+	-- tortoises of 30 to 35, neutral, in the Shimmering Flats: "they're clearly too high level for me". Every one was
+	-- passed over as a friendly NPC, so the quest had no fight level and was never held. With GuideText's droppers by level:
+	-- the play-through to 60, Orc +0.5 h, Human +1.3 h; wowgold.camps' twin left as it was, see there)
+	local drops = {}
+	for _, iid in ipairs(Q.obj and Q.obj[3] or {}) do
+		local it = ns.QItem(iid)
+		for _, nid in ipairs(it and it.npcs or {}) do drops[nid] = true end
+	end
 	for nid in pairs(kinds) do
 		local n = ns.QNpc(nid)
 		-- (not WoW Forever's level 9999: an NPC no mob is, an escort's or an event's; HOLD_TOP in Danger.lua)
 		-- (and not a friendly one: an objective to speak to someone, Great Bear Spirit, Cairne for Exploring the Horde)
-		if n and n.min and n.max and n.max <= FIGHT_TOP and (n.f == nil or n.f == "") then
+		if n and n.min and n.max and n.max <= FIGHT_TOP and (n.f == nil or n.f == "" or drops[nid]) then
 			local count = 0
 			for _, pts in pairs(n.spawns or {}) do count = count + math.floor(#pts / 2) end
 			rows[#rows + 1] = { n = n, count = count }

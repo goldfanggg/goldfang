@@ -305,6 +305,49 @@ def test_no_guide_pass_on_a_flight_or_in_a_fight_and_one_after():
     assert L.eval("MOCK.changes") == 2                                          # landed: one
 
 
+def test_a_fight_and_its_loot_for_nothing_of_yours_dont_work_the_steps_out_again():
+    # 2026-12-13, the owner's Goldfang Perf: every fight's end a guide pass and the arrow's walk worked out again, the
+    # biggest addon share after a fight, after mobs no quest needs too. Only an event the steps go by brings one now
+    L, ns = boot_with_steps("z400 a100 c100 t100")
+    L.globals().GoldfangNS = ns
+    L.execute("""local ns = GoldfangNS
+      MOCK.fight = false
+      UnitAffectingCombat = function() return MOCK.fight end
+      MOCK.passes = 0; local refresh = ns.GuideRefreshLater
+      ns.GuideRefreshLater = function(...) MOCK.passes = MOCK.passes + 1; return refresh(...) end""")
+
+    def tick(t):
+        L.execute(f"MOCK.gametime = {t}")
+        ns.GuideTick(t)
+    L.execute("""MOCK.log = { { id = 100, title = 'Pacify the Centaur', complete = false,
+      objs = { { text = 'Galak Scout slain: 3/12', finished = false } } } }; MOCK.fire('QUEST_ACCEPTED')""")
+    ns.GuideSteps(3)
+    for i in range(40):                                     # (the login's pass done and drawn first)
+        tick(101 + i * 0.05)
+    L.execute("MOCK.passes = 0")
+    # a fight with a mob nothing of yours needs: the fight's end and its loot (gray, cloth) only
+    L.execute("MOCK.fight = true; MOCK.gametime = 200")
+    tick(201); tick(203)
+    L.execute("MOCK.fight = false; MOCK.gametime = 204; MOCK.fire('PLAYER_REGEN_ENABLED'); MOCK.fire('BAG_UPDATE_DELAYED')")
+    for t in (204.5, 205, 205.5, 206, 207, 208):
+        tick(t)
+    assert L.eval("MOCK.passes") == 0
+    # a kill for a quest that moves its count: its words, no pass
+    L.execute("MOCK.fight = true; MOCK.gametime = 209; MOCK.log[1].objs[1].text = 'Galak Scout slain: 4/12'; "
+              "MOCK.fire('QUEST_LOG_UPDATE'); MOCK.fight = false")
+    for t in (209.2, 209.4, 209.6, 209.8):
+        tick(t)
+    assert L.eval("MOCK.passes") == 0
+    # the kill that finishes it: one pass once the fight's settled
+    L.execute("MOCK.fight = true; MOCK.gametime = 210; MOCK.log[1].objs[1].finished = true; MOCK.log[1].complete = true; "
+              "MOCK.fire('QUEST_LOG_UPDATE')")
+    tick(211)
+    L.execute("MOCK.fight = false; MOCK.gametime = 212; MOCK.fire('PLAYER_REGEN_ENABLED'); MOCK.fire('BAG_UPDATE_DELAYED')")
+    for t in (212.5, 213, 213.5, 214, 215):
+        tick(t)
+    assert L.eval("MOCK.passes") == 1
+
+
 def test_while_youre_here_stays_in_the_box_and_isnt_said_in_chat():
     # 2026-11-25 review: each new "While you're here" was printed to chat on top of the box's row
     src = (__import__("pathlib").Path(__file__).parents[1] / "addon" / "Goldfang" / "Tracker.lua").read_text(encoding="utf-8")

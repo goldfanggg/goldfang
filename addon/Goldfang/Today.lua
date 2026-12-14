@@ -705,7 +705,7 @@ local function health()
 	local out, RED_ = {}, "|cffe06060"
 	local function add(kind, text) out[#out + 1] = { kind = kind, text = text } end
 	-- the old name still running alongside: both log every session, loot and sale
-	local loaded = (C_AddOns and C_AddOns.IsAddOnLoaded) or IsAddOnLoaded
+	local loaded = C_AddOns and C_AddOns.IsAddOnLoaded
 	if loaded and loaded("Ledgerwright") then
 		add("problem", RED_ .. "Ledgerwright (Goldfang's old name) is still on: untick it in the AddOns list, or everything counts twice.|r")
 	end

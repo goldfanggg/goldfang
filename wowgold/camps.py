@@ -296,6 +296,9 @@ def fight_level(x: dict, npcs: dict, items: dict):
         m = npcs.get(n) or {}
         if m.get("min") is None or m.get("max") is None or m["max"] > FIGHT_TOP or m.get("f"):
             continue   # (not WoW Forever's level 9999: an NPC no mob is; nor a friendly one, someone to speak to)
+            # (a neutral dropper of its items is passed over here too; the game's fightLevel counts it since 2026-12-13.
+            # Counted here as well, the route planned round what it holds: the play-through to 60 Orc -0.8 h, Human
+            # +5.5 h; in the game only, +0.5 and +1.3 h. Left as it was)
         rows.append((m, sum(len(p) for p in (m.get("spawns") or {}).values())))
     # (the kinds you can fight at the quest's own level, FIGHT_NEAR over it at most: an item many mobs drop is had from
     # those; none of them and there's no fight to go by: the data's odd)

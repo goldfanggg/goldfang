@@ -587,23 +587,46 @@ def test_the_guide_keeps_up_with_your_log_and_where_you_walk_in_the_open_window_
       -- (a pass's redraw in three frames since 2026-12-11, its first the box's dear parts: ns.TrackerPrep)
       local prep = ns.TrackerPrep
       if prep then ns.TrackerPrep = function(...) MOCK.changes = MOCK.changes + 1; return prep(...) end end""")
+    for i in range(40):                                                # (the login's pass done and drawn first)
+        ns.GuideTick(101 + i * 0.05)
     ns.ShowDetails("today")                                            # (Details open: Today shows the guide's step)
     L.execute("MOCK.redraws = 0")
     ns.GuideChanged()
     assert L.eval("MOCK.redraws") == 1                                 # the open window is redrawn with the guide
     # the log updating every half second still gets the step worked out a second after the first update
-    for t in (100.0, 100.5, 100.9):
+    for t in (120, 120.5, 120.9):
         L.execute(f"MOCK.t = {t}; MOCK.fire('QUEST_LOG_UPDATE')")
     before = L.eval("MOCK.changes")
-    ns.GuideTick(101.05)
-    assert ns.GuideRefreshBusy() and len(ns.GuideSteps(1)) == 1          # (worked out a frame at a time: the old steps on show)
-    ns.GuideTick(101.07); ns.GuideTick(101.09)   # (its redraw on the frame after it's done: 2026-12-05, the stutter)
+    ns.GuideTick(121.05)
+    # (a count moved and nothing else: the steps' words made again and drawn, no pass; 2026-12-13, the owner: a pass
+    # "should be fairly rare, only if something goes off plan or changes it")
+    assert not ns.GuideRefreshBusy() and len(ns.GuideSteps(1)) == 1
+    redraws = L.eval("MOCK.redraws")
+    ns.GuideTick(121.07); ns.GuideTick(121.09)   # (its redraw in stages, as a pass's)
     assert L.eval("MOCK.changes") == before + 1 and not ns.GuideRefreshBusy()
+    ns.GuideTick(121.11)                                                # (the window: the redraw's last frame)
+    assert L.eval("MOCK.redraws") > redraws                             # the open window too
+    # an objective done: a pass, a frame at a time
+    L.execute("""MOCK.log = { { id = 100, title = 'Pacify the Centaur', complete = false,
+      objs = { { text = 'Galak Scout slain: 3/12', finished = false } } } }; MOCK.t = 122; MOCK.fire('QUEST_ACCEPTED')""")
+    for t in (123.05, 123.07, 123.09, 123.11, 123.13, 123.15):
+        ns.GuideTick(t)
+    L.execute("MOCK.log[1].objs[1].text = 'Galak Scout slain: 4/12'; MOCK.t = 124; MOCK.fire('QUEST_LOG_UPDATE')")
+    ns.GuideTick(125.05)
+    assert not ns.GuideRefreshBusy()                                    # (a count: no pass)
+    for t in (125.07, 125.09, 125.11):
+        ns.GuideTick(t)
+    L.execute("MOCK.log[1].objs[1].finished = true; MOCK.log[1].objs[1].text = 'Galak Scout slain: 12/12'; "
+              "MOCK.log[1].complete = true; MOCK.t = 126; MOCK.fire('QUEST_LOG_UPDATE')")
+    ns.GuideTick(127.05)
+    assert ns.GuideRefreshBusy()                                        # (done: a pass)
+    for t in (127.07, 127.09, 127.11, 127.13, 127.15):
+        ns.GuideTick(t)
     # walking: worked out again once you're 60 yards on (checked every 3 seconds)
-    ns.GuideTick(110); n = L.eval("MOCK.changes")
-    L.execute("MOCK.px = (MOCK.px or 0.40) + 0.001"); ns.GuideTick(114)
+    ns.GuideTick(130); n = L.eval("MOCK.changes")
+    L.execute("MOCK.px = (MOCK.px or 0.40) + 0.001"); ns.GuideTick(134)
     assert L.eval("MOCK.changes") == n                                  # a step or two: no
-    L.execute("MOCK.px = MOCK.px + 0.2"); ns.GuideTick(118); ns.GuideTick(118.02); ns.GuideTick(118.04)
+    L.execute("MOCK.px = MOCK.px + 0.2"); ns.GuideTick(138); ns.GuideTick(138.02); ns.GuideTick(138.04)
     assert L.eval("MOCK.changes") == n + 1
 
 

@@ -49,7 +49,6 @@ end
 -- trainer showed you don't need (Forever's list differs) is passed over (ns.TrainerSeen). { {id, level, cost}, ... }
 local function knows(id)
 	if IsPlayerSpell then return IsPlayerSpell(id) end
-	if IsSpellKnown then return IsSpellKnown(id) end
 	return true
 end
 local function trainList()
@@ -70,19 +69,33 @@ local book   -- { [name] = highest rank known (0: no rank) }, from the spellbook
 local function rankOf(sub)
 	return tonumber(type(sub) == "string" and sub:match("(%d+)") or "") or 0
 end
+-- (2026-12-13 in game, the owner's level 29 warrior: "/gf train" had every spell from 18 to 28 due, Execute and Revenge
+-- among them, and "Learn new spells at your class trainer" at every trainer. Forever's client is today's game's: its
+-- spellbook is read with C_SpellBook, and the Classic calls gave nothing, so nothing read as known. The newer calls
+-- first, the Classic ones where those are missing; a spellbook read as empty is "can't tell" (ns.TrainBookRead), never
+-- "you know nothing")
+local function readBook()
+	local SB = C_SpellBook
+	if SB and SB.GetNumSpellBookSkillLines and SB.GetSpellBookSkillLineInfo and SB.GetSpellBookItemName then
+		local bank = (Enum and Enum.SpellBookSpellBank and Enum.SpellBookSpellBank.Player) or 0
+		for t = 1, SB.GetNumSpellBookSkillLines() or 0 do
+			local info = SB.GetSpellBookSkillLineInfo(t)
+			local offset, count = info and info.itemIndexOffset or 0, info and info.numSpellBookItems or 0
+			for i = offset + 1, offset + count do
+				local name, sub = SB.GetSpellBookItemName(i, bank)
+				if type(name) == "string" then book[name] = math.max(book[name] or 0, rankOf(sub)) end
+			end
+		end
+	end
+end
 local function spellbook()
 	if book then return book end
 	book = {}
-	if not (GetNumSpellTabs and GetSpellTabInfo and GetSpellBookItemName) then return book end
-	for t = 1, GetNumSpellTabs() or 0 do
-		local _, _, offset, count = GetSpellTabInfo(t)
-		for i = (offset or 0) + 1, (offset or 0) + (count or 0) do
-			local name, sub = GetSpellBookItemName(i, BOOKTYPE_SPELL or "spell")
-			if name then book[name] = math.max(book[name] or 0, rankOf(sub)) end
-		end
-	end
+	pcall(readBook)
 	return book
 end
+-- whether the spellbook could be read at all (a character always has Attack and more)
+function ns.TrainBookRead() return next(spellbook()) ~= nil end
 -- known: that name at that rank or a higher one (the spellbook can hide lower ranks)
 local function knowsNamed(name, sub)
 	local r = spellbook()[name]
@@ -154,6 +167,7 @@ ns.TrainBookReset = function() book = nil end   -- (tests; SPELLS_CHANGED)
 -- level, cost}, ... }, and the highest level they cover
 local function missingRecorded(own, shipped, upTo, ignore)
 	local out, top = {}, 0
+	local canTell = ns.TrainBookRead()   -- (no spellbook read: a recorded spell can't be told known, so none is due)
 	local function row(k, v, marks)
 		local name, sub = k:match("^(.-)|(.*)$")
 		local lv, c, rest = v:match("^(%d+):(%d+):?(.*)$")
@@ -163,7 +177,7 @@ local function missingRecorded(own, shipped, upTo, ignore)
 		-- ("u": the character who read it knew it; what it needs first follows, "u:a;b")
 		local used = rest == "u" or rest:sub(1, 2) == "u:"
 		local reqs = used and rest:sub(3) or rest
-		local ok = lv <= upTo and not (used and marks) and not (ignore and ignore[k]) and not knowsNamed(name, sub)
+		local ok = canTell and lv <= upTo and not (used and marks) and not (ignore and ignore[k]) and not knowsNamed(name, sub)
 		if ok then
 			for r in reqs:gmatch("[^;]+") do
 				-- (a lower rank of the same spell on the list comes with it: due too, or known)
@@ -310,7 +324,7 @@ function ns.TrainerSeen()
 			if kind ~= "available" then ignore[key] = true end
 		else
 			local name = m.id and ns.SpellName(m.id)   -- (the Classic list's: a recorded one is the trainer's own)
-			local sub = GetSpellSubtext and GetSpellSubtext(m.id) or ""
+			local sub = C_Spell and C_Spell.GetSpellSubtext and C_Spell.GetSpellSubtext(m.id) or ""
 			local kind = name and listed[name .. "|" .. sub]
 			if name and kind == nil then kind = listed[name] end
 			if name and (kind == nil or kind == "used") then ignore[m.id] = true end
@@ -359,6 +373,9 @@ function ns.TrainReport()
 	end
 	if (rec or shipped) and top < 60 and trainList() then
 		ns.Print(string.format("Past level %d: the Classic list.", top))
+	end
+	if (rec or shipped) and not ns.TrainBookRead() then
+		ns.Print("Your spellbook couldn't be read, so no spell on the trainer's list is counted as due.")
 	end
 	local missing = ns.TrainMissing(level) or {}
 	local names = {}

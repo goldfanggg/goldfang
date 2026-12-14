@@ -186,10 +186,6 @@ function ns.SpellName(id)
 		local ok, i = pcall(C_Spell.GetSpellInfo, id)
 		if ok and type(i) == "table" and type(i.name) == "string" and i.name ~= "" then return i.name end
 	end
-	if GetSpellInfo then
-		local ok, n = pcall(GetSpellInfo, id)
-		if ok and type(n) == "string" and n ~= "" then return n end
-	end
 	return nil
 end
 

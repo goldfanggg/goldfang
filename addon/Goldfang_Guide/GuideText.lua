@@ -7,6 +7,7 @@ local trigOf, parse, ownDrop, haveItem, startItemStep = GS.trigOf, GS.parse, GS.
 local state, nearest, myArea, giver = GS.state, GS.nearest, GS.myArea, GS.giver
 local nearestWithin = GS.nearestWithin
 local logMobs   -- (below: your log's mobs on a map, and the quests that need each)
+local DROP_OVER = 2     -- levels: an item's droppers this far over you at most are where you're sent (GuideRoute's OWN_OVER)
 local SHARE_FAR = 1.5   -- (an item's spot where another quest's mobs drop it too: this many times as far as the nearest at most)
 
 -- a camp's deepest target (GuideWhere): a quest's objective with this many spots or fewer (a named mob, a few objects)
@@ -50,7 +51,7 @@ local function needFirst(Q, entry)
 	end
 	if not other then return nil end
 	for _, iid in ipairs(Q.need) do
-		local have = (C_Item and C_Item.GetItemCount and C_Item.GetItemCount(iid)) or (GetItemCount and GetItemCount(iid)) or 0
+		local have = (C_Item and C_Item.GetItemCount and C_Item.GetItemCount(iid)) or 0
 		local it = have == 0 and ns.QItem(iid)
 		if it and it.name ~= "" and ((it.npcs and #it.npcs > 0) or (it.objects and #it.objects > 0)) then return it end
 	end
@@ -64,7 +65,7 @@ ns.GuideNeedFirst = needFirst
 local function useFirst(q)
 	local Q = q and ns.Quest(q)
 	for _, iid in ipairs(Q and Q.need or {}) do
-		local have = (C_Item and C_Item.GetItemCount and C_Item.GetItemCount(iid)) or (GetItemCount and GetItemCount(iid)) or 0
+		local have = (C_Item and C_Item.GetItemCount and C_Item.GetItemCount(iid)) or 0
 		if have > 0 and ns.ItemSpell(iid) then
 			local it = ns.QItem and ns.QItem(iid)
 			local nm = (it and it.name ~= "" and it.name) or ns.ItemInfo(iid) or "the quest item"
@@ -151,7 +152,22 @@ function ns.GuideWhere(st, entry)
 		for _, iid in ipairs(Q.obj and Q.obj[3] or {}) do
 			local it = ns.QItem(iid)
 			if it and wanted("i" .. iid, it.name) and not tool("i" .. iid) then
-				for _, nid in ipairs(it.npcs or {}) do local n = ns.QNpc(nid); if n then npcCand(n, "i" .. iid, it.name) end end
+				-- (what drops it at a level you can fight, when some of them are: 2026-12-13 in game, the owner's level 29
+				-- warrior sent for Hardened Tortoise Shells to Sparkleshell Borers of 32-33 among level 35 basilisks, the
+				-- nearest, when the Sparkleshell Tortoises of 30-31 up the Flats drop them too: "the mobs in the area are too
+				-- high". The hold's margin, DROP_OVER; all of them when none is, as before)
+				-- (your level or under first, then DROP_OVER over, then any: at 30 the Borers of 32 are in reach, but the
+				-- Tortoises of 30 drop the same shells away from the basilisks)
+				local lvl = UnitLevel and UnitLevel("player") or 1
+				local fits = {}
+				for _, over in ipairs({ 0, DROP_OVER, 999 }) do
+					for _, nid in ipairs(it.npcs or {}) do
+						local n = ns.QNpc(nid)
+						if n and (n.min or 0) <= lvl + over then fits[#fits + 1] = n end
+					end
+					if #fits > 0 then break end
+				end
+				for _, n in ipairs(fits) do npcCand(n, "i" .. iid, it.name) end
 				for _, oid in ipairs(it.objects or {}) do local o = ns.QObject(oid); if o then cands[#cands + 1] = o; goal[#cands] = "i" .. iid; gname[#cands] = it.name end end
 				-- (one nothing drops: a vendor of your faction's that sells it, "Buy Coarse Thread": 2026-11-28 in game)
 				if #(it.npcs or {}) == 0 and #(it.objects or {}) == 0 then

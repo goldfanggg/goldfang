@@ -109,7 +109,7 @@ local function canRide()
 		return true
 	end
 	for _, id in ipairs(RIDING_SPELLS) do
-		if (IsPlayerSpell and IsPlayerSpell(id) == true) or (IsSpellKnown and IsSpellKnown(id) == true) then
+		if (IsPlayerSpell and IsPlayerSpell(id) == true) then
 			t.rides = true
 			return true
 		end
@@ -132,7 +132,7 @@ ns.TravelPace = pace   -- (tests)
 -- when you last hearthed, as Goldfang saw it (the cast: UNIT_SPELLCAST_SUCCEEDED, below), an hour on
 local HEARTH_SPELL, HEARTH_CD, GCD = 8690, 3600, 1.5
 local function hearthLeft()
-	local fn = (C_Container and C_Container.GetItemCooldown) or (C_Item and C_Item.GetItemCooldown) or GetItemCooldown
+	local fn = (C_Container and C_Container.GetItemCooldown) or (C_Item and C_Item.GetItemCooldown)
 	if fn then
 		local ok, start, dur = pcall(fn, HEARTHSTONE)
 		if ok and type(start) == "number" and type(dur) == "number" then

@@ -139,7 +139,7 @@ local MIN_TRIES = 3      -- your own auctions before your sell rate replaces the
 
 -- What a vendor pays for one, in copper (the game's own number, else the pipeline's), or nil.
 function ns.VendorPrice(itemID)
-	local get = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+	local get = C_Item and C_Item.GetItemInfo
 	if get then
 		local v = select(11, get(itemID))
 		if type(v) == "number" and not secret(v) and v > 0 then return v end

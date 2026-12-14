@@ -318,10 +318,10 @@ function N.worst(r, ms, t)
 	local st = type(s) == "table" and (s.st or s)
 	if type(st) == "table" and type(st.k) == "string" then e.k = st.k end
 	local Q = C_QuestLog
-	local n = (Q and Q.GetNumQuestLogEntries and Q.GetNumQuestLogEntries()) or (GetNumQuestLogEntries and GetNumQuestLogEntries())
+	local n = (Q and Q.GetNumQuestLogEntries and Q.GetNumQuestLogEntries())
 	if type(n) == "number" and not secret(n) then e.l = n end
 	e.q = questItems()
-	local meta = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
+	local meta = C_AddOns and C_AddOns.GetAddOnMetadata
 	local okV, v = pcall(meta or function() end, "Goldfang", "Version")
 	r.v = okV and type(v) == "string" and v or r.v
 	r.w = type(r.w) == "table" and r.w or {}

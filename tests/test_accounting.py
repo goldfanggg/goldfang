@@ -17,9 +17,8 @@ C_AuctionHouse = {
 }
 MOCK.results = {}
 MOCK.merchant = { [3] = { id = 3857, price = 500, stack = 1 } }
-C_MerchantFrame = nil
 GetMerchantItemLink = function(i) return MOCK.merchant[i] and ('|Hitem:' .. MOCK.merchant[i].id .. '::|h') end
-GetMerchantItemInfo = function(i) local m = MOCK.merchant[i]; if m then return 'x', nil, m.price, m.stack, -1 end end
+C_MerchantFrame = { GetItemInfo = function(i) local m = MOCK.merchant[i]; if m then return { price = m.price, stackCount = m.stack, numAvailable = -1 } end end }
 BuyMerchantItem = function() end
 C_Container.UseContainerItem = function() end
 """
