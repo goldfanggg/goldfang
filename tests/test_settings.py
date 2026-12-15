@@ -173,6 +173,21 @@ C_Map.GetMapInfo = function(m) return {{ name = 'Arathi Highlands' }} end""")
         assert ns.TrainerWhere("Skinning") == "Arathi Highlands " + want, faction
 
 
+def test_away_from_a_trainer_it_is_one_in_your_own_sides_capital():
+    """2026-12-13 (the undefined-globals check): the capitals were looked up by a global `side` that was never set, so the
+    Alliance got the list's first trainer (here Darnassus's) rather than Stormwind's."""
+    trainers = """local _, ns = ...
+ns.data = { generated = 1794500000, trainers = { Skinning = {
+  { map = 1457, x = 20, y = 20, side = "A" }, { map = 1453, x = 50, y = 50, side = "A" },
+  { map = 1456, x = 30, y = 30, side = "H" }, { map = 1454, x = 60, y = 60, side = "H" } } } }"""
+    for faction, want in (("Horde", "Orgrimmar 60.0, 60.0"), ("Alliance", "Stormwind City 50.0, 50.0")):
+        L, ns = load_addon(trainers, setup=f"""UnitFactionGroup = function() return '{faction}', '{faction}' end
+C_Map = C_Map or {{}}; C_Map.GetBestMapForUnit = function() return 1429 end
+local names = {{ [1453] = 'Stormwind City', [1454] = 'Orgrimmar', [1456] = 'Thunder Bluff', [1457] = 'Darnassus' }}
+C_Map.GetMapInfo = function(m) return {{ name = names[m] or 'Elwynn Forest' }} end""")
+        assert ns.TrainerWhere("Skinning") == want, faction
+
+
 def test_the_goals_character_can_be_the_one_youre_on_before_the_companion_knows_it():
     # 2026-12-01 in game, the owner on a new character: "cant change my goal to my current char, the name doesn't show up"
     # (the list was the companion's plan alone, which has a character only after a /reload and its next run)

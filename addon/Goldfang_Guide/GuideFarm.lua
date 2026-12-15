@@ -8,7 +8,6 @@ local RED_GAP, parse, myArea = GS.RED_GAP, GS.parse, GS.myArea
 -- mount money (2026-11-24, the owner: the gold path is "to help players get their level 40 and 60 mount money"; "Farm
 -- stops when behind"; "1000g (Classic)" at 60): your goal's gold for the mount at 40 (Goldfang's goal, 100g by
 -- default) and settings.goal60 (1,000g) at 60. Since 2026-11-25 the Mount money toggle on either route (ns.MountMoney)
-local FARM_WINDOW = 5   -- levels before 40: when farming for the mount pays (the best farms are near it); for 60, at 60
 -- (ns.SetGoal60 and ns.MountTargets: Common.lua)
 
 -- the gold the route's quests still to come pay (their money, rewards and their kills' loot: Quests.lua's gv) before you
@@ -62,8 +61,11 @@ ns.GuideGoldToCome = goldToCome   -- (Gold.lua: mount progress)
 
 -- (ns.FarmFor, what to farm at a level: Gold.lua)
 
--- a farm stop when you're behind for a mount: the gold you have and the route's quests will pay by then short of it,
--- in the last FARM_WINDOW levels before 40, or at 60 for the epic one. The special step, or nil. money: Mount money on
+-- a farm stop when you're behind for your level 60 mount, at 60: the gold you have short of it. The special step, or nil.
+-- money: Mount money on. (None for the level 40 mount since 2026-12-14, the owner: "go with option 1". With the stops
+-- played, an hour of farming at 35-39 bought riding a level sooner at best, ~15 min of walking saved: 61 h on the eight
+-- races' time to 60 as they were, 6 h with a stop only when the stops left closed the gap, 2.3 h with one at 39 alone.
+-- Posting your loot is what gets you riding at 40: the Horde at 40, the Alliance at 42, 22.5 h quicker to 60)
 -- (2026-11-25: was the Gold and Balanced paths)
 -- (2026-11-29, the owner: "yes switch them, cap at an hour": how short you are is the companion's measured figure when it
 -- has your goal (ns.MountProgress, the one the Gold page, Today and the Next box show), and a stop is about an hour of
@@ -85,12 +87,19 @@ function ns.FarmDue(level, money_on)
 	if farmDone()[key] then return nil end
 	local have = GetMoney and GetMoney() or 0
 	for _, m in ipairs(ns.MountTargets()) do
-		local due = (m.level == 60 and level >= 60) or (level < m.level and level >= m.level - FARM_WINDOW)
-		if due then
+		-- (from 60 only: 2026-12-14, the play-through with the stops played, ~4-5 h of each race's at 55-59, pure cost to
+		-- the time to 60 for a mount bought after it)
+		if m.level == 60 and level >= 60 then
 			local mp = ns.MountProgress and ns.MountProgress()
 			local short
 			if mp and mp.measured and mp.level == m.level then short = mp.short
-			else short = m.gold - have - goldToCome(m.level == 60 and 61 or m.level) end
+			else
+				-- (what your bags would fetch on the auction house is yours too: posting it, not farming, closes most of
+				-- the gap. 2026-12-14, the play-through: posted loot alone has the Horde riding at 40, the Alliance at 42)
+				local _, bags = 0, 0
+				if ns.BagsForAH then _, bags = ns.BagsForAH() end
+				short = m.gold - have - (bags or 0) - goldToCome(61)
+			end
 			if short <= 0 then return nil end
 			local f = ns.FarmFor(level)
 			if not (f and f.gph and f.gph > 0) then return nil end

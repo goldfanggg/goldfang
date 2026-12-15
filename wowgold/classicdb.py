@@ -28,7 +28,7 @@ def _dump_dir() -> Path:
 
 DUMP_DIR = _dump_dir()
 MIN_PER_KILL = 0.0005     # drops rarer than 1 in 2000 aren't kept
-VERSION = 21              # bump when the import changes (21: what an object summons, classic_summon; 20: the NPCs with pickpocket loot, classic_pickpocket; 19: the gathering nodes and how often each is up, classic_node; 18: an id 0 spawn's objects too, object_entries; 17: an id 0 spawn's creatures, spawn_entries; 16: quest notes, wowgold.questnotes; 15: downstairs and upstairs, and the routes NPCs walk; 11: a quest's time limit, the guide's timed quests; 12: the
+VERSION = 22              # bump when the import changes (22: the ranks each profession trainer teaches, classic_prof_rank; 21: what an object summons, classic_summon; 20: the NPCs with pickpocket loot, classic_pickpocket; 19: the gathering nodes and how often each is up, classic_node; 18: an id 0 spawn's objects too, object_entries; 17: an id 0 spawn's creatures, spawn_entries; 16: quest notes, wowgold.questnotes; 15: downstairs and upstairs, and the routes NPCs walk; 11: a quest's time limit, the guide's timed quests; 12: the
                           # lowest level of the mobs each skinned item comes from; 13, 14: cloth left out of it) (2: creature type; 3: quests; 4: items; 5: trainers, vendors;
                           # 6: quest type and suggested players, the guide's group quests; 7: a quest's classes and the
                           # profession skill it needs, for the quests the Forever data leaves unmarked; 8: the world event
@@ -69,6 +69,10 @@ CREATE TABLE IF NOT EXISTS classic_vendor (npc INTEGER NOT NULL, item INTEGER NO
 -- name and rank: Immolate's trainer spell 1374 teaches 348
 CREATE TABLE IF NOT EXISTS classic_trainer_learn (spell INTEGER PRIMARY KEY, learn INTEGER NOT NULL, name TEXT, rank TEXT,
                                                   first INTEGER);
+-- the profession ranks each profession trainer teaches ("Expert", ...): a trainer's title isn't it (Karn Stonehoof,
+-- "Expert Blacksmith", teaches up to Journeyman; 2026-12-14, the owner: "Karn doesn't teach expert")
+CREATE TABLE IF NOT EXISTS classic_prof_rank (npc INTEGER NOT NULL, prof TEXT NOT NULL, rank TEXT NOT NULL,
+                                              PRIMARY KEY (npc, prof, rank)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS classic_quest_events (quest INTEGER NOT NULL, event TEXT NOT NULL, PRIMARY KEY (quest, event)) WITHOUT ROWID;
 -- what a quest needs that its objectives don't say (wowgold.questnotes, 2026-12-01): one note a row, in order
 CREATE TABLE IF NOT EXISTS classic_quest_notes (quest INTEGER NOT NULL, n INTEGER NOT NULL, note TEXT NOT NULL,
@@ -717,10 +721,12 @@ def _trainers_vendors(con, data: dict, cols: dict) -> None:
     trt = by_entry("npc_trainer_template", ("spell", "spellcost", "reqlevel"))
     vd = by_entry("npc_vendor", ("item", "maxcount", "incrtime"))
     vdt = by_entry("npc_vendor_template", ("item", "maxcount", "incrtime"))
-    teach, sells = {}, {}
+    teach, sells, prof_sp = {}, {}, {}
     for r in data["creature_template"]:
         npc = int(r[ix["Entry"]])
         cls = int(r[ix["TrainerClass"]])
+        if int(r[ix["TrainerType"]]) == 2:                     # a profession trainer: what it teaches, for its ranks
+            prof_sp[npc] = {s for s, _, _ in tr.get(npc, []) + trt.get(int(r[ix["TrainerTemplateId"]]), [])}
         if int(r[ix["TrainerType"]]) == 0 and cls:            # a class trainer (type 0; 2 = profession trainers)
             for spell, cost, level in tr.get(npc, []) + trt.get(int(r[ix["TrainerTemplateId"]]), []):
                 k = (cls, spell)
@@ -733,13 +739,25 @@ def _trainers_vendors(con, data: dict, cols: dict) -> None:
     con.execute("DELETE FROM classic_vendor")
     con.executemany("INSERT INTO classic_vendor VALUES (?,?,?,?)", [(n, i, v[0], v[1]) for (n, i), v in sells.items()])
     con.execute("DELETE FROM classic_trainer_learn")
+    con.execute("DELETE FROM classic_prof_rank")
     path = dump_path()
     if path:
+        learns = trainer_learns(path, {s for v in prof_sp.values() for s in v})
+        rows = set()
+        for npc, sps in prof_sp.items():
+            for s in sps:
+                v = learns.get(s)
+                if v and v[2] in PROF_RANKS:
+                    rows.add((npc, PROF_SPELL_NAMES.get(v[1], v[1]), v[2]))
+        con.executemany("INSERT INTO classic_prof_rank VALUES (?,?,?)", sorted(rows))
         sc = cols.get("spell_chain") or []
         first = {int(r[sc.index("spell_id")]): int(r[sc.index("first_spell")]) for r in data.get("spell_chain") or []} if sc else {}
         con.executemany("INSERT OR REPLACE INTO classic_trainer_learn VALUES (?,?,?,?,?)",
                         [(sp, *v, first.get(v[0]) or None) for sp, v in trainer_learns(path, {s for _, s in teach}).items()])
 
+
+PROF_RANKS = ("Apprentice", "Journeyman", "Expert", "Artisan")
+PROF_SPELL_NAMES = {"Herb Gathering": "Herbalism"}   # (the rank spell's name: the profession's)
 
 LEARN_SPELL = 36   # a spell effect: teaches the spell in EffectTriggerSpell
 

@@ -47,8 +47,10 @@ def test_your_own_fresh_scan_comes_first_and_the_companion_wins_outright():
 
 def test_the_hour_plan_without_the_companion_asks_for_a_scan_and_says_what_the_companion_adds():
     L, ns = _boot(region=1)
+    # (2026-12-13, the addon-only review: the scan is for what you post, so only with something in your bags to post)
+    L.execute(f"MOCK.counts[{LINEN}] = 20; MOCK.fire('BAG_UPDATE_DELAYED')")
     titles = [str(s.title) for s in ns.HourPlan(60).steps.values()]
-    assert titles[0] == "Scan prices at the auction house"
+    assert titles[0] == "Scan prices at the auction house" and titles[1] == "Post what's in your bags on the AH"
     texts = [str(i.text or i.title or "") for i in ns.GoldItems().values()] if hasattr(ns, "GoldItems") else []
     if texts:
         assert any("With the Goldfang companion" in t for t in texts)
@@ -65,3 +67,29 @@ def test_rows_keep_what_sells_at_the_regions_sale_price():
     assert realm == "" and int(price) == int(sale) and 110 <= int(sale) <= 130 and float(spd) > 0
     text = PS.render({"us": feed})
     assert "ns.pricesShipped" in text and "us = function()" in text and "eu" not in text.split("ns.pricesShipped")[1]
+
+
+def test_a_new_character_with_nothing_to_sell_is_not_sent_to_scan_and_the_empty_plan_says_why():
+    """2026-12-13, the addon-only review: a level 1 with empty bags got "1 hour: about 0c", its one step a scan at an
+    auction house it couldn't reach yet"""
+    L, ns = _boot(region=1)
+    L.execute("MOCK.level = 1; MOCK.money = 0")
+    p = ns.HourPlan(60)
+    assert len(list(p.steps.values())) == 0 and p.total == 0
+    rows = list(ns.GoldItems().values())
+    head = next(r for r in rows if str(r.title or "").startswith("1 hour"))
+    assert str(head.title) == "1 hour"                                           # (no "about 0c")
+    why = next(str(r.text) for r in rows if "questing pays best" in str(r.text or ""))
+    assert why.startswith("At level 1, questing pays best") and why.endswith(".")
+
+
+def test_flips_or_crafts_with_empty_bags_still_bring_the_scan():
+    """2026-12-14, the owner ("fix 2"): the scan had gone with empty bags, but flips and crafts use the same prices"""
+    L, ns = _boot(region=1)
+    L.execute("local ns = ...; MOCK.level = 30; MOCK.money = 500000; ns.FlipSummary = function() return 2, 5000 end", ns)
+    titles = [str(s.title) for s in ns.HourPlan(60).steps.values()]
+    assert titles[:2] == ["Scan prices at the auction house", "Work 2 flips"]
+    # (a fresh scan of your own: no scan step)
+    L.execute("local ns = ...; ns.LastScan = function() return { t = time() } end", ns)
+    titles = [str(s.title) for s in ns.HourPlan(60).steps.values()]
+    assert titles[0] == "Work 2 flips"

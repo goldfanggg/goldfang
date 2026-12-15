@@ -95,10 +95,12 @@ def test_your_own_ore_is_smelted_before_buying_bars_a_few_copper_cheaper(monkeyp
     _setup(monkeypatch, bar_price=5.0, ore_price=20.0)
     pl = P.plan(None, None, chars, "Tarn Ember", "Blacksmithing", level=20, target=20, stock={ORE: 200})
     assert "own" not in next(x for x in pl["milestones"][0]["mats"] if x["item"] == BAR)
-    # ...and none without ore
+    # ...and without ore, the smelt still, none made yet: the game counts ore you pick up before you craft (2026-12-14,
+    # the owner's Silver Ore mined after the companion's run, the Silver Bars still to buy)
     _setup(monkeypatch, bar_price=18.0, ore_price=20.0)
     pl = P.plan(None, None, chars, "Tarn Ember", "Blacksmithing", level=20, target=20)
-    assert "own" not in next(x for x in pl["milestones"][0]["mats"] if x["item"] == BAR)
+    own = next(x for x in pl["milestones"][0]["mats"] if x["item"] == BAR)["own"]
+    assert own["n"] == 0 and own["recipes"][0]["inputs"] == [{"item": ORE, "qty": 1}]
 
 
 def test_alts_ore_counts_and_a_trainer_recipe_no_scan_saw_is_asked_of_the_game(monkeypatch):
@@ -241,7 +243,9 @@ def test_an_alts_ore_is_mailed_over_before_buying():
     ns.craftFocus = "Blacksmithing"
     L.execute("MOCK.bankcounts[2770] = 10; MOCK.known[2657] = true")
     steps = steps_of(crafting_rows(L))
-    assert steps["Mail from your alts"]["sub"] == "Copper Ore x12 (Bank Ember)"
+    # (2026-12-14: the alts' counts are the companion's last look, and the title says how old)
+    mail = next(v for k, v in steps.items() if k.startswith("Mail from your alts"))
+    assert mail["sub"] == "Copper Ore x12 (Bank Ember)" and "(counts from" in mail["title"]
     assert steps["Smelt"]["sub"] == "Copper Bar x22" and steps["Buy on the AH"]["sub"] == "Copper Bar x8"
 
 
@@ -296,9 +300,9 @@ def test_the_trainer_line_names_the_nearest_trainer_and_points_the_arrow():
     tl = ns.ProfessionTrainerLine(L.eval("{ name = 'Cooking', rank = 60, max = 75 }"))
     assert tl.text == "Train Journeyman now: Zamja, Orgrimmar" and tl.ready
     L.execute("MOCK.arrow = nil; ns_near_called = nil")
-    ns.Near = L.eval("function(what) MOCK.near = what end")
+    ns.ArrowOverride = L.eval("function(t, who) MOCK.arrowTo = who end")   # (the trainer the line names: 2026-12-14)
     tl.onClick()
-    assert L.eval("MOCK.near") == "cooking"
+    assert L.eval("MOCK.arrowTo") == "Zamja"
     early = ns.ProfessionTrainerLine(L.eval("{ name = 'Cooking', rank = 30, max = 75 }"))
     assert early.text == "Journeyman at 50: Zamja, Orgrimmar" and not early.due
     quest = ns.ProfessionTrainerLine(L.eval("{ name = 'First Aid', rank = 225, max = 225 }"))
@@ -461,3 +465,33 @@ def test_train_here_looks_again_only_once_a_trainer_could_be_in_reach():
     L.execute("MOCK.gametime = MOCK.gametime + 5; MOCK.pw = { 1, 1350, 1000 }")   # 350 yards on: looked at again, here
     row = ns.ProfTrainHere()
     assert L.eval("MOCK.looks") == 2 and row.text == "Cooking: train Journeyman here"
+
+
+def test_a_rank_goes_to_a_trainer_who_teaches_it_not_the_nearest_of_the_profession():
+    """2026-12-14, the owner sent to Karn Stonehoof in Thunder Bluff for Expert Blacksmithing: "Karn doesn't teach
+    expert". The trainers that teach a rank ship as services "<profession> <rank>" (the Classic trainer table)"""
+    L, ns = boot(setup="""
+      GetProfessions = function() return 1 end
+      GetProfessionInfo = function(i) return 'Blacksmithing', 136241, 125, 150, 0, 0, 164 end
+      MOCK.level = 24""")
+    L.execute("""local ns = ...; ns.qdb.svc = ns.qdb.svc or {}
+      ns.qdb.svc.Blacksmithing = '2998@H@Karn Stonehoof@1638:39.4,55.1#3355@H@Saru Steelfury@1637:82.3,23'
+      ns.qdb.svc['Blacksmithing Expert'] = '3355@H@Saru Steelfury@1637:82.3,23'
+      ns.ServicePlacesReset()""", ns)
+    assert ns.RankTrainerKind("Blacksmithing", "Expert") == "Blacksmithing Expert"
+    assert ns.RankTrainerKind("Blacksmithing", "Artisan") == "Blacksmithing"        # (no list: every trainer)
+    ns.ZoneName = L.eval("function(a) return ({ [1637] = 'Orgrimmar', [1638] = 'Thunder Bluff' })[a] end")
+    ns.NearestService = L.eval("""function(kind) MOCK.asked = kind
+      if kind == 'Blacksmithing Expert' then return { area = 1637, x = 82.3, y = 23, who = 'Saru Steelfury' }, 4000 end
+      return { area = 1638, x = 39.4, y = 55.1, who = 'Karn Stonehoof' }, 30 end""")
+    line = ns.ProfessionTrainerLine(L.eval("{ name = 'Blacksmithing', rank = 125, max = 150 }"))
+    assert line.text == "Train Expert now: Saru Steelfury, Orgrimmar"
+    ns.ArrowOverride = L.eval("function(t, who) MOCK.arrowTo = who end")
+    line.onClick()
+    assert L.eval("MOCK.arrowTo") == "Saru Steelfury"
+    # beside Karn: no "train Expert here"
+    assert ns.ProfTrainHere() is None and L.eval("MOCK.asked") == "Blacksmithing Expert"
+    # /gf near blacksmithing, with Expert due: Saru
+    L.execute("MOCK.arrowTo = nil")
+    ns.Near("blacksmithing")
+    assert L.eval("MOCK.asked") == "Blacksmithing Expert"

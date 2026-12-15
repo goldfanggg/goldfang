@@ -880,10 +880,58 @@ def days_to_sell(con) -> pd.DataFrame:
 # ----------------------------------------------------------------------------- inventory & gold
 
 
-def inventory_value(con) -> pd.DataFrame:
+MAIL_SENT_DAYS = 30   # mail sent to a character this long ago or more: returned or gone (the game's mail time)
+
+
+def goldfang_mailboxes(db: dict | None, now: float | None = None) -> dict:
+    """{character: {item: qty}}: each mailbox as Goldfang saw it when last opened (GoldfangDB.mailbox[name].items) plus
+    what was mailed to that character since (.sent, newer than the snapshot and under MAIL_SENT_DAYS old). 2026-12-14,
+    the owner: the inventory addon's mail record for his bank listed 210 Coarse Stone after he'd opened its empty
+    mailbox and logged out (it adds what's sent and never takes out what's collected), and his warrior's crafting plan
+    counted on it: "we should still count mailbox, but figure out a way for it to be correct"."""
+    now = time.time() if now is None else now
+    out = {}
+    for name, b in ((db or {}).get("mailbox") or {}).items():
+        if not isinstance(b, dict):
+            continue
+        t0 = float(b.get("t") or 0)
+        got: dict = {}
+        for iid, q in (b.get("items") or {}).items():
+            got[int(iid)] = got.get(int(iid), 0) + int(q or 0)
+        sent = b.get("sent") or []
+        for x in (sent.values() if isinstance(sent, dict) else sent):
+            t = float((x or {}).get("t") or 0)
+            if t > t0 and now - t < MAIL_SENT_DAYS * 86400:
+                for iid, q in ((x or {}).get("items") or {}).items():
+                    got[int(iid)] = got.get(int(iid), 0) + int(q or 0)
+        if t0 or got:
+            out[str(name)] = {i: q for i, q in got.items() if q > 0}
+    return out
+
+
+def _goldfang_db(con) -> dict | None:
+    try:
+        from .pipeline import latest_copy
+        from .luasv import load_savedvariables
+        sv = latest_copy(con, "Goldfang.lua")
+        return (load_savedvariables(sv).get("GoldfangDB") or {}) if sv else None
+    except Exception:  # noqa: BLE001  (a save file mid-write: the inventory addon's mail as before)
+        return None
+
+
+def inventory_value(con, mailboxes: dict | None = None) -> pd.DataFrame:
     inv = _df(con, """SELECT i.* FROM inventory_snapshots i
                       JOIN (SELECT character, MAX(observed_at) m FROM inventory_snapshots GROUP BY character) l
                         ON i.character=l.character AND i.observed_at=l.m""")
+    # each character's mail from Goldfang's own record where it has one (goldfang_mailboxes), not the inventory addon's
+    mb = goldfang_mailboxes(_goldfang_db(con)) if mailboxes is None else mailboxes
+    if mb and not inv.empty:
+        obs = inv.groupby("character")["observed_at"].max().to_dict()
+        inv = inv[~((inv["location"] == "mail") & inv["character"].isin(set(mb)))]
+        rows = [{"character": c, "observed_at": int(obs.get(c, time.time())), "location": "mail", "item_id": i, "quantity": q}
+                for c, items in mb.items() if c in obs for i, q in items.items()]
+        if rows:
+            inv = pd.concat([inv, pd.DataFrame(rows)], ignore_index=True)
     # Ledgerwright tracks auctions itself (posts, sales and returns as they happen); for characters it covers,
     # its list is used over Syndicator's, which only refreshes when the AH sends the full owned-auctions list.
     # Sold auctions and returns count until you open your mail (the gold or items are then in gold / Syndicator's mail).

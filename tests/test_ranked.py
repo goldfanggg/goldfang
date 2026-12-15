@@ -54,7 +54,9 @@ def test_seasons():
 def _store(tmp_path, n=6):
     st = Store(tmp_path / "s.sqlite")
     toks = {f"inst{i}": st.register(f"inst{i}")[1]["token"] for i in range(n)}
-    st.con.execute("UPDATE installs SET first = first - ?", (5 * 86400,))
+    # (before the season's first day, not the clock's: 5 days before now stopped covering the test's days once the
+    # real date reached the season's sixth, 2026-12-15)
+    st.con.execute("UPDATE installs SET first = ?", ((START_DAY - 5) * 86400,))
     st.con.execute("INSERT INTO uploads (install, t, bytes, region) SELECT install, first, 0, NULL FROM installs")
     st.con.commit()
     return st, toks

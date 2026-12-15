@@ -42,6 +42,20 @@ EARN_LIMIT = 8
 # the stock would sell for AND more than OWN_SAVE_MIN copper over the stretch (about a post's deposit, cut and time)
 OWN_SAVE_SHARE = 0.25
 OWN_SAVE_MIN = 500
+# ...and your stock goes first, for the gray soonest, only while a point from it costs under STOCK_RATIO times the
+# best other way's (2026-12-14: Coarse Grinding Stone at 84, ~114c a point against ~6c)
+STOCK_RATIO = 3
+# each craft's own cost (your time casting it, and posting what it makes), and what the AH takes counted at RESALE_SURE of
+# its price (not all of it sells, and deposits are lost on what doesn't): a recipe needing many crafts a point no longer
+# looks free when its product barely beats its mats (2026-12-14, the owner at 103: Copper Claymore x20 for one point
+# at 5%, made from his copper bars to sell at about what the bars were worth, "surely the other way around is more
+# optimal?"). Tuned on his climb from 88: 99 crafts to 150 -> 89, ~0.7g less in mats; from 103, 64 crafts
+CRAFT_EFFORT = 3          # copper a craft for each level of yours: your time, ~90c a craft at 30, 30c at 10
+RESALE_SURE = 0.85
+# the recipes your last plan chose stay unless another is this much cheaper a point (2026-12-14, the owner: "these
+# instructions are changing all the time, set a plan so I can follow it"; the hourly prices swapped Golden Rod for
+# Heavy Bronze Mace mid-stretch)
+STICK = 0.2
 # a drop is "on your way" when mobs that drop it are from DROP_BEHIND levels under you to DROP_AHEAD over you
 DROP_BEHIND, DROP_AHEAD = 3, 8
 DROP_MIN_RATE = 0.05     # drop_sources: mobs that drop it at least this share of kills (where Classic's rates say)
@@ -151,10 +165,33 @@ def _near_level(x: dict, level: int | None) -> bool:
 
 def plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None = None, target: int = 300,
          stock: dict | None = None, alts: dict | None = None, drops: dict | None = None,
-         faction: str | None = None) -> dict | None:
+         faction: str | None = None, prev: set | None = None) -> dict | None:
+    """The climb (_plan's docstring). Mats the climb uses that this profession makes (Rough Grinding Stone for a
+    Blacksmith's Copper Daggers and Silver Rods) are made as steps of the climb, each worth what buying it would cost up
+    to the number the climb uses (2026-12-14, the owner at Blacksmithing 38: "why is it suggesting making daggers over
+    the grinding stone at this level?", with 77 Rough Grinding Stones on the buy list and 156 Rough Stone on the sell
+    list; making them gave skill-ups the plan didn't count). A first pass finds what the climb uses of them, the second
+    plans with that credit."""
+    kw = dict(level=level, target=target, stock=stock, alts=alts, drops=drops, faction=faction, prev=prev)
+    first = _plan(con, addons, chars, char, prof, **kw)
+    need = (first or {}).pop("_selfMats", None)
+    if not need:
+        return first
+    second = _plan(con, addons, chars, char, prof, credit=need, **kw)
+    if second is not None:
+        second.pop("_selfMats", None)
+    return second
+
+
+def _plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None = None, target: int = 300,
+          stock: dict | None = None, alts: dict | None = None, drops: dict | None = None,
+          faction: str | None = None, credit: dict | None = None, prev: set | None = None) -> dict | None:
     """stock: {item: qty} this character holds (bags, bank, mail); alts: {item: {character: qty}} what its alts on the
     same realm hold (mailable); drops: drop_sources() of the reagents (Cooking's meats); faction: "H" or "A" (the
-    Artisan quest). Each only adds: without them the plan is as before."""
+    Artisan quest); prev: the spells the last plan chose (they stay unless another is STICK cheaper a point; out's
+    "changed" says when one gave way). Each only adds: without them the plan is as before."""
+    prev = set(prev or ())
+    changed = None
     from . import skillup
     T, R = A._skillup(addons)
     lines = {v: k for k, v in skillup.SKILL_LINES.items()}
@@ -227,6 +264,14 @@ def plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None 
             if r2.get("skill_line") == lines[p2] and r2.get("output") and f and len(f) > 1 and (f[1] or 0) <= inf2["rank"] \
                     and r2["output"][0] not in other:
                 maybe.setdefault(r2["output"][0], (p2, r2["reagents"], r2["output"][1], s))
+    # ...and the profession you're levelling: a mat the climb uses that a recipe of its own you know makes (2026-12-14,
+    # the owner's Blacksmithing at 36: "Why is this saying for me to buy mats that I either have myself or can craft?",
+    # 79 Rough Grinding Stones to buy with 160 Rough Stone in the bank, and the Rough Stone on the sell list). After
+    # the other professions', which go first
+    for s in sorted(set(info.get("spells") or []) | free_spells(T, R, line)):
+        r2 = R.get(s)
+        if r2 and r2.get("skill_line") == line and r2.get("output") and r2["output"][0] not in other:
+            other[r2["output"][0]] = (prof, r2["reagents"], r2["output"][1], s)
     makers = {**maybe, **other}
 
     def route(i, depth=0):
@@ -269,6 +314,18 @@ def plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None 
             return chain + [i]
         return []
 
+    def full_chain(i, depth=0):
+        """the items you'd make, inputs first, to make `i` from what it's made of all the way down (Copper and Tin Bar,
+        then Bronze Bar), whatever you hold: the game counts what you hold when you look (2026-12-14, the owner's Silver
+        Ore mined after the companion's run: Silver Bar was only a buy, as no ore was held when the plan was made)"""
+        m = makers.get(i)
+        if not m or depth > 2:
+            return []
+        chain = []
+        for j, _q in m[1]:
+            chain += [c for c in full_chain(j, depth + 1) if c not in chain]
+        return chain + [i]
+
     def own_makes(i, qty):
         """(how many of `qty` your own stock makes, what selling the stock it uses would bring after the cut)"""
         pool, used = {}, {}
@@ -295,13 +352,15 @@ def plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None 
 
         n = make(i, qty, 0)
         value = sum(q * (sale(j) or 0) * (1 - A.AH_CUT) for j, q in used.items() if q > 0)
-        return min(n, qty), value
+        return min(n, qty), value, {j: q for j, q in used.items() if q > 0 and j != i}
 
     def recipe_rows(chain):
         # each made item's recipe, so the game can count bars already part-made (Copper Bar in your bags), and the
         # spell, so it can ask the game whether you know it (IsPlayerSpell)
         return [{"item": c, "out": makers[c][2], "spell": makers[c][3],
                  "inputs": [{"item": j, "qty": q} for j, q in makers[c][1]]} for c in chain]
+
+    own_used = {}   # (your stock the mats' own recipes use, mat_info: the climb uses it, so it isn't for sale)
 
     def mat_info(i, qty):
         price = sale(i)
@@ -317,11 +376,22 @@ def plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None 
         elif i in makers and not vbuy.get(i):
             # use what you own first: you hold ore you can smelt into these bars. Buying wins only when it clearly saves
             chain = own_chain(i)
-            n, value = own_makes(i, qty) if chain else (0, 0.0)
-            if n > 0 and (price is None or value - n * price <= max(OWN_SAVE_MIN, OWN_SAVE_SHARE * value)):
+            n, value, uses = own_makes(i, qty) if chain else (0, 0.0, {})
+            if not chain:
+                chain = full_chain(i)   # (none held now: the recipes still, for what you pick up before you craft)
+            if chain and (price is None or value - n * price <= max(OWN_SAVE_MIN, OWN_SAVE_SHARE * value)):
+                for k, q in uses.items():   # (what it uses of your stock: not on the sell list, `unused`)
+                    own_used[k] = own_used.get(k, 0) + q
                 out["own"] = {"prof": makers[i][0], "n": int(n), "value": int(round(value)),
                               "known": all(c in other for c in chain),
                               "crafts": [{"item": c, "name": names.get(c)} for c in chain], "recipes": recipe_rows(chain)}
+            elif chain and n > 0 and uses:
+                # (buying it clearly saves over making it from what you hold: said why, and what you hold to sell instead.
+                # 2026-12-14, the owner: "Why does this say to buy silverbars when I have ore?", Silver Ore 8s 84c, the
+                # bar ~5s 37c; "yes do that")
+                j, q = max(uses.items(), key=lambda kv: kv[1])
+                out["buyOver"] = {"item": int(j), "name": names.get(j), "qty": int(q),
+                                  "each": int(round((sale(j) or 0) * (1 - A.AH_CUT)))}
         if i in drops:   # (who drops it and where: the game's "keep it as you go")
             rows = sorted(drops[i], key=lambda x: (x["min"], x["npc"]))
             zones = []
@@ -371,9 +441,23 @@ def plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None 
     skill, cap = info["rank"], info["max"]
     runs, seg_mats = [], {}   # this milestone's crafts in order, and its mats
     made, crafts, mats_used, seg = {}, {}, {}, {}
+    # (mats this profession makes, the climb's own: what's left of the credit (plan's second pass), and the ones made
+    # and not yet used by a milestone's mats)
+    credit_left = {int(i): float(q) for i, q in (credit or {}).items()}
+    self_made = {}
     mats_now, first_cap = {}, None   # the next stretch: up to the cap you'll be at after any rank due now
     capital = net = 0.0
     training, stop, milestones = [], None, []
+    def own_mats(seg_mats):
+        """a milestone's mats less what the climb has made of them (made, not yet used: self_made)"""
+        out_ = {}
+        for i, q in seg_mats.items():
+            use = min(q, self_made.get(i, 0))
+            if use > 0:
+                self_made[i] -= use
+            out_[i] = q - use
+        return out_
+
     def close_milestone():
         nonlocal seg, runs, seg_mats
         # what this stretch crafts, most first
@@ -385,11 +469,17 @@ def plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None 
             steps.append({"item": rr["item"], "name": names.get(rr["item"]), "n": n, "from": x["from"], "to": x["to"], "spell": x["sp"],
                           "ah": min(n, int(round(x["ah"]))), "sale": int(rr["sale"]) if rr["sale"] else None,
                           "vendor": int(rr["vendor"]), "made": rr["q"], "learn": x["learn"],
-                          "reagents": [{"item": i, "name": names.get(i), "qty": q} for i, q in R[x["sp"]]["reagents"]]})
+                          "reagents": [{"item": i, "name": names.get(i), "qty": q} for i, q in R[x["sp"]]["reagents"]],
+                          **({"later": int(round(x["later"]))} if x.get("later", 0) >= 0.5 else {}),
+                          # (the skill to learn it, its trainer's or where its orange starts: the checklist's "do
+                          # these meanwhile" when a step waits on a mat, 2026-12-14)
+                          **({"req": int(rq)} if (rq := ((rr["fee"] or [None, None])[1] if rr["fee"] and len(rr["fee"]) > 1
+                                                       else (rr["th"] or [None])[0])) else {})})
         milestones.append({"skill": skill, "capital": int(capital), "net": int(net),
                            "crafts": [{"name": names.get(recipes[k]["item"]), "n": int(math.ceil(v))} for k, v in top],
                            "steps": steps,
-                           "mats": sorted((mat_info(i, q) for i, q in seg_mats.items() if q >= 0.5), key=lambda m: -m["qty"])})
+                           "mats": sorted((mat_info(i, q) for i, q in own_mats(seg_mats).items() if q >= 0.5),
+                                          key=lambda m: -m["qty"])})
         seg, runs, seg_mats = {}, [], {}
 
     while skill < min(target, 300):
@@ -426,14 +516,28 @@ def plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None 
                 usable.append((sp, r, ch))
         # (a recipe your stock covers this point, known now: buying for another must clearly save)
         stocked = any(sp in known and covered(sp, ch) for sp, _r, ch in usable)
-        cands = []
+        cands, gold_only, raw = [], {}, {}
+        effort = CRAFT_EFFORT * max(1, level or 30)
         for sp, r, ch in usable:
             n = made.get(sp, 0)
-            back = (r["sale"] * (1 - A.AH_CUT) if r["sale"] and n < r["absorb"] else r["vendor"]) * r["q"]
+            sold = r["sale"] and n < r["absorb"]
+            back = (r["sale"] * (1 - A.AH_CUT) if sold else r["vendor"]) * r["q"]
+            back_sure = back * RESALE_SURE if sold else back   # (to choose by; what's reported stays at the price)
+            if credit_left.get(r["item"], 0) > 0 and r["sale"]:   # (one the climb uses: not bought now)
+                # (as many as are still needed: the point's crafts beyond them are worth what they'd sell for)
+                back = max(back, r["sale"] * min(r["q"], credit_left[r["item"]] * ch))
+                back_sure = max(back_sure, r["sale"] * min(r["q"], credit_left[r["item"]] * ch))   # (a saving, not a sale)
             learn = r["fee"][0] if sp not in known else 0
             choose, _worth, _spend = craft_cost(sp, ch, stocked)
-            per_point = choose - back / ch + learn
+            # (a craft's profit counts once a point, not once a craft: at 5%, twenty profitable crafts made a point look
+            # free, a money-maker, not a skill-up. 2026-12-14, the owner at 103, Copper Daggers x20 from his copper bars)
+            net_c = choose - back_sure / ch
+            per_point = (net_c if net_c > 0 else net_c * ch) + learn + effort / ch
+            raw[sp] = per_point
+            if sp in prev:   # (the plan you're following: another must be STICK cheaper a point to take its place)
+                per_point -= STICK * abs(per_point)
             cands.append((per_point, sp, ch, back, learn))
+            gold_only[sp] = per_point - effort / ch   # (the stock rule's: your stock first, whatever the crafts)
             if best is None or per_point < best[0]:
                 best = (per_point, sp, ch, back, learn)
         # Stock that goes gray soonest goes first (2026-12-08, the owner: Charred Wolf Meat and Roasted Boar Meat
@@ -449,24 +553,54 @@ def plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None 
                 pp, sp, ch, back, learn = c
                 if learn or not covered(sp, ch):
                     continue
-                alt = min((o[0] for o in cands if o[1] != sp), default=None)   # (the best other way to the point)
+                # (not to make more of something you hold and nothing in the climb needs: it only adds to what's for
+                # sale. 2026-12-14, the owner at 88: "Make Coarse Grinding Stone x18" at 5% beside "sell 15 Coarse
+                # Grinding Stone")
+                if held(recipes[sp]["item"]) >= 1 and credit_left.get(recipes[sp]["item"], 0) <= 0 \
+                        and not any(recipes[sp]["item"] == i for i, _q in R[sp]["reagents"]):
+                    continue
+                pp = gold_only.get(sp, pp)   # (gold alone here: using stock you hold is the point, not the crafts)
+                alt = min((gold_only.get(o[1], o[0]) for o in cands if o[1] != sp), default=None)   # (the best other way)
                 if alt is not None and pp > alt:
                     stock_pt = craft_cost(sp, ch)[1]   # (the stock's worth a point)
                     gray = (recipes[sp]["th"] or [None] * 4)[3] or 999
                     n = min(int(held(i) // q) for i, q in R[sp]["reagents"])
                     points = min(max(0, gray - skill), n * ch)
                     extra = pp - alt
-                    if extra > OWN_SAVE_SHARE * stock_pt and extra * points > OWN_SAVE_MIN:
+                    # (or a point costs STOCK_RATIO times the best other way: a few points left before gray took dozens
+                    # of crafts that cost little in all, so the 5s bar let them through. 2026-12-14, the owner at 84:
+                    # Coarse Grinding Stone x54 "for 6 skills?", ~114c a point against ~6c. Wolf meat worth next to
+                    # nothing, 2026-12-08's, still goes first)
+                    if extra > OWN_SAVE_SHARE * stock_pt and (extra * points > OWN_SAVE_MIN or pp > STOCK_RATIO * max(alt, 1)):
                         continue
                 g = (recipes[sp]["th"] or [None] * 4)[3] or 999
                 if pick is None or (g, pp) < pick[0]:
                     pick = ((g, pp), c)
             if pick is not None:
                 best = pick[1]
+        # a mat the climb uses that this profession makes, while it still gives skill-ups: first (2026-12-14, the owner
+        # at Blacksmithing 38, the Rough Grinding Stones his daggers and rods need: made anyway, so each one made while
+        # it's orange or yellow is a skill-up for nothing more; made after the daggers and sharpening stones, they'd be
+        # gray, and the climb would make them only as mats)
+        # (while it's yellow or better: at green, ten crafts a point is busywork; it's made when a step needs it.
+        # 2026-12-14, the owner at 84: "Make Coarse Grinding Stone x54, 84 to 90: you think this is a wise move for 6
+        # skills?")
+        mine = [c for c in cands if credit_left.get(recipes[c[1]]["item"], 0) > 0
+                and skill < ((recipes[c[1]]["th"] or [0, 0, 0, 0])[2] or 0)]
+        if mine:
+            best = min(mine)
         if not best:
             stop = f"no recipe gives skill-ups at {skill} (a recipe from a drop or quest may be needed)"
             break
         _, sp, ch, back, learn = best
+        # (the next stretch's first recipe that took another's place: said why, once)
+        if prev and changed is None and not milestones and sp not in prev:
+            olds = [o for o in raw if o in prev]
+            if olds:
+                o = min(olds, key=lambda k: raw[k])
+                ow, nw = raw[o], raw[sp]
+                changed = {"from": names.get(recipes[o]["item"]), "to": names.get(recipes[sp]["item"]), "at": skill,
+                           "pct": int(round(100 * (ow - nw) / ow)) if ow > 0 and nw >= 0 else None}
         r = recipes[sp]
         if not (runs and runs[-1]["sp"] == sp):
             runs.append({"sp": sp, "from": skill, "n": 0.0, "ah": 0.0, "learn": 0})
@@ -486,6 +620,12 @@ def plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None 
         net += worth - back / ch
         for i, q in R[sp]["reagents"]:   # (your stock used)
             left[i] = max(0.0, held(i) - q / ch)
+        if credit_left.get(r["item"], 0) > 0:   # (made for the climb: yours for the steps that use it)
+            got = r["q"] / ch
+            run["later"] = run.get("later", 0.0) + got
+            credit_left[r["item"]] -= got
+            left[r["item"]] = held(r["item"]) + got
+            self_made[r["item"]] = self_made.get(r["item"], 0) + got
         made[sp] = made.get(sp, 0) + 1 / ch
         crafts[sp] = crafts.get(sp, 0) + 1 / ch
         seg[sp] = seg.get(sp, 0) + 1 / ch
@@ -513,6 +653,14 @@ def plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None 
            # every material the climb uses (mats is its top 10): what you hold of these isn't mount money (advisor's
            # net_worth, 2026-12-09); taken out before the data file is written (addon.export)
            "uses": {int(i): int(math.ceil(q)) for i, q in mats_used.items() if q >= 0.5}}
+    if credit is None:
+        line_out = {r["output"][0] for r in R.values() if r.get("skill_line") == line and r.get("output")}
+        # (the next stretch's, its first milestone: not the whole climb's, which made 133 Coarse Grinding Stones between
+        # 75 and 90 for steps up to 300 the hourly plan may well change; 48 were used before 141)
+        first_m = milestones[0]["mats"] if milestones else []
+        sm = {int(x["item"]): float(x["qty"]) for x in first_m if x["item"] in line_out and x["qty"] >= 0.5}
+        if sm:
+            out["_selfMats"] = sm
     # the drops on your way the climb uses, by zone (area id: up to 3 mob names): the guide's "keep it as you go"
     keep = []
     for i, q in sorted(mats_used.items(), key=lambda kv: -kv[1]):
@@ -526,6 +674,8 @@ def plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None 
             keep.append({"item": i, "name": names.get(i), "need": int(math.ceil(q)), "zones": zones})
     if keep:
         out["keep"] = keep
+    if changed:
+        out["changed"] = changed
     # your stock of this profession's reagents the climb leaves unused (2026-12-08, the owner: "now I have the meat but
     # no use for it?"): what to do with it instead: the AH, at its price after the cut, where it sells; else a vendor
     reagent_of = {}
@@ -536,9 +686,10 @@ def plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None 
     unused = []
     for i in reagent_of:
         have = int(stock.get(i) or 0)
-        if have <= 0 or mats_used.get(i, 0) >= have - 0.5:
+        use = mats_used.get(i, 0) + own_used.get(i, 0)   # (the steps' crafts, and the mats made from your stock)
+        if have <= 0 or use >= have - 0.5:
             continue
-        n = int(have - math.ceil(mats_used.get(i, 0) - 1e-9))   # (what's left after the steps' whole crafts)
+        n = int(have - math.ceil(use - 1e-9))   # (what's left after the steps' whole crafts)
         if n <= 0:
             continue
         price = sale(i)

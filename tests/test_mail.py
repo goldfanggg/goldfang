@@ -186,6 +186,25 @@ def test_whats_for_the_ah_is_mailed_to_your_bank_character_in_one_mail():
     assert ns.BankCharacter() is None
 
 
+def test_what_your_own_profession_climb_uses_isnt_mailed_to_the_bank():
+    """2026-12-14, the owner: "my warrior just auto-mailed my coarse stone to my bank and my bank is saying to send my
+    stone back": the Coarse Stone (here Silk Cloth) a climb step uses, and the ore (here Copper Bar's) its mats are
+    made from, stay"""
+    L, ns = load_addon(AH_DATA, setup=SETUP)
+    L.execute("""MOCK.money = 60000
+      MOCK.counts[2840], MOCK.counts[4306] = 10, 20
+      MOCK.quality = { [2840] = 1, [4306] = 1 }
+      MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')
+      GoldfangDB.roles = { ['Vault Ember'] = 'bank' }""")
+    me = ns.PlayerName()
+    L.eval("""function(ns, me) ns.data.plan.profPlans = { [me] = { Blacksmithing = { from = 75, milestones = { { skill = 150,
+        steps = { { item = 3478, n = 25, reagents = { { item = 4306, qty = 2 } } } },
+        mats = { { item = 9999, qty = 5, own = { recipes = { { item = 9999, inputs = { { item = 2840, qty = 1 } } } } } } } } } } } } end""")(ns, me)
+    L.execute("MOCK.inbox = {}; MOCK.fire('PLAYER_INTERACTION_MANAGER_FRAME_SHOW', Enum.PlayerInteractionType.MailInfo)")
+    stacks, _ = ns.ForTheAH()
+    assert len(list(stacks.values())) == 0
+
+
 def test_a_send_on_the_inbox_switches_to_the_send_mail_tab_first():
     # 2026-11-29, the owner: "is it possible to swap to the correct tab when I press mail?" (it said "open the Send
     # Mail tab of the mailbox, then click again")
@@ -231,3 +250,24 @@ def test_a_rows_click_on_a_mail_that_moved_takes_nothing():
     L.execute("table.remove(MOCK.inbox, 1)")          # the gold mail taken elsewhere: the items mail is now 1st
     items["onClick"]()
     assert not any(c.startswith("item") for c in calls(L))
+
+
+def test_goldfang_keeps_each_mailbox_as_opened_and_what_was_sent_since():
+    """2026-12-14, the owner: count the mailbox, correctly (the inventory addon's record never took out what's collected)"""
+    L, ns = boot()
+    L.execute("""GetInboxItem = function(i, a)
+        if i == 1 and a == 1 then return 'Copper Bar', 2840, nil, 10 end
+        if i == 2 and a == 1 then return 'Coarse Stone', 2836, nil, 20 end end
+      MOCK.fire('PLAYER_INTERACTION_MANAGER_FRAME_SHOW', Enum.PlayerInteractionType.MailInfo); MOCK.fire('MAIL_INBOX_UPDATE')""")
+    me = ns.PlayerName()
+    b = L.eval("GoldfangDB.mailbox")[me]
+    assert dict(b["items"]) == {2840: 10, 2836: 20} and b["t"]
+    # mail to an alt: noted as on its way to it, by whatever sends it
+    L.execute("""GetSendMailItem = function(a) if a == 1 then return 'Tin Ore', 2771, nil, 15 end end""")
+    L.execute("SendMail('Vault Ember-Realm', 'x', '')")
+    sent = L.eval("GoldfangDB.mailbox")["Vault Ember"].sent
+    assert [dict(x["items"]) for x in sent.values()] == [{2771: 15}]
+    # the alt opens its mailbox: what's there now, the sent list cleared
+    L.execute("UnitName = function() return 'Vault', 'Ember' end; GetInboxNumItems = function() return 0 end; MOCK.fire('MAIL_INBOX_UPDATE')")
+    v = L.eval("GoldfangDB.mailbox")["Vault Ember"]
+    assert v["sent"] is None and dict(v["items"]) == {}

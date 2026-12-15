@@ -259,7 +259,7 @@ XP_MAX = {1: 400, 2: 900, 30: 36400, 31: 38000}
 
 
 ODD = re.compile(r"\bnil\b|\bnan\b|\binf\b|\+-|\+0c\b|\?\?|%[sd]\b|\bitem \d+\b|(table|function): (0x)?[0-9A-Fa-f]{6}"
-                 r"|(?<![\d.,])(?<!level )\b1 (days|hours|minutes|quests|items|mails|auctions|times)\b")   # (2026-11-23: "1 days")
+                 r"|(?<![\d.,])(?<!level )\b1 (days|hours|minutes|quests|items|mails|auctions|times|steps|zones)\b")   # (2026-11-23: "1 days")
 
 
 def plain(s: str) -> str:
@@ -1607,7 +1607,7 @@ def run(addon_dir: Path, sv: Path | None, char: tuple[str, str] = ("Tarn", "Embe
         clock: int | None = None, profile: str | None = None, guide: bool = True, real_map: bool = True,
         count: bool = False, walk: bool = False, camp: bool = False, camp_quests: list[int] | None = None,
         camp_detail: bool = False, unsliced: bool = False, around: bool = False, play: dict | None = None,
-        attribute: bool | str = False, heavy: bool = False) -> dict:
+        attribute: bool | str = False, heavy: bool = False, shift: int = 0) -> dict:
     """Load, play, measure. Returns {errors, missing, memory_kb, timings_ms, views}. plain: the packed and lazy
     tables made plain tables first (UNPACK). 2026-11-22: level, race (RACES: the faction follows) and new (a
     character made today: no quests in the log, no professions, no money, no XP); the addon-only install is
@@ -1746,6 +1746,13 @@ def run(addon_dir: Path, sv: Path | None, char: tuple[str, str] = ("Tarn", "Embe
     # with its own table that its Link.lua ties to Goldfang's. guide=False: unticked
     gdir = src.parent / "Goldfang_Guide"
     gns = L.table()
+    # (shift: that many steps of a loop run here, between the two addons' files, as Goldfang's files doing a little more
+    # at load would. What the game's clock reads as the guide loads, and so how its first passes are sliced and what's
+    # kept by a later moment, follows it: a moment's work can swing by a pass. The speed check runs a failing one at a
+    # few shifts, tools/speedcheck.py. 2026-12-14: questing in a camp read 691.6 or 839.7 ms in both 0.29.85 and 0.29.86
+    # by the work a file did at load, the sampled profile of both within 0.5%)
+    if shift:
+        L.execute(f"local x = 0 for i = 1, {int(shift)} do x = x + i end")
     if guide and (gdir / "Goldfang_Guide.toc").is_file():
         gload = L.eval("function(src, name, ns) local f, e = loadstring(src, '@' .. name); if not f then error(e) end; f('Goldfang_Guide', ns) end")
         installed = addon_dir.parent / "Goldfang_Guide"   # (its generated and shipped parts: what the client loads)

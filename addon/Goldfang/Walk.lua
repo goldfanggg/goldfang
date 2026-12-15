@@ -37,29 +37,106 @@ for i = 1, #ALPHABET do
 	WET[b] = math.floor(v / 8) % 2 == 1
 end
 
+local RUN_MARKS = { [("~"):byte()] = 1, [("^"):byte()] = 2, [("|"):byte()] = 3 }
+
+-- ---------------------------------------------------------------- rocks on the ground
+-- 2026-12-14 in game, the owner in Thousand Needles, the arrow and the map's line straight into a mesa: "path is not
+-- going around this, more pathing issues is concerning". The mesa is one of the game's models (a rock on the terrain,
+-- ~20 yards across at its foot), too small for the 50-yard cells: each rock standing in open ground is a disc
+-- (tools/terrain.py model_discs, WalkData.lua's o), and the straight lines the arrow and the map take keep DISC_CLEAR
+-- yards clear of them (WalkLineOpen, the way drawn). The walk itself (its length, the travel times) is the cells'
+local DISC_CLEAR = 2.5   -- yards (tools/terrain.py DISC_CLEAR)
+local DISC_REC = 6       -- bytes a disc: its cell (3), where in it from the north and the west edges (64ths), radius (half yards)
+-- the discs as records in cell order (g.ds) and where each row's start (g.dr: 2 bytes a row, the row's first record)
+local function readDiscs(g, o, idx)
+	local recs, k, i, n = {}, 0, 1, 0
+	while i <= #o do
+		local d = 0
+		repeat
+			local v = idx[o:byte(i)]
+			i = i + 1
+			d = d * 32 + v % 32
+		until v < 32
+		k = k + d
+		n = n + 1
+		recs[n] = string.char(math.floor(k / 65536), math.floor(k / 256) % 256, k % 256,
+			idx[o:byte(i)], idx[o:byte(i + 1)], idx[o:byte(i + 2)])
+		i = i + 3
+	end
+	-- (row r's records start at the first whose cell is in row r or after: rows 0 to g.r, the last the end)
+	local r, rows = 0, {}
+	for j = 1, n + 1 do
+		local row = j <= n and math.floor(((recs[j]:byte(1) * 256 + recs[j]:byte(2)) * 256 + recs[j]:byte(3)) / g.c) or g.r
+		while r <= row and r <= g.r do
+			rows[#rows + 1] = string.char(math.floor((j - 1) / 256), (j - 1) % 256)
+			r = r + 1
+		end
+	end
+	g.ds, g.dr = table.concat(recs), table.concat(rows)
+end
+
+-- the first disc (its centre north, west and radius in yards) the straight line from (ax, ay) to (bx, by) (world
+-- yards) comes nearer than DISC_CLEAR to, or as near its middle as the nearer end already is, whichever is less (from
+-- beside a rock a line may leave it, never go further in; strict: the clearance only, a point's own test); nil when
+-- it's clear
+local function discOn(g, ax, ay, bx, by, strict)
+	local ds = g.ds
+	if not ds or ds == "" then return nil end
+	local cell, C, floor = g.cell, g.c, math.floor
+	local r0, r1 = floor((g.n - math.max(ax, bx)) / cell) - 1, floor((g.n - math.min(ax, bx)) / cell) + 1
+	local c0, c1 = floor((g.w - math.max(ay, by)) / cell) - 1, floor((g.w - math.min(ay, by)) / cell) + 1
+	if r0 < 0 then r0 = 0 end
+	if r1 > g.r - 1 then r1 = g.r - 1 end
+	local dx, dy = bx - ax, by - ay
+	local ll = dx * dx + dy * dy
+	local dr = g.dr
+	for r = r0, r1 do
+		local h1, l1, h2, l2 = dr:byte(r * 2 + 1, r * 2 + 4)
+		for j = h1 * 256 + l1, h2 * 256 + l2 - 1 do
+			local p = j * DISC_REC
+			local k1, k2, k3, a, b, rr = ds:byte(p + 1, p + DISC_REC)
+			local col = ((k1 * 256 + k2) * 256 + k3) % C
+			if col > c1 then break end
+			if col >= c0 then
+				local x, y, rad = g.n - (r + (a + 0.5) / 64) * cell, g.w - (col + (b + 0.5) / 64) * cell, rr / 2
+				local t = ll > 0 and ((x - ax) * dx + (y - ay) * dy) / ll or 0
+				if t < 0 then t = 0 elseif t > 1 then t = 1 end
+				local d = math.sqrt((ax + dx * t - x) ^ 2 + (ay + dy * t - y) ^ 2)
+				local lim = rad + DISC_CLEAR
+				if not strict then lim = math.min(lim, math.sqrt((ax - x) ^ 2 + (ay - y) ^ 2), math.sqrt((bx - x) ^ 2 + (by - y) ^ 2)) end
+				if d < lim - 0.01 then return x, y, rad end
+			end
+		end
+	end
+	return nil
+end
+
 local maps = {}   -- continent -> { n, w, r, c, cell, s } (s: one character a cell)
 local function grid(cont)
 	local g = maps[cont]
 	if g ~= nil then return g or nil end
 	local d = ns.walkData and ns.walkData[cont]
 	if not d then maps[cont] = false; return nil end
-	-- (runs of 4 or more: "~" + the character + the count in 3 characters of base 64)
+	-- (runs of 4 or more: a mark, the character, and the count less 4 in base 64: "~" one character, "^" two, "|"
+	-- three. 2026-12-14: "~" and three always before; tools/terrain.py encode)
 	local idx = {}
 	for i = 1, #ALPHABET do idx[ALPHABET:byte(i)] = i - 1 end
 	local parts, i, s = {}, 1, d.d
 	while i <= #s do
-		local ch = s:sub(i, i)
-		if ch == "~" then
-			local n = idx[s:byte(i + 2)] * 4096 + idx[s:byte(i + 3)] * 64 + idx[s:byte(i + 4)]
-			parts[#parts + 1] = string.rep(s:sub(i + 1, i + 1), n)
-			i = i + 5
+		local k = RUN_MARKS[s:byte(i)]
+		if k then
+			local n = 0
+			for e = 1, k do n = n * 64 + idx[s:byte(i + 1 + e)] end
+			parts[#parts + 1] = string.rep(s:sub(i + 1, i + 1), n + 4)
+			i = i + 2 + k
 		else
-			local j = s:find("~", i, true) or (#s + 1)
+			local j = s:find("[~^|]", i) or (#s + 1)
 			parts[#parts + 1] = s:sub(i, j - 1)
 			i = j
 		end
 	end
 	g = { n = d.n, w = d.w, r = d.r, c = d.c, cell = d.cell, s = table.concat(parts), links = {}, link = d.link or 3 }
+	readDiscs(g, d.o or "", idx)
 	-- (a lift's two ends, both ways, "a,b", at the lift's cost; or "a,b,cost": a gap the terrain can't show, tools/terrain.py)
 	for entry in (d.l or ""):gmatch("[^;]+") do
 		local a, b, c = entry:match("^(%d+),(%d+),?([%d%.]*)$")
@@ -443,6 +520,7 @@ function ns.WalkLineOpen(cont, wx, wy, tx, ty)
 			prev = i
 		end
 	end
+	if discOn(g, wx, wy, tx, ty) then return false end   -- (a rock in the way, too small for the cells)
 	return true
 end
 
@@ -564,7 +642,68 @@ local function walkEnter(r, c, dr, dc)
 		or (THERE[f2] and (lineWet or not WET[f2]) and sideOpen(g, p, m2) and sideOpen(g, m2, i)) or false
 end
 local CUT_CELLS = 1   -- a bend's corner cut at most this many cells from it
+-- the way round the rocks' discs (2026-12-14): a point of the way inside one's clearance moved out from its middle,
+-- and a line between two points that goes by one replaced by the way round it: from the first point along its tangent,
+-- round the disc (a point each 60 degrees at most, ROUND_OUT times its clearance out so the lines between stay clear)
+-- and along the tangent to the next point, the shorter way round whose points are all on cells you can be in (else
+-- the line stays). DETOURS discs gone round at most, each way's lines looked at again for the next rock on
+local DETOURS, ROUND_OUT = 24, 1.16
+local function onGround(g, x, y)
+	local i = cellOf(g, x, y)
+	return i and THERE[at(g, i)]
+end
+local function roundDisc(g, px, py, qx, qy, cx, cy, rad)
+	local R2 = (rad + DISC_CLEAR) * ROUND_OUT + 1
+	local atan2, acos, pi = math.atan2, math.acos, math.pi
+	local dp, dq = math.sqrt((px - cx) ^ 2 + (py - cy) ^ 2), math.sqrt((qx - cx) ^ 2 + (qy - cy) ^ 2)
+	local fp, fq = atan2(py - cy, px - cx), atan2(qy - cy, qx - cx)
+	local ap, aq = dp > R2 and acos(R2 / dp) or 0, dq > R2 and acos(R2 / dq) or 0
+	local best
+	for _, dir in ipairs({ 1, -1 }) do   -- (anticlockwise, clockwise)
+		local a0, a1 = fp + dir * ap, fq - dir * aq
+		local sweep = (a1 - a0) * dir
+		sweep = sweep % (2 * pi)
+		local n = math.max(1, math.ceil(sweep / (pi / 3)))
+		local pts, ok = {}, true
+		for k = 0, n do
+			local t = a0 + dir * sweep * k / n
+			local x, y = cx + R2 * math.cos(t), cy + R2 * math.sin(t)
+			if not onGround(g, x, y) then ok = false; break end
+			pts[#pts + 1] = { x, y }
+		end
+		if ok and (not best or sweep < best.sweep) then best = { sweep = sweep, pts = pts } end
+	end
+	return best and best.pts
+end
+local function clearOfDiscs(g, path)
+	local left = DETOURS
+	local out = { path[1] }
+	local function go(p, q, depth)   -- (the line p to q, out to q's point: p is out's last)
+		local cx, cy, rad = discOn(g, p[1], p[2], q[1], q[2])
+		local pts = cx and left > 0 and depth < 4 and roundDisc(g, p[1], p[2], q[1], q[2], cx, cy, rad)
+		if not pts then out[#out + 1] = q; return end
+		left = left - 1
+		local last = p
+		for _, m in ipairs(pts) do go(last, m, depth + 1); last = m end
+		go(last, q, depth + 1)
+	end
+	for k = 2, #path do
+		local q = path[k]
+		if k < #path then   -- (a point inside a disc's clearance: out of it)
+			local cx, cy, rad = discOn(g, q[1], q[2], q[1], q[2], true)
+			if cx then
+				local ux, uy = q[1] - cx, q[2] - cy
+				local l = math.sqrt(ux * ux + uy * uy)
+				local d = (rad + DISC_CLEAR) * ROUND_OUT + 1
+				if l > 0.01 and onGround(g, cx + ux / l * d, cy + uy / l * d) then q = { cx + ux / l * d, cy + uy / l * d } end
+			end
+		end
+		go(out[#out], q, 0)
+	end
+	return out
+end
 smoothPath = function(g, path)
+	if g.ds and g.ds ~= "" then path = clearOfDiscs(g, path) end
 	local n, cell = #path, g.cell
 	if n < 3 then return path end
 	local X, Y, wet = {}, {}, { [0] = 0 }   -- (wet: cells of water on the way so far, by point)
@@ -577,7 +716,7 @@ smoothPath = function(g, path)
 		lineG, lineWet, linePrev = g, wet[j] - wet[i - 1] > 0, nil
 		local ok = ns.GridCross(r0, c0, r1, c1, walkEnter)
 		lineG = nil
-		return ok
+		return ok and not discOn(g, g.n - r0 * cell, g.w - c0 * cell, g.n - r1 * cell, g.w - c1 * cell)
 	end
 	local rx, ry = ns.PullLine(X, Y, open, CUT_CELLS, pause)
 	local out = {}

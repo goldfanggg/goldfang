@@ -598,7 +598,7 @@ function ns.GuideSteps(n)
 		local leaving = false
 		for _, s in ipairs(tr) do
 			local k = s.st and s.st.k
-			if k == "fly" or k == "boat" or k == "hearth" then leaving = true end
+			if k == "fly" or k == "boat" or k == "hearth" or k == "teleport" then leaving = true end
 		end
 		if leaving and trainT and trainT.special and trainT.special.near and not trainT.beforeTravel then
 			for i, t in ipairs(order) do
@@ -801,11 +801,14 @@ function ns.GuideRetitle()
 		for _, s in ipairs(c and c.list or {}) do
 			local w = s.words
 			if w then
-				local ok, title, sub, _, lines
-				if w.kind == "talk" then ok, title, sub, _, lines = pcall(ns.GuideTalkText, w.group, log)
-				elseif w.kind == "group" then ok, title, sub, _, lines = pcall(ns.GuideGroupText, w.group, log)
-				else ok, title, sub, _, lines = pcall(ns.GuideText, s.st, log[s.st.q]) end
+				local ok, title, sub, wh, lines
+				if w.kind == "talk" then ok, title, sub, wh, lines = pcall(ns.GuideTalkText, w.group, log)
+				elseif w.kind == "group" then ok, title, sub, wh, lines = pcall(ns.GuideGroupText, w.group, log)
+				else ok, title, sub, wh, lines = pcall(ns.GuideText, s.st, log[s.st.q]) end
 				if ok and title then s.title, s.sub, s.lines = title, sub, lines end
+				-- (the same NPC named as the game names it now, on a client not in English: Locale.lua, 2026-12-13)
+				local sw = s.where
+				if ok and type(wh) == "table" and type(sw) == "table" and sw.whoId and wh.whoId == sw.whoId then sw.who = wh.who end
 			end
 		end
 	end
@@ -840,9 +843,22 @@ function ns.GuideClassQuests()
 	for i = 1, S.n do
 		local leg = math.floor(S.kq[i] % 8192 / 4)
 		local q = math.floor(S.kq[i] / 8192)
-		if GS.legClass[leg] and not (ns.ClassIn and not ns.ClassIn(GS.legClass[leg])) and not seen[q] then
+		-- (and your race's: 2026-12-13, the addon-only review, a new Human warrior's list had the dwarf's, the gnome's and
+		-- the night elf's class quests, an Orc's the tauren's and the undead's; the race is on the quest or on its leg. Of a
+		-- step's alternatives, the first that's your race's is the one listed)
+		local Q
+		if GS.legClass[leg] and not (ns.ClassIn and not ns.ClassIn(GS.legClass[leg])) and not seen[q]
+			and not (GS.legRace[leg] and ns.RaceIn and not ns.RaceIn(GS.legRace[leg])) then
+			local function fits(a)
+				local A = not Q and ns.Quest(a)
+				if A and not (A.races and A.races > 0 and ns.RaceIn and not ns.RaceIn(A.races)) then q, Q = a, A end
+			end
+			fits(q)
+			for _, a in ipairs(S.alts[i] or {}) do fits(a) end
+		end
+		if Q then
+			seen[q] = true
 			for _, a in ipairs(S.alts[i] or { q }) do seen[a] = true end
-			local Q = ns.Quest(q)
 			local lvl = ns.QuestLevelOf(q) or 0
 			local req = Q and Q.req or 1
 			local from = lvl
@@ -1123,7 +1139,8 @@ function ns.GuideItems()
 	for _, b in ipairs(c.cls or {}) do clsN = clsN + #b end
 	if clsN > 0 then
 		-- (the next three, then Class quests has them all: 2026-12-11, the owner: "any other menu items very similar?")
-		items[#items + 1] = { header = "Class quests and training  " .. GREY .. clsN .. " steps|r" }
+		-- (one step, zone or quest said as one: 2026-12-13, the addon-only review, "1 steps left", "1 zones", "1 quests")
+		items[#items + 1] = { header = "Class quests and training  " .. GREY .. clsN .. (clsN == 1 and " step|r" or " steps|r") }
 		local shown = 0
 		for _, b in ipairs(c.cls) do
 			for _, t in ipairs(b) do
@@ -1143,7 +1160,8 @@ function ns.GuideItems()
 	if chosen and chosen.area then
 		local here = {}
 		for _, t in ipairs(c.todo or {}) do if t.key == chosen.key then here[#here + 1] = t end end
-		items[#items + 1] = { header = (ns.ZoneName(chosen.area) or "This zone") .. "  " .. GREY .. #here .. " steps left|r" }
+		items[#items + 1] = { header = (ns.ZoneName(chosen.area) or "This zone") .. "  " .. GREY .. #here ..
+			(#here == 1 and " step left|r" or " steps left|r") }
 		for i, t in ipairs(here) do
 			if i > 60 then
 				items[#items + 1] = { title = GREY .. "+ " .. (#here - 60) .. " more|r" }
@@ -1189,10 +1207,10 @@ function ns.GuideItems()
 	for _, L in pairs(c.legs or {}) do zones[#zones + 1] = L end
 	table.sort(zones, function(a, b) return a.first < b.first end)
 	if #zones > 0 then
-		items[#items + 1] = { header = "The route  " .. GREY .. #zones .. " zones|r" }
+		items[#items + 1] = { header = "The route  " .. GREY .. #zones .. (#zones == 1 and " zone|r" or " zones|r") }
 		for _, L in ipairs(zones) do
 			local mark = (chosen and L.key == chosen.key) and "now" or (c.best and L.key == c.best.key and "best") or nil
-			items[#items + 1] = { title = (ns.ZoneName(L.area) or "?"), sub = string.format("%d quests · %s", L.n,
+			items[#items + 1] = { title = (ns.ZoneName(L.area) or "?"), sub = string.format("%d %s · %s", L.n, L.n == 1 and "quest" or "quests",
 				ns.UI and ns.UI.PlainShort(L.gold) or tostring(L.gold)), pill = mark, pillStyle = mark == "now" and "warn" or "good",
 				click = "Click: go there next.", onClick = function() ns.GuideFocus(L.area); refresh() end }
 		end

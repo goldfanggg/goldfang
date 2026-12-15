@@ -34,7 +34,7 @@ def test_today_has_setup_and_what_works_without_the_companion():
 def test_details_say_what_needs_the_companion_and_settings_work():
     L, ns = _boot()
     market = [line(d) for d in tab(L, "market")]
-    assert market[0] == "Needs the Goldfang companion" and "raid prep" in market[1]
+    assert market[0] == "Needs the Goldfang companion" and "before raids" in market[1]
     assert any(d.get("header") == "Goal" for d in tab(L, "settings"))
 
 

@@ -36,8 +36,11 @@ local function lowestItem(itemKey)
 	for i = 1, math.min(AH.GetNumItemSearchResults(itemKey) or 0, 50) do
 		local info = AH.GetItemSearchResultInfo(itemKey, i)
 		local price = info and info.buyoutAmount
-		-- single items only: whether a stack's buyout is per unit isn't something we can verify here
-		if price and not secret(price) and (info.quantity or 1) <= 1 and not info.containsOwnerItem and not mine(info.owners) then
+		-- (a stack's too: its buyout is per unit, as the default UI's Buy list shows it beside how many are available.
+		-- Single items only, it was: 2026-12-14, the owner's Golden Rods, 54 at 27s 50c and more stacks under his own
+		-- 34s 97c singles, "cheapest other 34s 97c": "why am I posting rods at this price if the floor is a lot lower?".
+		-- Were it a stack's whole price, it'd read higher than the real one: never a post too low)
+		if price and not secret(price) and not info.containsOwnerItem and not mine(info.owners) then
 			low = math.min(low or price, price)
 		end
 	end

@@ -387,6 +387,43 @@ def test_the_zone_you_are_working_on_stays_yours_over_its_border():
     assert ns.GuideSteps(2)[1].title == "Accept Over There"
 
 
+def test_a_zone_over_the_sea_with_a_quest_or_two_open_waits_for_the_routes_next_crossing():
+    # 2026-12-13, the 40-60 dig: a Human took the boat from Ratchet to Booty Bay for two quests at 45, between Desolace
+    # and Feralas, and back (the route's visit there was mostly done on the visit before). A zone over the sea with
+    # GuideThinFar.quests or fewer open waits while the route has one on your side with GuideThinFar.alt or more soon
+    thin = {700: _q("Over the Sea", 25, 10)}
+    here = {q: _q(f"This Side {q}", 25, 11, zone=17) for q in range(701, 709)}
+    quests = {**DB["quests"], **thin, **here}
+    steps = "z400 a700 t700 z17 " + " ".join(f"a{q} t{q}" for q in sorted(here))
+    db = dict(DB, quests=quests, maps={400: 1441, 17: 1413, 14: 1411}, zones={**DB["zones"], 14: "Durotar"},
+              steps={"H": steps})
+    L, ns = load_addon(DATA, setup=OPP_SETUP + SETUP)
+    L.eval("loadstring")(QD.render(db, 0), "@Quests.lua")("Goldfang", ns)
+    L.execute("MOCK.fire('ADDON_LOADED', 'Goldfang')")
+    asked(L, ns)
+    L.execute("MOCK.fire('PLAYER_LOGIN')")
+    # you stand in Durotar; Thousand Needles is over the sea (another continent), the Barrens on yours
+    L.execute("C_Map.GetBestMapForUnit = function() return 1411 end; MOCK.sea = 1441; "
+              "C_Map.GetWorldPosFromMapPos = function(map, v) return map == MOCK.sea and 2 or 1, "
+              "{ x = (1 - v.y) * 1000, y = (1 - v.x) * 1000 } end")
+    ns.WorldReset()
+    ns.GuideInvalidate()
+    first = ns.GuideSteps(2)[1]
+    assert first.title == "Accept 8 quests at Thork" and "this side of the sea" in first.why
+    # the same continent: the route's own order
+    L.execute("MOCK.sea = nil")
+    ns.WorldReset()
+    ns.GuideInvalidate()
+    assert ns.GuideSteps(2)[1].title == "Accept Over the Sea"
+    # over the sea again, with too few open on your side (THIN_ALT): the crossing's made
+    L.execute("MOCK.sea = 1441")
+    for q in sorted(here)[:2]:
+        L.execute(f"MOCK.done[{q}] = true")
+    ns.WorldReset()
+    ns.GuideInvalidate()
+    assert ns.GuideSteps(2)[1].title == "Accept Over the Sea"
+
+
 # ---------------------------------------------------------------- 2026-11-17, the whole route: overlapping objectives
 # merged into one step (the owner asked), camps, givers where you quest, chains
 
@@ -2153,9 +2190,11 @@ def test_no_home_when_the_stone_wont_be_ready_for_the_trip_back():
     assert ns.HomeStep(14, 400) is None                                       # back in ~10 min, the stone in an hour
 
 
-def test_mount_money_stops_to_farm_when_youre_behind_for_your_mount():
+def test_mount_money_stops_to_farm_for_the_level_60_mount_only():
     # 2026-11-24, the owner: the gold path is "to help players get their level 40 and 60 mount money"; "Farm stops when
-    # behind"; since 2026-11-25 the Mount money toggle on either route
+    # behind"; since 2026-11-25 the Mount money toggle on either route. 2026-12-14, the owner: "go with option 1": no farm
+    # stops for the level 40 mount (with the stops played, an hour at 35-39 bought riding a level sooner at best; posting
+    # your loot gets you riding at 40), and for the level 60 one from 60 only
     db = dict(DB, maps={400: 1441, 17: 1413}, steps={"H": "z400 a100 c100 t100"},
               farms={"H": {35: [{"npc": 4528, "name": "Whirlwind Shredder", "gph": 60000, "area": 400,
                                  "spots": [(41.0, 46.0), (42.0, 47.0)]},
@@ -2165,78 +2204,69 @@ def test_mount_money_stops_to_farm_when_youre_behind_for_your_mount():
     L, ns = load_addon(DATA, setup=OPP_SETUP + SETUP)
     L.eval("loadstring")(QD.render(db, 0), "@Quests.lua")("Goldfang", ns)
     L.execute("MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN'); GetMoney = function() return 400000 end")
-    f = ns.FarmDue(37, True)                                   # 40g of the mount's 100g: 60g short, 1,800 from quests
-    assert f and f.title == "Farm Whirlwind Shredder for your mount (about an hour)" and f.where.who == "Whirlwind Shredder"
-    assert f.why.startswith("~59g 82s short for your level 40 mount") and "~10.0 h" in f.why
-    assert ns.FarmDue(37, False) is None                         # Mount money off: none
-    assert ns.FarmDue(30, True) is None                        # too early: the best farms are near the mount's level
-    L.execute("GetMoney = function() return 1000000 end")
-    assert ns.FarmDue(37, True) is None                        # you have it
+    assert all(ns.FarmDue(lv, True) is None for lv in (30, 35, 37, 39))     # 40g of 100g at 35-39: none
     L.execute("GetMoney = function() return 2000000 end")
-    f = ns.FarmDue(60, True)                                   # at 60: the epic mount's 1,000g
-    assert f and "level 60 mount" in f.why
-    L.execute("GoldfangDB.settings.goal60 = 1500000")            # (set lower: you have it)
+    assert all(ns.FarmDue(lv, True) is None for lv in (55, 57, 59))         # 200g of 1,000g: none till 60
+    f = ns.FarmDue(60, True)                                                # at 60: the epic mount's 1,000g
+    assert f and "level 60 mount" in f.why and f.where.who == "Whirlwind Shredder"
+    assert ns.FarmDue(60, False) is None                                    # Mount money off: none
+    L.execute("GoldfangDB.settings.goal60 = 1500000")                        # (set lower: you have it)
     assert ns.FarmDue(60, True) is None
+    L.execute("GoldfangDB.settings.goal60 = nil")
+    # what your bags would fetch on the auction house counts as yours
+    L.execute("local ns = ...; ns.BagsForAH = function() return {}, 9000000 end", ns)
+    assert ns.FarmDue(60, True) is None
+    L.execute("local ns = ...; ns.BagsForAH = function() return {}, 0 end", ns)
     # gathering and skinning (2026-11-24, the owner: "add gathering to the farm stops"): what you can do
-    L.execute("""GetMoney = function() return 400000 end
-      ns_prof = {}
+    L.execute("""ns_prof = {}
       GetNumSkillLines = function() return #ns_prof end
       GetSkillLineInfo = function(i) return ns_prof[i][1], false, nil, ns_prof[i][2], nil, nil, 300 end""")
     L.execute("ns_prof = { { 'Skinning', 200 } }")
     f = ns.FarmFor(37)
     assert f.name == "Sawtooth Crocolisk" and f.skin and f.gph == 90000      # a skinner: the crocs, skinned
     L.execute("ns_prof = { { 'Skinning', 200 }, { 'Mining', 150 } }")
-    f = ns.FarmDue(37, True)
-    assert f.title == "Mine Iron Deposit in Thousand Needles for your mount (about an hour)" and f.where.x == 55
+    assert ns.FarmFor(37).name == "Iron Deposit"
     L.execute("ns_prof = { { 'Mining', 100 } }")                                # (can't mine iron yet)
     assert ns.FarmFor(37).name == "Whirlwind Shredder"
-    # the guide's own farm stop goes by the toggle, on either route
-    L.execute("GetMoney = function() return 400000 end; MOCK.lvl = 37")
-    for route in ("levelling", "all"):
-        ns.SetGuidePath(route)
-        ns.SetMountMoney(True)
-        ns.GuideInvalidate()
-        assert any(s.st.k == "farm" for s in ns.GuideSteps(6).values())
-        ns.SetMountMoney(False)
-        ns.GuideInvalidate()
-        assert not any(s.st.k == "farm" for s in ns.GuideSteps(6).values())
 
 
-def test_farm_stops_use_the_companions_shortfall_and_last_about_an_hour():
-    # 2026-11-29, the owner: "yes switch them, cap at an hour": the companion's measured goal says how short you are (the
-    # route's quest gold alone said you were covered), and a stop ends after an hour at the spot or an hour's worth made
+def test_a_farm_stop_lasts_about_an_hour_and_one_a_day_at_60():
+    # 2026-11-29, the owner: "yes switch them, cap at an hour": a stop ends after an hour at the spot or an hour's worth
+    # made; at 60, one a day
     db = dict(DB, maps={400: 1441, 17: 1413}, steps={"H": "z400 a100 c100 t100"},
               farms={"H": {35: [{"npc": 4528, "name": "Whirlwind Shredder", "gph": 60000, "area": 400,
                                  "spots": [(41.0, 46.0)]}]}}, zoneLevel={400: 35})
     L, ns = load_addon(DATA, setup=OPP_SETUP + SETUP)
     L.eval("loadstring")(QD.render(db, 0), "@Quests.lua")("Goldfang", ns)
-    # (the money you log in with: the companion's figures include it, and what you make after login counts on top)
-    L.execute("GetMoney = function() return 1000000 end; MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')")
-    ns.session.startMoney = 1000000   # (the loader logged in first, with 1g)
-    assert ns.FarmDue(37, True) is None                                         # 100g in hand: covered by the old sum
-    me = ns.PlayerName()
-    L.eval("function(ns, me) ns.data.plan = ns.data.plan or {}; ns.data.plan.advice = { [me] = { goal = { goalLevel = 40, "
-           "target = 1340000, total = 1000000, projected = 1100000, short = 240000 } } } end")(ns, me)
-    L.execute("MOCK.lvl = 37")
-    f = ns.FarmDue(37, True)                                                    # the companion: 24g short
+    L.execute("GetMoney = function() return 2000000 end; MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')")
+    L.execute("MOCK.lvl = 60")
+    f = ns.FarmDue(60, True)
     assert f and f.title == "Farm Whirlwind Shredder for your mount (about an hour)"
-    assert f.why.startswith("~24g 00s short for your level 40 mount") and "~4.0 h here in all" in f.why
     # at the spot: the clock starts
     L.execute("C_Map.GetBestMapForUnit = function() return 1441 end")
     ns.session.farmRun = None
     L.eval("function(ns) ns.YardsBetween = function() return 50 end end")(ns)
-    f = ns.FarmDue(37, True)
+    f = ns.FarmDue(60, True)
     assert ns.session.farmRun and "60 min left" in f.sub
     ns.session.farmRun.t = ns.session.farmRun.t - 3600                         # an hour there: done
-    assert ns.FarmDue(37, True) is None
-    assert ns.FarmDue(37, True) is None                                         # not again this level
-    assert ns.FarmDue(38, True) is not None                                     # the next level's
+    assert ns.FarmDue(60, True) is None
+    assert ns.FarmDue(60, True) is None                                         # not again today
     ns.FarmDoneReset()
-    # 2026-12-05, the review: the companion's figures are from your last logout; 20g made since login counts
-    L.execute("GetMoney = function() return 1200000 end")
-    m = ns.MountProgress()
-    assert m.have == 1200000 and m.short == 40000
+    assert ns.FarmDue(60, True) is not None                                     # (another day)
 
+
+def test_the_mount_line_takes_the_companions_figures_and_what_you_made_since():
+    # 2026-12-05, the review: the companion's figures are from your last logout; 10g made since login counts
+    L, ns = load_addon(DATA, setup=OPP_SETUP + SETUP)
+    L.execute("GetMoney = function() return 1000000 end; MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')")
+    ns.session.startMoney = 1000000
+    me = ns.PlayerName()
+    L.eval("function(ns, me) ns.data.plan = ns.data.plan or {}; ns.data.plan.advice = { [me] = { goal = { goalLevel = 40, "
+           "target = 1340000, total = 1000000, projected = 1100000, short = 150000 } } } end")(ns, me)
+    L.execute("MOCK.lvl = 37; GetMoney = function() return 1100000 end")
+    m = ns.MountProgress()
+    assert m.have == 1100000 and m.short == 50000
+    assert ns.FarmDue(37, True) is None                                         # (no stops before 40, whatever's short)
 
 def test_a_quest_with_nothing_to_do_but_the_hand_in_is_ready_and_never_offered_to_drop():
     # 2026-11-24 in game: A Simmering Storm ("bring the orb to Rezlak") has no objectives and the game never calls it

@@ -55,6 +55,8 @@ local function build()
 	btn:SetScript("OnClick", function(_, button)
 		if button == "RightButton" then
 			if ns.ShowSettings then ns.ShowSettings() end
+		elseif ns.GuideBoxHidden and ns.GuideBoxHidden() then   -- (the guide box back first, 2026-12-14)
+			ns.ShowGuideBox(true)
 		elseif ns.TogglePlan then
 			ns.TogglePlan()
 		end
@@ -69,7 +71,11 @@ local function build()
 	btn:SetScript("OnEnter", function(self)
 		GameTooltip:SetOwner(self, "ANCHOR_LEFT")
 		GameTooltip:AddLine("Goldfang", 1, 0.82, 0)
-		GameTooltip:AddLine("Click: Details (Today, Plan and the rest)", 0.9, 0.9, 0.9)
+		if ns.GuideBoxHidden and ns.GuideBoxHidden() then
+			GameTooltip:AddLine("Click: bring back the guide box", 0.9, 0.9, 0.9)
+		else
+			GameTooltip:AddLine("Click: Details (Today, Plan and the rest)", 0.9, 0.9, 0.9)
+		end
 		GameTooltip:AddLine("Right-click: Settings", 0.9, 0.9, 0.9)
 		GameTooltip:AddLine("Drag: move it around the minimap", 0.6, 0.6, 0.6)
 		GameTooltip:Show()

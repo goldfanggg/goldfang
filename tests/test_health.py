@@ -212,7 +212,9 @@ def test_the_checklist_fits_your_gold_and_shows_the_rest_as_blocked():
         ns.data.names[i] = n
     # 28 Heavy Stone in the bags: the weightstones are free; 50s spare (60s less the 10s reserve)
     L.execute("""MOCK.counts[2838] = 28; MOCK.money = 6000
-      MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN'); SlashCmdList.GOLDFANG('crafting')""")
+      MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')
+      GoldfangDB.settings.craftShare = 1   -- (not saving for a mount here; 2026-12-14's share has its own test)
+      SlashCmdList.GOLDFANG('crafting')""")
     rows = [{k: (strip(v) if isinstance(v, str) else v) for k, v in dict(r).items()} for r in L.execute("return GoldfangCurrentItems()").values()]
     steps = [r["title"] for r in rows if (r.get("title") or "")[:1].isdigit()]
     assert any(t.endswith("Make Heavy Weightstone x28") for t in steps)
@@ -307,3 +309,258 @@ def test_gf_check_tells_an_earlier_error_from_one_this_session_and_keeps_a_whole
     assert L.eval("GoldfangDB.errors[2].m") == "Plan.lua:1814: attempt to index a nil value"
     st, d = line()
     assert d.startswith("1 since you logged in, 1 earlier today: Plan.lua:1814") and "full restart" not in d
+
+
+def test_the_checklist_counts_the_mats_its_own_steps_make():
+    """2026-12-14, the owner at Blacksmithing 38: the climb makes the Rough Grinding Stones its daggers use, so they
+    aren't on the buy list"""
+    L, ns = load_addon(DATA, setup=SETUP)
+    L.execute("""MOCK.money = 1000000; MOCK.counts[2835] = 10
+      MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')""")
+    pl = L.eval("""function(ns) return { from = 38, milestones = { { skill = 75, steps = {
+        { item = 3470, name = "Rough Grinding Stone", n = 3, from = 38, to = 41, made = 1, learn = 0,
+          reagents = { { item = 2835, qty = 2 } } },
+        { item = 2847, name = "Copper Dagger", n = 3, from = 41, to = 44, made = 1, learn = 0,
+          reagents = { { item = 2840, qty = 6 }, { item = 3470, qty = 1 } } } },
+      mats = { { item = 2840, qty = 18, price = 199 }, { item = 3470, qty = 3, price = 6 }, { item = 2835, qty = 6, price = 6 } } } } } end""")(ns)
+    nx = ns.ProfNext(ns.PlayerName(), "Blacksmithing", pl)
+    buys = {int(b.item): int(b.qty) for b in nx.buys.values()}
+    assert 3470 not in buys and buys.get(2840) == 18 and 2835 not in buys    # stones made from the Rough Stone you hold
+
+
+def test_a_step_making_mats_for_later_says_keep_them_and_isnt_on_the_sell_list():
+    """2026-12-14, the owner: "Make Coarse Grinding Stone x54, 84 to 90: you think this is a wise move for 6 skills?":
+    when the climb does make a later step's mats first, the step says they're kept for it"""
+    L, ns = load_addon(DATA, setup=SETUP)
+    L.execute("""MOCK.money = 1000000; MOCK.counts[2836] = 200
+      MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')""")
+    L.eval("""function(ns)
+      ns.data.names[3478] = "Coarse Grinding Stone"; ns.data.names[2847] = "Copper Dagger"
+      ns.data.plan.profPlans = { [ns.PlayerName()] = { Blacksmithing = { from = 55, milestones = { { skill = 75, net = 0, steps = {
+        { item = 3478, n = 10, from = 55, to = 65, made = 1, learn = 0, later = 10, sale = 6, reagents = { { item = 2836, qty = 2 } } },
+        { item = 2847, n = 10, from = 65, to = 75, made = 1, learn = 0, ah = 0, reagents = { { item = 3478, qty = 1 } } } },
+        mats = { { item = 2836, qty = 20, price = 96 } } } } } } }
+    end""")(ns)
+    L.execute("SlashCmdList.GOLDFANG('crafting')")
+    rows = [{k: (strip(v) if isinstance(v, str) else v) for k, v in dict(r).items()} for r in L.execute("return GoldfangCurrentItems()").values()]
+    stone = next(r for r in rows if (r.get("title") or "").endswith("Make Coarse Grinding Stone x10"))
+    assert stone["sub"].endswith("keep them: your later steps use 10")
+    sell = [r for r in rows if (r.get("title") or "").endswith(("Post them on the AH", "Sell them to a vendor"))]
+    assert not any("Coarse Grinding Stone" in (r.get("sub") or "") for r in sell)
+
+
+def test_while_saving_for_a_mount_the_climb_spends_a_third_of_your_gold_at_a_time():
+    """2026-12-14, the owner with 10g of the 133g riding needs: "I have ten gold, which its saying to spend all of it on
+    mats?\""""
+    L, ns = load_addon(DATA.replace("plan = {", NEXT, 1), setup=SETUP)
+    for i, n in {3241: "Heavy Weightstone", 3848: "Big Bronze Knife", 2838: "Heavy Stone"}.items():
+        ns.data.names[i] = n
+    L.execute("""MOCK.money = 4500
+      MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')""")
+    pl = ns.data.plan.profPlans["Tarn Ember"]["Blacksmithing"]
+    L.execute("GoldfangDB.settings.craftShare = 1")                 # ("all": no limit)
+    full = ns.ProfNext("Tarn Ember", "Blacksmithing", pl).cost
+    L.execute("GoldfangDB.settings.craftShare = nil")
+    L.execute("""local ns = ...; ns.MountMoney = function() return true end
+      ns.MountProgress = function() return { level = 40, short = 500000, target = 1000000 } end""", ns)
+    assert abs(ns.CraftShareNow() - 1 / 3) < 1e-9
+    nx = ns.ProfNext("Tarn Ember", "Blacksmithing", pl)
+    assert nx.cost <= 1500 < full                                   # a third of 45s, not the 35s spare
+    L.execute("SlashCmdList.GOLDFANG('crafting')")
+    rows = [strip(r.text or "") for r in L.execute("return GoldfangCurrentItems()").values()]
+    assert any(t.startswith("Saving for your mount: this batch is about 1") for t in rows)   # (2026-12-14: set batches)
+    L.execute("GoldfangDB.settings.craftShare = 1")                 # "all": as before
+    assert ns.CraftShareNow() is None
+
+
+def test_a_mat_over_your_max_makes_its_steps_wait_and_says_what_else_to_do():
+    """2026-12-14, the owner: Coarse Stone at 1s 78c, max 1s 33c, "it's on the buy but says not to buy it, so now what?",
+    then "maybe I can do other things in my plan in the meantime? otherwise I feel stuck\""""
+    L, ns = load_addon(DATA, setup=SETUP)
+    L.execute("""MOCK.money = 1000000
+      MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')
+      GoldfangDB.settings.craftShare = 1""")
+    L.eval("""function(ns)
+      ns.data.names[2836] = "Coarse Stone"; ns.data.names[3478] = "Coarse Grinding Stone"; ns.data.names[5540] = "Pearl-handled Dagger"
+      ns.data.names[2853] = "Copper Bracers"; ns.data.names[2840] = "Copper Bar"
+      ns.qdb = ns.qdb or {}; ns.qdb.nodes = { ["Tin Vein"] = "M:65|400:30:50,50" }; ns.qdb.zoneLevel = { [400] = 30 }
+      ns.MyProfessions = function() return { { name = 'Mining', rank = 131, max = 150 }, { name = 'Blacksmithing', rank = 88, max = 150 } } end
+      ns.ZoneName = function(a) return a == 400 and "Thousand Needles" or nil end
+      ns.data.plan.profPlans = { [ns.PlayerName()] = { Blacksmithing = { from = 88, milestones = { { skill = 125, net = 0, steps = {
+        { item = 3478, n = 24, from = 88, to = 90, made = 1, learn = 0, req = 50, reagents = { { item = 2836, qty = 2 } } },
+        { item = 5540, n = 10, from = 90, to = 100, made = 1, learn = 0, req = 85, reagents = { { item = 3478, qty = 2 } } },
+        { item = 2853, n = 5, from = 100, to = 105, made = 1, learn = 0, req = 80, reagents = { { item = 2840, qty = 2 } } },
+        { item = 2853, n = 5, from = 105, to = 110, made = 1, learn = 0, req = 100, reagents = { { item = 2840, qty = 2 } } } },
+        mats = { { item = 2836, qty = 48, price = 111 }, { item = 2840, qty = 20, price = 199 } } } } } } }
+    end""")(ns)
+    assert ns.GatherHint(2836) == "mine Tin Veins instead (Thousand Needles)"
+    ns.NotePricey(2836, 178, 133)
+    L.execute("SlashCmdList.GOLDFANG('crafting')")
+    rows = [{k: (strip(v) if isinstance(v, str) else v) for k, v in dict(r).items()} for r in L.execute("return GoldfangCurrentItems()").values()]
+    note = next(r["text"] for r in rows if "over your max on the AH" in (r.get("text") or ""))
+    assert note.startswith("Coarse Stone is over your max on the AH (1s 78c; max 1s 33c): mine Tin Veins instead")
+    steps = {r["title"].split(". ", 1)[1]: r for r in rows if (r.get("title") or "")[:1].isdigit() and ". Make " in r["title"]}
+    assert steps["Make Coarse Grinding Stone x24"]["pill"] == "waiting"
+    assert steps["Make Pearl-handled Dagger x10"]["pill"] == "waiting"           # (its stones wait on the stone)
+    assert steps["Make Copper Bracers x5"]["pill"] in (None, "from 100")          # yours to do meanwhile, or not yet
+    assert any(r.get("pill") == "from 100" for r in steps.values() if r["title"].endswith("Copper Bracers x5"))
+
+
+def test_a_step_counts_down_as_you_craft_and_says_one_more_past_its_count():
+    """2026-12-14, the owner: "I made 3 daggers but it stays on my list, I'd expect this to remove one each time it's
+    done"; "yes do the countdown\""""
+    L, ns = load_addon(DATA, setup=SETUP)
+    L.execute("""MOCK.money = 1000000
+      MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')
+      GoldfangDB.settings.craftShare = 1""")
+    L.eval("""function(ns)
+      ns.data.names[2847] = "Copper Dagger"; ns.data.names[2840] = "Copper Bar"
+      MOCK.bsRank = 90
+      ns.LiveProfessions = function() return { Blacksmithing = { rank = MOCK.bsRank, max = 150 } } end
+      ns.data.plan.profPlans = { [ns.PlayerName()] = { Blacksmithing = { from = 90, milestones = { { skill = 125, net = 0, steps = {
+        { item = 2847, spell = 8880, n = 3, from = 90, to = 91, made = 1, learn = 0, reagents = { { item = 2840, qty = 6 } } },
+        { item = 2847, spell = 8880, n = 3, from = 91, to = 92, made = 1, learn = 0, reagents = { { item = 2840, qty = 6 } } } },
+        mats = { { item = 2840, qty = 36, price = 199 } } } } } } }
+    end""")(ns)
+    MOCK = L.globals().MOCK
+    MOCK.counts[2840] = 100
+
+    def first_make():
+        L.execute("SlashCmdList.GOLDFANG('crafting')")
+        rows = [strip(dict(r).get("title") or "") for r in L.execute("return GoldfangCurrentItems()").values()]
+        return next(t.split(". ", 1)[1] for t in rows if ". Make " in t)
+    assert first_make() == "Make Copper Dagger x3"
+    ns.CraftedNote(8880); ns.CraftedNote(8880)
+    assert first_make() == "Make Copper Dagger x1"
+    ns.CraftedNote(8880); ns.CraftedNote(8880)
+    assert first_make() == "Make Copper Dagger: 1 more"           # (no point yet: a chance each time)
+    MOCK.bsRank = 91                                                # the point: the next step, its count afresh
+    assert first_make() == "Make Copper Dagger x3"
+
+
+def test_ore_worth_more_than_the_bars_it_makes_is_posted_not_smelted():
+    """2026-12-14, the owner: "Why does this say to buy silverbars when I have ore?"; "yes do that\""""
+    L, ns = load_addon(DATA, setup=SETUP)
+    L.execute("""MOCK.money = 1000000; MOCK.counts[2775] = 11
+      MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')
+      GoldfangDB.settings.craftShare = 1""")
+    L.eval("""function(ns)
+      ns.data.names[2775] = "Silver Ore"; ns.data.names[2842] = "Silver Bar"; ns.data.names[20] = "Bracers"
+      ns.data.plan.profPlans = { [ns.PlayerName()] = { Blacksmithing = { from = 100, milestones = { { skill = 125, net = 0, steps = {
+        { item = 20, n = 4, from = 100, to = 104, made = 1, learn = 0, reagents = { { item = 2842, qty = 1 } } } },
+        mats = { { item = 2842, qty = 4, price = 537, buyOver = { item = 2775, qty = 4, each = 840 } } } } } } } }
+    end""")(ns)
+    L.execute("SlashCmdList.GOLDFANG('crafting')")
+    rows = [{k: (strip(v) if isinstance(v, str) else v) for k, v in dict(r).items()} for r in L.execute("return GoldfangCurrentItems()").values()]
+    post = next(r for r in rows if (r.get("title") or "").endswith("Post your Silver Ore x11"))
+    assert post["sub"].startswith("Worth ~8s 40c each on the AH: more than making Silver Bar from it")
+    assert [int(x.item) for x in ns.BuyOverHeld().values()] == [2775]
+
+
+def test_the_skill_up_panel_lists_the_whole_stretch_and_opens_from_the_guide_box_in_town():
+    """2026-12-14, the owner: "the guide needs a professions tab or something so I dont have to open details everytime
+    to see the list"; "yes build the panel version\""""
+    L, ns = load_addon(DATA, setup=SETUP)
+    L.execute("""MOCK.money = 1000000; MOCK.counts[2840] = 100
+      MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')
+      GoldfangDB.settings.craftShare = 1""")
+    L.eval("""function(ns)
+      ns.data.names[2847] = "Copper Dagger"; ns.data.names[2840] = "Copper Bar"
+      ns.LiveProfessions = function() return { Blacksmithing = { rank = 90, max = 150 } } end
+      ns.data.plan.profPlans = { [ns.PlayerName()] = { Blacksmithing = { from = 90, milestones = { { skill = 125, net = 0, steps = {
+        { item = 2847, spell = 8880, n = 3, from = 90, to = 91, made = 1, learn = 0, reagents = { { item = 2840, qty = 6 } } } },
+        mats = { { item = 2840, qty = 18, price = 199 } } } } } } }
+    end""")(ns)
+    items = ns.CraftingStretchItems("Blacksmithing")
+    titles = [strip(dict(r).get("title") or "") for r in items.values()]
+    assert any(t.endswith("Make Copper Dagger x3") for t in titles)
+    L.execute("IsResting = function() return true end")
+    row = ns.ProfClimbRow()
+    assert row and strip(row.text).startswith("Blacksmithing 90/150: Copper Dagger x3")
+    row.onClick()
+    assert L.eval("GoldfangProfCoachFrame:IsShown()") is True
+    L.execute("IsResting = function() return false end")
+
+
+def test_the_skill_up_panel_grows_with_its_text():
+    """2026-12-14, the owner's screenshot, "box breaks": the next craft's mats on three lines ran out of the panel"""
+    L, ns = load_addon(DATA, setup=SETUP)
+    L.execute("""MOCK.money = 1000000; MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')""")
+    L.eval("""function(ns)
+      ns.LiveProfessions = function() return { Blacksmithing = { rank = 107, max = 150 } } end
+      ns.ProfCoachAdvice = function() return { title = "Next: Heavy Bronze Mace x7 (107 -> 114)",
+        sub = "learn it at the trainer first · mats for 0, need 7 Moss Agate, 7 Shadowgem, 14 Medium Leather, 28 Bronze Bar, 4 Strong Flux" } end
+    end""")(ns)
+    ns.ProfCoachOpen("Blacksmithing")
+    short = L.eval("GoldfangProfCoachFrame:GetHeight()")
+    L.execute("""local f = GoldfangProfCoachFrame; f.t2.GetStringHeight = function() return 36 end""")   # (three lines)
+    ns.ProfCoachOpen("Blacksmithing")
+    assert L.eval("GoldfangProfCoachFrame:GetHeight()") == short + 24
+
+
+def _steps(L):
+    rows = [{k: (strip(v) if isinstance(v, str) else v) for k, v in dict(r).items()} for r in L.execute("return GoldfangCurrentItems()").values()]
+    return rows, [r["title"] for r in rows if (r.get("title") or "")[:1].isdigit()]
+
+
+def test_a_batch_stays_as_it_was_set_till_its_made():
+    """2026-12-14, the owner: "these instructions are changing all the time, set a plan so I can follow it, I go buy
+    everything on the buy list, collect it and then all of a sudden there's more items on my buy list\""""
+    L, ns = load_addon(DATA.replace("plan = {", NEXT, 1), setup=SETUP)
+    for i, n in {3241: "Heavy Weightstone", 3848: "Big Bronze Knife", 2838: "Heavy Stone", 2841: "Bronze Bar", 2880: "Weak Flux"}.items():
+        ns.data.names[i] = n
+    L.execute("""MOCK.counts[2838] = 28; MOCK.money = 6000
+      MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')
+      GoldfangDB.settings.craftShare = 1""")
+    pl = ns.data.plan.profPlans["Tarn Ember"]["Blacksmithing"]
+    first = ns.ProfNext("Tarn Ember", "Blacksmithing", pl)
+    knives = next(x for x in first.steps.values() if x.step.item == 3848).n
+    assert first.fixed and first.later                                   # (50s buys part of the knives)
+    # you buy the batch's mats: no new buys come on, the batch is the same
+    L.execute("MOCK.counts[2841] = 200; MOCK.counts[2880] = 200; MOCK.money = 6000")
+    again = ns.ProfNext("Tarn Ember", "Blacksmithing", pl)
+    assert next(x for x in again.steps.values() if x.step.item == 3848).n == knives and len(again.buys) == 0
+    # the hourly plan swaps a recipe: the batch you're on stays, and says nothing yet
+    L.execute("""local ns = ...; local st = ns.data.plan.profPlans['Tarn Ember'].Blacksmithing.milestones[1].steps
+      st[2] = { item = 9999, spell = 1, n = 5, from = 115, to = 125, ah = 0, sale = 0, vendor = 1, made = 1, learn = 0, reagents = {} }
+      ns.data.plan.profPlans['Tarn Ember'].Blacksmithing.changed = { from = 'Big Bronze Knife', to = 'Thing', at = 115, pct = 30 }""", ns)
+    kept = ns.ProfNext("Tarn Ember", "Blacksmithing", ns.data.plan.profPlans["Tarn Ember"]["Blacksmithing"])
+    assert any(x.step.item == 3848 for x in kept.steps.values()) and kept.changed is None
+    # past its end: the next batch, from the plan now, says what changed
+    L.execute("local ns = ...; ns.LiveProfessions = function() return { Blacksmithing = { rank = 125, max = 150 } } end", ns)
+    L.execute("local ns = ...; ns.data.plan.profPlans['Tarn Ember'].Blacksmithing.milestones[2] = "
+              "{ skill = 150, net = 0, steps = { { item = 9999, spell = 1, n = 5, from = 125, to = 150, reagents = {} } }, mats = {} }", ns)
+    nxt = ns.ProfNext("Tarn Ember", "Blacksmithing", ns.data.plan.profPlans["Tarn Ember"]["Blacksmithing"])
+    assert nxt.rank == 125 and nxt.steps[1].step.item == 9999 and nxt.changed.to == "Thing"
+    L.execute("SlashCmdList.GOLDFANG('crafting')")
+    rows, _ = _steps(L)
+    assert any((r.get("text") or "").startswith("Changed: Thing instead of Big Bronze Knife, about 30% cheaper") for r in rows)
+
+
+def test_tight_bags_bank_the_later_steps_mats_sell_first_and_say_what_wont_fit():
+    """2026-12-14, the owner: "it's not managing bag space very well while crafting"; "yes add the bag steps too\""""
+    L, ns = load_addon(DATA.replace("plan = {", NEXT, 1), setup=SETUP)
+    for i, n in {3241: "Heavy Weightstone", 3848: "Big Bronze Knife", 2838: "Heavy Stone", 2841: "Bronze Bar", 2880: "Weak Flux"}.items():
+        ns.data.names[i] = n
+    L.execute("""MOCK.counts[2838] = 28; MOCK.counts[2880] = 100; MOCK.money = 10000000
+      MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')
+      GoldfangDB.settings.craftShare = 1""")
+    # the batch is the Heavy Weightstones only (to 115): the Weak Flux is for the knives after it
+    L.execute("""local ns = ...; ns.BagsFree = function() return 2 end
+      ns.ProfSpare = function() return { { item = 2838, qty = 3, text = 'spare' } } end""", ns)
+    L.execute("""local ns = ...; local m = ns.data.plan.profPlans['Tarn Ember'].Blacksmithing.milestones[1]
+      table.insert(ns.data.plan.profPlans['Tarn Ember'].Blacksmithing.milestones, 2, { skill = 125, net = 0, steps = { m.steps[2] }, mats = m.mats })
+      m.skill = 115; m.steps = { m.steps[1] }""", ns)
+    ns.CraftBatchReset("Blacksmithing")                                     # (the one set at login: the plan before)
+    L.execute("SlashCmdList.GOLDFANG('crafting')")
+    rows, steps = _steps(L)
+    assert steps[0].endswith("Not needed for the climb: sell it")              # (sold first)
+    bank = next(r for r in rows if (r.get("title") or "").endswith("Put in the bank"))
+    assert "Weak Flux x100" in bank["sub"] and "2 free slots" in bank["tip"]
+    # buys that won't fit say so
+    L.execute("MOCK.counts[2838] = 0; MOCK.counts[2880] = 0; local ns = ...; ns.BagsFree = function() return 1 end", ns)
+    ns.CraftBatchReset("Blacksmithing")
+    L.execute("SlashCmdList.GOLDFANG('crafting')")
+    rows, _ = _steps(L)
+    buy = next(r for r in rows if (r.get("title") or "").endswith("Buy on the AH"))
+    assert buy["sub"].endswith("Heavy Stone x28 · needs ~2 bag slots, 1 free")

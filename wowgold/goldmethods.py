@@ -82,6 +82,9 @@ def cap_frame(p):
 # 1,000g riding. CLASS_QUEST_RIDING_ON turns it all off, should a hotfix change it.
 CLASS_QUEST_RIDING_ON = True
 CLASS_QUEST_RIDING = {"PALADIN": (40, 60), "WARLOCK": (40, 60)}   # class: the mount levels its class quests pay for
+# ...and the level 40 quests that give it, the last of each chain (the Lua twin: GuideOrder.lua's MOUNT_QUESTS, with the
+# chains' first steps): handed in, you ride (the play-through's riding, 2026-12-13)
+CLASS_MOUNT_QUESTS_40 = {"PALADIN": (1661, 94971), "WARLOCK": (4490,)}
 
 
 def quest_rides(cls: str | None, level: int = 60) -> bool:

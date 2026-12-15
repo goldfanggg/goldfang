@@ -68,14 +68,17 @@ def scenarios(sv: Path | None) -> dict[str, dict]:
                                                     heavy=True)}
 
 
-def measure(src: Path, addon_dir: Path, sv: Path | None) -> dict:
+def measure(src: Path, addon_dir: Path, sv: Path | None, only: set | None = None, shift: int = 0) -> dict:
     """{scenario: {work, worst, memory, errors}} for the addon source at src (its Goldfang folder). Each levelling
     character also quests in a camp with a full log (2026-12-05, the owner's profiler at 36 quests: "the stutter seems to
     happen after I kill a mob or loot it"; dryrun's CAMP): its work and its worst moment are checked as walking's are"""
     out = {}
     # (and your characters' real state as saved at logout, the newest few: wowgold.replay, 2026-12-06)
     for label, kw in {**scenarios(sv), **R.scenarios(sv)}.items():
-        r = D.run(addon_dir, sv, src=src, count=True, walk=True, camp=not kw.get("new"), around=not kw.get("new"), **kw)
+        if only is not None and label not in only:
+            continue
+        r = D.run(addon_dir, sv, src=src, count=True, walk=True, camp=not kw.get("new"), around=not kw.get("new"),
+                  shift=shift, **kw)
         out[label] = {"work": r["work_k"], "worst": r["worst_frame_k"], "busy": r.get("busy_frames", {}),
                       "memory": {k: r["memory_kb"][k] for k in ("after login", "after session")},
                       "errors": [e.splitlines()[0][:200] for e in r["errors"]]}
@@ -171,6 +174,29 @@ def baseline() -> dict | None:
     return json.loads(BASELINE.read_text(encoding="utf-8")) if BASELINE.is_file() else None
 
 
+# a moment's work can swing by one of the guide's passes with the game's clock as the addon loads (dryrun.run's shift:
+# 2026-12-14, questing in a camp read 691.6 or 839.7 ms in both 0.29.85 and 0.29.86 by the work a file did at load).
+# A scene that fails on work, its worst frame or busy frames is measured again, both versions, at these shifts, and
+# each version's best is compared: a real slowdown is slower whichever way the passes fall
+SHIFTS = (2000, 20000, 200000)
+
+
+def settle(old: dict, new: dict, old_src: Path, addon_dir: Path, sv: Path | None) -> list[str]:
+    """the scenes failing on work, worst frame or busy frames, measured again at SHIFTS (both versions; each keeps
+    its best); the scenes measured again"""
+    failing = {sc for sc in set(new) & set(old)
+               if any(" work (" in line or "worst frame" in line or "frames over" in line
+                      for line in compare({sc: old[sc]}, {sc: new[sc]}))}
+    for shift in SHIFTS if failing else ():
+        for side, src in ((new, D.SRC), (old, old_src)):
+            for sc, m in measure(src, addon_dir, sv, only=failing, shift=shift).items():
+                for key in ("work", "worst", "busy"):
+                    for label, v in m.get(key, {}).items():
+                        if label in side[sc].get(key, {}):
+                            side[sc][key][label] = min(side[sc][key][label], v)
+    return sorted(failing)
+
+
 def check(against: str | None = None, verbose: bool = True) -> dict:
     """measure this source and the build to beat on today's data; {ok, problems, new, old, against, source}"""
     addon_dir, sv = D.discover()
@@ -182,11 +208,15 @@ def check(against: str | None = None, verbose: bool = True) -> dict:
         src = checkout(commit)
         try:
             old = measure(src, addon_dir, sv)
+            if any(o["errors"] for o in old.values()):   # (the old code on today's data: its numbers from its publish)
+                note = "the last build errors on today's data, so it's compared with its numbers from when it was published"
+                old = (base or {}).get("measured")
+            elif compare(old, new):
+                again = settle(old, new, src, addon_dir, sv)
+                if again:
+                    note = f"measured again at {len(SHIFTS)} load timings, each version's best: {', '.join(again)}"
         finally:
             shutil.rmtree(src.parent.parent, ignore_errors=True)
-        if any(o["errors"] for o in old.values()):   # (the old code on today's data: use what was measured at its publish)
-            note = "the last build errors on today's data, so it's compared with its numbers from when it was published"
-            old = (base or {}).get("measured")
     problems = compare(old or {}, new)
     out = {"ok": not problems, "problems": problems, "new": new, "old": old, "against": commit, "note": note,
            "source": source_hash(), "when": datetime.datetime.now().isoformat(timespec="seconds")}

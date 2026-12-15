@@ -68,16 +68,27 @@ local function useFirst(q)
 		local have = (C_Item and C_Item.GetItemCount and C_Item.GetItemCount(iid)) or 0
 		if have > 0 and ns.ItemSpell(iid) then
 			local it = ns.QItem and ns.QItem(iid)
-			local nm = (it and it.name ~= "" and it.name) or ns.ItemInfo(iid) or "the quest item"
-			return nm
+			local nm = (it and it.name ~= "" and it.name) or ns.ItemInfo(iid)
+			return nm and ns.LocalItem and ns.LocalItem(iid, nm) or nm or ns.T("the quest item")
 		end
 	end
 end
 ns.GuideUseFirst = useFirst
 
 -- "Loot Samuel's Remains first" (from a mob) or "Get ... first" (found in something)
+-- (the words in the client's language, the names as the game says them: Goldfang's Locale.lua, 2026-12-13)
+local T, TF = ns.T, ns.TF
+local function itemShown(id, en) return ns.LocalItem and ns.LocalItem(id, en) or en end
+local function npcShown(id, en) return ns.LocalNpc and ns.LocalNpc(id, en) or en end
+local function questShown(Q, q) return Q and Q.name and (ns.LocalQuest and ns.LocalQuest(Q.id, Q.name) or Q.name) or TF("quest {1}", q) end
+local function zoneShown(area) return ns.ZoneShown and ns.ZoneShown(area) or ns.ZoneName(area) end
+-- "Thousand Needles 33.1, 40.2" for a step's place, or nil
+local function placeWords(w)
+	local z = w and zoneShown(w.area)
+	return (z and z ~= "") and string.format("%s %.1f, %.1f", z, w.x, w.y) or nil
+end
 local function needWords(it, where)
-	return ((where and where.npc) and "Loot " or "Get ") .. it.name .. " first"
+	return TF((where and where.npc) and "Loot {1} first" or "Get {1} first", itemShown(it.id, it.name))
 end
 
 function ns.GuideWhere(st, entry)
@@ -144,7 +155,7 @@ function ns.GuideWhere(st, entry)
 			if objs and wanted("n" .. nid, nm) and not tool("n" .. nid) then
 				for _, oid in ipairs(objs) do
 					local o = ns.QObject(oid)
-					if o then cands[#cands + 1] = o; goal[#cands] = "n" .. nid; gname[#cands] = nm or o.name; summon[#cands] = nm or "it" end
+					if o then cands[#cands + 1] = o; goal[#cands] = "n" .. nid; gname[#cands] = nm or o.name; summon[#cands] = nm and npcShown(nid, nm) or T("it") end
 				end
 			elseif n and wanted("n" .. nid, n.name) and not tool("n" .. nid) then npcCand(n, "n" .. nid, n.name) end
 		end
@@ -175,7 +186,7 @@ function ns.GuideWhere(st, entry)
 					for _, nid in ipairs(it.vendors or {}) do
 						local n = ns.QNpc(nid)
 						if n and type(n.f) == "string" and n.f:find(mine, 1, true) then
-							npcCand(n, "i" .. iid, it.name); buy[#cands] = it.name
+							npcCand(n, "i" .. iid, it.name); buy[#cands] = itemShown(iid, it.name)
 						end
 					end
 				end
@@ -266,7 +277,7 @@ function ns.GuideWhere(st, entry)
 					if (o.g or o) ~= (s.g or s) and spots[o.g or o] <= CAMP_TARGET and o.p.area == s.p.area
 						and (o.p.x - s.p.x) ^ 2 + (o.p.y - s.p.y) ^ 2 <= CAMP_PCT ^ 2 then
 						if not spot or o.d > spot.d then spot = o end
-						via[#via + 1] = s.c.name
+						via[#via + 1] = s.npc and npcShown(s.c.id, s.c.name) or s.c.name
 						break
 					end
 				end
@@ -332,7 +343,11 @@ function ns.GuideWhere(st, entry)
 		if pt then pt.objective = true end   -- (Arrow.lua: no "You're here" for it indoors)
 	end
 	-- (whoId: the NPC's id, for its name in the client's language on the target button: ns.NpcTargetName, 2026-11-30)
-	if pt then pt.who, pt.npc, pt.whoId = who and who.name, (who and npc) or nil, (who and npc and who.id) or nil end
+	-- (who: as the game named that NPC to you on a client not in English, ns.LocalNpc; the data's name till then)
+	if pt then
+		pt.who, pt.npc, pt.whoId = who and (npc and who.id and npcShown(who.id, who.name) or who.name), (who and npc) or nil,
+			(who and npc and who.id) or nil
+	end
 	-- (a giver or hand-in found only where players saw them: ns.WhereSure's icon)
 	if pt and who and who.learned and not pt.unknown and pt.floor ~= "i" then pt.learned = true end
 	-- an NPC that walks a path (2026-11-23 in game: Lar Prowltusk walks up and down by Sen'jin; the arrow pointed at
@@ -364,7 +379,7 @@ function ns.GuideWhere(st, entry)
 	-- Zealot: he's in the Brill inn's cellar): Arrow.lua and the Next box say so
 	if pt and who and who.floor then pt.floor = who.floor end
 	-- (inside a dungeon, the spot its entrance: which dungeon, for "Ilsa (inside Alcaz Prison)", 2026-12-02)
-	if pt and who and who.floor == "i" then pt.dungeon = ns.ZoneName and ns.ZoneName(who.zone) or nil end
+	if pt and who and who.floor == "i" then pt.dungeon = ns.ZoneName and zoneShown(who.zone) or nil end
 	-- found indoors (Learn.lua): the arrow and the map's line go by its way in (2026-11-22, the owner: quest givers inside
 	-- buildings, the arrow should go to the door first)
 	-- (2026-11-22 review: the place you found it indoors, the newest of the places kept, not just a spawn: an object in
@@ -466,7 +481,8 @@ end
 -- count, and no "· 0/1" for a single one, the step finishing says it)
 -- target: the objective's mob, object or item when Goldfang can tell (ns.ObjectiveTargets), which says the verb on a
 -- client in another language, where the names don't match the data's (2026-11-30)
-local function objectiveWords(Q, text, label, countSep, short, target)
+-- named: text is a name from the data (dataWords), not the log's words
+local function objectiveWords(Q, text, label, countSep, short, target, named)
 	if not text or text == "" then return nil end
 	local what, have, need = text:match("^%s*(.-)%s*:%s*(%d+)%s*/%s*(%d+)%s*$")
 	if not what then   -- (Forever puts the count first, "0/8 Razormane Water Seeker slain": 2026-11-25 in game it read
@@ -482,6 +498,9 @@ local function objectiveWords(Q, text, label, countSep, short, target)
 		what = text   -- (no count: the game's own words, often an instruction already)
 	end
 	local own = not verb and ownVerb(what)
+	-- (a client not in English: the log's words with no count are the game's own instruction, "Sprecht mit Thrall";
+	-- OWN_VERBS are English, so no verb is put before them. 2026-12-13)
+	if not verb and not own and not have and not named and not ns.EnglishClient() then own = true end
 	if not verb and not own and target then
 		local n = target.kind == "n" and target.id and ns.QNpc and ns.QNpc(target.id)
 		verb = (target.kind == "n" and npcVerb(n)) or (target.kind == "o" and "Use") or (target.drop and "Loot") or "Collect"
@@ -515,7 +534,8 @@ local function objectiveWords(Q, text, label, countSep, short, target)
 		end
 	end
 	need = tonumber(need)
-	local words = verb and (verb .. " " .. what) or what
+	-- (the verb in the client's language: "Kill {1}", Locale.lua)
+	local words = verb and TF(verb .. " {1}", what) or what
 	if label and label ~= "" then
 		local mine, news = nameWords(what), true
 		for w in pairs(nameWords(label)) do if mine[w] then news = false; break end end
@@ -560,8 +580,10 @@ local function dataWords(Q, where, label)
 	end
 	local x = id and ((kind == "n" and ns.QNpc(id)) or (kind == "o" and ns.QObject(id)) or (kind == "i" and ns.QItem(id))) or nil
 	if not (x and x.name and x.name ~= "") then return nil end
-	return (objectiveWords(Q, x.name, label, nil, nil,
-		{ kind = kind, id = id, drop = (kind == "i" and x.npcs and #x.npcs > 0) or nil }))
+	-- (the name as the game says it, once known: Locale.lua)
+	local nm = (kind == "n" and npcShown(id, x.name)) or (kind == "i" and itemShown(id, x.name)) or x.name
+	return (objectiveWords(Q, nm, label, nil, nil,
+		{ kind = kind, id = id, drop = (kind == "i" and x.npcs and #x.npcs > 0) or nil }, true))
 end
 ns.GuideDataWords = dataWords   -- (tests)
 
@@ -575,7 +597,7 @@ local function stepLines(parts, tags)
 	local out = {}
 	local keep = #parts > STEP_LINES and STEP_LINES - 1 or #parts
 	for i = 1, keep do out[i] = parts[i] end
-	if keep < #parts then out[#out + 1] = string.format("+%d more", #parts - keep) end
+	if keep < #parts then out[#out + 1] = TF("+{1} more", #parts - keep) end
 	if tags and tags ~= "" then out[keep] = out[keep] .. tags end
 	return out
 end
@@ -584,7 +606,7 @@ ns.GuideStepLines = stepLines   -- (tests)
 -- what an item starts, after its name: "(starts Cortello's Riddle)", or "(starts a quest)" when the quest has the item's
 -- name (2026-12-07, the text audit: "Get Chen's Empty Keg (it starts Chen's Empty Keg)")
 local function startsWords(iname, qname)
-	return (iname == qname or not qname or qname == "") and "(starts a quest)" or ("(starts " .. qname .. ")")
+	return (iname == qname or not qname or qname == "") and T("(starts a quest)") or TF("(starts {1})", qname)
 end
 ns.GuideStartsWords = startsWords   -- (tests)
 
@@ -594,38 +616,38 @@ ns.GuideStartsWords = startsWords   -- (tests)
 -- button holds it: an instruction, not a description)
 local function startItemWords(si, where, qname, tags, place)
 	local it = ns.QItem(si)
-	local iname = it and it.name ~= "" and it.name or "the quest item"
+	local iname = it and it.name ~= "" and itemShown(si, it.name) or T("the quest item")
 	if haveItem(si) then
-		return "Use " .. iname .. " to start " .. ((iname == qname or not qname) and "the quest" or qname) .. tags,
-			"Click the item button", where
+		return ((iname == qname or not qname) and TF("Use {1} to start the quest", iname) or TF("Use {1} to start {2}", iname, qname))
+			.. tags, T("Click the item button"), where
 	end
-	local title = ((where and where.npc and where.who) and ("Kill " .. where.who .. " for " .. iname) or ("Get " .. iname))
+	local title = ((where and where.npc and where.who) and TF("Kill {1} for {2}", where.who, iname) or TF("Get {1}", iname))
 		.. " " .. startsWords(iname, qname) .. tags
 	return title, ((where and where.who) or "") .. (place and (" · " .. place) or ""), where
 end
 
 function ns.GuideText(st, entry)
 	local Q = ns.Quest(st.q)
-	local name = Q and Q.name or ("quest " .. st.q)
+	-- (the quest's title as the game says it on a client not in English, once known; the data's till then. Locale.lua)
+	local name = questShown(Q, st.q)
 	local part = st.k ~= "c" and chainPart(Q)
-	if part then name = name .. string.format(" (part %d)", part) end
+	if part then name = name .. " " .. TF("(part {1})", part) end
 	local tags = ""
 	if Q and Q.grp and st.k ~= "t" then   -- (a group or elite quest: you may want company)
-		tags = tags .. (Q.grp > 2 and string.format(" (group of %d)", Q.grp) or " (group quest)")
+		tags = tags .. " " .. (Q.grp > 2 and TF("(group of {1})", Q.grp) or T("(group quest)"))
 	end
 	if Q and Q.timer and st.k ~= "t" then   -- (a timed quest: the route does it at once; 2026-11-23)
 		-- (in your log, the time left: 2026-12-05, "no urgency given on it")
 		local left = st.k == "c" and ns.QuestTimeLeft and ns.QuestTimeLeft(st.q)
-		tags = tags .. (left and string.format(" (%d min left!)", math.floor(left / 60))
-			or string.format(" (timed: %d min)", Q.timer))
+		tags = tags .. " " .. (left and TF("({1} min left!)", math.floor(left / 60)) or TF("(timed: {1} min)", Q.timer))
 	end
 	if Q and Q.escort and st.k ~= "t" then   -- (an escort: started at its own step, stay with them; 2026-11-23)
-		tags = tags .. " (escort)"
+		tags = tags .. " " .. T("(escort)")
 	end
-	local label = Q and Q.name
+	local label = Q and Q.name and questShown(Q, st.q) or nil
 	name = name .. tags
 	local where = ns.GuideWhere(st, entry)
-	local place = where and (ns.ZoneName(where.area) or "") ~= "" and string.format("%s %.1f, %.1f", ns.ZoneName(where.area), where.x, where.y) or nil
+	local place = placeWords(where)
 	if st.k == "a" then
 		local si = startItemStep(st, entry)
 		if si then return startItemWords(si, where, label or name, tags, place) end
@@ -633,34 +655,34 @@ function ns.GuideText(st, entry)
 		-- suggestion where they may be too hard")
 		local S = parse()
 		if S.later[st.q] or st.forLater then   -- (st.forLater: a later round's, picked up on a town visit, Visit.lua)
-			local zone = S.doneIn[st.q] and ns.ZoneName(S.doneIn[st.q])
+			local zone = S.doneIn[st.q] and zoneShown(S.doneIn[st.q])
 			local level = UnitLevel and UnitLevel("player") or 1
-			local hard = Q and Q.grp and "a group quest: bring help or leave it"
-				or (Q and Q.lvl and Q.lvl >= level + 5 and string.format("level %d, may be too hard", Q.lvl)) or nil
-			return "Accept " .. name .. " (for later)", (where and where.who and ("from " .. where.who) or "")
-				.. (zone and (" · do it in " .. zone) or "") .. (hard and (" · " .. hard) or ""), where
+			local hard = Q and Q.grp and T("a group quest: bring help or leave it")
+				or (Q and Q.lvl and Q.lvl >= level + 5 and TF("level {1}, may be too hard", Q.lvl)) or nil
+			return TF("Accept {1} (for later)", name), (where and where.who and TF("from {1}", where.who) or "")
+				.. (zone and (" · " .. TF("do it in {1}", zone)) or "") .. (hard and (" · " .. hard) or ""), where
 		end
-		return "Accept " .. name, (where and where.who and ("from " .. where.who) or "") .. (place and (" · " .. place) or ""), where
+		return TF("Accept {1}", name), (where and where.who and TF("from {1}", where.who) or "") .. (place and (" · " .. place) or ""), where
 	elseif st.k == "t" then
 		local si = startItemStep(st, entry)
 		if si then return startItemWords(si, where, label or name, tags, place) end
 		local use = useFirst(st.q)
 		if use then
-			return string.format("Use %s on %s, then hand in %s", use, where and where.who or "them", name),
-				"the item first (it's on your item button)" .. (place and (" · " .. place) or ""), where
+			return TF("Use {1} on {2}, then hand in {3}", use, where and where.who or T("them"), name),
+				T("the item first (it's on your item button)") .. (place and (" · " .. place) or ""), where
 		end
-		return "Hand in " .. name, (where and where.who and ("to " .. where.who) or "") .. (place and (" · " .. place) or ""), where
+		return TF("Hand in {1}", name), (where and where.who and TF("to {1}", where.who) or "") .. (place and (" · " .. place) or ""), where
 	end
 	local opens = ns.GuideOpenObjectives(entry, where)
 	-- (objectives well over you: say so, 2026-11-23)
 	local level = UnitLevel and UnitLevel("player") or 1
-	local hard = Q and Q.lvl and not Q.grp and Q.lvl >= level + 3 and string.format(" · level %d, may be too hard", Q.lvl) or ""
+	local hard = Q and Q.lvl and not Q.grp and Q.lvl >= level + 3 and (" · " .. TF("level {1}, may be too hard", Q.lvl)) or ""
 	-- (verb first, the count last: objectiveWords above; no objective to go by, the quest)
 	local tmap = ns.ObjectiveTargetMap and ns.ObjectiveTargetMap(Q, entry) or {}
 	local words, count = objectiveWords(Q, opens[1], label, nil, nil, opens[1] and tmap[opens[1]])
 	-- (no objective to go by: the data's, as the Next box words it once it's in your log, dataWords)
 	local dw = not words and dataWords(Q, where, label)
-	local title = words and (words .. tags .. count) or (dw and (dw .. tags)) or ("Do " .. name)
+	local title = words and (words .. tags .. count) or (dw and (dw .. tags)) or TF("Do {1}", name)
 	local whom = where and where.who or ""
 	-- (inside a dungeon, or a place the data hasn't: said so, ns.WhoWords; in words here, as this line goes to chat and
 	-- the hover, which have no icon)
@@ -676,19 +698,19 @@ function ns.GuideText(st, entry)
 	end
 	local need = needFirst(Q, entry)
 	if need then   -- (an item it needs first: that, from where it comes)
-		title, lines, whom = needWords(need, where) .. tags, nil, (where and where.who or "") .. " · for " .. (label or name)
+		title, lines, whom = needWords(need, where) .. tags, nil, (where and where.who or "") .. " · " .. TF("for {1}", label or name)
 	elseif where and where.buy then   -- (an item a vendor sells and nothing drops: buy it)
-		title, lines, whom = "Buy " .. where.buy .. tags, nil, (where.who or "a vendor") .. " · for " .. (label or name)
+		title, lines, whom = TF("Buy {1}", where.buy) .. tags, nil, (where.who or T("a vendor")) .. " · " .. TF("for {1}", label or name)
 	elseif where and where.summons then   -- (a target an object summons: the object first, GuideWhere)
-		title, lines = "Use the " .. (where.who or "object") .. ": " .. where.summons .. " appears" .. tags, nil
-		whom = "then kill " .. where.summons .. " · for " .. (label or name)
+		title, lines = TF("Use the {1}: {2} appears", where.who or T("object"), where.summons) .. tags, nil
+		whom = TF("then kill {1}", where.summons) .. " · " .. TF("for {1}", label or name)
 	end
 	local item = not entry and ownDrop(st.q)
 	if item then   -- (not in your log yet: what drops the item that starts it, ownDrop)
 		local it = ns.QItem(item)
-		local iname = it and it.name ~= "" and it.name or "the item"
-		title = (where and where.npc and where.who and ("Kill " .. where.who) or ("Do " .. name)) .. " for "
-			.. iname .. " " .. startsWords(iname, label or name) .. tags
+		local iname = it and it.name ~= "" and itemShown(item, it.name) or T("the item")
+		title = (where and where.npc and where.who and TF("Kill {1} for {2}", where.who, iname) or TF("Do {1} for {2}", name, iname))
+			.. " " .. startsWords(iname, label or name) .. tags
 		lines = nil
 	end
 	local si = not item and startItemStep(st, entry)
@@ -751,7 +773,7 @@ function ns.GuideOnTheWay(where)
 	local pre = #names > 1 and names[1]:match("^(%S+ )%S") or nil
 	for i = 2, #names do if pre and names[i]:sub(1, #pre) ~= pre then pre = nil end end
 	if pre then for i = 2, #names do names[i] = names[i]:sub(#pre + 1) end end
-	return " · kill " .. table.concat(names, ", ") .. " on the way"
+	return " · " .. TF("kill {1} on the way", table.concat(names, ", "))
 end
 
 -- one step for objectives in one spot: each quest's next objective, where the nearest of them is
@@ -768,9 +790,9 @@ function ns.GuideGroupText(group, log)
 		local words, list = objectivesWords(Q, ns.GuideOpenObjectives(entry, w), ns.ObjectiveTargetMap and ns.ObjectiveTargetMap(Q, entry))
 		local need = needFirst(Q, entry)
 		if need then words = needWords(need, w); list = { words } end   -- (the item it needs first)
-		parts[#parts + 1] = words or dataWords(Q, w) or ("Do " .. ((Q and Q.name) or ("quest " .. t.st.q)))
+		parts[#parts + 1] = words or dataWords(Q, w) or TF("Do {1}", questShown(Q, t.st.q))
 		each[#each + 1] = words and list or { parts[#parts] }
-		names[#names + 1] = Q and Q.name or ("quest " .. t.st.q)
+		names[#names + 1] = questShown(Q, t.st.q)
 		if w then
 			-- (the nearest, but a camp's deepest target before anything: the rest are on the way to it)
 			local dd = (w.area == area and px) and ((w.x - px) ^ 2 + (w.y - py) ^ 2) or 1e9
@@ -820,7 +842,7 @@ function ns.GuideGroupText(group, log)
 	end
 	local flat = {}   -- (every objective, one a line, in the same order)
 	for _, l in ipairs(each) do for _, x in ipairs(l) do flat[#flat + 1] = x end end
-	local place = best and (ns.ZoneName(best.area) or "") ~= "" and string.format("%s %.1f, %.1f", ns.ZoneName(best.area), best.x, best.y) or nil
+	local place = placeWords(best)
 	return table.concat(parts, ", "), table.concat(names, ", ") .. (place and (" · " .. place) or "") .. ns.GuideOnTheWay(best), best,
 		stepLines(flat)
 end
@@ -917,39 +939,40 @@ function ns.GuideTalkText(group, log)
 	local S = parse()
 	for _, g in ipairs(group) do
 		local Q = ns.Quest(g.st.q)
-		local name = Q and Q.name or ("quest " .. g.st.q)
+		local name = questShown(Q, g.st.q)
 		local part = chainPart(Q)
-		if part then name = name .. string.format(" (part %d)", part) end
-		if g.st.k == "a" and Q and Q.grp then name = name .. " (group quest)" end
-		if g.st.k == "a" and (S.later[g.st.q] or g.st.forLater) then name = name .. " (for later)" end
+		if part then name = name .. " " .. TF("(part {1})", part) end
+		if g.st.k == "a" and Q and Q.grp then name = name .. " " .. T("(group quest)") end
+		if g.st.k == "a" and (S.later[g.st.q] or g.st.forLater) then name = name .. " " .. T("(for later)") end
 		if g.st.k == "t" then ins[#ins + 1] = name else outs[#outs + 1] = name end
 		where = where or g.where or ns.GuideWhere(g.st, log[g.st.q])
 	end
-	local who = where and where.who or "the quest giver"
+	local who = where and where.who or T("the quest giver")
 	local use
 	for _, g in ipairs(group) do if g.st.k == "t" then use = use or useFirst(g.st.q) end end
-	local function n(k, t) return #t == 1 and (k .. " quest") or string.format("%s %d quests", k, #t) end
-	local what = (#ins == 0 and n("accept", outs)) or (#outs == 0 and n("hand in", ins)) or "hand in and accept"
-	what = use and string.format("use %s, then %s", use, what) or what
-	local title = (what:gsub("^%l", string.upper)) .. " at " .. who
+	local function n(k, t) return #t == 1 and T(k .. " quest") or TF(k .. " {1} quests", #t) end
+	local what = (#ins == 0 and n("accept", outs)) or (#outs == 0 and n("hand in", ins)) or T("hand in and accept")
+	what = use and TF("use {1}, then {2}", use, what) or what
+	-- (the first letter a capital: "{1} at {2}" may put who first in another language, "Gadrin: Quest annehmen")
+	local title = (TF("{1} at {2}", what, who):gsub("^%l", string.upper))
 	-- (a line each, hand-ins first: TALK_NAMES of them, then "+N more")
 	local rows = { title }
-	for _, x in ipairs(ins) do rows[#rows + 1] = x .. " · hand in" end
-	for _, x in ipairs(outs) do rows[#rows + 1] = x .. " · accept" end
+	for _, x in ipairs(ins) do rows[#rows + 1] = TF("{1} · hand in", x) end
+	for _, x in ipairs(outs) do rows[#rows + 1] = TF("{1} · accept", x) end
 	if #rows > TALK_NAMES + 2 then
 		local more = #rows - 1 - TALK_NAMES
 		for i = #rows, TALK_NAMES + 2, -1 do rows[i] = nil end
-		rows[#rows + 1] = string.format("+%d more", more)
+		rows[#rows + 1] = TF("+{1} more", more)
 	end
 	-- (TALK_NAMES of them, then "+N more": 2026-11-27, every text of a play-through: "Accept 14 quests from Field
 	-- Captain Arunnel" had all 14 names under it, ~690 characters)
 	local function list(t)
 		if #t <= TALK_NAMES + 1 then return table.concat(t, ", ") end
-		return table.concat(t, ", ", 1, TALK_NAMES) .. string.format(" +%d more", #t - TALK_NAMES)
+		return table.concat(t, ", ", 1, TALK_NAMES) .. " " .. TF("+{1} more", #t - TALK_NAMES)
 	end
-	local names = (#ins > 0 and #outs > 0) and ("hand in " .. list(ins) .. " · accept " .. list(outs))
+	local names = (#ins > 0 and #outs > 0) and TF("hand in {1} · accept {2}", list(ins), list(outs))
 		or list(#ins > 0 and ins or outs)
-	local place = where and (ns.ZoneName(where.area) or "") ~= "" and string.format("%s %.1f, %.1f", ns.ZoneName(where.area), where.x, where.y) or nil
+	local place = placeWords(where)
 	return title, names .. (place and (" · " .. place) or ""), where, rows
 end
 
@@ -1130,7 +1153,7 @@ function ns.GuideAsYouGo()
 				-- (as an instruction, "Loot Zhevra Hooves · 0/4": 2026-11-25 in game it was the log's "0/4 Zhevra Hooves")
 				local tmap = ns.ObjectiveTargetMap and ns.ObjectiveTargetMap(Q, e) or {}
 				local w, cnt = objectiveWords(Q, open, nil, nil, true, open and tmap[open])
-				x.text = w and (w .. cnt) or open or Q.name
+				x.text = w and (w .. cnt) or open or questShown(Q, e.id)
 			end
 			-- (mobs right beside you before one spread over the map: 2026-11-26 review, two spread quests in your log
 			-- hid the ones at hand)

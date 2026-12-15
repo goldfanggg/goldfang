@@ -704,7 +704,8 @@ end
 
 -- the step's why: each way's time, the one taken first (2026-12-05, the owner: "is walking to this trainer from camp
 -- taurajo genuinely faster than flying"), e.g. "Fly ~2 min (Omusa Thunderhorn → Thunder Bluff) · walk ~6 min · hearth
--- on cooldown". c: { walk, fly, ff, ft, hearth (seconds), hearthNote (words in place of the hearth's time) }
+-- on cooldown". c: { walk, fly, ff, ft, hearth (seconds), hearthNote (words in place of the hearth's time), teleport
+-- (seconds), teleTo (where it lands), boat, boatWhat }
 local function mins(secs) return "~" .. math.max(1, math.floor(secs / 60 + 0.5)) .. " min" end
 local function landing(fm)   -- (where a flight master's flight lands you, as your flight map names it: "Thunder Bluff")
 	local _, node = gameKnows(fm)
@@ -720,6 +721,8 @@ local function whyLine(pick, c)
 			parts[#parts + 1] = "walk " .. mins(c.walk)
 		elseif kind == "hearth" and (c.hearth or c.hearthNote) then
 			parts[#parts + 1] = c.hearth and ("hearth " .. mins(c.hearth)) or c.hearthNote
+		elseif kind == "teleport" and c.teleport then
+			parts[#parts + 1] = "teleport " .. mins(c.teleport) .. (c.teleTo and (" (to " .. c.teleTo .. ")") or "")
 		elseif kind == "boat" and c.boat then   -- ("the zeppelin to Grom'gol": "zeppelin ~4 min (to Grom'gol)")
 			local what, to = c.boatWhat:match("^the (%a+) to (.+)$")
 			parts[#parts + 1] = (what or "boat") .. " " .. mins(c.boat) .. (to and (" (to " .. to .. ")") or "")
@@ -730,7 +733,7 @@ local function whyLine(pick, c)
 	-- one not taken stays, it says why;
 	-- 2026-12-07, the text audit. A reason one can't be used, "hearth on cooldown", stays)
 	local won = c[pick]
-	for _, k in ipairs({ "fly", "walk", "hearth", "boat" }) do
+	for _, k in ipairs({ "fly", "walk", "hearth", "teleport", "boat" }) do
 		if k ~= pick then
 			local secs = c[k]
 			if not (won and secs and secs >= won and secs - won < 60) then add(k) end
@@ -755,6 +758,53 @@ local function flyToward(p, why)
 	local secs, f1, f2, _, walkS = quickest(me, p, known, nil, spd)
 	if not (f1 and f2 and walkS - secs > FLY_SAVES) then return nil end
 	return flyStep(f1, f2, whyLine("fly", { fly = secs, ff = f1, ft = f2, walk = walkS }) .. ", on the way to " .. why)
+end
+
+-- your class's own way home (2026-12-13, the classes' play-throughs: the route was only ever timed with a warrior, and a
+-- mage walked and flew to Orgrimmar's trainer and zeppelins with Teleport: Orgrimmar in the spellbook): a teleport is
+-- weighed as the hearth is, the cast and the load, then on from where it lands, and taken when it's the quickest way.
+-- No cooldown (a Rune of Teleportation each, 10 silver: in your bags, or it isn't offered). Where each lands: the game's
+-- spell target (cmangos spell_target_position, on the city's map by its NPCs). The game's: a mage learns Orgrimmar,
+-- Undercity, Stormwind and Ironforge at 20, Thunder Bluff and Darnassus at 30 (the portal trainers); a druid Teleport:
+-- Moonglade from the Moonglade quest at 10. Known is the spellbook's say (IsPlayerSpell), so no level is kept here.
+-- Measured (the play-through to 60, the route as 0.29.81 built it): a Troll mage 137.0 -> 133.9 h, Human 134.2 -> 128.8,
+-- Forsaken 136.4 -> 135.4, Gnome 134.3 -> 129.1 (14.8 h less in all; 34-47 teleports each); every other class the same
+local TELE_RUNE, TELE_SECS = 17031, 30   -- (the reagent; the 10 s cast and the load, the hearth's 30)
+local TELEPORTS = {
+	{ spell = 3567, side = "H", rune = true, to = { 1637, 38.6, 86.0 }, name = "Orgrimmar" },
+	{ spell = 3563, side = "H", rune = true, to = { 1497, 84.7, 16.3 }, name = "Undercity" },
+	{ spell = 3566, side = "H", rune = true, to = { 1638, 22.4, 16.5 }, name = "Thunder Bluff" },
+	{ spell = 3561, side = "A", rune = true, to = { 1519, 49.1, 87.0 }, name = "Stormwind" },
+	{ spell = 3562, side = "A", rune = true, to = { 1537, 25.5, 8.4 }, name = "Ironforge" },
+	{ spell = 3565, side = "A", rune = true, to = { 1657, 38.9, 81.4 }, name = "Darnassus" },
+	{ spell = 18960, side = "B", to = { 493, 56.3, 32.5 }, name = "Moonglade" },
+}
+for _, tp in ipairs(TELEPORTS) do tp.pt = pt(tp.to); tp.pt.who = "Teleport: " .. tp.name end
+ns.TELEPORTS = TELEPORTS   -- (tests, the play-through)
+-- the teleports you can cast now: known, your side's, a rune in your bags where it takes one (a list not to be changed)
+local tpOut = {}
+local function teleports()
+	if not IsPlayerSpell then return NONE end
+	for k in pairs(tpOut) do tpOut[k] = nil end
+	local runes
+	for _, tp in ipairs(TELEPORTS) do
+		if (tp.side == "B" or tp.side == side()) and IsPlayerSpell(tp.spell) == true then
+			if tp.rune and runes == nil then
+				runes = C_Item and C_Item.GetItemCount and C_Item.GetItemCount(TELE_RUNE) or 0
+			end
+			if not tp.rune or (runes or 0) > 0 then tpOut[#tpOut + 1] = tp end
+		end
+	end
+	return tpOut
+end
+ns.TravelTeleports = teleports   -- (tests)
+local function teleStep(tp, why)
+	local s = special("teleport", "tele" .. tp.spell, "Teleport to " .. tp.name, nil, why)
+	if s then
+		s.special.to = tp.pt
+		s.special.spell = tp.spell
+	end
+	return s
 end
 
 function ns.TravelSteps(target, here, log)
@@ -792,6 +842,18 @@ function ns.TravelSteps(target, here, log)
 				if y then y = y + (between(to, target) or 0) end
 				if fc == pc and toc == tc and y and (not by or y < by) then best, by = tr, y end
 			end
+		end
+		-- (your teleport to that continent, when it lands nearer than the crossing gets you, straight lines both: 2026-12-13)
+		local spd0 = pace()
+		local tBest, tBy
+		for _, tp in ipairs(teleports()) do
+			local b = between(tp.pt, target)
+			if b and (not tBy or b < tBy) then tBest, tBy = tp, b end
+		end
+		if tBest and (not by or TELE_SECS + tBy / spd0 + SWITCH_SECS < BOAT_SECS + by / spd0) then
+			local s = teleStep(tBest, whyLine("teleport", { teleport = TELE_SECS + tBy / spd0, teleTo = tBest.name,
+				boat = by and (BOAT_SECS + by / spd0), boatWhat = best and best.what }))
+			if s then out[#out + 1] = s; return out end
 		end
 		if best then
 			local from = pt(best.from)
@@ -850,7 +912,13 @@ function ns.TravelSteps(target, here, log)
 		end
 	end
 	docks = docks or NONE
-	if not (hearthMay or flyMay or docks[1]) then return out end   -- (on foot: nothing else could be quicker)
+	-- (your teleports, as the hearth: its cast and load and the straight line on from where it lands, 2026-12-13)
+	local tps, teleMay = teleports(), nil
+	for _, tp in ipairs(tps) do
+		local b = between(tp.pt, target)
+		if b and TELE_SECS + b / spd + minSaves < worst then teleMay = true; break end
+	end
+	if not (hearthMay or flyMay or docks[1] or teleMay) then return out end   -- (on foot: nothing else could be quicker)
 	-- the walk itself on the ground first, one search to the step (the flight masters' only when a way could still beat
 	-- it: 2026-12-05, the speed check, a level 60's every step 300+ yd off searched to every flight path known). While
 	-- it's worked out, straight lines all round, and no other search started
@@ -861,12 +929,19 @@ function ns.TravelSteps(target, here, log)
 	if walkG then
 		hearthMay = hearthMay and HEARTH_SECS + hy / spd + minSaves < walkG
 		flyMay = flyMay and floor + FLY_SAVES < walkG
+		if teleMay then
+			teleMay = nil
+			for _, tp in ipairs(tps) do
+				local b = between(tp.pt, target)
+				if b and TELE_SECS + b / spd + minSaves < walkG then teleMay = true; break end
+			end
+		end
 		for k = #docks, 1, -1 do
 			local d = dockOf(docks[k])
 			local a, b = ns.ArrowBearing(d.from), between(d.to, target)
 			if not (a and b and a / spd + BOAT_SECS + b / spd + 120 < walkG) then table.remove(docks, k) end
 		end
-		if not (hearthMay or flyMay or docks[1]) then return out end
+		if not (hearthMay or flyMay or docks[1] or teleMay) then return out end
 	end
 	local legs = flyMay and known or NONE
 	local homeLegs = #known >= 2 and known or NONE
@@ -885,7 +960,17 @@ function ns.TravelSteps(target, here, log)
 	local walkT = walkS or yards / spd
 	secs = secs or walkT
 	local hearth = hearthMay and fromHome and (HEARTH_SECS + fromHome) or nil
-	local c = { walk = walkT, fly = flyS, ff = ff, ft = ft }
+	-- (the teleport whose landing gets you there soonest, on foot or by a flight from it: straight lines, as no walk on
+	-- the ground is searched from a landing; a teleport taken saves minutes, not seconds)
+	local tele, teleTp
+	if teleMay then
+		for _, tp in ipairs(tps) do
+			local s2 = quickest(tp.pt, target, homeLegs, true, spd)
+			if s2 and (not tele or TELE_SECS + s2 < tele) then tele, teleTp = TELE_SECS + s2, tp end
+		end
+		if ns.GuideSlice then ns.GuideSlice("travel: your teleports") end
+	end
+	local c = { walk = walkT, fly = flyS, ff = ff, ft = ft, teleport = tele, teleTo = teleTp and teleTp.name }
 	if have and home and left and left > 0 then c.hearthNote = "hearth on cooldown (" .. mins(left) .. ")" end
 	-- (the hearth only when it saves a real amount, and nothing in the next hour of the route is a better use of it)
 	if hearth then
@@ -937,9 +1022,16 @@ function ns.TravelSteps(target, here, log)
 	-- the straight line (2026-12-05, Camp Taurajo to Thunder Bluff: round the mesa and up the lift)
 	local flyT = mine and theirs and (walkT - secs > FLY_SAVES) and secs or nil
 	local pick = (hearth and hearth < (flyT or walkT)) and "hearth" or flyT and "fly" or "walk"
+	-- (a teleport when it saves what the hearth must on the quickest other way: the hearth kept for later)
+	if tele and tele + minSaves <= math.min(hearth or math.huge, flyT or math.huge, walkT) then pick = "teleport" end
 	-- the choice shown sticks for this step: the other way only once it's SWITCH_SECS quicker, or this one can't be done
 	-- (2026-12-04: "Fly to The Barrens" and "Hearth to The Crossroads" three seconds apart at the flight master)
-	pick = ns.TravelPick(placeKey(target), pick, { hearth = hearth, fly = flyT, walk = walkT })
+	pick = ns.TravelPick(placeKey(target), pick, { hearth = hearth, fly = flyT, walk = walkT, teleport = tele })
+	if pick == "teleport" then
+		local s = teleStep(teleTp, whyLine("teleport", c))
+		if s then out[#out + 1] = s end
+		return out
+	end
 	if pick == "hearth" then
 		local s = special("hearth", "hearth", "Hearth to " .. (home.name or "your inn"), nil, whyLine("hearth", c), HEARTHSTONE)
 		if s then out[#out + 1] = s end
@@ -951,7 +1043,7 @@ function ns.TravelSteps(target, here, log)
 		return out
 	end
 	-- (said when another way came close: within WHY_NEAR seconds or half the walk; a hearth three times the walk isn't news)
-	local alt = math.min(c.fly or math.huge, c.hearth or math.huge, c.boat or math.huge)
+	local alt = math.min(c.fly or math.huge, c.hearth or math.huge, c.boat or math.huge, c.teleport or math.huge)
 	if alt < walkT + math.max(WHY_NEAR, walkT / 2) then walkWhy = whyLine("walk", c) end
 	return out
 end

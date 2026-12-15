@@ -142,6 +142,7 @@ def test_flip_results_in_the_summary_and_details():
 
 def test_every_ah_purchase_is_logged_with_why():
     L, ns, label, calls = open_ah()
+    ns.SetPlanBuy(True)   # (the plan's mats, added: 2026-12-14)
     ns.AHTab("buy")
     ns.AHClick()
     L.execute("MOCK.fire('COMMODITY_PRICE_UPDATED', 290, 1160)")

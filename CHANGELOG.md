@@ -2,6 +2,137 @@
 
 ## Unreleased
 
+## 0.29.92 (2026-12-15): the Gold tab's goal, and a quicker plan while you shop
+
+### Changed
+- The Gold tab shows your goal and its bar at the top of the box; the title bar has only the tabs.
+- On the Gold tab in a city or an inn, the gold plan is worked out again 2 s after your money or bags change (PLAN_SHOP), with its own redraw; elsewhere it waits PLAN_SOON as before.
+
+### Fixed
+- The Gold tab's goal ran under the gear in the title bar.
+- A vendor buy stayed on the Gold tab for 10 s or more with the guide on.
+
+## 0.29.91 (2026-12-15): a crafting plan you can follow, and room in your bags
+
+### Added
+- Crafting batches are set: the checklist's batch stays as first shown (crafts, counts, mats) till you've crafted past it, the gold share changes or 7 days pass (GoldfangDB.craftBatch); the next is worked out then.
+- The companion's climb keeps the recipes its last plan chose unless another is 20% cheaper a point (profplan STICK, prof_plan_last), and the next batch says when one gave way ("Changed: ... instead of ...").
+- Bag steps on the crafting checklist: at 4 free slots or under, "Not needed for the climb: sell it" first and "Put in the bank" for mats only later steps use; buy steps say when they won't fit.
+
+### Changed
+- Without the companion, the welcome's sharing choices are one sentence saying sharing needs it, and Start needs no pick.
+
+### Fixed
+- The buy list grew after you bought a batch: the share of your gold was worked out again at each look, and mats in your bags cost nothing.
+
+## 0.29.90 (2026-12-14): the Gold tab, gold only
+
+### Changed
+- The guide box's Gold tab is gold only: no quest list, drops, questions, "Also here" or "As you go"; "No gold steps right now" when there are none.
+
+### Fixed
+- The guide box's rows overlapped when their text wrapped: a reused row was measured at the last one's width.
+- The guide box's goal in the title bar ran over Details and the gear; it stops at Details now.
+
+## 0.29.89 (2026-12-14): the right trainer, the real cheapest price, and your crafting mats kept
+
+### Added
+- Details > Settings > Money and AH > Keep mats for my professions (on): the Post tab and the sell lists keep every mat your climbs still need to their caps, and what those are made from (ns.CraftKeep); the Post tab lists them under "Kept for <profession>".
+
+### Fixed
+- A profession rank's trainer is one who teaches it: Karn Stonehoof's list stops at Journeyman, so Expert Blacksmithing is Saru Steelfury's (classic_prof_rank, import v22; "<profession> <rank>" services in Quests.lua). The trainer line, Train here, the guide's trainer stop and /gf near use them.
+- The cheapest other listing counts stacks (an item's buyout is per unit): Golden Rods were posted at 34s 97c over stacks at 27s 50c.
+- Only a stretch added to the Buy tab kept its mats off the Post tab.
+
+## 0.29.88 (2026-12-14): the guide box's Leveling and Gold tabs
+
+### Added
+- The guide box has two tabs, Leveling and Gold (GoldfangDB.settings.boxTab, kept): Gold is the gold box with the guide on, your goal in its title and your crafting climb's next craft opening its list; a fight shows Leveling.
+
+## 0.29.87 (2026-12-14): your crafting list beside you, the guide box always within reach
+
+### Added
+- The skill-up panel beside a profession window lists that profession's whole next stretch (Details > Crafting's checklist), and opens on its own from a guide box row while you're in a city or an inn (ns.ProfClimbRow, ns.ProfCoachOpen).
+- The guide box's way back: while it's hidden, the minimap button's click brings it back (its tooltip says so), Details' title bar has a "Guide box" button, and Key Bindings has "Goldfang: show or hide the guide box"; its x and - say what they do.
+
+### Changed
+- The AH panel's Buy tab holds only what you added: your crafting climb's mats, and the gold plan's once you click Today's "Buy on the AH" step (ns.PlanBuyOn).
+- The speed check measures a failing scene again at three load timings for both versions and compares each one's best (dryrun.run's shift): a moment's work swung by a guide pass with load-time work alone.
+
+### Fixed
+- The skill-up panel's text ran out of its box when the next craft's mats took three lines.
+- The crafting countdown searched your plans on every spell cast; the climbs' recipes are read once per plan.
+
+## 0.29.86 (2026-12-14): crafting you can follow: countdowns, waiting steps, fewer wasted crafts
+
+### Added
+- The crafting step you're on counts down as you craft (the game's cast of the step's recipe, GoldfangDB.crafted at your rank), and says "1 more" past its count.
+- A mat the Buy tab skips as over your max (remembered 6 h, or until your scan sees it at your max) makes the steps that need it wait; the checklist says what to gather instead (ns.GatherHint: "mine Tin Veins instead (Thousand Needles)") and the rest are yours meanwhile ("from N" where your skill can't learn it yet).
+- When buying a mat beats making it from what you hold (profplan's buyOver), the buy tooltip says why and a "Post your X" step follows; the Post tab lists it.
+- Escape closes Details and the Report windows (UISpecialFrames); closed that way, Details stays closed at the next login.
+
+### Changed
+- Crafting climbs (wowgold.profplan): a point's profit counts once, not once a craft; each craft costs your time (CRAFT_EFFORT, 3c a level); AH resale counts at 85% (RESALE_SURE) when choosing. The owner's climb from 103: Copper Claymore and Copper Dagger x20 for a point each gone, 64 crafts to 150; from 88, 99 -> 89 crafts and ~0.7g less in mats.
+
+## 0.29.85 (2026-12-14): mailboxes counted right, crafting within your mount money
+
+### Added
+- Goldfang's own mailbox record (GoldfangDB.mailbox): each character's mailbox as last opened, plus what's mailed to it since (Goldfang's sends and any other, through the game's SendMail); the companion counts mail from it (analytics.goldfang_mailboxes) over the inventory addon's, whose mail record on this client adds what's sent and never takes out what's collected (the owner's bank: 210 Coarse Stone listed in an empty mailbox).
+- Crafting while saving for a mount (Details > Settings > Money and AH): with Mount money on and short, a climb spends a share of your gold at a time (a third by default; a quarter, half or all), and the checklist says so.
+
+### Fixed
+- A crafting climb used stock to make more of what you already held spare (the owner at 88: Coarse Grinding Stone x18 at 5% beside "sell 15 Coarse Grinding Stone").
+
+## 0.29.84 (2026-12-14): post from your scan, Mining for riding at 40, less memory
+
+### Added
+- The play-through models gathering (GF_GATHER: Skinning, Mining, Herbalism; wowgold.gathersim from the Classic dump: skill needed and gained, node uses, failures, loot at AH prices, fees and tools). Eight races with loot posted: Mining from level 1 has the Alliance riding at 40 (42 without) for ~1.1 h more each to 60; the Horde rides at 40 with or without.
+- Riding at 40: without a bank alt, the mount line and the Gold page say to post loot and suggest one (Details > Settings > Bank and alts), as a bank alt turns Mount money's auction house stops into mailbox stops.
+
+### Changed
+- The post list: an item a Scan prices saw in the last 15 minutes is ready at its price or held at once, with no search of its own.
+- Gathering advice (welcome window, trainer stops): Mining, Skinning, Herbalism in the order they paid gathered along the route, and for the Alliance that Mining from level 1 is what gets riding at 40.
+- Crafting climbs: a later step's mats are made first only while yellow or better and for the next stretch; the stock-first rule no longer takes points costing over 3x the best other way; such steps say "keep them" and stay off the sell lists. Recipes whose reference data starts orange at 1 start at their trainer's skill.
+- Memory: only your side's and class's part of the quest data is kept after login; node zones and camp elites are read on first use. Fresh install 7,299 -> 7,033 KB.
+- The level 40 mount's shortfall says to post loot, not farm (no farm stops before 60 since 0.29.83).
+
+### Fixed
+- Vendor flips: Moonglade counted as a level 1 zone (now 48; a druid's teleport from 10), and a bank character was sent across the world (now only vendors where it stands).
+- Mail to the bank sent mats your own profession climb uses (the owner's Coarse Stone), and the bank was then told to mail them back.
+- A character's "Mail X to Y" errands went by what it held at the companion's last look (the owner's bank, "Mail Coarse Stone x129", had none); now by its bags and bank, and the alts' counts in a climb say how old they are.
+
+## 0.29.83 (2026-12-14): riding sooner from your loot, crafting from what you hold, the way round rocks
+
+### Added
+- The play-through prices kill loot worth posting at the auction house (GF_LOOT=ah; wowgold.killtime's loot_ah from the release's price snapshot: tradeable, sells at least once a day, the region's sale price less the cut) and plays Mount money's farm stops (GF_FARM=0 to skip). Eight races, warrior, to 60: 1169.0 -> 1146.5 h with loot posted; riding at 40 (Horde) and 42 (Alliance), was 47 and 48.
+
+### Changed
+- Mount money is on unless a character turned it off (not for a bank character); its quests after 60 join the route from level 40 (fresh-install memory).
+- Mount money's farm stops: none for the level 40 mount, and for the level 60 one from 60 only; bag items worth posting count toward what's short. Played, the stops had cost 61 h on eight races' time to 60 and bought riding a level sooner at best.
+- Got an hour?: the price scan comes with any auction house step (posting, flips, crafts), not only with something to post.
+- Crafting plans (wowgold.profplan): the profession you level makes mats from what you hold (Rough Grinding Stone from Rough Stone), every smelt your Mining can do is kept for ore picked up later, and a mat the climb uses that your profession makes is made first, as a step, while it gives skill-ups (two passes; the addon's checklist nets them off its buy list). Stock those recipes use is no longer on the sell list.
+- WalkData.lua's runs are written shorter ("~", "^" or "|" by the count's length): 82.6 -> 78.2 KB with the discs in; the fresh install 7,283 -> 7,290 KB.
+
+### Fixed
+- The arrow and the map's lines went straight into rocks too small for the walking map's 50-yard cells (2026-12-14, the owner in Thousand Needles at 36.6,46.4 heading for Motega Firemane: the mesa there is one of the game's models, the terrain under it flat). tools/terrain.py now reads the models' solid faces (tools/models.py solid_faces) and puts each rock standing in open ground in WalkData.lua as a disc (3,282 of them); Walk.lua's WalkLineOpen and the way drawn keep 2.5 yards clear of them and go round. On 18,000 random lines across 45 zones, lines through 13+ yards of a model's rock that the map called open: 844 of 1,024 -> 175. The walk's length (travel times, the planner's walk ratios, route timing) is unchanged.
+- The owner's Blacksmithing at 36-38: 79 Rough Grinding Stones to buy with 160 Rough Stone held (and the stone on the sell list), Silver Bars to buy with Silver Ore mined after the companion's run, and daggers ahead of the grinding stones the climb needed.
+
+## 0.29.82 (2026-12-14): other languages, every class, the addon on its own
+
+### Added
+- Non-English clients (deDE, frFR, esES/esMX, ruRU, ptBR): the guide's own words through ns.T/ns.TF (Locale.lua; machine translations awaiting a native speaker's check; on-screen labels such as Details and Report kept in English), and quest, item, NPC and zone names as the game gives them, learned per language in GoldfangDB.names (bounded). Only the client's language is built; English clients unchanged.
+- Mage teleports in the travel clock (Travel.lua): a known teleport to your side's city with a Rune of Teleportation in the bags, weighed as the hearth is and against the boat. Play-through to 60: mages 1.0-5.4 h quicker each.
+- A paladin's or warlock's level 40 mount quests come next once they can be taken (GuideOrder.lua MOUNT_QUESTS; wowgold.goldmethods CLASS_MOUNT_QUESTS_40 the twin): rides at 40, not 44; 0.7-3.3 h quicker each.
+
+### Changed
+- A route zone over the sea with 1-2 quests open waits while a zone on your side with 8+ open is within the route's next 200 steps (GuideOrder.lua thinFar). Eight races to 60: 1178.3 -> 1170.1 h (the Alliance quicker, the Horde the same); time to 25 the same.
+- Without the companion: Today says the region prices came with Goldfang, the Gold page's hour plan explains an empty plan and asks for a scan only with something to post, Where gold pays lists gathering and farms at your level, Plan shows your goal and progress, the tour and welcome promise only what works, and the class quest list is your race's.
+- Reputation, the gray quest range and group size on the newer calls (C_Reputation.GetFactionDataByID, UnitQuestTrivialLevelRange, GetNumGroupMembers).
+
+### Fixed
+- The trainer line sent the Alliance to the list's first trainer: Today.lua read a global `side` that was never set. Tests now fail on new globals and on lowercase names read as globals.
+- The play-through never opened a flight map, so flight masters were never learned after town hand-ins (it over-counted about 9 h on eight races); a flight taken now counts as one seen.
+
 ## 0.29.81 (2026-12-13): no deprecated game calls
 
 ### Changed

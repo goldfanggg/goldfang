@@ -41,6 +41,25 @@ local OBJ_WIDE = 250   -- yards: objectives this near go first when the step is 
 local CLASS_HERE, CLASS_PASS = 300, 300
 local CLASS_SCAN = 40   -- route steps looked at for where it passes a class quest (each is a where worked out)
 local CLASS_FAR_SCAN = 400   -- ...and for one in another zone, the route's steps until it gets there (2026-12-01)
+-- ...but your class mount's quests at 40 (a paladin's Warhorse, a warlock's Felsteed: no gold and no riding needed, the
+-- mount and its riding with them; wowgold.goldmethods' CLASS_MOUNT_QUESTS_40 the last of each, these the whole chains)
+-- once you've done the place you're at, wherever they are: every level walked without one is a level at on-foot pace.
+-- 2026-12-13, the classes' play-throughs: left for the route to pass them (CLASS_SCAN, CLASS_FAR_SCAN), the Felsteed
+-- and the Tome of Nobility came at 44. Next instead, every one rides at 40: to 60, a Human paladin 146.6 -> 144.3 h, Dwarf
+-- 146.9 -> 144.6, Forsaken 154.2 -> 153.5; a Human warlock 122.3 -> 119.0, Gnome 124.0 -> 120.8, Orc 126.7 -> 125.0,
+-- Forsaken 124.2 -> 121.9 (15.8 h less in all)
+-- (each step: the chain's last quest, the one that gives the mount; first only when your race can take that one. On
+-- Forever a paladin is a Human, Dwarf or Forsaken (2026-12-14, the owner: no Tauren paladins), so the Alliance's is The
+-- Tome of Nobility and the Horde's A Paladin's Steed, the Forsaken's alone)
+local MOUNT_QUESTS = { [3631] = 4490, [4487] = 4490, [4488] = 4490, [4489] = 4490, [4490] = 4490,   -- Summon Felsteed
+	[4485] = 1661, [4486] = 1661, [1661] = 1661,   -- The Tome of Nobility
+	[97022] = 94971, [94971] = 94971 }   -- Report to Danitha, A Paladin's Steed
+GS.MOUNT_QUESTS = MOUNT_QUESTS   -- (tests)
+local function mountStep(st)
+	local last = st and MOUNT_QUESTS[st.q]
+	local Q = last and ns.Quest and ns.Quest(last)
+	return Q ~= nil and not (Q.races and ns.RaceIn and not ns.RaceIn(Q.races))
+end
 
 -- training before a long trip (where else training goes: GuideTrain.lua's TRAIN_HERE, TRAIN_BEHIND)
 -- ...or first when the trainer's within TRAIN_TRIP yards and the route's next step is TRAIN_TRIP_X times as far or more (or
@@ -584,6 +603,48 @@ local function nearestOf(key, todo, log)
 end
 ns.GuideZoneStick = { share = STICK_SHARE, look = STICK_LOOK, near = STICK_NEAR, reset = function() lastZone = nil end }   -- (tests)
 
+-- a zone over the sea with only THIN_QUESTS or fewer of its quests open isn't a crossing of its own while the route has a
+-- zone on your side of the sea with THIN_ALT or more open within its next THIN_AHEAD steps: that zone first, and the
+-- few over the sea are done when the route next crosses (still the route's first then, they're the first zone you go to
+-- over there; with no such zone on your side, the crossing's made). 2026-12-13, the 40-60 dig: the guide took a boat
+-- for a zone whose quests it had mostly done on a visit before (the route plans a visit for levels you reach sooner in
+-- play), a Human's Booty Bay for Catelyn the Blade's two quests at 45, between Desolace and Feralas, and back. Played to
+-- 60 (8 races, warrior), on three routes: 1178.3 -> 1169.0 h, 1194.1 -> 1187.6, 1178.4 -> 1175.9 (the Alliance 0.4-2.7
+-- h quicker each, the Horde the same to 0.1 h); time to 25 the same. Tried: 3 and 4 (1174.1, the Horde up to 5 h
+-- slower: a capital's hand-ins put off), 1 (1172.5), THIN_ALT 5, 10, 12 (1180.6, 1179.6, 1177.5), THIN_AHEAD 120, 400,
+-- 1000 (1174.1 with 3, 1171.1, 1171.1); from level 40 only (3: 1180.8)
+local THIN_QUESTS, THIN_ALT, THIN_AHEAD = 2, 8, 200
+local function legPlace(t, log)
+	local w = t.where
+	if not w and ns.GuideText then
+		local _, _, ww = ns.GuideText(t.st, log and log[t.st.q])
+		w = ww
+	end
+	return w
+end
+local function thinFar(L, legs, todo, log)
+	if not (L and L.area and L.n <= THIN_QUESTS and ns.WorldPos and ns.PlayerWorld) then return nil end
+	local mc = ns.PlayerWorld()
+	local w, i0
+	for _, t in ipairs(todo) do
+		if t.key == L.key then
+			w, i0 = legPlace(t, log), t.i
+			if w then break end
+		end
+	end
+	local lc = w and ns.WorldPos(w)
+	if not (mc and lc and lc ~= mc and i0) then return nil end
+	for _, t in ipairs(todo) do
+		if t.i > i0 + THIN_AHEAD then break end
+		local A = legs[t.key]
+		if A and A ~= L and A.area and A.n >= THIN_ALT then
+			local aw = legPlace(t, log)
+			if aw and ns.WorldPos(aw) == mc then return A end
+		end
+	end
+end
+ns.GuideThinFar = { quests = THIN_QUESTS, alt = THIN_ALT, ahead = THIN_AHEAD }   -- (tests)
+
 function ns.GuideChooseZone(legs, todo, here, level, name, log)
 	local xpMax = UnitXPMax and UnitXPMax("player") or 0
 	if type(xpMax) ~= "number" then xpMax = 0 end
@@ -640,6 +701,12 @@ function ns.GuideChooseZone(legs, todo, here, level, name, log)
 		elseif todo[1] then
 			chosen = legs[todo[1].key]
 			why = "next on your route, " .. name(chosen)
+			local alt = thinFar(chosen, legs, todo, log)
+			if alt then
+				why = "next on your route on this side of the sea, " .. name(alt) .. ": " .. name(chosen)
+					.. " has only a quest or two open, done when the route next crosses"
+				chosen = alt
+			end
 		end
 		best = nil
 	elseif cur and (not best or best == cur or cur.rate >= best.rate * (1 - MARGIN)) then
@@ -700,7 +767,8 @@ function ns.GuideClassPlaces(order, clsHere, clsAway, zoneEnd, log)
 				end
 			end
 		end
-		if c.where and ns.YardsBetween then
+		local mount = not c.train and mountStep(c.st)
+		if c.where and ns.YardsBetween and not mount then
 			for k = #clsHere + 1, #order do
 				local u = order[k]
 				if not u.special and u.key ~= "class" then
@@ -720,7 +788,7 @@ function ns.GuideClassPlaces(order, clsHere, clsAway, zoneEnd, log)
 		-- there), not a trip now. 2026-12-01 in game, the owner, a level 10 warrior in Mulgore sent 3,491 yards to
 		-- Veteran Uzzek in the Barrens: "do I need to run there now? wouldn't it be better to get Thunder Bluff flight
 		-- path". The route's Barrens steps were more than CLASS_SCAN steps on
-		if not at and c.where and not c.train and c.where.area ~= myArea() then
+		if not at and c.where and not c.train and not mount and c.where.area ~= myArea() then
 			local first, inZone, looked2 = nil, 0, 0
 			for k = #clsHere + 1, #order do
 				local u = order[k]
@@ -751,6 +819,8 @@ function ns.GuideClassPlaces(order, clsHere, clsAway, zoneEnd, log)
 		elseif at then
 			after[at] = after[at] or {}
 			table.insert(after[at], c)
+		elseif mount then   -- (your mount: next, on this continent or not)
+			now1[#now1 + 1] = c
 		elseif c.train then   -- (behind: after this place; else when the route passes a trainer)
 			if c.special.behind then tail[#tail + 1] = c else far[#far + 1] = c end
 		elseif why == "on another continent" then

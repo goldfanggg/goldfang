@@ -171,6 +171,26 @@ function GetRealmName() return "CAMWOW US1 Realm 5 PvE" end
 -- the client's language (2026-11-30: tests/test_locale.py runs the guide and professions on "deDE" and others)
 MOCK.locale = "enUS"
 function GetLocale() return MOCK.locale end
+-- the names the game gives in the client's language (2026-12-13, Locale.lua): MOCK.names.q/i/area[id]. A quest's title
+-- and an item's name come once loaded, as in game: asked for (RequestLoad...), they arrive with MOCK.deliverNames(),
+-- which fires QUEST_DATA_LOAD_RESULT and GET_ITEM_INFO_RECEIVED; MOCK.namesLoaded marks one the client has already.
+-- MOCK.useNames() puts the calls in place (after a test's own C_QuestLog: tests set that table whole)
+MOCK.names, MOCK.namesLoaded, MOCK.namesAsked = { q = {}, i = {}, area = {} }, { q = {}, i = {} }, { q = {}, i = {} }
+function MOCK.useNames()
+	C_QuestLog = C_QuestLog or {}
+	C_QuestLog.GetTitleForQuestID = function(id) if MOCK.namesLoaded.q[id] then return MOCK.names.q[id] end end
+	C_QuestLog.RequestLoadQuestByID = function(id) MOCK.namesAsked.q[id] = true end
+	C_Item.GetItemNameByID = function(id) if MOCK.namesLoaded.i[id] then return MOCK.names.i[id] end end
+	C_Item.RequestLoadItemDataByID = function(id) MOCK.namesAsked.i[id] = true end
+	C_Map = C_Map or {}
+	C_Map.GetAreaInfo = function(id) return MOCK.names.area[id] end
+end
+function MOCK.deliverNames()
+	local asked = MOCK.namesAsked
+	MOCK.namesAsked = { q = {}, i = {} }
+	for id in pairs(asked.q) do MOCK.namesLoaded.q[id] = true; MOCK.fire("QUEST_DATA_LOAD_RESULT", id, MOCK.names.q[id] ~= nil) end
+	for id in pairs(asked.i) do MOCK.namesLoaded.i[id] = true; MOCK.fire("GET_ITEM_INFO_RECEIVED", id, MOCK.names.i[id] ~= nil) end
+end
 function GetRealZoneText() return "The Barrens" end
 function strtrim(s) return (s:gsub("^%s+", ""):gsub("%s+$", "")) end
 DEFAULT_CHAT_FRAME = { AddMessage = function(_, m) table.insert(MOCK.chat, m) end }

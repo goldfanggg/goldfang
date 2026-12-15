@@ -70,6 +70,62 @@ local function skills()
 	return out
 end
 
+-- a mat you could gather yourself instead of buying it: { prof, node, need, area } for a node your Mining or Herbalism
+-- reaches (in the zone you're in if it has one, else the zone with most of them around your level), { prof =
+-- "Skinning", mobs = { lo, hi } } for leather, or nil (2026-12-14, the owner, Coarse Stone over his max on the AH with
+-- Mining 131: "yes add that")
+local LEATHER = { [2318] = { 10, 25 }, [2319] = { 20, 35 }, [4234] = { 30, 45 }, [4304] = { 40, 55 }, [8170] = { 50, 60 } }
+function ns.GatherFor(item)
+	local sk = skills()
+	local level = UnitLevel and UnitLevel("player") or 1
+	local here = ns.MyArea and ns.MyArea()
+	local zl = ns.qdb and ns.qdb.zoneLevel or {}
+	local best
+	local function consider(prof, node)
+		local row = ns.NodeRow and ns.NodeRow(node)
+		local need = row and row.need or 1
+		if not (sk[prof] and sk[prof] >= need) then return end
+		local area, score = nil, -1
+		for _, z in ipairs(row and row.zones or {}) do
+			local zlv = zl[z.area]
+			if z.area == here or not zlv or math.abs(zlv - level) <= 10 then
+				local v = (z.area == here and 1e6 or 0) + (z.count or 0)
+				if v > score then area, score = z.area, v end
+			end
+		end
+		if not best or (area and not best.area) or (area and best.area and score > best.score) then
+			best = { prof = prof, node = node, need = need, area = area, score = score }
+		end
+	end
+	for node, ids in pairs(MINING) do
+		for _, id in ipairs(ids) do if id == item then consider("Mining", node) end end
+	end
+	for node, id in pairs(HERBS) do if id == item then consider("Herbalism", node) end end
+	local lv = LEATHER[item]
+	if not best and lv and sk.Skinning and level >= lv[1] - 5 then best = { prof = "Skinning", mobs = lv } end
+	return best
+end
+-- the same in words: "mine Tin Veins instead (Thousand Needles)", or nil. (Kept HINT_KEEP seconds an item: the
+-- crafting checklist asks on each redraw, and with Details open on it in a fight that was +21% work questing in a camp,
+-- 0.29.86's build's speed check)
+local HINT_KEEP = 120
+local hintKept, hintAt = {}, 0
+local function gatherHint(item)
+	local g = ns.GatherFor(item)
+	if not g then return nil end
+	if g.prof == "Skinning" then return string.format("skin beasts of level %d to %d instead", g.mobs[1], g.mobs[2]) end
+	local zone = g.area and ns.ZoneName and ns.ZoneName(g.area)
+	return string.format("%s %s instead%s", g.prof == "Mining" and "mine" or "gather",
+		g.prof == "Mining" and (g.node .. "s") or g.node, (zone and zone ~= "") and (" (" .. zone .. ")") or "")
+end
+function ns.GatherHint(item)
+	local now = GetTime and GetTime() or 0
+	if now - hintAt > HINT_KEEP then hintKept, hintAt = {}, now end
+	local v = hintKept[item]
+	if v == nil then v = gatherHint(item) or false; hintKept[item] = v end
+	return v or nil
+end
+
 -- a node's worth to you: copper a node, its profession ("Mining" or "Herbalism"), the skill it needs; nil if it isn't one
 function ns.NodeValue(name)
 	if type(name) ~= "string" then return nil end
@@ -308,6 +364,13 @@ end
 -- it"); else today's, and that it speeds up as you level
 local NOW_OK, LATER_BETTER = 40, 1.5
 local function shortWords(m)
+	-- (riding at 40: posting your loot, not farming. 2026-12-14, the play-through with loot posted and farm stops played:
+	-- the Horde rides at 40 and the Alliance at 42 from loot alone, and an hour's farming bought riding a level sooner at
+	-- best; the owner, "go with option 1": no farm stops before 60)
+	if m.level ~= 60 then
+		return "Post the loot that sells on the auction house instead of selling it to a vendor. That is what gets most "
+			.. "players riding at 40."
+	end
 	local f, h = m.farm, m.hours
 	if f and h and h <= NOW_OK then
 		return string.format("~%s of %s at ~%s an hour", hoursText(h), f.name or "farming", plain(f.gph))
@@ -326,6 +389,18 @@ local function shortWords(m)
 	return nil
 end
 ns.MountShortWords = shortWords   -- (tests)
+
+-- the bank alt tip, while you save for riding at 40 and have no bank character of yours: { title, sub } or nil
+-- (2026-12-14, the owner: "keep in mind we can also mail to a bank alt if it's set to save the AH trip", then "work on
+-- the riding at 40 bank alt message": with one, Mount money's auction house stops are mailbox stops, Visit.lua)
+function ns.MountBankTip(m)
+	if not (m and m.level ~= 60 and not m.what and (m.short or 0) > 0) then return nil end
+	local me = ns.PlayerName and ns.PlayerName()
+	if (ns.IsBank and me and ns.IsBank(me)) or (ns.BankCharacter and ns.BankCharacter()) then return nil end
+	return { title = "Save the trips to the auction house",
+		sub = "Make one of your characters your bank alt. Goldfang then has you mail your loot to it from any mailbox, "
+			.. "and the bank alt posts it." }
+end
 
 -- "38g/100g" for the status line, and its hover lines
 function ns.MountLine()
@@ -346,6 +421,8 @@ function ns.MountLine()
 	if m.short > 0 then
 		local w = shortWords(m)
 		tip[#tip + 1] = string.format("~%s short", roundGold(m.short)) .. (w and (": " .. w) or "")
+		local bt = ns.MountBankTip(m)
+		if bt then tip[#tip + 1] = bt.title .. ": " .. bt.sub:sub(1, 1):lower() .. bt.sub:sub(2) end
 	else
 		tip[#tip + 1] = "On track: the quests to come cover the rest"
 	end
@@ -370,6 +447,7 @@ local function skinSkill(level)
 	if level <= 10 then return 1 elseif level <= 20 then return (level - 10) * 10 end
 	return level * 5
 end
+local ROUTE_GOLD = { Mining = 100, Skinning = 65, Herbalism = 25 }   -- (g to 60 gathered along the route: GatherPick)
 function ns.GatherPick(level)
 	if not (ns.qdb and ns.qdb.nodes) then return nil end
 	level = level or (UnitLevel and UnitLevel("player") or 1)
@@ -399,7 +477,14 @@ function ns.GatherPick(level)
 		if best[p][1] > 0 then out[#out + 1] = { name = p, gph = math.floor(best[p][1]), what = best[p][2] } end
 	end
 	if skin[1] > 0 then out[#out + 1] = { name = "Skinning", gph = skin[1], what = skin[2] } end
-	table.sort(out, function(a, b) return a.gph > b.gph end)
+	-- in the order they paid gathered along the route, not by an hour's farming at the best node (2026-12-14, the
+	-- play-through with gathering, eight races to 60 with loot posted: Mining ~100g, Skinning ~65g, Herbalism ~25g, each
+	-- for about an hour more to 60; Mining from level 1 the one that had the Alliance riding at 40, not 42)
+	table.sort(out, function(a, b)
+		local ga, gb = ROUTE_GOLD[a.name] or 0, ROUTE_GOLD[b.name] or 0
+		if ga ~= gb then return ga > gb end
+		return a.gph > b.gph
+	end)
 	return #out > 0 and out or nil
 end
 
@@ -412,8 +497,18 @@ function ns.GatherPickText(level)
 		if i > 2 then break end
 		t[#t + 1] = string.format("%s (~%s an hour%s)", p.name, plain(p.gph), p.what and (" of " .. p.what) or "")
 	end
-	return "For gold while you level: " .. table.concat(t, " and ") ..
-		". Gathering pays from the first day; crafting costs gold until it's high, so it's best later."
+	local names = {}
+	for i, p in ipairs(pick) do if i <= 2 then names[#names + 1] = p.name end end
+	local paid = {}
+	for _, n in ipairs(names) do
+		if ROUTE_GOLD[n] then paid[#paid + 1] = string.format("about %dg", ROUTE_GOLD[n]) end
+	end
+	local riding = (ns.Side and ns.Side() == "A" and pick[1].name == "Mining" and (level or 1) < 40)
+		and " For the Alliance, Mining from level 1 is what gets you riding at 40." or ""
+	return "For gold while you level: " .. table.concat(t, " and ") .. "." ..
+		(#paid > 0 and string.format(" Gathered along your route, %s paid %s by 60 in our play-throughs.",
+			#paid > 1 and "they" or "it", table.concat(paid, " and ")) or "") ..
+		riding .. string.format(" Learn %s early, so your skill keeps up.", #names > 1 and "them" or "it")
 end
 
 -- ---------------------------------------------------------------- price alerts
@@ -617,41 +712,45 @@ function ns.HourPlan(mins)
 		for k, v in pairs(extra or {}) do s[k] = v end
 		steps[#steps + 1] = s
 	end
+	local list, value = {}, 0
+	if ns.BagsForAH then list, value = ns.BagsForAH() end
+	local cash = math.max(0, (GetMoney and GetMoney() or 0) - (ns.Reserve and ns.Reserve() or 0))
+	local flipN, flipProfit = 0, 0
+	if ns.FlipSummary then
+		local n, profit = ns.FlipSummary(cash)
+		if n and n > 0 and profit > 0 then flipN, flipProfit = n, profit end
+	end
+	local craftN, craftProfit = 0, 0
+	if ns.BuildPlan then
+		local ok, p = pcall(ns.BuildPlan, cash, ns.PlayerName(), function(i) return (C_Item and C_Item.GetItemCount and C_Item.GetItemCount(i, true, false, true, true)) or 0 end)
+		for _, e in ipairs(ok and p and p.crafts or {}) do
+			if e.n and e.n > 0 and (e.c.profit or 0) > 0 then craftN, craftProfit = craftN + e.n, craftProfit + e.n * e.c.profit end
+		end
+	end
 	-- (no companion: your own auction house's prices first, when your last scan is over SCAN_OLD old or there's none;
-	-- the release's snapshot meanwhile. 2026-12-13)
-	if not (ns.HasCompanion and ns.HasCompanion()) then
+	-- the release's snapshot meanwhile. 2026-12-13: only when the hour has an auction house step, as the scan is for
+	-- that: a new character with nothing to sell was sent to an auction house it can't reach yet, its hour "about 0c".
+	-- 2026-12-14, the owner: "fix 2": posting, flips and crafts all use those prices, so any of them brings the scan)
+	if (value > 0 or flipN > 0 or craftN > 0) and not (ns.HasCompanion and ns.HasCompanion()) then
 		local l = ns.LastScan and ns.LastScan()
 		if not (l and l.t and time() - l.t <= SCAN_OLD) then
-			add("Scan prices at the auction house", "the AH panel's Scan prices: your realm's own prices for what you post",
+			add("Scan prices at the auction house", "the AH panel's Scan prices: your realm's own prices for what you buy and sell",
 				SCAN_MINS, 0, { where = "ah" })
 		end
 	end
-	local list, value = {}, 0
-	if ns.BagsForAH then list, value = ns.BagsForAH() end
 	if value > 0 then
 		local sell = 0
 		for _, x in ipairs(list) do sell = sell + x.value * ((ns.SellRate and ns.SellRate(x.item)) or 0.6) end
 		add("Post what's in your bags on the AH", (ns.BagsForAHText and ns.BagsForAHText()) or "", POST_MINS, math.floor(sell),
 			{ where = "ah" })
 	end
-	local cash = math.max(0, (GetMoney and GetMoney() or 0) - (ns.Reserve and ns.Reserve() or 0))
-	if ns.FlipSummary then
-		local n, profit = ns.FlipSummary(cash)
-		if n and n > 0 and profit > 0 then
-			add(string.format("Work %d flip%s", n, n == 1 and "" or "s"), "AH panel > Flip: buy under the usual price, relist",
-				FLIP_MINS, math.floor(profit), { where = "flips" })
-		end
+	if flipN > 0 then
+		add(string.format("Work %d flip%s", flipN, flipN == 1 and "" or "s"), "AH panel > Flip: buy under the usual price, relist",
+			FLIP_MINS, math.floor(flipProfit), { where = "flips" })
 	end
-	if ns.BuildPlan then
-		local ok, p = pcall(ns.BuildPlan, cash, ns.PlayerName(), function(i) return (C_Item and C_Item.GetItemCount and C_Item.GetItemCount(i, true, false, true, true)) or 0 end)
-		local n, profit = 0, 0
-		for _, e in ipairs(ok and p and p.crafts or {}) do
-			if e.n and e.n > 0 and (e.c.profit or 0) > 0 then n, profit = n + e.n, profit + e.n * e.c.profit end
-		end
-		if n > 0 then
-			add(string.format("Make %d craft%s and post them", n, n == 1 and "" or "s"), "Details > Professions > Crafting: what and with what",
-				CRAFT_MINS, math.floor(profit), { where = "crafting" })
-		end
+	if craftN > 0 then
+		add(string.format("Make %d craft%s and post them", craftN, craftN == 1 and "" or "s"), "Details > Professions > Crafting: what and with what",
+			CRAFT_MINS, math.floor(craftProfit), { where = "crafting" })
 	end
 	-- the rest: the best gold an hour you have
 	local level = UnitLevel and UnitLevel("player") or 1
@@ -687,12 +786,26 @@ function ns.HourPlan(mins)
 	return { steps = steps, total = total, mins = mins, others = { cands[2], cands[3] } }
 end
 
+-- what an empty hour plan says (a new character: nothing to sell, no farm or gathering that pays at its level yet): what
+-- does pay now, and when the plan fills in, in whole sentences (2026-12-13, the addon-only review: "Nothing to plan for
+-- your level yet" under "1 hour: about 0c" said neither)
+function ns.HourEmptyText()
+	local level = UnitLevel and UnitLevel("player") or 1
+	local m = ns.MountProgress and ns.MountProgress()
+	local quests = (m and (m.toCome or 0) >= 10000) and string.format(" The quests on your route pay about %s on the way to level %d.",
+		roundGold(m.toCome), m.level) or ""
+	return string.format("At level %d, questing pays best: %s.%s As you level, this plan adds the farms and gathering that " ..
+		"pay, and anything in your bags worth posting on the auction house.", level,
+		ns.HasGuide and "follow the guide box, and sell your loot to a vendor when your bags fill" or
+		"pick up the quests around you, and sell your loot to a vendor when your bags fill", quests)
+end
+
 -- /gf hour [minutes]: the plan in chat
 function ns.HourPrint(mins)
 	local p = ns.HourPlan(mins)
 	if not ns.Print then return end
 	if #p.steps == 0 then
-		ns.Print("Got an hour? Nothing to plan for your level yet.")
+		ns.Print("Got an hour? " .. ns.HourEmptyText())
 		return
 	end
 	ns.Print(string.format("Got %d minutes? About %s:", p.mins, plain(p.total)))
@@ -832,8 +945,10 @@ function ns.GoldItems()
 	end
 	-- (in hours once it's past one: 2026-12-07, the text audit, "Got an hour? ... 120 minutes")
 	local long = p.mins >= 60 and p.mins % 60 == 0 and (p.mins / 60) or nil
-	items[#items + 1] = { title = string.format("%s: about %s", long and (long .. (long == 1 and " hour" or " hours")) or (p.mins .. " minutes"),
-		plain(p.total)), sub = table.concat(pick, "  ·  "),
+	-- (no "about 0c" when nothing in it pays: the time alone, and the empty plan says why below)
+	local span = long and (long .. (long == 1 and " hour" or " hours")) or (p.mins .. " minutes")
+	items[#items + 1] = { title = p.total > 0 and string.format("%s: about %s", span, plain(p.total)) or span,
+		sub = table.concat(pick, "  ·  "),
 		click = "Click: change the time", onClick = function()
 			local nxt = HOUR_CHOICES[1]
 			for i, m in ipairs(HOUR_CHOICES) do if m == p.mins then nxt = HOUR_CHOICES[i % #HOUR_CHOICES + 1] end end
@@ -841,7 +956,7 @@ function ns.GoldItems()
 			if ns.RefreshDetails then ns.RefreshDetails() end
 		end }
 	if #p.steps == 0 then
-		items[#items + 1] = { text = "Nothing to plan for your level yet." }
+		items[#items + 1] = { text = ns.HourEmptyText() }
 	end
 	for i, s in ipairs(p.steps) do
 		items[#items + 1] = { title = string.format("%d. %s", i, s.title), sub = string.format("%d min%s", s.mins,
@@ -874,8 +989,16 @@ function ns.GoldItems()
 		local w = m.short > 0 and shortWords(m) or nil
 		if w then
 			items[#items + 1] = { title = string.format("~%s short", roundGold(m.short)),
-				sub = w .. (((ns.MountMoney and ns.MountMoney()) or not ns.HasGuide) and "" or " · Mount money adds farm stops"),
+				sub = w .. (((ns.MountMoney and ns.MountMoney()) or not ns.HasGuide) and ""
+					or (m.level == 60 and " · Mount money adds farm stops" or " · Mount money adds auction house stops")),
 				value = ns.UI.Coin(m.short, true) }
+		end
+		local bt = ns.MountBankTip(m)
+		if bt then
+			items[#items + 1] = { title = bt.title, sub = bt.sub, pill = "bank alt", pillStyle = "info",
+				click = "Click: Details > Settings > Bank and alts", onClick = function()
+					if ns.ShowDetails then ns.ShowDetails("settings_characters") end
+				end }
 		end
 		if not (ns.MountMoney and ns.MountMoney()) then
 			items[#items + 1] = { title = "Mount money is off", sub = "Farm and AH stops, node values and this progress on the route",

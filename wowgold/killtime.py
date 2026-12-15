@@ -63,7 +63,9 @@ killed at a normal mob's time and pay, solo): an elite has GAME["elite"]'s times
 normal mob of its level (the dump's elites against its normal mobs, about 2.4x and 5x from 40) and pays ELITE_XP times
 the XP; in a group of n each kill's damage, the hits taken and the rest after are the party's, shared n ways, and the XP
 is the game's group share (GROUP_BONUS). An elite you'd lose more than your health to in one fight isn't one you kill on
-your own (survives). GAME["loot"]: a kill's coin and the vendor value of what it drops, by level (the mount's money).
+your own (survives). GAME["loot"]: a kill's coin and the vendor value of what it drops, by level (the mount's money);
+GAME["loot_ah"] the same with each drop that sells on the auction house at the better of its vendor price and what
+posting it nets (2026-12-14: how much sooner riding at 40 comes to a player who posts; use_loot("ah") reads it).
 GAME["dungeon"]: each Classic dungeon's hostile spawns, their middle level, the elites' share, their health summed and
 their XP weights by level (routetime.dungeon_run: a run's time and XP).
 
@@ -71,8 +73,9 @@ their XP weights by level (routetime.dungeon_run: a run's time and XP).
                                    builder's, whose route is the same for every class)
     parts(level, cls)           -> the pieces (fight, downtime, ...) for checking
     survives(level, cls, ...)   -> whether one fight leaves you standing
-    loot(level)                 -> copper a kill of a normal mob of your level
-    derive(dump_path)           -> GAME from the dump (python -m wowgold.killtime prints it)
+    loot(level)                 -> copper a kill of a normal mob of your level (use_loot("ah"): its drops posted)
+    derive(dump_path, prices)   -> GAME from the dump and the release's price snapshot (python -m wowgold.killtime
+                                   prints it)
 """
 from __future__ import annotations
 
@@ -284,6 +287,10 @@ GAME = {
     # loot[L]: copper a kill of a normal mob of level L, its coin and its drops at the vendor's price
     "loot": {1: 3, 5: 15, 10: 36, 15: 73, 20: 137, 25: 205, 30: 318, 35: 407, 40: 518, 45: 694, 50: 864, 55: 1087,
              60: 1126},
+    # (2026-12-14, the same derive() with the release's US price snapshot:) loot_ah[L]: the same with each tradeable drop
+    # that sells AH_SELLS_MIN a day at the better of its vendor price and its region sale price less the AH's cut
+    "loot_ah": {1: 14, 5: 67, 10: 110, 15: 146, 20: 260, 25: 344, 30: 445, 35: 660, 40: 756, 45: 1043, 50: 1447,
+                55: 2082, 60: 2210},
     # dungeon[area]: (hostile spawns, their middle level, the elites' share, their health summed, ((level, XP weight),
     # ...): the spawns at each level, an elite ELITE_XP of a normal mob, times its ExperienceMultiplier)
     "dungeon": {2437: (132, 14.0, 1.0, 116962,
@@ -559,10 +566,25 @@ def survives(level: float, cls: str | None = None, elite: bool = True, group: in
     return sum(parts(level, c, elite=elite, group=group, mob=mob)["survives"] for c in CLASSES) * 2 > len(CLASSES)
 
 
+# the table loot() reads: "loot" (every drop vendored) or "loot_ah" (the ones that sell posted); use_loot sets it.
+# 2026-12-14: the play-through's GF_LOOT=ah, to measure how much sooner a player who posts can buy riding at 40
+LOOT_TABLES = {"vendor": "loot", "ah": "loot_ah"}
+LOOT = "loot"
+
+
+def use_loot(kind: str = "vendor") -> str:
+    """loot() from here on reads the vendor table ("vendor") or the auction house one ("ah"); the table's key"""
+    global LOOT
+    LOOT = LOOT_TABLES[kind]
+    return LOOT
+
+
 def loot(level: float, game: dict | None = None) -> float:
     """copper a kill of a normal mob of your level brings: its coin and what it drops at a vendor's price (GAME["loot"],
-    the dump's; none: 0)"""
-    t = (GAME if game is None else game).get("loot")
+    the dump's), or with use_loot("ah") the drops that sell posted (GAME["loot_ah"]; no such table: the vendor one;
+    none: 0)"""
+    g = GAME if game is None else game
+    t = g.get(LOOT) or g.get("loot")
     return _between(t, max(1.0, min(60.0, float(level)))) if t else 0.0
 
 
@@ -594,9 +616,39 @@ def _fill(tab: dict) -> dict:
 # the quest's item rewards (quest_template): the choices and the items it always gives
 REWARD_FIELDS = tuple(f"RewChoiceItemId{i}" for i in range(1, 7)) + tuple(f"RewItemId{i}" for i in range(1, 5))
 
+# a drop posted on the auction house (GAME["loot_ah"], 2026-12-14): it nets the region's recent sale price less the
+# house's cut (the game's 5%), and only if it can be traded (not bound on pickup, not a quest item: item_template's
+# bonding 1, 4 or 5, class 12) and the region sells AH_SELLS_MIN or more a day (one that seldom sells you'd likely end up
+# vendoring). The deposit (refunded on a sale) and the trips to the auction house aren't counted (judgement: posted in
+# town between quests, a few minutes now and then)
+AH_CUT = 0.05
+AH_SELLS_MIN = 1.0
+NO_TRADE_BONDING = (1, 4, 5)   # (bound on pickup, the two quest item bindings)
+QUEST_CLASS = 12
 
-def derive_tables(data: dict, cols: dict) -> dict:
-    """GAME from the dump's tables ({table: rows}, {table: columns}: classicdb._read's)"""
+
+def ah_worth(items, prices: dict) -> dict:
+    """{item: copper one nets posted} for the dump's tradeable items that sell (prices: {item: (sale, sold a day)})"""
+    out = {}
+    for r in items:
+        i = int(r["entry"])
+        p = prices.get(i)
+        if (not p or not p[0] or (p[1] or 0) < AH_SELLS_MIN or int(r.get("bonding") or 0) in NO_TRADE_BONDING
+                or int(r.get("class") or 0) == QUEST_CLASS):
+            continue
+        out[i] = p[0] * (1 - AH_CUT)
+    return out
+
+
+def shipped_prices(path=None, region: str = "us") -> dict:
+    """{item: (region sale price, region sold a day)} from the release's price snapshot (pricesnapshot.read)"""
+    from .pricesnapshot import read
+    return {i: (sale, spd) for i, (_price, sale, spd) in read(path, region).items() if sale}
+
+
+def derive_tables(data: dict, cols: dict, prices: dict | None = None) -> dict:
+    """GAME from the dump's tables ({table: rows}, {table: columns}: classicdb._read's); prices ({item: (region sale
+    price, sold a day)}): GAME["loot_ah"] too"""
     def rows(t):
         c = cols.get(t) or []
         return (dict(zip(c, r)) for r in data.get(t) or [])
@@ -743,6 +795,9 @@ def derive_tables(data: dict, cols: dict) -> dict:
     if data.get("creature_loot_template"):
         from .classicdb import _expected
         sell = {int(r["entry"]): float(r.get("SellPrice") or 0) for r in rows("item_template")}
+        # (each drop at the better of the vendor's and the auction house's, for loot_ah)
+        ah = {i: max(sell.get(i, 0.0), v) for i, v in ah_worth(rows("item_template"), prices or {}).items()}
+        best = {**sell, **ah}
 
         def table(t):
             out_ = {}
@@ -750,10 +805,10 @@ def derive_tables(data: dict, cols: dict) -> dict:
                 out_.setdefault(int(r[0]), []).append((int(r[1]), float(r[2]), int(r[3]), int(r[4]), int(r[5])))
             return out_
         cl, refs = table("creature_loot_template"), table("reference_loot_template")
-        worth = {}
-        loot_ = {}
+        worth, worth_ah = {}, {}
+        loot_, loot_ah = {}, {}
         for k in KNOTS:
-            tot = w = 0.0
+            tot = tot_ah = w = 0.0
             for r in rows("creature_template"):
                 n = spawns.get(int(r["Entry"]), 0)
                 lo, hi = int(r["MinLevel"]), int(r["MaxLevel"])
@@ -762,11 +817,18 @@ def derive_tables(data: dict, cols: dict) -> dict:
                     continue
                 lid = int(r.get("LootId") or 0)
                 if lid and lid not in worth:
-                    worth[lid] = sum(q * sell.get(i, 0.0) for i, q in _expected(lid, cl, refs).items())
-                tot += n * ((int(r["MinLootGold"]) + int(r["MaxLootGold"])) / 2 + (worth.get(lid, 0.0) if lid else 0.0))
+                    drops = _expected(lid, cl, refs)
+                    worth[lid] = sum(q * sell.get(i, 0.0) for i, q in drops.items())
+                    worth_ah[lid] = sum(q * best.get(i, 0.0) for i, q in drops.items())
+                coin = (int(r["MinLootGold"]) + int(r["MaxLootGold"])) / 2
+                tot += n * (coin + (worth.get(lid, 0.0) if lid else 0.0))
+                tot_ah += n * (coin + (worth_ah.get(lid, 0.0) if lid else 0.0))
                 w += n
             loot_[k] = round(tot / w) if w else 0
+            loot_ah[k] = round(tot_ah / w) if w else 0
         out["loot"] = loot_
+        if ah:
+            out["loot_ah"] = loot_ah
     # the dungeons (routetime.dungeon_run): each Classic one's hostile spawns inside (no civilians, vendors or critters),
     # their middle level, the share that's elite and their health summed; keyed by the dungeon's area (DUNGEON_MAPS)
     # 2026-12-07 (the owner's runs gave about twice the XP an hour the model did): a spawn with no creature of its own
@@ -847,14 +909,16 @@ DUNGEON_MAPS = {area: m for area, m, _ in DUNGEONS}
 ELITE_WINDOW = 2
 
 
-def derive(path=None) -> dict:
-    """GAME from the cmangos dump (classicdb.dump_path's when none given)"""
+def derive(path=None, prices: dict | None = None) -> dict:
+    """GAME from the cmangos dump (classicdb.dump_path's when none given) and the release's price snapshot (its US
+    prices, shipped_prices, when none given)"""
     from . import classicdb as C
     path = path or C.dump_path()
+    prices = shipped_prices() if prices is None else prices
     data, cols = C._read(path, {"creature_template", "item_template", "player_classlevelstats", "player_levelstats",
                                 "creature_loot_template", "reference_loot_template", "quest_template", "npc_vendor",
                                 *C.SPAWN_TABLES})
-    return derive_tables(data, cols)
+    return derive_tables(data, cols, prices)
 
 
 if __name__ == "__main__":   # (python -m wowgold.killtime [dump]: GAME, to paste below)

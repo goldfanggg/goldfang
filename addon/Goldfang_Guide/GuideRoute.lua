@@ -143,6 +143,7 @@ ns.GuideTrigOf = trigOf   -- (the play-through, tests)
 -- (declared before parse(), which empties them when the route's read again: declared after it, parse() set two
 -- globals and the real caches kept the old route's answers; 2026-12-07, the memory pass)
 local ownDropCache, passedCache = {}, {}
+local TAIL_FROM = 40   -- (the level from which Mount money's quests after 60 are on the route: parse, below)
 local function parse()
 	local path = ns.GuidePath()
 	local s = ns.Side() or "H"
@@ -153,7 +154,10 @@ local function parse()
 	if path ~= "all" and ns.db and ns.db.settings.groupQuests == false and all[s .. ".solo"] then key = s .. ".solo" end
 	if not all[key] then key = s end   -- (older quest data: one route)
 	-- Mount money on: after the levelling route, the quests after 60 that pay well enough (the completionist's has them)
-	local tail = path ~= "all" and ns.MountMoney() and all[s .. ".money"] or nil
+	-- (from TAIL_FROM: they count toward the level 60 mount, your goal from 40; before, they were steps a fresh character
+	-- held for 59 levels. 2026-12-14: Mount money on by default took a fresh install's memory over its limit, 7,374 KB)
+	local tail = path ~= "all" and ns.MountMoney() and (UnitLevel and UnitLevel("player") or 1) >= TAIL_FROM
+		and all[s .. ".money"] or nil
 	local id = key .. (tail and "+money" or "")
 	if GS.steps and side == id then return GS.steps end
 	side, GS.legArea, GS.legRace, GS.legClass, GS.before, GS.inClass = id, {}, {}, {}, {}, {}

@@ -976,6 +976,21 @@ def build(con, addons: str | None, drop_items: set | None = None, value_quest=No
             ids = []
         if ids:
             kinds[f"Book{item}"] = ids
+    # a profession's trainers that teach a rank, as "<profession> <rank>" ("Blacksmithing Expert"), where they aren't all
+    # of its trainers: the next rank's line pointed at the nearest trainer, who may not teach it (2026-12-14, the owner
+    # sent to Karn Stonehoof in Thunder Bluff for Expert Blacksmithing: "Karn doesn't teach expert")
+    try:
+        taught = {}
+        for npc, prof, rank in con.execute("SELECT npc, prof, rank FROM classic_prof_rank"):
+            taught.setdefault((prof, rank), set()).add(int(npc))
+    except Exception:  # noqa: BLE001  (no Classic import: the full lists)
+        taught = {}
+    for (prof, rank), who in sorted(taught.items()):
+        ids = kinds.get(prof)
+        if ids and rank in ("Journeyman", "Expert", "Artisan"):
+            some = [i for i in ids if i in who]
+            if some and len(some) < len(ids):
+                kinds[f"{prof} {rank}"] = some
     for kind, ids in kinds.items():
         parts = []
         for i in ids:

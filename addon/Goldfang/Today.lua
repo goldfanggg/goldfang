@@ -38,7 +38,9 @@ function ns.TrainerWhere(kind)
 	local here = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
 	local pick
 	for _, t in ipairs(list) do if t.map == here then pick = t; break end end
-	for _, cap in ipairs(CAPITALS[side] or CAPITALS.Horde) do
+	-- (your side's capitals. 2026-12-13, the undefined-globals check: this read a global `side` that's never set, so
+	-- every character was looked up in the Horde's capitals and the Alliance got the list's first trainer)
+	for _, cap in ipairs(mine == "A" and CAPITALS.Alliance or CAPITALS.Horde) do
 		if pick then break end
 		for _, t in ipairs(list) do if t.map == cap then pick = t; break end end
 	end
@@ -83,6 +85,21 @@ end
 
 -- A bank character (/gf bank on it): it buys, sells and mails, and never levels, so no levelling, questing, gathering or
 -- training steps for it (2026-11-14: "assign my bank as a bank so we know it's not going to level").
+-- a "Mail X to Y" errand of yours as it stands now: the companion wrote it from what you held when it last saw you, so
+-- it's checked against your bags and bank. None left: nil; fewer: the count you have (2026-12-14, the owner's bank told
+-- to "Mail Coarse Stone x129 to Code Execution": "my bank doesn't have any stone", it was in the mail by then)
+function ns.AltErrandNow(t)
+	if not (t and t.kind == "mail" and t.item and C_Item and C_Item.GetItemCount) then return t end
+	local have = C_Item.GetItemCount(t.item, true, false, true, true) or 0
+	if have <= 0 then return nil end
+	if have >= (t.qty or 1) then return t end
+	local out = {}
+	for k, v in pairs(t) do out[k] = v end
+	out.qty = have
+	out.title = (t.title or ""):gsub(" x%d+ to ", " x" .. have .. " to ", 1)
+	return out
+end
+
 function ns.IsBank(name)
 	return ns.db ~= nil and ns.db.roles ~= nil and ns.db.roles[name] == "bank"
 end
@@ -215,7 +232,9 @@ function ns.SummaryText(me, money)
 	if #ahBuy > 0 then
 		step(string.format("%sBuy on the AH:|r %s %s(~%s; Goldfang AH panel > Buy)|r",
 			WHITE, table.concat(ahBuy, ", "), GREY, ns.Money(ahCost)),
-			{ title = "Buy on the AH", sub = table.concat(ahBuy, ", "), cost = ahCost, item = ahItem, action = "buy",
+			{ title = "Buy on the AH", sub = table.concat(ahBuy, ", "), cost = ahCost, item = ahItem, action = "planbuy",
+				pill = (ns.PlanBuyOn and ns.PlanBuyOn()) and "on Buy tab" or "add to Buy tab",
+				pillStyle = (ns.PlanBuyOn and ns.PlanBuyOn()) and "good" or "info",
 				key = "ahbuy:" .. table.concat(ahBuy, ",") })
 	end
 	if #p.mail > 0 then
@@ -446,8 +465,10 @@ function ns.SummaryText(me, money)
 	end
 	-- this character's errands for the others (wowgold.alts): mats another character levels with, spare gold
 	local ap = d.plan.altPlans and d.plan.altPlans[me]
-	for _, t in ipairs(ap and ap.todo or {}) do
-		if (t.kind == "mail" or t.kind == "gold") and not (t.to and not ns.SameRuleset(t.to)) then   -- (2026-11-27: ns.Ruleset)
+	for _, t0 in ipairs(ap and ap.todo or {}) do
+		local t = t0
+		if me == (ns.PlayerName and ns.PlayerName()) then t = ns.AltErrandNow(t0) end   -- (yours: as you hold them now)
+		if t and (t.kind == "mail" or t.kind == "gold") and not (t.to and not ns.SameRuleset(t.to)) then   -- (2026-11-27: ns.Ruleset)
 			step(string.format("%s%s|r %s(%s)|r", WHITE, t.title, GREY, t.sub or ""),
 				{ key = "alt:" .. t.kind .. ":" .. tostring(t.item or 0) .. ":" .. (t.to or ""), title = t.title, sub = t.sub,
 					item = t.item, icon = t.kind == "gold" and "Interface\\Icons\\INV_Misc_Coin_01" or nil })
@@ -666,6 +687,9 @@ local function stepClick(action)
 		else
 			DEFAULT_CHAT_FRAME:AddMessage("|cffd4af37Goldfang:|r open the auction house first, then click the step again.")
 		end
+	elseif action == "planbuy" then   -- (the gold plan's mats onto the Buy tab, or off: 2026-12-14)
+		if ns.SetPlanBuy then ns.SetPlanBuy(not ns.PlanBuyOn()) end
+		if ns.RefreshDetails then ns.RefreshDetails() end
 	elseif action == "smithing" then
 		ns.PlanTab("smithing")
 	elseif action == "vendorflips" then
@@ -686,6 +710,10 @@ end
 
 local function clickHint(action)
 	if AH_TABS[action] then return "Click at the auction house: opens the AH panel's " .. AH_TABS[action] .. " tab." end
+	if action == "planbuy" then
+		return (ns.PlanBuyOn and ns.PlanBuyOn()) and "Click: take them off the AH panel's Buy tab."
+			or "Click: put them on the AH panel's Buy tab. Only what you add goes there."
+	end
 	if action == "smithing" then return "Click: the whole plan (Details > Professions > Crafting)." end
 	if action == "vendorflips" then return "Click: every vendor flip (Details > Flips)." end
 	if action == "route" then return "Click: every mob farm and your rates (Details > Where gold pays)." end

@@ -1,4 +1,5 @@
 <Bindings>
 	<Binding name="CLICK GoldfangItemButton:LeftButton" header="GOLDFANG" category="ADDONS"></Binding>
 	<Binding name="CLICK GoldfangTargetButton:LeftButton" category="ADDONS"></Binding>
+	<Binding name="CLICK GoldfangBoxButton:LeftButton" category="ADDONS"></Binding>
 </Bindings>

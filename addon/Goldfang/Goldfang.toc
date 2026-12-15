@@ -4,7 +4,7 @@
 ## Author: Vzi
 ## X-License: GPLv3
 ## X-Website: https://goldfang.gg
-## Version: 0.29.81
+## Version: 0.29.92
 ## X-Curse-Project-ID: 1863799
 ## X-Wago-ID: rNkg43Na
 ## Category-enUS: Auctions
@@ -14,6 +14,8 @@
 
 Speed.lua
 Pack.lua
+# the words in the client's language, and quest, item, NPC and zone names as the game says them
+Locale.lua
 # Formats.lua before the companion's files: which of them this version can read
 Formats.lua
 Data.lua

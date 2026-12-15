@@ -19,8 +19,13 @@ local function me() return ns.PlayerName and ns.PlayerName() or "?" end
 
 -- a faction's name and your standing: name, standing label or nil, value into it, its size
 function ns.RepStanding(id)
-	local name, _, standing, lo, hi, val
-	if GetFactionInfoByID then name, _, standing, lo, hi, val = GetFactionInfoByID(id) end
+	-- (C_Reputation.GetFactionDataByID: Forever's client has the newer call; the older GetFactionInfoByID is
+	-- deprecated, 2026-12-13, the r/wowaddons code audit)
+	local d = C_Reputation and C_Reputation.GetFactionDataByID and C_Reputation.GetFactionDataByID(id)
+	local name, standing, lo, hi, val
+	if type(d) == "table" then
+		name, standing, lo, hi, val = d.name, d.reaction, d.currentReactionThreshold, d.nextReactionThreshold, d.currentStanding
+	end
 	local label = standing and _G["FACTION_STANDING_LABEL" .. standing] or nil
 	return name or NAMES[id] or ("Faction " .. id), label, (val and lo) and (val - lo) or nil, (hi and lo) and (hi - lo) or nil
 end

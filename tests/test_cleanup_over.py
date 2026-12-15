@@ -177,9 +177,9 @@ def test_gray_is_the_games_own_line_and_the_level_your_quest_log_shows():
     # 2026-12-12 in game, the owner at 28 on Elixir of Suffering (level 22 by the data): "the quest was grey for me".
     # The guide's own formula had 21 the highest gray at 28; the game's green range (and the log's level) decide
     L, ns = _boot()
-    L.execute("MOCK.lvl = 28; UnitQuestTrivialLevelRange = nil; GetQuestGreenRange = nil")
+    L.execute("MOCK.lvl = 28; UnitQuestTrivialLevelRange = nil")
     assert ns.QuestGreyLevel(28) == ns.GreyLevel(28) == 21              # (no number from the game: the formula)
-    L.execute("MOCK.lvl = 29; GetQuestGreenRange = function() return 5 end")
+    L.execute("MOCK.lvl = 29; UnitQuestTrivialLevelRange = function() return 5 end")
     assert ns.QuestGreyLevel(29) == 23                                   # (29 less 5 less 1: 24 and up green)
     assert ns.QuestGreyLevel(30) == ns.GreyLevel(30) + (23 - ns.GreyLevel(29))   # (another level: moved the same)
     # the level your log shows wins over the data's
@@ -196,7 +196,7 @@ def test_a_quest_with_its_xp_cut_is_judged_by_what_it_and_the_quests_after_it_pa
               499: _q("Elixir of Suffering", 22, 10, xp=1750, mins=1.0, pre1=[496])}
     npcs = {**DB["npcs"], 20: {**DB["npcs"][20], "min": 20, "max": 21}}   # (Forest Moss Creepers: gray at 28)
     L, ns = boot_with_steps("z400 a496 c496 t496 a499 t499 a100 c100 t100", quests, npcs)
-    L.execute("MOCK.lvl = 28; MOCK.px, MOCK.py = 0.60, 0.60; UnitQuestTrivialLevelRange = nil; GetQuestGreenRange = nil")
+    L.execute("MOCK.lvl = 28; MOCK.px, MOCK.py = 0.60, 0.60; UnitQuestTrivialLevelRange = nil")
     w = ns.GuideLowWorth(496, 28)
     assert round(w.xp) == round(0.8 * 180 + 0.8 * 1750) and abs(w.mins - 18.4) < 0.01   # (its kills: gray, none)
     assert ns.GuideKillXP(28, 20) == 0 and ns.GuideKillXP(28, 28) == 28 * 5 + 45

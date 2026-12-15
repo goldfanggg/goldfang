@@ -169,6 +169,9 @@ local function sectionItems(key, me, money)
 	if key == "speed" then return ns.SpeedPart and ns.SpeedPart("show").items() or {} end   -- (Speed.lua, 2026-12-06)
 	if not (ns.data and ns.data.plan) then   -- Goldfang on its own: the quest database works; the rest says what it needs
 		if key == "quests" then return ns.QuestItems and ns.QuestItems(me) or {} end
+		-- (what of these pages works on its own: Where gold pays' gathering and farms, where your characters are listed)
+		if key == "route" and ns.AddonOnlyWhereGoldPays then return ns.AddonOnlyWhereGoldPays(me) end
+		if key == "characters" and ns.AddonOnlyCharacters then return ns.AddonOnlyCharacters(me) end
 		return ns.NeedsCompanion(key)
 	end
 	local pick = ns.PickSections
@@ -277,6 +280,11 @@ local function Build()
 	local report = UI.TextButton(bar, "Report", function() if ns.ReportOpen then ns.ReportOpen("bug") end end)
 	report:SetPoint("RIGHT", close, "LEFT", -6, 0)
 	frame.reportButton = report
+	-- the guide box back, while it's hidden (2026-12-14): shown by ns.RefreshDetails
+	local box = UI.TextButton(bar, "Guide box", function() if ns.ShowGuideBox then ns.ShowGuideBox(true) end end)
+	box:SetPoint("RIGHT", report, "LEFT", -6, 0)
+	box:Hide()
+	frame.boxButton = box
 
 	-- the sidebar
 	local side = CreateFrame("Frame", nil, frame)
@@ -339,6 +347,11 @@ local function Build()
 	host:SetPoint("RIGHT")
 	frame.host, frame.list = host, UI.List(host)
 	frame:Hide()
+	-- (Escape closes it, as the game's own windows close: 2026-12-14, the owner, "I feel like pressing escape when this
+	-- window is open should close it". Closed that way, as by its x, it doesn't open again at your next login; not when
+	-- the game itself takes it down at a logout or /reload, which reopens it: ns.RestoreDetails)
+	if UISpecialFrames then table.insert(UISpecialFrames, "GoldfangDetailsFrame") end
+	frame:HookScript("OnHide", function() if ns.db and not ns.loggingOut then settings().shown = nil end end)
 end
 
 -- Tips (2026-12-10, the owner: a new player "didn't seem to realize how much extra there was outside of the guide
@@ -394,6 +407,7 @@ function ns.DetailsIs(key)
 end
 
 function ns.RefreshDetails()
+	if frame and frame.boxButton then frame.boxButton:SetShown(ns.GuideBoxHidden and ns.GuideBoxHidden() or false) end
 	if not frame or not frame:IsShown() then return end
 	local key = settings().section or defaultSection()
 	for k, b in pairs(frame.buttons) do b:SetActive(k == key) end

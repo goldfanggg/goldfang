@@ -355,3 +355,53 @@ def test_your_own_regeneration_shortens_the_rest():
     assert KT.regen("MAGE", 60) == ((0.11 * 60 + 1.0) / 2, (60 / 4 + 12.5) / 2)
     spirited = _flat_game(base=(500, 0, 0, 0, 0, 0, 60))
     assert KT.parts(30, "WARRIOR", spirited)["down"] < KT.parts(30, "WARRIOR", _flat_game())["down"]
+
+
+# ------------------------------------------------------------------------------------------------ the drops posted
+def test_posting_the_drops_that_sell_brings_more_than_vendoring_them():
+    # (2026-12-14, GAME["loot_ah"]: the release's US price snapshot less the AH's cut, each drop at the better of the two)
+    assert sorted(KT.GAME["loot_ah"]) == list(KT.KNOTS)
+    assert all(KT.GAME["loot_ah"][k] >= KT.GAME["loot"][k] for k in KT.KNOTS)
+    assert any(KT.GAME["loot_ah"][k] > KT.GAME["loot"][k] * 1.2 for k in (20, 25, 30, 35, 40))
+    try:
+        assert KT.use_loot("ah") == "loot_ah" and abs(KT.loot(40) - KT.GAME["loot_ah"][40]) < 1e-9
+        assert KT.loot(40, {"loot": {k: 7 for k in KT.KNOTS}}) == 7      # (a game with no AH table: the vendor one)
+    finally:
+        KT.use_loot("vendor")
+    assert abs(KT.loot(40) - KT.GAME["loot"][40]) < 1e-9
+
+
+def test_derive_posts_only_the_tradeable_drops_that_sell():
+    ct = ["Entry", "MinLevel", "MaxLevel", "Rank", "Civilian", "NpcFlags", "MinLevelHealth", "MaxLevelHealth",
+          "MinMeleeDmg", "MaxMeleeDmg", "MeleeBaseAttackTime", "Armor", "LootId", "MinLootGold", "MaxLootGold"]
+    mobs = _table(ct, dict(Entry=1, MinLevel=30, MaxLevel=30, MinLevelHealth=1000, MaxLevelHealth=1000, MinMeleeDmg=20,
+                           MaxMeleeDmg=20, MeleeBaseAttackTime=2000, LootId=1, MinLootGold=40, MaxLootGold=60))
+    spawns = _table(["id", "map"], dict(id=1, map=0))
+    it = ["entry", "class", "subclass", "Quality", "RequiredLevel", "ItemLevel", "InventoryType", "SellPrice",
+          "bonding"]
+    items = _table(it, dict(entry=100, **{"class": 7}, SellPrice=10),               # (cloth: sells, 200 posted)
+                   dict(entry=101, **{"class": 2}, SellPrice=50, bonding=1),        # (bound on pickup)
+                   dict(entry=102, **{"class": 12}, SellPrice=0, bonding=4),        # (a quest item)
+                   dict(entry=103, **{"class": 7}, SellPrice=10),                   # (seldom sells: vendored)
+                   dict(entry=104, **{"class": 7}, SellPrice=300))                  # (the vendor pays more)
+    drops = [[1, i, 50, 0, 1, 1] for i in (100, 101, 102, 103, 104)]                # (each half the kills, one of it)
+    prices = {100: (200, 50.0), 101: (5000, 9.0), 102: (900, 9.0), 103: (5000, 0.5), 104: (100, 9.0)}
+    data = {"creature_template": mobs, "creature": spawns, "item_template": items, "creature_loot_template": drops,
+            "reference_loot_template": []}
+    cols = {"creature_template": ct, "creature": ["id", "map"], "item_template": it}
+    g = KT.derive_tables(data, cols, prices)
+    vendor = 50 + 0.5 * (10 + 50 + 0 + 10 + 300)
+    assert g["loot"][30] == round(vendor)
+    assert g["loot_ah"][30] == round(vendor + 0.5 * (200 * (1 - KT.AH_CUT) - 10))   # (only the cloth posted)
+    assert "loot_ah" not in KT.derive_tables(data, cols)                          # (no prices: no AH table)
+
+
+def test_the_shipped_snapshot_reads_back_as_written(tmp_path):
+    from wowgold import pricesnapshot as PS
+    f = tmp_path / "PricesShipped.lua"
+    f.write_text(PS.HEADER + "local _, ns = ...\nns.pricesShipped = {\n\tat = 1,\n"
+                 + f"\tus = function() return {PS.packed({2589: '120,,120,8.0', 2592: '500,,,0.5'})} end,\n"
+                 + f"\teu = function() return {PS.packed({2589: '90,,90,6.0'})} end,\n}}\n", encoding="utf-8")
+    assert PS.read(f) == {2589: (120, 120, 8.0), 2592: (500, None, 0.5)}
+    assert PS.read(f, "eu") == {2589: (90, 90, 6.0)} and PS.read(f, "kr") == {} and PS.read(tmp_path / "no") == {}
+    assert KT.shipped_prices(f) == {2589: (120, 8.0)}                            # (a sale price only)

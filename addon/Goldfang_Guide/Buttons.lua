@@ -8,6 +8,7 @@ BINDING_HEADER_GOLDFANG = "Goldfang"
 -- own, 2026-11-25 in game, the owner: "the tooltip text is false?" when it said "AddOns > Goldfang")
 _G["BINDING_NAME_CLICK GoldfangItemButton:LeftButton"] = "Goldfang: use the guide's quest item"
 _G["BINDING_NAME_CLICK GoldfangTargetButton:LeftButton"] = "Goldfang: target the guide's mob or NPC"
+_G["BINDING_NAME_CLICK GoldfangBoxButton:LeftButton"] = "Goldfang: show or hide the guide box"
 
 local item, target
 local pending = false

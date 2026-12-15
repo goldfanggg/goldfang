@@ -47,12 +47,14 @@ VENDOR_LIMIT = 10
 VENDOR_SLOW_PER_DAY = 5.0
 
 # Lowest level of each Classic zone by uiMapID (cities 0), so the plan only sends you to vendors you can reach.
-# Classic reference data; Forever may have changed some.
+# Classic reference data; Forever may have changed some. Moonglade (1450) by the way in, Felwood's Timbermaw tunnel
+# or Winterspring, not its own (no mobs): 2026-12-14, the owner's level 1 bank sent there for a vendor flip (druids'
+# Teleport: Moonglade, from 10: the addon's Plan.lua WAY_IN).
 ZONE_MIN_LEVEL = {
     1411: 1, 1412: 1, 1413: 10, 1416: 30, 1417: 30, 1418: 35, 1419: 45, 1420: 1, 1421: 10, 1422: 51, 1423: 53, 1424: 20,
     1425: 40, 1426: 1, 1427: 43, 1428: 50, 1429: 1, 1430: 55, 1431: 18, 1432: 10, 1433: 15, 1434: 30, 1435: 35, 1436: 10,
     1437: 20, 1438: 1, 1439: 10, 1440: 18, 1441: 25, 1442: 15, 1443: 30, 1444: 40, 1445: 35, 1446: 40, 1447: 45, 1448: 48,
-    1449: 48, 1450: 1, 1451: 55, 1452: 55, 1453: 0, 1454: 0, 1455: 0, 1456: 0, 1457: 0, 1458: 0,
+    1449: 48, 1450: 48, 1451: 55, 1452: 55, 1453: 0, 1454: 0, 1455: 0, 1456: 0, 1457: 0, 1458: 0,
 }
 
 # ---- zones

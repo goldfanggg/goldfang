@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import re
 import statistics
 import subprocess
 import sys
@@ -84,6 +85,25 @@ def render(feeds: dict[str, dict]) -> str:
     if not parts:
         return HEADER + "local _, ns = ...\n"
     return (HEADER + "local _, ns = ...\n" + f"ns.pricesShipped = {{\n\tat = {at or int(time.time())},\n" + "".join(parts) + "}\n")
+
+
+ROW = re.compile(r"(\d+)=(\d*),,(\d*),([\d.]+)")
+
+
+def read(path: Path | None = None, region: str = "us") -> dict[int, tuple]:
+    """{item: (price, region sale price or None, region sold a day)} from a snapshot render() wrote (the release's,
+    release-data/PricesShipped.lua, by default); {} with no file or no such region. 2026-12-14: killtime's loot_ah (what
+    a kill's drops net posted, not vendored) reads the price the release ships, so the play-through's money is a
+    player's who has no companion"""
+    path = path or project_root() / "release-data" / "PricesShipped.lua"
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except OSError:
+        return {}
+    m = re.search(rf"\b{region}\s*=\s*function\(\)(.*?)\bend\b", text, re.S)
+    if not m:
+        return {}
+    return {int(i): (int(p) if p else None, int(s) if s else None, float(d)) for i, p, s, d in ROW.findall(m.group(1))}
 
 
 def build(out: Path, root: Path | None = None) -> dict:

@@ -66,7 +66,24 @@ def load(addons_dir: str) -> dict[str, object]:
     tables: dict[str, object] = {}
     for f in sorted(data_dir.glob("*.lua")):
         tables.update(load_tables(f))
+    _orange_from_trainer(tables)
     return tables
+
+
+def _orange_from_trainer(tables: dict) -> None:
+    """A recipe's thresholds start at 1 where the data has no orange start (723 of them, 418 trained at a higher
+    skill): orange then starts where the trainer teaches it, as the game's bar shows (2026-12-14, the owner at
+    Blacksmithing 84: Coarse Grinding Stone "it's never orange, I think your reference is wrong"; 1/50/70/90, taught at
+    50: yellow from the start). The plan never crafted one below its trainer's skill, so only the colors said change"""
+    th, fees = tables.get("Thresholds") or {}, tables.get("TrainerFees") or {}
+    for k, v in list(_rows(th)):
+        if not (isinstance(v, list) and len(v) == 4 and v[0] == 1):
+            continue
+        f = fees.get(k) if isinstance(fees, dict) else None
+        if f is None and isinstance(fees, dict):
+            f = fees.get(str(k)) if not isinstance(k, str) else fees.get(int(k)) if k.isdigit() else None
+        if isinstance(f, list) and len(f) > 1 and isinstance(f[1], (int, float)) and f[1] > 1:
+            th[k] = [min(int(f[1]), v[1]), v[1], v[2], v[3]]
 
 
 def _rows(t):

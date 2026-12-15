@@ -306,3 +306,106 @@ def test_fit_array_keeps_an_arrays_values_and_leaves_short_and_very_long_ones(ho
       local s = { 1, 2, 3 }
       local big = {} for i = 1, 5000 do big[i] = i end
       return ns.FitArray(s) == s and ns.FitArray(big) == big and #ns.FitArray(t, 100) == 100 end""")(ns)
+
+# ---------------------------------------------------------------- 2026-12-14: your side's and class's part of the data
+# (a fresh install at 7,299 KB of its 7,300 KB budget: the other side's routes, reputations, dungeon and event runs and
+# farms, other classes' trainers, and the other side's service NPCs dropped at login, ns.KeepYourPart; the camps' elite
+# names read without parsing an area; a gathering node's zones read when first asked for)
+SERVICE_KINDS = re.findall(r'\["([^"]+)"\]=', next(ln for ln in QUESTS_LUA.split("\n") if ln.startswith("ns.qdb.svc = {")))
+
+
+def services(L, ns, kinds):
+    """each kind's ns.ServiceList, as text (read again: ns.ServicePlacesReset empties its cache)"""
+    return dict(L.eval("""function(ns, kinds)
+      ns.ServicePlacesReset()
+      local out = {}
+      for _, kind in ipairs(kinds) do
+        local l = {}
+        for _, t in ipairs(ns.ServiceList(kind)) do
+          local sp = {}
+          for area, pts in pairs(t.spawns) do sp[#sp + 1] = area .. ':' .. table.concat(pts, ',') end
+          table.sort(sp)
+          l[#l + 1] = t.id .. '@' .. tostring(t.f) .. '@' .. t.name .. '@' .. table.concat(sp, '|')
+        end
+        out[kind] = table.concat(l, '#')
+      end
+      return out end""")(ns, L.table_from(kinds)).items())
+
+
+@pytest.mark.parametrize("faction,side,other", [("Horde", "H", "A"), ("Alliance", "A", "H")])
+def test_only_your_sides_and_classs_part_of_the_quest_data_is_kept_and_reads_the_same(faction, side, other):
+    L, ns = load(faction)
+    steps = lua_table_line(GUIDE_LUA, "steps")
+    assert side in steps and other in steps and other + ".all" in steps
+    mine = [k for k in SERVICE_KINDS if not k.startswith("Class") or k in ("ClassWarrior", "ClassHunter pets")]
+    before = services(L, ns, mine)
+    route = L.eval("function(ns) ns.GuideLegAreas(); local out = {} for q in ns.GuideShared.EachInGuide() do out[#out + 1] = q end return out end")(ns)
+    ns.KeepYourPart()
+    q = L.eval("(...).qdb", ns)
+    # the other side's routes and per-side tables gone, yours as they were
+    assert sorted(q.steps) == sorted(k for k in steps if k == side or k.startswith(side + "."))
+    for k in q.steps:
+        assert q.steps[k] == steps[k]
+    for k in ("rep", "farms", "dsteps", "esteps", "dungeons", "drun"):
+        assert q[k][other] is None and q[k][side] is not None, k
+    # your class's trainer spells and costs, not another's
+    assert list(q.trainSpells) == ["WARRIOR"] and list(q.train) == ["WARRIOR"]
+    # every service list read the same (the other side's NPCs were passed over there), another class's trainers gone
+    assert services(L, ns, mine) == before
+    assert q.svc["ClassMage"] is None and q.svc["ClassWarrior"] is not None and q.svc["ClassHunter pets"] is not None
+    # the guide's route the same
+    L.execute("(...).GuideShared.steps = nil", ns)
+    again = L.eval("function(ns) ns.GuideLegAreas(); local out = {} for q in ns.GuideShared.EachInGuide() do out[#out + 1] = q end return out end")(ns)
+    assert sorted(again.values()) == sorted(route.values())
+
+
+def test_nothing_is_dropped_when_the_game_wont_say_your_side():
+    L, ns = load("Horde")
+    L.execute("UnitFactionGroup = function() return nil end; (...).keptKey = nil", ns)
+    n = len(list(L.eval("(...).qdb.steps", ns)))
+    ns.KeepYourPart()
+    assert len(list(L.eval("(...).qdb.steps", ns))) == n and L.eval("(...).qdb.rep.A ~= nil", ns)
+
+
+def test_a_camps_elite_is_told_from_its_areas_camps_as_before(horde):
+    L, ns = horde
+    # (as the area parsed whole said it: Danger.lua's campsOf, each camp's fields in turn)
+    got = L.eval("""function(ns)
+      local bad, n = {}, 0
+      for area, raw in pairs(ns.qdb.camps) do
+        local want = {}
+        for x, y, r, lo, hi, e, f, name in raw:gmatch("([%d%.]+),([%d%.]+),([%d%.]+),(%d+),(%d+),(%d),(%a*),([^;]*)") do
+          if want[name] ~= true then want[name] = e == "1" or e == "3" end
+        end
+        for name, v in pairs(want) do
+          n = n + 1
+          if ns.CampElite(area, name) ~= v then bad[#bad + 1] = area .. ' ' .. name end
+        end
+        if ns.CampElite(area, 'No Such Mob') ~= nil then bad[#bad + 1] = area .. ' none' end
+      end
+      return table.concat(bad, ', '), n end""")(ns)
+    assert got[0] == "" and got[1] > 2000, got[0][:300]
+    assert ns.CampElite(999999, "Kobold") is None
+
+
+def test_a_gathering_nodes_zones_are_read_when_first_asked_for(horde):
+    L, ns = horde
+    nodes = dict(re.findall(r'\["([^"]+)"\]="([^"]*)"', next(ln for ln in QUESTS_LUA.split("\n") if ln.startswith("ns.qdb.nodes = {"))))
+    assert len(nodes) > 20
+    got = L.eval("""function(ns, names) local out = {}
+      for _, nm in ipairs(names) do
+        local r = ns.NodeRow(nm)
+        local unread = rawget(r, 'zones') == nil
+        local z = {}
+        for _, x in ipairs(r.zones) do z[#z + 1] = x.area .. ':' .. x.count .. ':' .. x.x .. ',' .. x.y end
+        out[nm] = (unread and 'U' or 'R') .. '|' .. tostring(r.kind) .. '|' .. tostring(r.need) .. '|' .. table.concat(z, ';')
+          .. '|' .. tostring(ns.NodeRow(nm) == r and r.zones == ns.NodeRow(nm).zones)
+      end
+      return out end""")(ns, L.table_from(sorted(nodes)))
+    for name, raw in nodes.items():
+        kind, need, zones = re.match(r"^([A-Za-z]):(\d+)\|(.*)$", raw).groups()
+        want = ";".join(f"{a}:{n}:{float(x):g},{float(y):g}" for a, n, x, y in re.findall(r"(\d+):(\d+):([\d.]+),([\d.]+)", zones))
+        flag, k, nd, z, same = got[name].split("|")
+        assert (k, nd, same) == (kind, need, "true"), name
+        assert ";".join(f"{a}:{n}:{float(x):g},{float(y):g}" for a, n, x, y in
+                        (re.match(r"(\d+):(\d+):([\d.]+),([\d.]+)", one).groups() for one in z.split(";") if one)) == want, name

@@ -142,6 +142,7 @@ def test_undercut_below_the_floor_is_left_alone():
 
 def test_buy_gets_a_price_then_buys_on_the_second_click():
     L, ns, label, calls = open_ah()
+    ns.SetPlanBuy(True)   # (the plan's mats, added: Today's "Buy on the AH", 2026-12-14)
     ns.AHTab("buy")
     assert label() == "Get a price for Bar x4 (max 3s 60c each)"   # plan price 3s, max 120%
     ns.AHClick()
@@ -156,6 +157,7 @@ def test_buy_gets_a_price_then_buys_on_the_second_click():
 
 def test_buy_skips_a_price_over_the_max():
     L, ns, label, calls = open_ah()
+    ns.SetPlanBuy(True)   # (the plan's mats, added: Today's "Buy on the AH", 2026-12-14)
     ns.AHTab("buy")
     ns.AHClick()
     L.execute("MOCK.fire('COMMODITY_PRICE_UPDATED', 400, 1600)")
@@ -235,8 +237,11 @@ def test_bars_already_smelted_and_ore_in_the_bank_are_counted_and_not_sold():
     L.execute("MOCK.bankcounts[2771] = 0; MOCK.counts[2771] = 14")
     L.execute("SlashCmdList.GOLDFANG('crafting')")
     sell = lambda: [x["item"] for x in ns.SellFromBags(ns.BuildPlan(100000, "Tarn Ember", L.eval("function(i) return C_Item.GetItemCount(i, true) end"))).values()]
+    # (2026-12-14: your climb keeps it whether or not you've added the stretch to the Buy tab; off, only once added)
+    assert 2771 not in sell()
+    L.execute("GoldfangDB.settings.keepCraftMats = false"); ns.CraftKeepReset()
     assert 2771 in sell()
-    ns.SetCraftBuy("Tarn Ember", "Blacksmithing", 125)
+    ns.SetCraftBuy("Tarn Ember", "Blacksmithing", 125); ns.CraftKeepReset()
     assert 2771 not in sell()
 
 
@@ -271,3 +276,71 @@ def test_a_dip_on_a_stack_worth_under_a_gold_isnt_held():
     L.execute("MOCK.money = 100000; MOCK.counts[2771] = 0; MOCK.counts[2836] = 50; MOCK.fire('ADDON_LOADED', 'Goldfang'); "
               "MOCK.fire('PLAYER_LOGIN'); MOCK.fire('PLAYER_INTERACTION_MANAGER_FRAME_SHOW', 21)")
     assert L.execute("return GoldfangAHFrame.actionText") == "Check the AH price for Coarse Stone x50"   # 1s x50: 50s, posted
+
+
+def test_a_fresh_scan_settles_the_post_list_without_a_search_each():
+    """2026-12-14, the owner: "why when I press scan prices and it completes does it not apply whether I should post or
+    hold to the items in the post list? I just did a full scan and now im individually scanning for each item\""""
+    L, ns = load_addon(DATA, setup=AH)
+    L.execute("""MOCK.money = 100000; MOCK.counts[2771] = 29; MOCK.counts[2836] = 10
+      MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')""")
+    L.execute("local ns = ...; ns.SetLive(2771, 300, time() - 60); ns.SetLive(2836, 70, time() - 60)", ns)   # a minute ago
+    L.execute("MOCK.fire('PLAYER_INTERACTION_MANAGER_FRAME_SHOW', 21)")
+    label = lambda: L.execute("return GoldfangAHFrame.actionText")
+    calls = lambda: list(L.globals().MOCK.calls.values())
+    assert label() == "Post Tin Ore x29 at 2s 99c each"                 # no "Check the AH price" first
+    assert not any(c.startswith("search") for c in calls())
+    # (under your min at the scan's price: held. Here the plan itself holds the Coarse Stone back at 70c, under the list)
+    t = list(ns.AHPostFromScan().values())[0]
+    assert t.fromScan and int(t.price) == 299
+    # a scan over 15 minutes old: checked one by one, as before
+    L2, ns2 = load_addon(DATA, setup=AH)
+    L2.execute("""MOCK.money = 100000; MOCK.counts[2771] = 29; MOCK.counts[2836] = 10
+      MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')""")
+    L2.execute("local ns = ...; ns.SetLive(2771, 300, time() - 3600)", ns2)
+    L2.execute("MOCK.fire('PLAYER_INTERACTION_MANAGER_FRAME_SHOW', 21)")
+    assert L2.execute("return GoldfangAHFrame.actionText") == "Check the AH price for Tin Ore x29"
+
+
+def test_the_buy_tab_holds_only_what_you_added():
+    """2026-12-14, the owner: "this buy tab needs to show what I added to the buy list, for example I am only doing
+    blacksmithing right now, but it's showing me mats for other professions I've not even opened yet\""""
+    L, ns, label, calls = open_ah()
+    ns.AHTab("buy")
+    assert label() == "Nothing left to do here"                     # (the gold plan's Bar: not added)
+    ns.SetPlanBuy(True)
+    ns.AHTab("buy")
+    assert label() == "Get a price for Bar x4 (max 3s 60c each)"
+    ns.SetPlanBuy(False)
+    ns.AHTab("buy")
+    assert label() == "Nothing left to do here"
+
+
+def test_your_crafting_climb_keeps_its_mats_off_the_post_tab_and_says_so():
+    """2026-12-14, the owner, his Gold Bars for Golden Rod x11 on the Post tab: only a stretch added to the Buy tab was
+    kept. "I'm always scared im going to sell something I need"; "yes do all three\""""
+    L, ns = load_addon(DATA, setup=AH)
+    L.execute("MOCK.money = 100000; MOCK.counts[2771] = 29; MOCK.counts[2836] = 14; MOCK.fire('ADDON_LOADED', 'Goldfang'); "
+              "MOCK.fire('PLAYER_LOGIN')")
+    L.eval("""function(ns)
+      ns.LiveProfessions = function() return { Blacksmithing = { rank = 80, max = 150 } } end
+      ns.data.plan.profPlans = { [ns.PlayerName()] = { Blacksmithing = { from = 60, milestones = {
+        { skill = 75, steps = { { item = 3470, n = 9, from = 65, to = 75, reagents = { { item = 2836, qty = 2 } } } } },   -- (passed)
+        { skill = 125, steps = { { item = 3478, n = 4, from = 80, to = 90, reagents = { { item = 2836, qty = 2 } } } } },
+        { skill = 150, steps = { { item = 3478, n = 2, from = 125, to = 130, reagents = { { item = 2836, qty = 1 } } } } } } } } }
+      ns.CraftKeepReset()
+    end""")(ns)
+    assert ns.CraftKeep(ns.PlayerName())[0][2836] == 10                       # 8 + 2, not the passed stretch's 18
+    L.execute("""MOCK.fire('PLAYER_INTERACTION_MANAGER_FRAME_SHOW', 21)
+      local real = GoldfangAHFrame.rows.Set
+      GoldfangAHFrame.rows.Set = function(self, items) MOCK.ahRows = items; return real(self, items) end""")
+    ns.RefreshAH()
+    rows = [dict(r) for r in L.execute("return MOCK.ahRows").values()]
+    titles = [strip(r.get("title") or "") for r in rows]
+    assert "Coarse Stone x4" in titles and "Coarse Stone x14" not in titles        # (the 4 over what the climb needs)
+    i = next(i for i, r in enumerate(rows) if r.get("header") == "Kept for Blacksmithing")
+    assert strip(rows[i + 1]["text"]) == "Coarse Stone 10" and rows[i]["note"] == "Details > Settings > Money and AH"
+    # off: the Buy tab's stretch only, and none added
+    L.execute("GoldfangDB.settings.keepCraftMats = false")
+    ns.CraftKeepReset()
+    assert ns.CraftKeep(ns.PlayerName())[0][2836] is None

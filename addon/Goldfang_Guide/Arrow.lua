@@ -265,7 +265,7 @@ end
 
 local function place()
 	if not target then return "" end
-	local zone = target.area and ns.ZoneName and ns.ZoneName(target.area)
+	local zone = target.area and ns.ZoneShown and ns.ZoneShown(target.area)   -- (as the game names it: words to show)
 	return zone and string.format("%s %.1f, %.1f", zone, target.x, target.y) or ""
 end
 

@@ -289,3 +289,34 @@ def test_loot_counts_for_the_session_that_looted_it_even_once_mailed_to_the_bank
     assert ns.SessionEarned()[0] == 2875
     card = strip(L.execute("return GoldfangDetailsFrame.card.route:GetText()"))
     assert "This session: +28 75" in card and "loot ~" in card
+
+
+def test_escape_closes_details_and_it_stays_closed_but_a_logout_leaves_it():
+    """2026-12-14, the owner: "I feel like pressing escape when this window is open should close it\""""
+    from tests.test_addon_lua import load_addon
+    L, ns = load_addon(None, setup="UISpecialFrames = {}")
+    L.execute("MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')")
+    ns.ShowDetails("gold")
+    assert "GoldfangDetailsFrame" in list(L.eval("UISpecialFrames").values())
+    assert L.eval("GoldfangDB.settings.details.shown") is True
+    L.execute("local f = GoldfangDetailsFrame; f:Hide(); for _, h in ipairs(f._hooks and f._hooks.OnHide or {}) do h(f) end")   # (what Escape does: the game hides the listed frames, OnHide run)
+    assert L.eval("GoldfangDB.settings.details.shown") is None
+    ns.ShowDetails("gold")
+    L.execute("MOCK.fire('PLAYER_LOGOUT'); local f = GoldfangDetailsFrame; f:Hide(); for _, h in ipairs(f._hooks and f._hooks.OnHide or {}) do h(f) end")
+    assert L.eval("GoldfangDB.settings.details.shown") is True             # (a logout or /reload: open again after it)
+
+
+def test_a_hidden_guide_box_comes_back_from_the_minimap_button_details_or_a_key():
+    """2026-12-14, the owner: "When i close the guide box theres no easy way to get it back without going to settings";
+    "yes build all four\""""
+    from tests.test_addon_lua import load_addon
+    L, ns = load_addon(None)
+    L.execute("MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')")
+    ns.ShowGuideBox(False)
+    assert ns.GuideBoxHidden() and L.eval("GoldfangDB.settings.questTracker") is False
+    ns.ShowDetails("gold")
+    assert L.eval("GoldfangDetailsFrame.boxButton:IsShown()") is True      # Details' title bar: "Guide box"
+    L.execute("GoldfangBoxButton._scripts.OnClick(GoldfangBoxButton)")     # the key binding's button
+    assert not ns.GuideBoxHidden() and L.eval("GoldfangDetailsFrame.boxButton:IsShown()") is False
+    ns.ShowGuideBox(False)
+    assert ns.GuideBoxHidden()

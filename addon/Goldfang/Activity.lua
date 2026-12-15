@@ -47,11 +47,7 @@ end
 -- those the game shows you). nil: not known
 local function GroupNow(inside)
 	local n
-	if GetNumGroupMembers then n = GetNumGroupMembers()
-	elseif GetNumPartyMembers then
-		n = GetNumRaidMembers and GetNumRaidMembers() or 0
-		if readable(n) and n == 0 then n = GetNumPartyMembers(); n = readable(n) and n + 1 or nil end
-	end
+	if GetNumGroupMembers then n = GetNumGroupMembers() end
 	if not readable(n) or type(n) ~= "number" then return nil end
 	n = math.max(1, n)
 	if not inside or n == 1 then return n, inside and 1 or nil end
@@ -206,6 +202,7 @@ local function noteName(unit)
 				if kept[id] == nil then ns.db.npcNamesN = (ns.db.npcNamesN or 0) + 1 end
 				if ns.db.npcNamesN > NPC_NAMES_MAX then kept = { }; ns.db.npcNames = kept; ns.db.npcNamesN = 1 end
 				kept[id] = n
+				if ns.LocalNpcSeen then ns.LocalNpcSeen(id) end   -- (a step showing them in English: worded again)
 			end
 		end
 	end
@@ -216,7 +213,12 @@ pcall(names.RegisterEvent, names, "NAME_PLATE_UNIT_ADDED")
 pcall(names.RegisterEvent, names, "UPDATE_MOUSEOVER_UNIT")
 pcall(names.RegisterEvent, names, "GOSSIP_SHOW")
 pcall(names.RegisterEvent, names, "QUEST_DETAIL")
-local UNIT_OF = { PLAYER_TARGET_CHANGED = "target", UPDATE_MOUSEOVER_UNIT = "mouseover", GOSSIP_SHOW = "npc", QUEST_DETAIL = "npc" }
+-- (every window an NPC opens names them: the guide's steps show who in the client's language, Locale.lua; 2026-12-13)
+for _, e in ipairs({ "QUEST_GREETING", "QUEST_PROGRESS", "QUEST_COMPLETE", "MERCHANT_SHOW", "TRAINER_SHOW" }) do
+	pcall(names.RegisterEvent, names, e)
+end
+local UNIT_OF = { PLAYER_TARGET_CHANGED = "target", UPDATE_MOUSEOVER_UNIT = "mouseover", GOSSIP_SHOW = "npc", QUEST_DETAIL = "npc",
+	QUEST_GREETING = "npc", QUEST_PROGRESS = "npc", QUEST_COMPLETE = "npc", MERCHANT_SHOW = "npc", TRAINER_SHOW = "npc" }
 names:SetScript("OnEvent", function(_, event, unit) pcall(noteName, UNIT_OF[event] or unit) end)
 
 -- What you're grinding right now, from this session's loot (2026-11-14: "should I keep grinding where I am"): the mob of

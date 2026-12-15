@@ -31,6 +31,9 @@ OWN_KB = 7500
 # a little over that, so the headroom isn't spent unnoticed. Moved up with a feature that needs it, said in its commit
 # 2026-12-11, the owner: "Sure raise it" (to 7,300 KB): the Details pages' new shapes, the tips and the crafted-item
 # question took the fresh install to ~7,100; comparable addons use tens of MB, so room for a few releases
+# 2026-12-14 (at 7,299 KB, the owner: "yes do the memory trim"): 7,033 KB, the quest data's other side and other
+# classes dropped at login (ns.KeepYourPart), camps' elite names read without parsing their area, gathering nodes'
+# zones when first asked for; the same answers, tests/test_memory_pass.py
 FRESH_KB = 7300
 # The installed (companion-written, live) files and the owner's saved data change by the hour as they play, so these
 # are loose bounds: growth still shows (each run's figures are listed at the end of the test run: conftest's summary),

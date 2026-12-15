@@ -16,6 +16,80 @@ local addonName, ns = ...
 
 -- the lines for players, newest first; the version's own (Goldfang.toc) shows
 ns.WHATS_NEW = {
+	["0.29.92"] = {
+		"The Gold tab shows your goal and its progress bar at the top of the box",
+		"The Gold tab's goal no longer runs under the settings gear",
+		"In a city or an inn, the Gold tab updates within seconds of buying or selling",
+	},
+	["0.29.91"] = {
+		"Your crafting batch now stays the same until you've made it, so the buy list stops growing",
+		"Your crafting plan keeps its recipes unless another is clearly cheaper, and says why",
+		"When your bags are nearly full, the crafting list says what to sell and what to bank",
+		"Without the companion, the welcome no longer asks a sharing question it can't use",
+	},
+	["0.29.90"] = {
+		"The guide box's Gold tab now shows only your gold steps, no quests",
+		"Rows in the guide box no longer overlap when their text wraps",
+		"Your goal in the guide box's title bar no longer runs over the Details button",
+	},
+	["0.29.89"] = {
+		"The Post tab keeps the mats your profession climbs still need, and lists what it kept",
+		"Details > Settings > Money and AH > Keep mats for my professions turns that off",
+		"Expert and Artisan training now sends you to a trainer who teaches that rank",
+		"Post prices now undercut stacks on the AH too, not only single items",
+	},
+	["0.29.88"] = {
+		"The guide box has two tabs now: Leveling, and Gold for your gold steps",
+		"The Gold tab shows your goal, your gold steps and your crafting climb's next craft",
+		"In a fight the guide box always shows Leveling",
+	},
+	["0.29.87"] = {
+		"The skill-up panel beside a profession window now shows your whole crafting list",
+		"In a city or an inn, the guide box has a row that opens your crafting list",
+		"A hidden guide box comes back with a click on the Goldfang minimap button",
+		"The AH Buy tab now holds only what you've added to it",
+		"The skill-up panel no longer spills its text out of its box",
+	},
+	["0.29.86"] = {
+		"A crafting step now counts down as you make each item, and says when one more is needed",
+		"Steps waiting on a mat over your max say so, with what you can gather and do meanwhile",
+		"Crafting plans explain when buying a mat beats making it from what you hold",
+		"Crafting plans no longer ask for twenty crafts for a point when a better recipe exists",
+		"Escape now closes the Details window and Goldfang's report windows",
+	},
+	["0.29.85"] = {
+		"Goldfang now keeps its own record of each mailbox, so mail counts stay right",
+		"While you save for a mount, crafting spends a third of your gold at a time",
+		"Crafting plans no longer make more of a stone you already have spare",
+	},
+	["0.29.84"] = {
+		"A fresh Scan prices now settles the post list, so posting is one click per item",
+		"Vendor flips no longer send low levels to Moonglade or bank alts out of their city",
+		"Mats your own crafting needs are no longer mailed to your bank alt",
+		"A character's mail steps now go by what it holds, not what it held at the last update",
+		"Without a bank alt, Goldfang suggests one to save trips to the auction house",
+		"The gathering advice now puts Mining first, the one that gets the Alliance riding at 40",
+		"Crafting plans no longer make dozens of green crafts for a few points",
+		"Goldfang uses less memory, keeping only your own faction's quest data",
+	},
+	["0.29.83"] = {
+		"The arrow and map lines now go around rocks and mesas the walking map used to miss",
+		"Mount money is now on by default, and it has you post loot to afford riding sooner",
+		"No more farm stops before level 40, and none for the epic mount until you reach 60",
+		"Crafting plans now make the mats you need from what you hold instead of buying them",
+		"Crafting plans make the mats your climb needs first, while they still give skill-ups",
+		"Crafting plans no longer tell you to sell what they're about to use",
+		"Got an hour? suggests a price scan whenever it has an auction house step for you",
+	},
+	["0.29.82"] = {
+		"The guide now speaks German, French, Spanish, Russian and Portuguese on those clients",
+		"On those clients, quests, items, NPCs and zones use the game's own names once seen",
+		"Mages now take their city teleports when that's quicker than walking or flying",
+		"Paladins and warlocks now go for their level 40 mount quest as soon as they can take it",
+		"The guide no longer takes a boat for a quest or two while a full zone waits on your side",
+		"Without the companion, Today, Plan and the Gold page now say what works and what pays",
+		"Alliance players away from a trainer are now sent to one in an Alliance capital",
+	},
 	["0.29.81"] = {
 		"Goldfang now uses only the game's current functions, with the old fallbacks taken out",
 		"Each GitHub release now includes the companion's signed installer as well",
@@ -117,16 +191,18 @@ ns.WHATS_NEW = {
 
 -- (2026-11-29, the owner: "Yes on share everything recommendation": the auction feed shows what's listed, never what
 -- sold, and Forever's own mobs have no drop rates anywhere; players' sales and loot are what fill those in)
+-- (the words in the client's language where Locale.lua has them, 2026-12-13: ns.T)
+local T, TF = ns.T, ns.TF
 local SHARE = {
-	{ key = "all", label = "Share everything (recommended)",
-		hint = "quest times and kill pace, plus what sold and for how much, drops and gathering: the route and the gold advice" },
-	{ key = "levelling", label = "Share leveling data only",
-		hint = "quest times, kill pace, the ways you walk: what makes the route faster, nothing about your trading" },
-	{ key = "none", label = "Don't share", hint = "nothing leaves your PC" },
+	{ key = "all", label = T("Share everything (recommended)"),
+		hint = T("quest times and kill pace, plus what sold and for how much, drops and gathering: the route and the gold advice") },
+	{ key = "levelling", label = T("Share leveling data only"),
+		hint = T("quest times, kill pace, the ways you walk: what makes the route faster, nothing about your trading") },
+	{ key = "none", label = T("Don't share"), hint = T("nothing leaves your PC") },
 }
-local SHARE_WHY = "Goldfang plans the route from how long quests really take and how fast mobs die, and its gold " ..
+local SHARE_WHY = T("Goldfang plans the route from how long quests really take and how fast mobs die, and its gold " ..
 	"advice from what really sells and what mobs drop. The more players share, the better both get. Only numbers " ..
-	"combined from 3 or more players are published, never one player's, and never your name."
+	"combined from 3 or more players are published, never one player's, and never your name.")
 
 local function version()
 	local meta = C_AddOns and C_AddOns.GetAddOnMetadata
@@ -199,7 +275,7 @@ local function choices(parent, y, opts, picked, onPick)
 		h = h + 18
 	end
 	show(picked)
-	return show, h
+	return show, h, buttons
 end
 
 -- ------------------------------------------------------------------ Welcome
@@ -213,64 +289,72 @@ function ns.WelcomeOpen()
 		local pick = nProfs < 2 and ns.GatherPickText and ns.GatherPickText() or nil
 		-- (without Goldfang Guide, the levelling guide's own addon: no route, dungeon or group questions. 2026-11-29)
 		local guided = ns.HasGuide
-		local f = window("GoldfangWelcomeFrame", "Welcome to Goldfang", 460, (guided and 520 or 330) + (pick and 40 or 0))
+		local f = window("GoldfangWelcomeFrame", T("Welcome to Goldfang"), 460,
+			(guided and 520 or 330) + (pick and 72 or 0) + ((ns.EnglishClient and not ns.EnglishClient()) and 50 or 0))
 		welcome = f
-		text(f, -34, guided and "Your next step is always in the guide box. Everything else is in " ..
-			"Details. Spot a problem? Report, at the top of Details." or "Your next gold steps are always in the guide box. Everything else is in " ..
-			"Details. Spot a problem? Report, at the top of Details.", "GameFontHighlightSmall", { 0.82, 0.78, 0.70 })
-		local y = -78
-		local function head(s) text(f, y, s, "GameFontNormalSmall", UI.GOLD); y = y - 16 end
+		local intro = text(f, -34, T(guided and "Your next step is always in the guide box. Everything else is in " ..
+			"Details. Spot a problem? Click Report at the top of Details." or "Your next gold steps are always in the guide box. " ..
+			"Everything else is in Details. Spot a problem? Click Report at the top of Details."), "GameFontHighlightSmall",
+			{ 0.82, 0.78, 0.70 })
+		intro:SetWordWrap(true)
+		-- (room for what it says: another language's words run longer than English, Locale.lua)
+		local y = math.min(-78, -34 - math.ceil(intro:GetStringHeight() or 0) - 14)
+		local function head(s) text(f, y, T(s), "GameFontNormalSmall", UI.GOLD); y = y - 16 end
 		f.pick = {}
 		local _, h
 		if guided then
 			head("Your route")
-			_, h = choices(f, y, { { key = "levelling", label = "Fastest: the best quests for your time, to 60" },
-				{ key = "all", label = "Every quest: zone by zone, on after 60" } },
+			_, h = choices(f, y, { { key = "levelling", label = T("Fastest: the best quests for your time, to 60") },
+				{ key = "all", label = T("Every quest: zone by zone, on after 60") } },
 				ns.GuidePath and ns.GuidePath() or "levelling", function(k) f.pick.path = k end)
 			y = y - h - 8
 		end
 		head("Mount money")
-		_, h = choices(f, y, guided and { { key = "yes", label = "Add farm and AH stops when I'm short for my mount" },
-			{ key = "no", label = "The route alone" } } or { { key = "yes", label = "Show my mount money and what I'm short" },
-			{ key = "no", label = "No thanks" } }, (ns.MountMoney and ns.MountMoney()) and "yes" or "no",
+		_, h = choices(f, y, guided and { { key = "yes", label = T("Add farm and AH stops when I'm short for my mount") },
+			{ key = "no", label = T("The route alone") } } or { { key = "yes", label = T("Show my mount money and what I'm short") },
+			{ key = "no", label = T("No thanks") } }, (ns.MountMoney and ns.MountMoney()) and "yes" or "no",
 			function(k) f.pick.money = k end)
 		y = y - h - 4
 		-- which gathering professions pay most where you'll level (Gold.lua, 2026-11-29: "a profession pick in the welcome
 		-- window"), for a character without two professions yet: advice, the trainer's yours to visit
 		f.profs = text(f, y, pick or "", "GameFontHighlightSmall", { 0.72, 0.68, 0.60 })
 		f.profs:SetWordWrap(true)
-		y = y - (pick and 44 or 4)
+		y = y - (pick and 76 or 4)   -- (five lines: GatherPickText, 2026-12-14)
 		if guided then
 			head("Dungeon quests")
-			_, h = choices(f, y, { { key = "yes", label = "Yes, I'll group for them" }, { key = "no", label = "No, solo only" } },
+			_, h = choices(f, y, { { key = "yes", label = T("Yes, I'll group for them") }, { key = "no", label = T("No, solo only") } },
 				ns.db.settings.dungeonQuests == false and "no" or "yes", function(k) f.pick.dungeons = k end)
 			y = y - h - 8
 			head("Group and elite quests")
-			_, h = choices(f, y, { { key = "yes", label = "Ask me as I come to each one" }, { key = "no", label = "Leave them out" } },
+			_, h = choices(f, y, { { key = "yes", label = T("Ask me as I come to each one") }, { key = "no", label = T("Leave them out") } },
 				ns.db.settings.groupQuests == false and "no" or "yes", function(k) f.pick.group = k end)
 			y = y - h - 10
 		end
 		head("Help make Goldfang better?")
 		local why = text(f, y, SHARE_WHY, "GameFontHighlightSmall", { 0.72, 0.68, 0.60 })
-		y = y - 44
+		f.shareWhy = why
+		why:SetWordWrap(true)
+		y = y - math.max(44, math.ceil(why:GetStringHeight() or 0) + 8)
 		f.needsCompanion = text(f, y, "", "GameFontDisableSmall")
 		y = y - (companion() and 0 or 14)
 		local prior = ns.db.shareChoice and ns.db.shareChoice.choice
 		f.pick.share = (prior and prior ~= "later") and prior or nil
-		f.shareSet = choices(f, y, SHARE, f.pick.share, function(k) f.pick.share = k; f.shareNote:SetText("") end)
+		local _b
+		f.shareSet, _b, f.shareButtons = choices(f, y, SHARE, f.pick.share, function(k) f.pick.share = k; f.shareNote:SetText("") end)
 		y = y - 58
 		f.shareNote = text(f, y, "", "GameFontNormalSmall", { 0.94, 0.58, 0.58 })
 		why:SetWordWrap(true)
-		local skip = UI.TextButton(f, "Skip", function()
+		local skip = UI.TextButton(f, T("Skip"), function()
 			ns.db.welcomeDone = ns.db.welcomeDone or {}
 			ns.db.welcomeDone[me()] = true
 			ns.db.whatsNewSeen = version()   -- (a new player: nothing "new" next login; 2026-12-05, the review)
 			f:Hide()
 			if ns.TourDue then ns.TourDue() end   -- (the first-time tour, Fun.lua)
 		end, "GameFontNormal")
-		local start = UI.TextButton(f, "Start", function()
-			if not f.pick.share then
-				f.shareNote:SetText("Pick one for sharing to start (you can change it any time)")
+		local start = UI.TextButton(f, T("Start"), function()
+			-- (without the companion there's nothing to share yet: no pick asked; the companion asks once it's there)
+			if not f.pick.share and companion() then
+				f.shareNote:SetText(T("Pick one for sharing to start (you can change it any time)"))
 				return
 			end
 			local p = f.pick
@@ -282,7 +366,7 @@ function ns.WelcomeOpen()
 			-- (new to the guide, its questions answered here: "Starting from here" may be offered, Goldfang Guide's CatchUp.lua)
 			if ns.db.guideSetup[me()] ~= true and ns.CatchUpNew then ns.CatchUpNew() end
 			ns.db.guideSetup[me()] = true
-			ns.ShareChoose(p.share)
+			if p.share then ns.ShareChoose(p.share) end
 			ns.db.welcomeDone = ns.db.welcomeDone or {}
 			ns.db.welcomeDone[me()] = true
 			ns.db.whatsNewSeen = version()   -- (the welcome stands in for this version's What's new)
@@ -291,18 +375,26 @@ function ns.WelcomeOpen()
 			if ns.GuideInvalidate then ns.GuideInvalidate() end
 			if ns.GuideChanged then ns.GuideChanged() end
 			if ns.Print then
-				ns.Print(p.share == "none" and "you're set. Details > Settings changes any of this." or
-					"you're set, and thank you for sharing" .. (companion() and ": the companion picks it up on its next update." or
-						": it starts once the Goldfang companion is installed (goldfang.gg)."))
+				ns.Print(T((p.share == "none" or not p.share) and "you're set. Details > Settings changes any of this." or
+					(companion() and "you're set, and thank you for sharing: the companion picks it up on its next update." or
+						"you're set, and thank you for sharing: it starts once the Goldfang companion is installed (goldfang.gg).")))
 			end
 		end, "GameFontNormal")
 		start:SetPoint("BOTTOMRIGHT", -12, 10)
+		f.startButton = start   -- (tests)
 		skip:SetPoint("RIGHT", start, "LEFT", -10, 0)
 		local later = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
 		later:SetPoint("BOTTOMLEFT", 14, 14)
-		later:SetText("All of it in Details > Settings later.")
+		later:SetText(T("All of it in Details > Settings later."))
 	end
-	welcome.needsCompanion:SetText(companion() and "" or "Sharing needs the Goldfang companion for Windows (goldfang.gg).")
+	-- (without the companion: one sentence in place of the choices, which would do nothing yet. 2026-12-14, the owner:
+	-- "there's a step in the setup for the addon that asks about sharing, but this requires the companion, is that
+	-- clear?"; the companion's What's new asks once it's installed)
+	local on = companion()
+	welcome.needsCompanion:SetText("")
+	welcome.shareWhy:SetText(on and SHARE_WHY or T("Sharing needs the Goldfang companion, a small Windows app from goldfang.gg. " ..
+		"It asks you about sharing once you install it."))
+	for _, b in ipairs(welcome.shareButtons or {}) do b:SetShown(on) end
 	welcome:Show()
 end
 
@@ -352,7 +444,7 @@ function ns.WhatsNewOpen(force)
 	end
 	local UI = ns.UI
 	if not news then
-		news = window("GoldfangWhatsNewFrame", "What's new", 440, 300)
+		news = window("GoldfangWhatsNewFrame", T("What's new"), 440, 300)
 		news.body = text(news, -36, "", "GameFontHighlightSmall")
 		news.body:SetSpacing(4)
 		news.ask = text(news, -170, "", "GameFontHighlightSmall", { 0.82, 0.78, 0.70 })
@@ -360,26 +452,26 @@ function ns.WhatsNewOpen(force)
 			ns.ShareChoose(choice); news.ask:SetText(thanks or "")
 			news.shareYes:Hide(); news.shareSome:Hide(); news.shareNo:Hide()
 		end
-		local THANKS = "Thank you: the companion picks it up on its next update."
-		news.shareYes = UI.TextButton(news, "Share everything", function() answered("all", THANKS) end, "GameFontNormal")
-		news.shareSome = UI.TextButton(news, "Leveling only", function() answered("levelling", THANKS) end, "GameFontNormal")
-		news.shareNo = UI.TextButton(news, "Not now", function() answered("later") end, "GameFontNormal")
+		local THANKS = T("Thank you: the companion picks it up on its next update.")
+		news.shareYes = UI.TextButton(news, T("Share everything"), function() answered("all", THANKS) end, "GameFontNormal")
+		news.shareSome = UI.TextButton(news, T("Leveling only"), function() answered("levelling", THANKS) end, "GameFontNormal")
+		news.shareNo = UI.TextButton(news, T("Not now"), function() answered("later") end, "GameFontNormal")
 		news.shareYes:SetPoint("TOPLEFT", 12, -236)
 		news.shareSome:SetPoint("LEFT", news.shareYes, "RIGHT", 10, 0)
 		news.shareNo:SetPoint("LEFT", news.shareSome, "RIGHT", 10, 0)
-		local close = UI.TextButton(news, "Close", function() news:Hide() end, "GameFontNormal")
+		local close = UI.TextButton(news, T("Close"), function() news:Hide() end, "GameFontNormal")
 		close:SetPoint("BOTTOMRIGHT", -12, 10)
 		local again = news:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
 		again:SetPoint("BOTTOMLEFT", 14, 14)
-		again:SetText("Details > Settings > Help shows this again")
+		again:SetText(T("Details > Settings > Help shows this again"))
 	end
 	-- (the version in the title, 2026-12-05, the owner: "on this window we could add the version number? so it's clear?":
 	-- a label at the top right was drawn under the title bar, so it never showed)
-	news.bar.title:SetText("What's new in " .. v)
+	news.bar.title:SetText(TF("What's new in {1}", v))
 	news.body:SetText(table.concat(lines, "\n"))
 	-- (sharing, asked once until there's an answer: players who never saw the welcome, with the companion)
 	local ask = companion() and not ns.db.shareChoice
-	news.ask:SetText(ask and ("Help make Goldfang better? " .. SHARE_WHY) or "")
+	news.ask:SetText(ask and (T("Help make Goldfang better?") .. " " .. SHARE_WHY) or "")
 	news.shareYes:SetShown(ask)
 	news.shareSome:SetShown(ask)
 	news.shareNo:SetShown(ask)

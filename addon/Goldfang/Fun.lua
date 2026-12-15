@@ -517,8 +517,10 @@ function ns.RankedRow()
 			sub = "Play half an hour or more out in the world; the companion sends it, and the day's match shows the day after",
 			click = "Click: the ladder on goldfang.gg", onClick = open }
 	end
+	-- (whole sentences, and that the companion sends the matches, for a player without it: 2026-12-13)
 	return { title = "Ranked seasons", icon = RANK_ICON, dim = true,
-		sub = "Put this character on the goldfang.gg leaderboard to play: each day out in the world is a match",
+		sub = "Put this character on the goldfang.gg leaderboard to play. Each day you spend out in the world is a match" ..
+			((ns.HasCompanion and ns.HasCompanion()) and "." or ", and the Goldfang companion sends it to the site."),
 		click = "Click: the leaderboard setting", onClick = function() if ns.ShowSettings then ns.ShowSettings("fun") end end }
 end
 
@@ -1058,8 +1060,12 @@ end
 local TOUR = {
 	{ title = "The guide box", text = "This box shows your next step while you play. Hover over any line to see more about it. The Details button opens the rest of Goldfang, and the gear button opens Settings.",
 		at = function() return GoldfangTracker end },
-	{ title = "Details", text = "Details is where everything else lives: your plan, the Gold page (a gold plan for the time you have, your mount money and what to sell), the leveling guide's pages and your weekly review." },
-	{ title = "At the auction house", text = "When you open the auction house, Goldfang's panel opens beside it so you can post, buy, flip and snipe at today's prices. Each click does one thing, and nothing happens unless you click." },
+	-- (alone: the card's words for a player without the companion, so it names only what they have; 2026-12-13, the
+	-- addon-only review: the tour promised a plan, a weekly review and AH flips that need the companion)
+	{ title = "Details", text = "Details is where everything else lives: your plan, the Gold page (a gold plan for the time you have, your mount money and what to sell), the leveling guide's pages and your weekly review.",
+		alone = "Details is where everything else lives: your goal, the Gold page (a gold plan for the time you have, your mount money and what to sell), the leveling guide's pages, quest search and your trophies." },
+	{ title = "At the auction house", text = "When you open the auction house, Goldfang's panel opens beside it so you can post, buy, flip and snipe at today's prices. Each click does one thing, and nothing happens unless you click.",
+		alone = "When you open the auction house, Goldfang's panel opens beside it so you can post at today's prices and scan the auction house for your realm's own prices. Each click does one thing, and nothing happens unless you click." },
 	{ title = "Help", text = "If something looks wrong, click Report at the top of Details and tell us what happened. Details > Settings > Help has more help, and you can take this tour again from there." },
 	-- (2026-12-12: for a player without the companion, where to get it; Details > Today has the link)
 	{ title = "The Goldfang companion", text = "Goldfang works on its own. The Goldfang companion, a small Windows app from goldfang.gg, adds your auction house's prices every hour, a plan for your goal and a weekly review. Details > Today has a link to it.",
@@ -1094,17 +1100,18 @@ local function tourShow(i)
 		tour.text:SetWordWrap(true)
 		tour.count = tour:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
 		tour.count:SetPoint("BOTTOMLEFT", 12, 10)
-		tour.next = UI.TextButton(tour, "Next", function() tourShow((tour.i or 1) + 1) end, "GameFontNormal")
+		tour.next = UI.TextButton(tour, ns.T("Next"), function() tourShow((tour.i or 1) + 1) end, "GameFontNormal")
 		tour.next:SetPoint("BOTTOMRIGHT", -12, 8)
-		tour.skip = UI.TextButton(tour, "Skip", function() tourShow(#cards + 1) end, "GameFontNormalSmall")
+		tour.skip = UI.TextButton(tour, ns.T("Skip"), function() tourShow(#cards + 1) end, "GameFontNormalSmall")
 		tour.skip:SetPoint("RIGHT", tour.next, "LEFT", -14, 0)
 	end
 	tour.i = i
-	tour.title:SetText(GOLD .. step.title .. "|r")
-	tour.text:SetText(step.text)
-	tour.count:SetText(string.format("%d of %d", i, #cards))
+	-- (in the client's language where Locale.lua has it, 2026-12-13)
+	tour.title:SetText(GOLD .. ns.T(step.title) .. "|r")
+	tour.text:SetText(ns.T((step.alone and not (ns.HasCompanion and ns.HasCompanion())) and step.alone or step.text))
+	tour.count:SetText(ns.TF("{1} of {2}", i, #cards))
 	tour:SetHeight(math.max(110, 30 + math.ceil(tour.text:GetStringHeight() or 0) + 40))   -- (the text, then the buttons' row)
-	tour.next.text = i == #cards and "Done" or "Next"
+	tour.next.text = ns.T(i == #cards and "Done" or "Next")
 	if tour.next.SetLabel then tour.next:SetLabel(tour.next.text) end   -- (UI.TextButton's own label; 2026-11-30 review)
 	tour:ClearAllPoints()
 	local at = step.at and step.at()

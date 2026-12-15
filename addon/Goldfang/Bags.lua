@@ -121,7 +121,7 @@ local function planNeeds()
 	end
 	local me = ns.PlayerName and ns.PlayerName()
 	if me then
-		local ok, res = pcall(function() return ns.CraftReserved and ns.CraftReserved(me) end)
+		local ok, res = pcall(function() return ns.CraftKeep and (ns.CraftKeep(me)) end)
 		for id in pairs(ok and res or {}) do out[id] = true end
 		ok, res = pcall(function() return ns.CraftVendorNeeds and ns.CraftVendorNeeds(me) end)
 		for id in pairs(ok and res or {}) do out[id] = true end
@@ -300,7 +300,7 @@ function ns.BagsForAH()
 	local out, total = {}, 0
 	local bags = ns.TradableBagCounts and ns.TradableBagCounts() or {}
 	local quest, plan = questNeeds(), planNeeds()
-	local reserved = (ns.CraftReserved and ns.PlayerName) and ns.CraftReserved(ns.PlayerName()) or {}
+	local reserved = (ns.CraftKeep and ns.PlayerName) and (ns.CraftKeep(ns.PlayerName())) or {}
 	for id, n in pairs(bags) do
 		local it = ns.data and ns.data.items and ns.data.items[id]
 		local unit = ahUnit(id)

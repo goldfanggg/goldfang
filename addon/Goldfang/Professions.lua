@@ -135,6 +135,24 @@ function ns.RankBookVendor(item)
 	return nil
 end
 
+-- the service kind for a profession's trainers that teach a rank: "Blacksmithing Expert" (Quests.lua's, where not
+-- all of its trainers teach it, your side's), else the profession's. 2026-12-14, the owner sent to Karn Stonehoof in
+-- Thunder Bluff, the nearest blacksmith, for Expert Blacksmithing: "Karn doesn't teach expert"
+function ns.RankTrainerKind(prof, rank)
+	local kind = rank and (prof .. " " .. rank)
+	if kind and ns.ServiceList and #ns.ServiceList(kind) > 0 then return kind end
+	return prof
+end
+-- the rank you can train next, at a trainer, for a profession of yours (nil: none due, or a book's or a quest's)
+function ns.RankDueAtTrainer(prof)
+	for _, p in ipairs(ns.MyProfessions and ns.MyProfessions() or {}) do
+		if p.name == prof then
+			local d = ns.ProfessionRankInfo(p)   -- (due from its skill: Expert at 125, before the cap)
+			return d and d.due and (d.how or "trainer") == "trainer" and d.name or nil
+		end
+	end
+end
+
 -- The coach's line for the next rank: "Expert at 125: Zamja, Orgrimmar", or "Train Expert now: ..." once you can;
 -- a book's and a quest's say what to get. { text, tip, onClick, ready, due } or nil (at the top, or a cap the data
 -- doesn't know). A click points the arrow at the nearest trainer, or opens the quest
@@ -164,13 +182,17 @@ function ns.ProfessionTrainerLine(p)
 				.. (q and "\nClick: the quest's details." or ""),
 			onClick = q and function() ns.questPick = q; if ns.ShowDetails then ns.ShowDetails("quests") end end or nil }
 	end
+	local kind = ns.RankTrainerKind(prof, r.name)
 	local t, yards = nil, nil
-	if ns.NearestService then t, yards = ns.NearestService(prof, true) end
+	if ns.NearestService then t, yards = ns.NearestService(kind, true) end
 	local where = t and string.format("%s, %s", t.who or "a trainer", (ns.ZoneName and ns.ZoneName(t.area)) or "") or "a trainer"
 	return { text = string.format("%s%s: %s", head, lvl, where), ready = r.ready, due = r.due, yards = yards,
 		tip = string.format("%s %s takes it to %d (from skill %d, level %d).%s", r.name, prof, r.cap, r.skill, r.level,
-			t and "\nClick: the arrow to the nearest trainer." or ""),
-		onClick = t and function() if ns.Near then ns.Near(prof:lower()) end end or nil }
+			t and string.format("\nClick: the arrow to the nearest trainer who teaches %s.", r.name) or ""),
+		onClick = t and function()
+			if ns.ArrowOverride then ns.ArrowOverride(t, t.who or "the trainer", r.name .. " " .. prof, "arrive")
+			elseif ns.Near then ns.Near(prof:lower()) end
+		end or nil }
 end
 
 -- Where to fish at your skill: { good = {base, zones}, next = {base, zones, at} } (zones: { {area, name}, ... }, your
@@ -345,7 +367,7 @@ function ns.ProfTrainHere()
 	for _, p in ipairs(ns.MyProfessions()) do
 		local r = ns.ProfessionRankInfo(p)
 		if r and r.ready and r.how == "trainer" and ns.NearestService then
-			local t, yards = ns.NearestService(p.name, true)
+			local t, yards = ns.NearestService(ns.RankTrainerKind(p.name, r.name), true)
 			if yards and yards < nearest then nearest = yards end
 			if t and yards and yards <= PROF_HERE then
 				local prof = p.name

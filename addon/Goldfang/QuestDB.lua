@@ -262,7 +262,8 @@ local FLOOR_WORDS = { d = { "downstairs", "Downstairs: in a cellar or a lower fl
 	i = { "inside", "Inside the dungeon: the arrow goes to its entrance", "inside the dungeon: go in" } }
 function ns.FloorWords(floor, which)
 	local w = floor and FLOOR_WORDS[floor]
-	return w and w[which or 1] or nil
+	w = w and w[which or 1]
+	return w and ns.T(w) or nil
 end
 
 -- who a step's place is, as the arrow and the Next box say it: "Captured Scarlet Zealot (downstairs)", "Deathguard
@@ -272,11 +273,11 @@ end
 function ns.WhoWords(w, who, plain)
 	who = who or (w and w.who ~= "" and w.who) or nil
 	if not (who and w) then return who end
-	if w.floor == "i" and w.dungeon then who = who .. " (inside " .. w.dungeon .. ")"
-	elseif w.floor and FLOOR_WORDS[w.floor] then who = who .. " (" .. FLOOR_WORDS[w.floor][1] .. ")" end
-	if w.walks then who = who .. (w.route and w.route.loops and " (walks a loop)" or " (walks a path)") end
+	if w.floor == "i" and w.dungeon then who = who .. " " .. ns.TF("(inside {1})", w.dungeon)
+	elseif w.floor and FLOOR_WORDS[w.floor] then who = who .. " (" .. ns.FloorWords(w.floor, 1) .. ")" end
+	if w.walks then who = who .. " " .. ns.T(w.route and w.route.loops and "(walks a loop)" or "(walks a path)") end
 	-- (an objective the data has no place for: its giver or hand-in, said so; Guide's GuideWhere, 2026-12-06)
-	if w.unknown and plain then who = who .. " (no exact spot: search near here)" end
+	if w.unknown and plain then who = who .. " " .. ns.T("(no exact spot: search near here)") end
 	return who
 end
 
@@ -420,19 +421,77 @@ end
 -- once: { kind = "M"|"H", need = the skill, zones = { {area, count, x, y}, ... } } (kind and need nil where the row's odd),
 -- nil for no such node. Kept by its row's text. Read only (2026-12-08: five places read the rows themselves; one
 -- matched a zone's count as an area, so a node could be listed for a zone it isn't in)
+-- (its zones read the first time they're asked for: most looks go by its kind and skill alone, and the profession
+-- picks at login read every node's row, ~50 KB of zones a fresh character never looked at; 2026-12-14 memory pass)
 local nodeRows = {}
+local nodeZones = { __index = function(r, k)
+	if k ~= "zones" then return nil end
+	local zones = {}
+	for z, n, x, y in (rawget(r, "raw"):match("^%a:%d+|(.*)$") or ""):gmatch("(%d+):(%d+):([%d.]+),([%d.]+)") do
+		zones[#zones + 1] = { area = tonumber(z), count = tonumber(n), x = tonumber(x), y = tonumber(y) }
+	end
+	rawset(r, "zones", zones)
+	return zones
+end }
 function ns.NodeRow(name)
 	local raw = ns.qdb and ns.qdb.nodes and ns.qdb.nodes[name]
 	if type(raw) ~= "string" then return nil end
 	local r = nodeRows[name]
 	if r and r.raw == raw then return r end
-	local kind, need, zones = raw:match("^(%a):(%d+)|(.*)$")
-	r = { raw = raw, kind = kind, need = tonumber(need), zones = {} }
-	for z, n, x, y in (zones or ""):gmatch("(%d+):(%d+):([%d.]+),([%d.]+)") do
-		r.zones[#r.zones + 1] = { area = tonumber(z), count = tonumber(n), x = tonumber(x), y = tonumber(y) }
-	end
+	local kind, need = raw:match("^(%a):(%d+)|")
+	r = setmetatable({ raw = raw, kind = kind, need = tonumber(need) }, nodeZones)
 	nodeRows[name] = r
 	return r
+end
+
+-- your side's and your class's part of the quest data, the rest dropped at login (2026-12-14 memory pass, a fresh
+-- install at 7,299 KB of its 7,300 KB budget): the guide's routes, reputations, dungeon and event runs and Gold's farms
+-- are kept per side, the trainers' spells, costs and NPCs per class, and the other services list both sides' NPCs. Each
+-- reader asks for yours only (ns.Side(), your class; ns.ServiceList passes the other side's over but for class
+-- trainers), so ~190 KB were never read. Once the game says which you are; the next login or a /reload reads the files
+-- again
+function ns.KeepYourPart()
+	local d, s = ns.qdb, ns.Side()
+	if type(d) ~= "table" or not s then return end
+	local other = s == "H" and "A" or "H"
+	for _, k in ipairs({ "rep", "farms", "dsteps", "esteps", "dungeons", "drun" }) do
+		if type(d[k]) == "table" then d[k][other] = nil end
+	end
+	if type(d.steps) == "table" then   -- ("A", "A.all", "A.solo", "A.money": each of a side's routes)
+		for key in pairs(d.steps) do
+			if key == other or (type(key) == "string" and key:sub(1, 2) == other .. ".") then d.steps[key] = nil end
+		end
+	end
+	local file = UnitClass and select(2, UnitClass("player"))
+	if type(file) ~= "string" or file == "" then file = nil end
+	if file then
+		for _, k in ipairs({ "trainSpells", "train" }) do
+			local t = d[k]
+			if type(t) == "table" and t[file] ~= nil then
+				for c in pairs(t) do if c ~= file then t[c] = nil end end
+			end
+		end
+	end
+	-- (the services: the other side's NPCs out of each kind's string, as ns.ServiceList leaves them out; another class's
+	-- trainers ("ClassMage") out too, yours ("ClassWarrior", Services.lua's className) and the pet trainers
+	-- ("ClassHunter pets", /gf near pets) as they are)
+	if type(d.svc) == "table" then
+		local mine = file and ("Class" .. file:sub(1, 1) .. file:sub(2):lower())
+		for kind, raw in pairs(d.svc) do
+			if type(kind) == "string" and type(raw) == "string" then
+				if kind:find("^Class%a+$") then
+					if mine and kind ~= mine and d.svc[mine] ~= nil then d.svc[kind] = nil end
+				elseif not kind:find("^Class") then
+					local keep = {}
+					for entry in raw:gmatch("[^#]+") do
+						local f = entry:match("^%d+@([^@]*)@")
+						if not (f and f ~= "" and not f:find(s, 1, true)) then keep[#keep + 1] = entry end
+					end
+					d.svc[kind] = table.concat(keep, "#")
+				end
+			end
+		end
+	end
 end
 -- ---- other languages (2026-11-30, the owner: "make Goldfang work on non-English clients": German, French, Spanish,
 -- Russian). Quests.lua's names are English; the game's quest log, units, zones and professions are in the client's
@@ -469,13 +528,19 @@ function ns.ObjectiveTargets(Q, objs)
 	if not (Q and Q.obj and type(objs) == "table" and #objs > 0) then return {} end
 	local parts = { tostring(Q.id) }
 	for _, o in ipairs(objs) do parts[#parts + 1] = tostring(o.type or "") .. "\1" .. tostring(o.text or "") end
+	-- (on a client not in English, by the names learned in its language too: worked out again once one's learned)
+	local english = ns.EnglishClient()
+	if not english and ns.LocalNamesVersion then parts[#parts + 1] = tostring(ns.LocalNamesVersion()) end
 	local ck = table.concat(parts, "\2")
 	if targetCache[ck] then return targetCache[ck] end
 	local lists = { {}, {}, {} }
 	for k = 1, 3 do
 		for _, id in ipairs(Q.obj[k] or {}) do
 			local x = (k == 1 and ns.QNpc(id)) or (k == 2 and ns.QObject(id)) or (k == 3 and ns.QItem(id)) or nil
+			-- (lname: its name in the client's language once the game has said it, ns.LocalKnown: a German log's
+			-- "Präriewolf getötet: 1/4" names the Prairie Wolf by it; 2026-12-13)
 			lists[k][#lists[k] + 1] = { kind = KIND_KEY[k], id = id, key = KIND_KEY[k] .. id, name = x and x.name or "",
+				lname = (not english and k ~= 2 and ns.LocalKnown) and ns.LocalKnown(KIND_KEY[k], id) or nil,
 				drop = k == 3 and x and x.npcs and #x.npcs > 0 or nil }
 		end
 	end
@@ -488,11 +553,17 @@ function ns.ObjectiveTargets(Q, objs)
 				local best, bl
 				for k = 1, 3 do
 					for _, t in ipairs(lists[k]) do
-						if t.name ~= "" and not taken[t.key] then
+						if not taken[t.key] then
 							-- (the name as it is first, then the longest name inside the text: "Vile Familiar Head" is the
-							-- item, not the Vile Familiar)
-							local l = (t.name == what and 1e6) or (text:find(t.name, 1, true) and #t.name) or nil
-							if l and (not bl or l > bl) then best, bl = t, l end
+							-- item, not the Vile Familiar. The data's English name, then the one in the client's language)
+							local nm = t.name
+							for _ = 1, t.lname and 2 or 1 do
+								if nm ~= "" then
+									local l = (nm == what and 1e6) or (text:find(nm, 1, true) and #nm) or nil
+									if l and (not bl or l > bl) then best, bl = t, l end
+								end
+								nm = t.lname
+							end
 						end
 					end
 				end
@@ -535,7 +606,7 @@ function ns.ObjectiveTargets(Q, objs)
 			end
 		end
 	end
-	if ns.EnglishClient() then names(); places() else places(); names() end
+	if english then names(); places() else places(); names() end
 	targetCount = targetCount + 1
 	if targetCount > TARGET_CACHE_MAX then targetCache, targetCount = {}, 1 end
 	targetCache[ck] = out
@@ -675,9 +746,10 @@ function ns.QWhere(x, zone)
 	end
 	if best then
 		local pts = x.spawns[best]
-		return string.format("%s %.1f, %.1f", ns.ZoneName(best) or "?", pts[1], pts[2]), best, pts[1], pts[2]
+		-- (the zone as the game names it, ns.ZoneShown: these are words to show)
+		return string.format("%s %.1f, %.1f", ns.ZoneShown(best) or "?", pts[1], pts[2]), best, pts[1], pts[2]
 	end
-	return ns.ZoneName(x.zone)
+	return ns.ZoneShown(x.zone)
 end
 
 local myRace, myClass
@@ -749,7 +821,7 @@ function ns.GreyLevel(level)
 end
 
 -- ...a quest's, as the game itself draws it: its quest log colours a quest gray once it's more than the game's green
--- range under you (UnitQuestTrivialLevelRange, else GetQuestGreenRange), so the highest gray level is your level less
+-- range under you (UnitQuestTrivialLevelRange), so the highest gray level is your level less
 -- that range less one. At another level, GreyLevel moved by the same. GreyLevel alone without the game's number.
 -- (2026-12-12 in game, the owner at 28 on Elixir of Suffering, level 22 by the data: "the quest was grey for me";
 -- GreyLevel had 21 the highest gray, so the guide took it for a green one and kept its gray mobs' kills)
@@ -760,12 +832,10 @@ function ns.QuestGreyLevel(level)
 	if greyFor ~= me then
 		greyFor, greyOff = me, 0
 		local r
-		for k = 1, 2 do
-			local fn = (k == 1) and UnitQuestTrivialLevelRange or GetQuestGreenRange   -- (either may be missing)
-			if type(r) ~= "number" and fn then
-				local ok, v = pcall(fn, "player")
-				if ok and type(v) == "number" and not (ns.Secret and ns.Secret(v)) then r = v end
-			end
+		-- (the older GetQuestGreenRange is deprecated: 2026-12-13, the r/wowaddons code audit)
+		if UnitQuestTrivialLevelRange then
+			local ok, v = pcall(UnitQuestTrivialLevelRange, "player")
+			if ok and type(v) == "number" and not (ns.Secret and ns.Secret(v)) then r = v end
 		end
 		if r then greyOff = (me - r - 1) - ns.GreyLevel(me) end
 	end

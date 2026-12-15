@@ -228,3 +228,29 @@ def test_a_characters_saved_state_can_be_played():
     L2.execute(D.GAME)
     D.setup_play(L2, {"logSize": 40, "gray": 6, "mapOpen": True})
     assert L2.eval("GoldfangDB") is None
+
+
+def test_a_scene_that_fails_is_measured_again_at_other_load_timings_and_each_versions_best_compared(monkeypatch):
+    """2026-12-14: questing in a camp read 691.6 or 839.7 ms in both 0.29.85 and 0.29.86 by the work a file did at load
+    (the owner: "yes fix the speed check")"""
+    from pathlib import Path
+    import speedcheck as SC
+    sc = "Orc, The Barrens, level 19"
+    def m(work, busy):
+        return {sc: {"work": {"questing in a camp": work}, "worst": {"questing in a camp": 400}, "busy": {"questing in a camp": busy},
+                     "memory": {}, "errors": []}}
+    old, new = m(69160, 228), m(83980, 313)
+    assert SC.compare(old, new)                                     # (+21% and more busy frames: fails as measured)
+    runs = {"new": {2000: (83910, 315), 20000: (83910, 311), 200000: (69170, 227)},
+            "old": {2000: (69160, 228), 20000: (83970, 313), 200000: (69160, 228)}}
+    def fake_measure(src, addon_dir, sv, only=None, shift=0):
+        w, b = runs["new" if src == SC.D.SRC else "old"][shift]
+        return m(w, b)
+    monkeypatch.setattr(SC, "measure", fake_measure)
+    again = SC.settle(old, new, Path("old"), None, None)
+    assert again == [sc] and SC.compare(old, new) == []           # (each version's best: the same)
+    # a real slowdown stays slower at every timing
+    old, new = m(69160, 228), m(83980, 313)
+    runs["new"] = {k: (83980, 313) for k in SC.SHIFTS}
+    SC.settle(old, new, Path("old"), None, None)
+    assert SC.compare(old, new)

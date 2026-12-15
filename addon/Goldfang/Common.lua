@@ -339,7 +339,7 @@ end
 -- ---------------------------------------------------------------- Mount money
 
 -- Mount money for this character (2026-11-25: the gold toggle on either route; 2026-11-29 a gold feature of its own,
--- with or without the guide): true on, false off, nil not answered yet (off until then)
+-- with or without the guide): true on, false off, nil not answered yet
 local function moneySaved()
 	if ns.GuideMigratePaths then ns.GuideMigratePaths() end   -- (the guide's paths before 2026-11-25 carried it)
 	local me = ns.PlayerName and ns.PlayerName() or "?"
@@ -348,7 +348,16 @@ local function moneySaved()
 	return m[me]
 end
 ns.MountMoneySaved = moneySaved
-function ns.MountMoney() return moneySaved() == true end
+-- on unless you've turned it off (2026-12-14, the owner: "make Mount money on by default"; the gold for your mount at 40
+-- and 60 is the point of the app). Not for a bank character, which has no mount to save for
+function ns.MountMoney()
+	local s = moneySaved()
+	if s == nil then
+		local me = ns.PlayerName and ns.PlayerName()
+		return not (me and ns.IsBank and ns.IsBank(me))
+	end
+	return s == true
+end
 
 -- Mount money on or off for this character (the first question, Settings, /gf money)
 function ns.SetMountMoney(on)

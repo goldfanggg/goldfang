@@ -353,10 +353,11 @@ def test_folded_the_title_bar_says_the_goal():
     ns.data["plan"]["advice"] = L.eval("{}")
     ns.data["plan"]["advice"][ns.PlayerName()] = L.eval("{ goal = { name = 'Mount at 40' } }")
     ns.RefreshTracker()
-    assert plain(L.eval("GoldfangTracker.head:GetText()")) == "Guide"              # open: the goal is on the status hover
+    # (2026-12-14: the tabs, Leveling and Gold, say which; open, the goal's on the status hover)
+    assert plain(L.eval("GoldfangTracker.head:GetText()")) == "" and L.eval("GoldfangTracker.tabLevel:IsShown()")
     L.execute("GoldfangDB.settings.trackerCollapsed = true")
     ns.RefreshTracker()
-    assert plain(L.eval("GoldfangTracker.head:GetText()")) == "Guide  Mount at 40 · 12%"
+    assert plain(L.eval("GoldfangTracker.head:GetText()")) == "Mount at 40 · 12%"
     assert titles(L, ns) == [] and buttons(L) == {} and L.eval("GoldfangTracker.openTop:IsShown()")
 
 
@@ -858,3 +859,45 @@ def test_camp_holds_are_kept_from_one_session_to_the_next_for_the_same_data():
     assert kept is not None and kept.stamp and len(list(kept.h.keys())) > 0
     q = next(iter(kept.h.keys()))
     assert L.eval("function(ns, q) return GoldfangDB.holdKept.h[q] == ns.GuideCampOf(q) end")(ns, q)   # (read back)
+
+
+def test_the_gold_tab_shows_the_gold_box_and_a_fight_brings_back_leveling():
+    """2026-12-14, the owner: "Maybe the tab should be gold focused? the gold guide, and the leveling guide?"; "yes build
+    the tabs\""""
+    L, ns = boot_with_steps("z400 a100 a102 c100 t102 t100 a101 c101 t101 z17 a103 t103")
+    quiet(L, ns)
+    ns.RefreshTracker()
+    assert L.eval("GoldfangTracker.tabLevel.line:IsShown()") and not L.eval("GoldfangTracker.tabGold.line:IsShown()")
+    lvl = titles(L, ns)
+    L.execute("GoldfangTracker.tabGold._scripts.OnClick(GoldfangTracker.tabGold)")
+    assert L.eval("GoldfangDB.settings.boxTab") == "gold" and L.eval("GoldfangTracker.tabGold.line:IsShown()")
+    gold = titles(L, ns)
+    assert gold != lvl                                                            # the gold box
+    # (gold only: no quests, no drops, no questions. 2026-12-14, the owner: "quests shouldn't even show?")
+    assert not any(t.startswith(("Quests", "Drop", "[")) for t in gold), gold
+    # (the goal at the top with its bar, not in the title by the tabs: 2026-12-14, under the gear)
+    assert plain(L.eval("GoldfangTracker.head:GetText()")) == "" and L.eval("GoldfangTracker.goalRow:IsShown()")
+    L.execute("local ns = ...; ns.InCombat = function() return true end", ns)
+    ns.RefreshTracker()
+    assert not L.eval("GoldfangTracker.tabGold.line:IsShown()")                  # (in a fight: Leveling)
+    L.execute("local ns = ...; ns.InCombat = function() return false end", ns)
+    L.execute("GoldfangTracker.tabLevel._scripts.OnClick(GoldfangTracker.tabLevel)")
+    assert L.eval("GoldfangDB.settings.boxTab") == "level"
+
+
+def test_shopping_on_the_gold_tab_the_plan_catches_up_in_two_seconds():
+    """2026-12-14, the owner, Simple Wood bought at a vendor with the Gold tab open: "it updated but it was slow" (with
+    the guide on, the plan waited for the guide's next redraw, 10 s at the least)"""
+    L, ns = boot_with_steps("z400 a100 a102 c100 t102 t100 a101 c101 t101 z17 a103 t103")
+    quiet(L, ns)
+    L.execute("""local ns = ...; ns.data.plan = ns.data.plan or {}
+      ns.SummaryText = function() ns.summaryModel = { steps = {} } end
+      GoldfangDB.settings.boxTab = 'gold'; IsResting = function() return true end
+      MOCK.after = {}; C_Timer.After = function(d, fn) table.insert(MOCK.after, d) end""", ns)
+    ns.RefreshTracker()
+    L.execute("MOCK.money = (MOCK.money or 0) + 1234")
+    ns.RefreshTracker()
+    waits = list(L.eval("MOCK.after").values())
+    assert waits and max(waits) <= 2                                             # (not PLAN_SOON's 10)
+    L.execute("IsResting = function() return false end; MOCK.after = {}; MOCK.money = MOCK.money + 1")
+    ns.RefreshTracker()

@@ -116,3 +116,21 @@ def test_partly_sold_listing_keeps_both_parts():
     assert (a[600]["qty"], a[600]["status"], a[600]["pq"]) == (37, "active", 77)
     assert (a[-600]["qty"], a[-600]["status"]) == (40, "sold")
     assert ns.Listed(3478) == 37
+
+
+def test_mail_counts_from_goldfangs_mailbox_record_not_the_inventory_addons(con):  # noqa: F811
+    """2026-12-14, the owner: the inventory addon's mail record for his bank listed 210 Coarse Stone after he'd opened
+    its empty mailbox and logged out; "we should still count mailbox, but figure out a way for it to be correct\""""
+    now = time.time()
+    db = {"mailbox": {
+        "Bank Ember": {"t": now - 3600, "items": {}, "sent": [{"t": now - 7200, "items": {ORE: 210}},   # before: taken
+                                                            {"t": now - 60, "items": {BAR: 5}}]},       # since: on its way
+        "Old Ember": {"t": now - 3600, "sent": [{"t": now - 40 * 86400, "items": {ORE: 3}}]}}}           # a month old: gone
+    mb = A.goldfang_mailboxes(db, now)
+    assert mb == {"Bank Ember": {BAR: 5}, "Old Ember": {}}
+    con.executemany("INSERT INTO inventory_snapshots VALUES (?, ?, ?, ?, ?)",
+                    [("Bank Ember", T0, "mail", ORE, 210), ("Bank Ember", T0, "bags", BAR, 1),
+                     ("Tarn Ember", T0, "mail", ORE, 4)])                     # (no record of Goldfang's: as it was)
+    inv = A.inventory_value(con, mailboxes=mb)
+    got = {(r.character, r.location, int(r.item_id)): int(r.quantity) for r in inv.itertuples()}
+    assert got == {("Bank Ember", "bags", BAR): 1, ("Bank Ember", "mail", BAR): 5, ("Tarn Ember", "mail", ORE): 4}

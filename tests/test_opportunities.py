@@ -274,6 +274,27 @@ def test_vendor_flips_in_zones_above_your_level_wait():
     assert "Vendor flip when you pass by: Pattern: Raptor Hide Harness" in strip(ns.SummaryText("Tarn Ember", 100000))
 
 
+def test_moonglade_is_reached_at_48_or_a_druids_10_and_a_bank_flips_only_where_it_stands():
+    """2026-12-14, the owner: "on my level 1 bank, says to go to moonglade for a flip?" (the companion's zone table had
+    Moonglade at 1; "moonglade isnt a level 1 zone for anyone but maybe druid")"""
+    L, ns, _ = boot()
+    v = ns.data.plan.vendorFlips[1]
+    v.where[1].map, v.where[1].lvl = 1450, 1                      # (the companion's older data)
+    L.execute("MOCK.level = 1")
+    assert len(ns.VendorFlips(100000)) == 0                       # level 1: no
+    L.execute("MOCK.level = 45")
+    assert len(ns.VendorFlips(100000)) == 1                       # 48 within 5 levels of 45
+    L.execute("MOCK.level = 10; UnitClass = function() return 'Druid', 'DRUID' end")
+    assert len(ns.VendorFlips(100000)) == 1                       # a druid's Teleport: Moonglade
+    # a bank character: only vendors on the map it's on
+    L.execute("""UnitClass = function() return 'Warrior', 'WARRIOR' end; MOCK.level = 60
+      local ns = ...; GoldfangDB.roles = { [ns.PlayerName()] = 'bank' }
+      C_Map = C_Map or {}; C_Map.GetBestMapForUnit = function() return 1454 end""", ns)
+    assert len(ns.VendorFlips(100000)) == 0                       # in Orgrimmar, the vendor in Moonglade: no
+    L.execute("C_Map.GetBestMapForUnit = function() return 1450 end")
+    assert len(ns.VendorFlips(100000)) == 1
+
+
 def test_item_names_fall_back_to_the_game():
     L, ns, _ = boot()
     L.execute("C_Item.GetItemNameByID = function(id) if id == 3196 then return 'Heavy Linen Gloves' end end")

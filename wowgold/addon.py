@@ -418,13 +418,47 @@ def profession_plans(con, addons: str, chars: dict, inv=None, known: dict | None
                     fac = GD.character_faction(con, char)
                 except Exception:  # noqa: BLE001
                     fac = None
+                prev = last_plan_spells(con, char, prof)
                 pl = profplan.plan(con, addons, chars, char, prof, level=level, stock=stock_of.get(char) or {},
-                                   alts=alts, faction=fac, **kw)
+                                   alts=alts, faction=fac, prev=prev, **kw)
+                if pl:
+                    save_plan_spells(con, char, prof, pl)
             except Exception:  # noqa: BLE001  (a plan only adds detail)
                 pl = None
             if pl and (pl["to"] > pl["from"] or pl["earn"]):
                 out.setdefault(char, {})[prof] = pl
     return out
+
+
+PLAN_LAST = """CREATE TABLE IF NOT EXISTS prof_plan_last (char TEXT NOT NULL, prof TEXT NOT NULL, spells TEXT NOT NULL,
+                                                       t REAL NOT NULL, PRIMARY KEY (char, prof))"""
+PLAN_LAST_DAYS = 7   # (a plan older than this: prices have moved on, it's planned afresh)
+
+
+def last_plan_spells(con, char: str, prof: str) -> set:
+    """the spells the last plan for this character's profession chose (profplan's prev: they stay unless another is
+    clearly cheaper. 2026-12-14, the owner: "these instructions are changing all the time, set a plan so I can follow
+    it"); empty when there's none, or it's over PLAN_LAST_DAYS old"""
+    import time
+    try:
+        con.execute(PLAN_LAST)
+        r = con.execute("SELECT spells, t FROM prof_plan_last WHERE char=? AND prof=?", (char, prof)).fetchone()
+        if not r or time.time() - float(r[1]) > PLAN_LAST_DAYS * 86400:
+            return set()
+        return {int(x) for x in str(r[0]).split(",") if x.strip().isdigit()}
+    except Exception:  # noqa: BLE001  (a read-only copy, or none: no stickiness)
+        return set()
+
+
+def save_plan_spells(con, char: str, prof: str, pl: dict) -> None:
+    import time
+    spells = sorted({int(st["spell"]) for m in pl.get("milestones") or [] for st in m.get("steps") or [] if st.get("spell")})
+    try:
+        con.execute(PLAN_LAST)
+        con.execute("INSERT OR REPLACE INTO prof_plan_last VALUES (?,?,?,?)", (char, prof, ",".join(map(str, spells)), time.time()))
+        con.commit()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def build_advice(con, addons: str, chars: dict, goal: dict | None, goals: dict | None = None, keep=None,

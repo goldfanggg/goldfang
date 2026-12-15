@@ -1003,6 +1003,7 @@ end
 On("PLAYER_LOGIN", function()
 	if ns.PickRulesetSets then ns.PickRulesetSets() end
 	if ns.UseShippedPrices then ns.UseShippedPrices() end   -- (no companion prices: the release's snapshot)   -- (Pack.lua: when the ruleset wasn't known as the files loaded)
+	if ns.KeepYourPart then pcall(ns.KeepYourPart) end   -- (the quest data's other side and other classes: QuestDB.lua)
 	pcall(NoteCharacter)
 	StartSession()
 	moneyBefore = GetMoney()
@@ -1016,6 +1017,7 @@ end)
 
 
 On("PLAYER_LOGOUT", function()
+	ns.loggingOut = true   -- (windows the game takes down now stay as they were: Details.lua's OnHide)
 	if ns.FlushActivity then ns.FlushActivity() end   -- the partial minute and any loot still settling
 	local okR, R = pcall(ns.SpeedPart or error, "replay")   -- your state for the speed check (Replay.lua)
 	if okR then pcall(R.save) end

@@ -53,6 +53,24 @@ function ns.ForTheAH()
 	local me = ns.PlayerName and ns.PlayerName()
 	local ap = me and ns.data.plan and ns.data.plan.altPlans and ns.data.plan.altPlans[me]
 	for _, x in ipairs(ap and ap.todo or {}) do if x.item then keep[x.item] = true end end
+	-- ...and what your own profession climbs use: their steps' reagents and what their mats are made from (2026-12-14, the
+	-- owner: "my warrior just auto-mailed my coarse stone to my bank and my bank is saying to send my stone back", the
+	-- Coarse Stone his Blacksmithing climb grinds into stones)
+	for _, pl in pairs(me and ns.data.plan and ns.data.plan.profPlans and ns.data.plan.profPlans[me] or {}) do
+		for _, m in ipairs(pl.milestones or {}) do
+			for _, st in ipairs(m.steps or {}) do
+				for _, r in ipairs(st.reagents or {}) do keep[r.item] = true end
+			end
+			for _, x in ipairs(m.mats or {}) do
+				keep[x.item] = true
+				for _, way in ipairs({ x.own or {}, x.make or {} }) do
+					for _, r in ipairs(way.recipes or {}) do
+						for _, inp in ipairs(r.inputs or {}) do keep[inp.item] = true end
+					end
+				end
+			end
+		end
+	end
 	for bag = 0, NUM_BAG_SLOTS or 4 do
 		for slot = 1, C_Container.GetContainerNumSlots(bag) or 0 do
 			local info = ns.BagSlot(bag, slot)   -- (kept for the moment: Common.lua)
@@ -74,6 +92,58 @@ function ns.ForTheAH()
 	while #out > MAX_ATTACH do table.remove(out) end
 	for _, x in ipairs(out) do total = total + x.net end
 	return out, math.floor(total)
+end
+
+-- ---------------------------------------------------------------- your mailboxes, kept right
+-- what each of your characters' mailboxes holds (GoldfangDB.mailbox[name] = { t, items = { [id] = n }, sent = { { t,
+-- items } } }): what the mailbox showed when it was last opened, and what was mailed to it since. The companion counts
+-- a character's mail from this (wowgold.analytics.goldfang_mailboxes). 2026-12-14, the owner: the inventory addon's mail
+-- record for his bank still listed 241 items, 210 Coarse Stone among them, after he'd opened its empty mailbox and
+-- logged out ("we should still count mailbox, but figure out a way for it to be correct"): it adds what's sent and
+-- never takes out what's collected
+local ATTACH_IN, ATTACH_OUT = ATTACHMENTS_MAX_RECEIVE or 16, ATTACHMENTS_MAX_SEND or 12
+local SENT_KEEP = 30 * 86400   -- (a mail's life in the game)
+local function mailbook(name)
+	ns.db.mailbox = ns.db.mailbox or {}
+	local b = ns.db.mailbox[name]
+	if not b then b = {}; ns.db.mailbox[name] = b end
+	return b
+end
+local function snapMailbox()
+	if not (GetInboxNumItems and GetInboxItem and ns.db) then return end
+	local me = ns.PlayerName and ns.PlayerName()
+	if not me then return end
+	local items = {}
+	for i = 1, GetInboxNumItems() or 0 do
+		for a = 1, ATTACH_IN do
+			local _, id, _, count = GetInboxItem(i, a)
+			if type(id) == "number" and not secret(id) and not secret(count) then items[id] = (items[id] or 0) + (tonumber(count) or 1) end
+		end
+	end
+	local b = mailbook(me)
+	b.t, b.items, b.sent = time(), items, nil   -- (what was sent here before now is in it, or was taken)
+end
+ns.MailboxSnap = snapMailbox   -- (tests)
+local ownSend = false   -- (Goldfang's own send notes it first: the hook below skips it)
+local function noteSent(to)
+	if not (to and GetSendMailItem and ns.db) then return end
+	to = (tostring(to):gsub("%-.*$", ""))
+	local items, any = {}, false
+	for a = 1, ATTACH_OUT do
+		local _, id, _, count = GetSendMailItem(a)
+		if type(id) == "number" and not secret(id) and not secret(count) then items[id] = (items[id] or 0) + (tonumber(count) or 1); any = true end
+	end
+	if not any then return end
+	local b = mailbook(to)
+	local keep = {}
+	for _, x in ipairs(b.sent or {}) do if time() - (x.t or 0) < SENT_KEEP then keep[#keep + 1] = x end end
+	keep[#keep + 1] = { t = time(), items = items }
+	b.sent = keep
+end
+ns.MailNoteSent = noteSent   -- (tests)
+-- (mail sent by hand, or by another addon: the game's own send, after it's called, while its attachments are still there)
+if hooksecurefunc and SendMail then
+	hooksecurefunc("SendMail", function(to) if not ownSend then pcall(noteSent, to) end end)
 end
 
 local function build()
@@ -217,7 +287,10 @@ function ns.MailClick(pick)
 		sending = s
 		-- (no body: a mail with text is kept as a letter once its items are taken, so each had to be deleted by hand;
 		-- 2026-12-07 in game, the owner: "when you add the text to the mail I have to delete each mail one by one")
+		pcall(noteSent, s.to)
+		ownSend = true
 		SendMail(s.to, subject, "")
+		ownSend = false
 		C_Timer.After(10, function()   -- no answer at all (the server dropped it): don't stay on "Sending..."
 			if sending == s then
 				sending = nil
@@ -404,6 +477,7 @@ f:SetScript("OnEvent", function(_, event, a1, a2)
 		end
 		return
 	end
+	if event == "MAIL_INBOX_UPDATE" and mailOpen then pcall(snapMailbox) end
 	if run then
 		if event == "UI_ERROR_MESSAGE" and type(a2) == "string" and (a2 == ERR_INV_FULL or a2 == ERR_BAG_FULL) then
 			finishRun("your bags are full")

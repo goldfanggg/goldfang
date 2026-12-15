@@ -365,7 +365,9 @@ def test_the_way_drawn_bends_where_its_walked_not_at_every_cell(a, b):
     cells = [tuple(cells[i].values()) for i in range(1, len(cells) + 1)]
     way = [tuple(way[i].values()) for i in range(1, len(way) + 1)]
     assert same == length and way[0] == cells[0] == a and way[-1] == cells[-1] == b
-    assert len(way) * 2 < len(cells) and _corners(way) * 2 < _corners(cells)        # (Frang: 34 cells, 11 corners -> 14, 4)
+    # (Frang: 34 cells, 11 corners -> 14, 4; 2026-12-14, the map with the models' rocks: 33 cells, 8 corners -> 13, 7,
+    # two of them where a line would go by a rock's disc, 5 without the discs)
+    assert len(way) * 2 < len(cells) and _corners(way) < _corners(cells)
     g = T.read_walkdata()[1]
     n, w, R, C, cell, _, links = g
     at = lambda pt: int((n - pt[0]) // cell) * C + int((w - pt[1]) // cell)
@@ -472,3 +474,89 @@ def test_close_by_the_arrow_goes_round_a_cliff_as_the_line_does():
     ns.WalkPump(math.inf)
     via = ns.ArrowTerrainVia(L.table_from({"n": 0}))
     assert via is not None and via.kind == "terrain"                    # (across the cliff: along the way round)
+
+
+def test_the_map_reads_as_it_was_written():
+    """tools/terrain.py encode (runs as "~", "^" or "|" by their length since 2026-12-14) and the rocks' discs, read back
+    by terrain.py and by Walk.lua alike"""
+    import numpy as np
+    from tools import terrain as T
+    F = np.array([0] * 3 + [7] * 4 + [1] * 67 + [3] * 68 + [5] * 4100 + [15], dtype=np.uint8)
+    assert T.decode(T.encode(F)) == F.tolist()
+    discs = [(-5300.0, -2024.0, 12.25), (-5301.0, -2030.0, 3.0), (-4000.0, -1000.0, 24.0)]
+    o = T.encode_discs(discs, 0.0, 0.0, 200, 50.0)
+    back = T.decode_discs(o, 0.0, 0.0, 200, 50.0)
+    assert sorted(round(r, 1) for *_, r in back) == [3.0, 12.0, 24.0]
+    assert all(min(math.dist(d[:2], b[:2]) for b in back) < 1.0 for d in discs)     # (to a 64th of a cell)
+    L, ns = lua()
+    g, data = ns.WalkGrid(1), T.read_walkdata()[1]
+    assert [T.ALPHABET.index(ch) for ch in g.s[:5000]] == data[5][:5000]
+    assert len(g.s) == len(data[5])
+    first = T.read_discs()[1][0]
+    assert ns.WalkLineOpen(1, first[0] + first[2] + 1, first[1] - 30, first[0] + first[2] + 1, first[1] + 30) is False
+
+
+TN = lambda x, y: (-3966.5799 + 0.0036 * x - 29.3387 * y, -433.0324 - 43.9887 * x - 0.0178 * y)   # (Thousand Needles)
+
+
+def test_the_arrow_and_the_line_go_round_a_rock_on_the_ground():
+    """2026-12-14 in game, the owner in Thousand Needles at 36.6,46.4, the arrow and the map's line to Motega Firemane
+    straight into a mesa: "path is not going around this". The mesa is one of the game's models, not terrain (the
+    ground under it flat), 20 yards across at its foot: the 50-yard cells never had it. Now a rock standing in open
+    ground is a disc (tools/terrain.py model_discs) the straight lines keep clear of, and the way drawn goes round it"""
+    from tools import terrain as T
+    L, ns = lua()
+    me, motega = TN(36.61, 46.36), TN(21.5, 32.4)
+    assert ns.WalkLineOpen(1, *me, *TN(34.8, 44.3)) is False                 # (its first 100 yards: past the mesa)
+    way, length = ns.WalkPath(1, *me, *motega, True)
+    way = [tuple(way[i].values()) for i in range(1, len(way) + 1)]
+    assert length < 1.3 * math.dist(me, motega)
+    n, w, R, C, cell, _, _ = T.read_walkdata()[1]
+    index = T.disc_index(T.read_discs()[1], n, w, cell)
+    assert not any(T.disc_blocked(index, n, w, cell, p, q) for p, q in zip(way, way[1:]))
+    # (the arrow aims along the first piece: not at the mesa)
+    first = math.degrees(math.atan2(way[1][1] - me[1], way[1][0] - me[0]))
+    straight = math.degrees(math.atan2(TN(34.8, 44.3)[1] - me[1], TN(34.8, 44.3)[0] - me[0]))
+    assert abs((first - straight + 180) % 360 - 180) > 5
+
+
+def _box(x0, x1, y0, y1, z0, z1):
+    """a closed box's faces (world yards: x north, y west), each wound with its outside to (b - a) x (c - a)"""
+    import numpy as np
+    v = {(i, j, k): (x, y, z) for i, x in enumerate((x0, x1)) for j, y in enumerate((y0, y1)) for k, z in enumerate((z0, z1))}
+    quads = [((0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1)), ((0, 0, 0), (0, 1, 0), (1, 1, 0), (1, 0, 0)),
+             ((0, 0, 0), (1, 0, 0), (1, 0, 1), (0, 0, 1)), ((0, 1, 0), (0, 1, 1), (1, 1, 1), (1, 1, 0)),
+             ((0, 0, 0), (0, 0, 1), (0, 1, 1), (0, 1, 0)), ((1, 0, 0), (1, 1, 0), (1, 1, 1), (1, 0, 1))]
+    tris = []
+    for a, b, c, d in quads:
+        for t in ((a, b, c), (a, c, d)):
+            p = np.array([v[k] for k in t], dtype=np.float64)
+            centre = np.array([(x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2])
+            if np.dot(np.cross(p[1] - p[0], p[2] - p[0]), p.mean(axis=0) - centre) < 0:
+                p = p[::-1]
+            tris.append(p)
+    return np.array(tris, dtype=np.float32)
+
+
+def test_a_rock_closes_the_ground_under_it_and_a_roof_or_a_ramp_doesnt():
+    """tools/terrain.py model_blocks (2026-12-14): a quad under a model's rock can't be stood on (the first of its faces
+    looking up from the ground faces up, its top high); under a roof (the first face up faces down) or on a block whose
+    top a ramp of the models' floors leads up to from the ground, it can"""
+    import numpy as np
+    from tools import terrain as T
+    U = T.UNIT
+    I = np.zeros((40, 40), dtype=np.float32)
+    O = np.zeros((41, 41), dtype=np.float32)
+    P = np.ones_like(I, dtype=bool)
+    q = lambda i, j: (-(i + 0.5) * U, -(j + 0.5) * U)          # (a quad's centre, north 0 and west 0 the corner)
+    rock = _box(-12 * U, -6 * U, -12 * U, -6 * U, -5, 40)        # (quads 6-11 each way)
+    roof = _box(-12 * U, -6 * U, -32 * U, -26 * U, 5, 6)         # (a slab 5 yards up)
+    block = _box(-32 * U, -26 * U, -12 * U, -6 * U, -5, 10)      # (a block 10 yards high, and below a ramp up to it)
+    ramp = np.array([[(-26 * U, -6 * U, 10), (-26 * U, -12 * U, 10), (-14 * U, -12 * U, 0)],
+                     [(-26 * U, -6 * U, 10), (-14 * U, -12 * U, 0), (-14 * U, -6 * U, 0)]], dtype=np.float32)
+    faces = np.concatenate([rock, roof, block])
+    shut = T.model_blocks(faces, None, 0.0, 0.0, I, O, P)
+    assert shut[8, 8] and not shut[3, 3] and not shut[8, 28] and shut[28, 8]
+    tops = block[[np.cross(t[1] - t[0], t[2] - t[0])[2] > 0 for t in block]]
+    shut = T.model_blocks(faces, np.concatenate([tops, ramp]), 0.0, 0.0, I, O, P)
+    assert shut[8, 8] and not shut[28, 8]                       # (the ramp's block: walked onto)

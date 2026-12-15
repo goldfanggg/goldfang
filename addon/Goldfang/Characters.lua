@@ -34,9 +34,13 @@ local function altsItems(me)
 		elseif #profs > 0 then
 			items[#items + 1] = { text = "|cff8d8b85" .. table.concat(profs, ", ") .. "|r" }
 		end
-		for _, t in ipairs(c.todo or {}) do
-			local row = { title = t.title, sub = t.sub, item = t.item, tipTitle = t.title }
-			if t.kind == "train" and (ns.IsBank(char) or (t.prof and ns.TrainedSince(char, t.prof))) then
+		for _, t0 in ipairs(c.todo or {}) do
+			local t = t0
+			if char == me and ns.AltErrandNow then t = ns.AltErrandNow(t0) end   -- (yours: as you hold them now)
+			local row = t and { title = t.title, sub = t.sub, item = t.item, tipTitle = t.title }
+			if not t then
+				row = nil   -- (none left in your bags or bank)
+			elseif t.kind == "train" and (ns.IsBank(char) or (t.prof and ns.TrainedSince(char, t.prof))) then
 				row = nil   -- trained since the pipeline last saw this character
 			elseif t.kind == "train" then
 				local where = t.prof and ns.TrainerWhere(t.prof)

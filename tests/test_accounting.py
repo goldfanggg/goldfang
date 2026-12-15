@@ -126,3 +126,14 @@ def test_two_quick_buyouts_and_a_junk_seller_are_all_logged():
       MOCK.money = 10630; MOCK.fire('PLAYER_MONEY')""")
     vs = [(v.i, v.q, v.m) for v in L.globals().GoldfangDB.vendorSales.values()]
     assert vs == [(2589, 10, 130), (2592, 1, 500)]
+
+
+def test_the_cheapest_other_listing_counts_stacks_not_only_single_items():
+    """2026-12-14, the owner's Golden Rods: 54 at 27s 50c and other stacks under his own 34s 97c singles; Goldfang said
+    "cheapest other 34s 97c" and posted there: "why am I posting rods at this price if the floor is a lot lower?\""""
+    L, ns = boot()
+    L.execute("""MOCK.results = {
+      { auctionID = 1, buyoutAmount = 2750, quantity = 54, itemKey = { itemID = 15869 }, owners = { 'Someone' } },
+      { auctionID = 2, buyoutAmount = 2797, quantity = 5, itemKey = { itemID = 15869 }, owners = { 'Other' } },
+      { auctionID = 3, buyoutAmount = 3497, quantity = 1, itemKey = { itemID = 15869 }, owners = { 'player' }, containsOwnerItem = true } }""")
+    assert ns.LowestItem(L.eval("{ itemID = 15869 }")) == 2750

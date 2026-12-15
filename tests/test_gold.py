@@ -269,7 +269,9 @@ def test_the_welcome_says_which_gathering_pays_for_a_character_without_two_profe
     L.execute("local ns = ...; ns.db.welcomeDone = nil; ns.db.guideSetup = nil", ns)
     ns.WelcomeOpen()
     assert L.eval("GoldfangWelcomeFrame.profs:GetText()") == text
-    assert L.eval("GoldfangWelcomeFrame:GetHeight()") == 560
+    assert L.eval("GoldfangWelcomeFrame:GetHeight()") == 592
+    # (2026-12-14: in the order they paid gathered along the route, and what that was)
+    assert "Mining (~" in text and "Gathered along your route, it paid about 100g by 60" in text and text.endswith("Learn it early, so your skill keeps up.")
 
 
 # ------------------------------------------------------------------------------------------------ round two
@@ -358,18 +360,38 @@ def test_a_farm_stop_prefers_a_zone_on_your_route():
 
 
 def test_a_big_shortfall_points_at_the_farm_near_the_mounts_level():
-    # 2026-11-29, the owner's screenshot: a level 15 was told "Short about 113g: ~264.1 h of Earthroot"
+    # 2026-11-29, the owner's screenshot: a level 15 was told "Short about 113g: ~264.1 h of Earthroot". Since
+    # 2026-12-14 (the owner, "go with option 1"), for the level 60 mount only: riding at 40 comes from posting your loot
     L, ns = _boot(_TOWN, setup=_ITEMS)
     L.execute("""local ns = ...
-      ns.qdb.farms = { H = { [15] = '1@Plainstrider@3000@0@400:50,50', [35] = '2@Whirlwind Shredder@90000@0@400:40,40' } }
-      MOCK.lvl = 15; MOCK.money = 10000""", ns)
+      ns.qdb.farms = { H = { [45] = '1@Plainstrider@3000@0@400:50,50', [60] = '2@Whirlwind Shredder@900000@0@400:40,40' } }
+      MOCK.lvl = 45; MOCK.money = 10000""", ns)
     m = ns.MountProgress()
-    assert int(m.short) > 0 and m.hours > 40
+    assert m.level == 60 and int(m.short) > 0 and m.hours > 40
     w = ns.MountShortWords(m)
-    assert w.startswith("Easier later: from level 35, Whirlwind Shredder") and "an hour, about" in w
-    L.execute("MOCK.lvl = 36")                                           # (at the farm's level: today's best, as it is)
+    assert w.startswith("Easier later: from level 60, Whirlwind Shredder") and "an hour, about" in w
+
+
+def test_riding_at_40_says_post_your_loot_and_suggests_a_bank_alt():
+    """2026-12-14, the owner: "work on the riding at 40 bank alt message": with a bank alt, Mount money's auction house
+    stops are mailbox stops; without one, the mount line and the Gold page say so, and the Gold page's row opens
+    Settings > Bank and alts"""
+    L, ns = _boot(_TOWN, setup=_ITEMS)
+    L.execute("MOCK.lvl = 15; MOCK.money = 10000")
     m = ns.MountProgress()
-    assert ns.MountShortWords(m).startswith("~") and "Whirlwind Shredder" in ns.MountShortWords(m)
+    assert m.level == 40 and int(m.short) > 0
+    assert ns.MountShortWords(m).startswith("Post the loot that sells on the auction house")
+    tip = ns.MountBankTip(m)
+    assert tip and tip.title == "Save the trips to the auction house" and tip.sub.endswith(".")
+    ns.SetMountMoney(True)
+    text, lines, _ = ns.MountLine()
+    assert any("Save the trips to the auction house" in str(l) for l in lines.values())
+    rows = list(ns.GoldItems().values())
+    row = next(r for r in rows if str(r.title or "") == "Save the trips to the auction house")
+    assert str(row.click) == "Click: Details > Settings > Bank and alts"
+    # with a bank character of yours: no tip
+    L.execute("local ns = ...; GoldfangDB.roles = { ['Bank Ember'] = 'bank' }; ns.SameRuleset = function() return true end", ns)
+    assert ns.BankCharacter() == "Bank Ember" and ns.MountBankTip(ns.MountProgress()) is None
 
 
 def test_gathering_prefers_the_zone_youre_in():

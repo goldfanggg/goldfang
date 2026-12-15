@@ -54,15 +54,24 @@ local function campRec(A, k)
 end
 
 -- whether a mob of this name makes an elite camp in an area: true (elite), false (a camp, not elite), nil (no camp)
+-- (each area's names read straight from its camps' text, the last ELITE_KEEP areas, not the area parsed whole: the guide
+-- asks of every objective's mobs in each area they're in, all over the world, and each such area's camps were kept
+-- parsed, ~40 KB apiece: Azshara's for a level 1 in Durotar; 2026-12-14 memory pass. The same answers, the same camps)
+local ELITE_KEEP = 16
+local eliteBy, eliteOrder = {}, {}
 function ns.CampElite(area, name)
-	local A, found = campsOf(area), nil
-	for k = 1, A.n do
-		if A.name[k] == name then
-			if A.e[k] then return true end
-			found = false
+	local m = eliteBy[area]
+	if not m then
+		m = {}
+		local raw = ns.qdb and ns.qdb.camps and ns.qdb.camps[area]
+		for e, nm in tostring(raw or ""):gmatch("[%d%.]+,[%d%.]+,[%d%.]+,%d+,%d+,(%d),%a*,([^;]*)") do
+			if e == "1" or e == "3" then m[nm] = true elseif m[nm] == nil then m[nm] = false end
 		end
+		eliteOrder[#eliteOrder + 1] = area
+		if #eliteOrder > ELITE_KEEP then eliteBy[table.remove(eliteOrder, 1)] = nil end
+		eliteBy[area] = m
 	end
-	return found
+	return m[name]
 end
 
 local function areaOfMap(map)
@@ -542,7 +551,10 @@ function ns.DangerCampWords(c)
 end
 
 -- (tests)
-ns.DangerReset = function() parsed, parsedOrder, listed, listedN, sizes, mobPts, mobOrder, campList = {}, {}, {}, 0, {}, {}, {}, nil end
+ns.DangerReset = function()
+	parsed, parsedOrder, listed, listedN, sizes, mobPts, mobOrder, campList = {}, {}, {}, 0, {}, {}, {}, nil
+	eliteBy, eliteOrder = {}, {}
+end
 ns.DangerCampIds = function(name)   -- (tests: the NPC ids mobsOf takes for a camp's mob name, sorted)
 	local out = {}
 	idsOf(nameKey(name), function(id)

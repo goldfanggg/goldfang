@@ -162,7 +162,8 @@ def test_a_new_character_is_asked_the_route_then_mount_money_then_dungeons_then_
     assert (kind, title) == ("path", "Which route?")
     assert answers == [("Fastest", "the best quests for your time, to 60"),
                        ("Every quest", "zone by zone, and it keeps going after 60")]
-    assert ns.GuidePath() == "levelling" and not ns.MountMoney()                 # until then: Levelling, no farm stops
+    # until then: Levelling, and Mount money on (2026-12-14, the owner: "make Mount money on by default")
+    assert ns.GuidePath() == "levelling" and ns.MountMoney()
     assert _first(ns).title.startswith("Accept") and _first(ns).title.endswith(" at Cliffwatcher Longhorn")
     assert ns.GuideFirstAnswer("levelling") and ns.GuidePath() == "levelling"
     kind, title, answers = _ask(ns)
@@ -345,3 +346,14 @@ def test_a_stop_with_many_quests_names_three_and_says_how_many_more():
     # four or fewer: all of them
     L, ns = _boot("z400 a800 a801 a802 a810 c800 t800")
     assert ns.GuideSteps(1)[1].sub.startswith("Alpha, Beta, Gamma, Chain")
+
+
+def test_mount_money_is_on_until_turned_off_but_not_for_a_bank_character():
+    """2026-12-14, the owner: "make Mount money on by default"; a bank character has no mount to save for"""
+    L, ns = _boot(_ALL)
+    assert ns.MountMoneySaved() is None and ns.MountMoney()
+    assert ns.SetMountMoney(False) and not ns.MountMoney()
+    assert ns.SetMountMoney(True) and ns.MountMoney()
+    L, ns = _boot(_ALL)
+    L.execute("local ns = ...; GoldfangDB.roles = { [ns.PlayerName()] = 'bank' }", ns)
+    assert ns.MountMoneySaved() is None and not ns.MountMoney()

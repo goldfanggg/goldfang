@@ -34,6 +34,59 @@ function ns.Reserve()
 	return (ns.db and ns.db.settings.reserve) or DEFAULT_RESERVE
 end
 
+-- the gold plan's crafting mats on the AH panel's Buy tab: only once you've added them (Today's "Buy on the AH" step),
+-- per character (2026-12-14, the owner: "this buy tab needs to show what I added to the buy list, for example I am only
+-- doing blacksmithing right now, but it's showing me mats for other professions I've not even opened yet")
+function ns.PlanBuyOn()
+	local me = ns.PlayerName and ns.PlayerName()
+	local t = ns.db and ns.db.settings.planBuy
+	return t ~= nil and me ~= nil and t[me] == true
+end
+function ns.SetPlanBuy(on)
+	local me = ns.PlayerName and ns.PlayerName()
+	if not (ns.db and me) then return end
+	ns.db.settings.planBuy = ns.db.settings.planBuy or {}
+	ns.db.settings.planBuy[me] = on and true or nil
+	if ns.AHInvalidate then ns.AHInvalidate("buy") end
+	if ns.RefreshPlan then ns.RefreshPlan() end
+end
+
+-- a mat the Buy tab skipped as over your max (AH.lua): { u = cheapest each, m = your max, t } for PRICEY_FOR, or until a
+-- scan of your own sees it at your max or under (2026-12-14, the owner: Coarse Stone at 1s 78c, max 1s 33c, "it's on
+-- the buy but says not to buy it, so now what?"): the crafting checklist marks the steps that wait on it
+local PRICEY_FOR = 6 * 3600
+function ns.NotePricey(item, unit, max)
+	if not (ns.db and item) then return end
+	ns.db.pricey = ns.db.pricey or {}
+	ns.db.pricey[item] = unit and { u = unit, m = max, t = time() } or nil
+end
+function ns.Pricey(item)
+	local p = ns.db and ns.db.pricey and ns.db.pricey[item]
+	if not p then return nil end
+	local live, at = ns.Live and ns.Live(item)
+	if time() - (p.t or 0) > PRICEY_FOR or (live and at and at > (p.t or 0) and live <= (p.m or 0)) then
+		ns.db.pricey[item] = nil
+		return nil
+	end
+	return p
+end
+
+-- the share of your gold a crafting climb may spend at a time while you save for your next mount (Mount money on,
+-- short, under the mount's level; not on a bank character), else nil (2026-12-14, the owner: 9g 19s of mats planned
+-- out of his 10g while saving for riding at 40). Settings > Money and AH; 1 = no limit
+local CRAFT_SHARE = 1 / 3
+function ns.CraftShare() return (ns.db and ns.db.settings.craftShare) or CRAFT_SHARE end
+function ns.CraftShareNow()
+	local share = ns.CraftShare()
+	if share >= 1 or not (ns.MountMoney and ns.MountMoney()) then return nil end
+	local me = ns.PlayerName and ns.PlayerName()
+	if ns.IsBank and me and ns.IsBank(me) then return nil end
+	local m = ns.MountProgress and ns.MountProgress()
+	local level = UnitLevel and UnitLevel("player") or 1
+	if not (m and (m.short or 0) > 0 and level < m.level) then return nil end
+	return share
+end
+
 -- Budget planner (pure apart from the injected counts, so it is testable).
 --   money: copper the character has; me: character name; haveFn(item) -> count you hold
 -- Order: crafts you can make from your own mats first (no gold), then mats your alts hold (mail them),
@@ -246,7 +299,7 @@ function ns.SellFromBags(plan)
 	local d, out = ns.data, {}
 	-- bag slots only, unbound only: GetItemCount would include what you're wearing, and bound items can't be posted
 	local tradable = ns.TradableBagCounts and ns.TradableBagCounts() or {}
-	local reserved = ns.CraftReserved and ns.CraftReserved(ns.PlayerName()) or {}
+	local reserved = ns.CraftKeep and ns.CraftKeep(ns.PlayerName()) or {}   -- (your climbs' mats: Crafting.lua)
 	-- (what's in your bags, each looked up: every priced item was unpacked and looked through, ~15,000, twice a guide
 	-- pass; 2026-12-04, the owner: "trim and optimize")
 	local items = d and d.items or {}
@@ -402,9 +455,20 @@ end
 -- ---------------------------------------------------------------- flips, vendor flips, zones (wowgold.opportunities)
 
 local REACH = 5   -- vendors in zones up to this many levels above you
+-- zones whose way in is harder than their own level says (2026-12-14, the owner's level 1 bank in Orgrimmar sent to
+-- Moonglade for a vendor flip: the companion's zone table had it at 1, as it has no mobs of its own. The way in is
+-- Felwood's Timbermaw tunnel or Winterspring, 48+; a druid's Teleport: Moonglade from 10). The companion's table says 48
+-- since 0.29.84; this holds for its older data too
+local WAY_IN = { [1450] = { lvl = 48, DRUID = 10 } }
 
 local function reachable(w, level)
-	return not w.lvl or w.lvl <= (level or UnitLevel("player") or 1) + REACH
+	local lvl = w.lvl
+	local way = w.map and WAY_IN[w.map]
+	if way then
+		local cls = UnitClass and select(2, UnitClass("player"))   -- (an "and" keeps only the first value it returns)
+		lvl = (cls and way[cls]) or math.max(lvl or 0, way.lvl)
+	end
+	return not lvl or lvl <= (level or UnitLevel("player") or 1) + REACH
 end
 
 -- "Arathi Highlands 74.8, 34.6" for a vendor flip's vendor: the one in your zone, else the first you can reach.
@@ -424,12 +488,19 @@ function ns.VendorFlipWhere(v, level)
 		reachable(pick, level) and "" or string.format(" (level %d+ zone)", pick.lvl))
 end
 
--- Vendor flips you can afford with `cash` at a vendor in a zone you can reach, best first.
+-- Vendor flips you can afford with `cash` at a vendor in a zone you can reach, best first. A bank character, which
+-- stays in its city, only at vendors on the map it's on (2026-12-14, the owner: "on my level 1 bank, says to go to
+-- moonglade for a flip?")
 function ns.VendorFlips(cash, level)
 	local out = {}
+	local me = ns.PlayerName and ns.PlayerName()
+	local bank = ns.IsBank and me and ns.IsBank(me)
+	local here = bank and C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player") or nil
 	for _, v in ipairs(ns.data and ns.data.plan and ns.data.plan.vendorFlips or {}) do
 		local ok = false
-		for _, w in ipairs(v.where or {}) do ok = ok or reachable(w, level) end
+		for _, w in ipairs(v.where or {}) do
+			if bank then ok = ok or (here ~= nil and w.map == here) else ok = ok or reachable(w, level) end
+		end
 		if v.buy <= cash and ok then out[#out + 1] = v end
 	end
 	return out

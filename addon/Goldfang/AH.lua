@@ -19,6 +19,8 @@ local FINISHED = { done = true, skipped = true, hold = true, ok = true, pricey =
 local panel
 local tab = "post"
 local lists = {}          -- tab -> tasks, built when the panel opens (Refresh rebuilds)
+local SCAN_FRESH = 15 * 60   -- seconds: a Scan prices this recent settles the post list (fromScan)
+local decidePost, fromScan   -- (below: what the AH answered)
 local busy                -- the click we're waiting on: { kind, task, at, qty }
 local ownedLoaded = false
 
@@ -81,13 +83,24 @@ end
 
 -- what the post list holds back (shown under it, so the tab never says "nothing to do" while it's holding things:
 -- 2026-12-09, the owner: five things in the bags, "Nothing left to do here", each held only in its tooltip)
-local heldPost = { dip = {}, raid = {} }
+local heldPost = { dip = {}, raid = {}, craft = {} }
 local function buildPost()
-	heldPost = { dip = {}, raid = {} }
-	if not (ns.HasCompanion and ns.HasCompanion()) then return capped(bagsWithPrices()) end
+	heldPost = { dip = {}, raid = {}, craft = {} }
+	if not (ns.HasCompanion and ns.HasCompanion()) then return fromScan(capped(bagsWithPrices())) end
 	local plan = ns.BuildPlan(GetMoney(), ns.PlayerName(), have)
 	local now, _, _, _, _, raidHold, dipHold = ns.PostQueue(plan, math.max(0, GetMoney() - (plan.spent or 0)))
 	local bags, out = ns.TradableBagCounts(), {}
+	-- (what your crafting keeps, said under the list: "Kept for Blacksmithing: Gold Bar 11, ...". 2026-12-14, the owner)
+	local keep, keepProf = {}, {}
+	if ns.CraftKeep then keep, keepProf = ns.CraftKeep(ns.PlayerName()) end
+	for item, q in pairs(keep or {}) do
+		local held = math.min(q, bags[item] or 0)
+		if held > 0 then
+			local p = keepProf[item] or "your crafting"
+			heldPost.craft[p] = heldPost.craft[p] or {}
+			table.insert(heldPost.craft[p], { item = item, qty = held })
+		end
+	end
 	for kind, list in pairs({ dip = dipHold or {}, raid = raidHold or {} }) do
 		for _, x in ipairs(list) do
 			local q = math.min(x.qty, bags[x.item] or 0)
@@ -110,9 +123,13 @@ local function buildPost()
 		end
 	end
 	for _, t in ipairs(out) do
-		if not seen[t.item] then resale[#resale + 1] = t end
+		if not seen[t.item] then resale[#resale + 1] = t; seen[t.item] = true end
 	end
-	return capped(resale)
+	-- (what a crafting climb would rather sell than make a mat from: the Silver Ore beside bought Silver Bars, 2026-12-14)
+	for _, x in ipairs(ns.BuyOverHeld and ns.BuyOverHeld() or {}) do
+		if not seen[x.item] then resale[#resale + 1] = { kind = "post", item = x.item, qty = x.qty, step = "scan" }; seen[x.item] = true end
+	end
+	return fromScan(capped(resale))
 end
 
 local function buildCancel()
@@ -147,7 +164,9 @@ local function buildBuy()
 	-- the plan's buys count everything you hold as theirs; what the Crafting tab's added stretch takes from your bags and
 	-- bank isn't there for them (2026-11-14 review: both lists subtracted the same stock, so the sum under-bought)
 	local reserved = ns.CraftReserved and ns.CraftReserved(ns.PlayerName()) or {}
-	for _, b in ipairs(plan.buy or {}) do
+	-- (the gold plan's, once you've added them: Today's "Buy on the AH" step. 2026-12-14, the owner, only doing his
+	-- Blacksmithing, saw Mageroyal and fish for crafts he'd never opened)
+	for _, b in ipairs(ns.PlanBuyOn and ns.PlanBuyOn() and plan.buy or {}) do
 		if not b.vendor and b.price then add(b.item, b.qty + math.min(reserved[b.item] or 0, have(b.item)), b.price) end
 	end
 	-- Crafting mats you added from the Crafting tab's shopping list ("Add to the AH Buy tab")
@@ -516,6 +535,45 @@ end
 
 -- ---------------------------------------------------------------- what the AH answered
 
+-- post at the price the cheapest listing `low` leaves, or hold under your min (the reason in the note)
+decidePost = function(t, low)
+	local floor = ns.Floor and ns.Floor(t.item)
+	t.price = ns.AHPostPrice(t.item, low)
+	if t.price then
+		t.step = "ready"
+	else
+		local why = ns.BoughtToResell and ns.BoughtToResell(t.item)
+		local paid = why and ns.CostFloor and ns.CostFloor(t.item)
+		if why and paid and paid >= (floor or 0) then
+			t.step, t.note = "hold", string.format("cheapest is %s, under the %s that covers what you paid (%s): it posts " ..
+				"once the price is back over that", ns.Money(low), ns.Money(floor), why)
+		elseif why then
+			t.step, t.note = "hold", string.format("cheapest is %s, under your min %s (80%% of what it sells for; you paid " ..
+				"%s): someone listed cheap, so wait for those to go", ns.Money(low), ns.Money(floor), why:match("at (.+)$") or "less")
+		else
+			t.step, t.note = "hold", string.format("cheapest is %s, under your min %s: keep it", ns.Money(low), ns.Money(floor))
+		end
+	end
+end
+
+-- a fresh Scan prices settles the post list (2026-12-14, the owner: "why when I press scan prices and it completes does
+-- it not apply whether I should post or hold to the items in the post list? I just did a full scan and now im
+-- individually scanning for each item"): an item the scan saw in the last SCAN_FRESH seconds is ready at its price or
+-- held, with no search of its own; the rest, and anything older, are checked one by one as before
+fromScan = function(list)
+	for _, t in ipairs(list or {}) do
+		if t.kind == "post" and t.step == "scan" and not t.resetOffered then
+			local p, at = ns.Live(t.item)
+			if p and at and time() - at <= SCAN_FRESH then
+				t.low, t.fromScan = p, true
+				decidePost(t, p)
+			end
+		end
+	end
+	return list
+end
+ns.AHPostFromScan = function(list) return fromScan(list or lists.post) end   -- (tests)
+
 local function onSearch(itemID, itemKey)
 	local t = busy and busy.kind == "search" and busy.task
 	if not t or t.item ~= itemID then return end
@@ -524,22 +582,8 @@ local function onSearch(itemID, itemKey)
 	t.low, t.note = low, nil
 	local floor = ns.Floor and ns.Floor(t.item)
 	if t.kind == "post" then
-		t.price = ns.AHPostPrice(t.item, low)
-		if t.price then
-			t.step = "ready"
-		else
-			local why = ns.BoughtToResell and ns.BoughtToResell(t.item)
-			local paid = why and ns.CostFloor and ns.CostFloor(t.item)
-			if why and paid and paid >= (floor or 0) then
-				t.step, t.note = "hold", string.format("cheapest is %s, under the %s that covers what you paid (%s): it posts " ..
-					"once the price is back over that", ns.Money(low), ns.Money(floor), why)
-			elseif why then
-				t.step, t.note = "hold", string.format("cheapest is %s, under your min %s (80%% of what it sells for; you paid " ..
-					"%s): someone listed cheap, so wait for those to go", ns.Money(low), ns.Money(floor), why:match("at (.+)$") or "less")
-			else
-				t.step, t.note = "hold", string.format("cheapest is %s, under your min %s: keep it", ns.Money(low), ns.Money(floor))
-			end
-		end
+		t.fromScan = nil
+		decidePost(t, low)
 		-- a few cheap units in the way? offer to buy them first, once per item (Skip declines it)
 		local r = not itemKey and not t.resetOffered and ns.ResetPlan(t, commodityLevels(t.item), floor, snipeBudget())
 		if r then
@@ -609,9 +653,11 @@ local function onEvent(event, ...)
 	elseif event == "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED" and busy and busy.kind == "browse" then
 		busy = nil
 		onBrowse(C_AuctionHouse.GetBrowseResults())
+		fromScan(lists.post)
 	elseif event == "AUCTION_HOUSE_BROWSE_RESULTS_ADDED" and busy and busy.kind == "browse" then
 		busy = nil
 		onBrowse((...))
+		fromScan(lists.post)
 	elseif event == "AUCTION_HOUSE_AUCTION_CREATED" and busy and busy.kind == "post" then
 		local t = busy.task
 		t.posted, t.qty = (t.posted or 0) + busy.qty, t.qty - busy.qty
@@ -645,7 +691,10 @@ local function onEvent(event, ...)
 		busy = nil
 		t.unit, t.total = unit, total
 		if unit > t.max then
-			t.step, t.note = "pricey", string.format("%s each, over your max %s: skipped", ns.Money(unit), ns.Money(t.max))
+			local hint = ns.GatherHint and ns.GatherHint(t.item)
+			t.step, t.note = "pricey", string.format("%s each, over your max %s: skipped%s", ns.Money(unit), ns.Money(t.max),
+				hint and ("; " .. hint) or "")
+			if ns.NotePricey then ns.NotePricey(t.item, unit, t.max) end
 			if C_AuctionHouse.CancelCommoditiesPurchase then C_AuctionHouse.CancelCommoditiesPurchase() end
 		elseif overBudget(t, total) then
 			t.step, t.note = "pricey", overBudget(t, total)
@@ -1099,6 +1148,20 @@ local function heldRows(items)
 				onClick = function() if ns.DipRelease then ns.DipRelease(x.item) end; ns.AHRebuild() end }
 		end
 	end
+	-- (your crafting's mats: one line a profession, the setting named)
+	local profs = {}
+	for p in pairs(heldPost.craft or {}) do profs[#profs + 1] = p end
+	table.sort(profs)
+	for _, p in ipairs(profs) do
+		local list = heldPost.craft[p]
+		table.sort(list, function(a, b) return name(a.item) < name(b.item) end)
+		local bits = {}
+		for _, x in ipairs(list) do bits[#bits + 1] = name(x.item) .. " " .. x.qty end
+		items[#items + 1] = { header = "Kept for " .. p, note = "Details > Settings > Money and AH" }
+		items[#items + 1] = { text = table.concat(bits, " · "),
+			tip = { "Kept for " .. p, "Your " .. p .. " climb still needs these, so they're not posted. To post them anyway, turn " ..
+				"off Details > Settings > Money and AH > Keep mats for my professions." } }
+	end
 	if #heldPost.raid > 0 then
 		items[#items + 1] = { header = "Kept for raid week", note = "sells higher once raids open" }
 		for _, x in ipairs(heldPost.raid) do
@@ -1122,7 +1185,7 @@ local function ahItems()
 		items[1] = { text = held > 0 and string.format("Nothing to post now: %d held for a better price, below.", held)
 			or EMPTY[tab] or "Nothing here." }
 	end
-	if held > 0 then heldRows(items) end
+	if held > 0 or (tab == "post" and next(heldPost.craft or {})) then heldRows(items) end
 	-- when this auction house sells most (Gold.lua, from the companion's snapshots or the price feed)
 	local hours = tab == "post" and ns.PostHoursText and ns.PostHoursText()
 	if hours then items[#items + 1] = { text = GREY .. hours .. ": posts then sell before they run out more often.|r" } end

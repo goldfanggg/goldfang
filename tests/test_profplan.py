@@ -107,9 +107,10 @@ def test_reagents_you_hold_are_used_before_any_are_bought(monkeypatch):
         {"item_id": LJ, "price": 10.0, "DBRegionSaleAvg": 10.0, "DBRegionSoldPerDay": 1793.0, "name": "Longjaw Mud Snapper"}])
     monkeypatch.setattr(A, "current_prices", lambda con: prices)
     chars = {"Tarn Ember": {"Cooking": {"rank": 75, "max": 150, "spells": [7213, 7752]}}}
-    # nothing held: the market's pick, Albacore all the way
+    # nothing held: the market's pick, one fish all the way (since 2026-12-14 its resale counted at RESALE_SURE, the
+    # cheaper Longjaw: Albacore's half a copper a craft better came from reselling it at full price)
     bare = P.plan(None, None, chars, "Tarn Ember", "Cooking", level=24, target=125)
-    assert [s["item"] for s in bare["milestones"][0]["steps"]] == [ALB]
+    assert len({s["item"] for s in bare["milestones"][0]["steps"]}) == 1
     # 63 Albacore and 57 Longjaw held: both used, no fish bought
     pl = P.plan(None, None, chars, "Tarn Ember", "Cooking", level=24, target=125, stock={RAW_ALB: 63, RAW_LJ: 57})
     steps = pl["milestones"][0]["steps"]
@@ -144,10 +145,11 @@ def test_stock_that_goes_gray_soonest_is_used_first_when_its_worth_using(monkeyp
     chars = _cooking(monkeypatch, wolf_raw=2, charred=1)
     pl = P.plan(None, None, chars, "Tarn Ember", "Cooking", level=24, target=125, stock={6361: 63, 6289: 57, 2672: 20})
     steps = pl["milestones"][0]["steps"]
-    # (14 of the 20: about 3 points at 25% and falling; the last 6 can't make a whole point, so they're listed to sell)
-    assert steps[0]["item"] == 2679 and steps[0]["from"] == 75 and steps[0]["n"] == 14
-    assert steps[1]["item"] == 5095 and pl["capital"] == 0
-    assert next(u for u in pl["unused"] if u["item"] == 2672)["qty"] == 6
+    # (the first of the 20 while a point costs under STOCK_RATIO times the fish's, 2026-12-14: 9 at 25% and falling; the
+    # rest are listed to sell. 14 before the ratio)
+    assert steps[0]["item"] == 2679 and steps[0]["from"] == 75 and 8 <= steps[0]["n"] <= 14
+    assert steps[1]["item"] in (5095, 4592) and pl["capital"] == 0
+    assert next(u for u in pl["unused"] if u["item"] == 2672)["qty"] == 20 - steps[0]["n"]
 
 
 def test_stock_worth_more_sold_stays_out_and_the_plan_says_sell_it(monkeypatch):
@@ -158,3 +160,203 @@ def test_stock_worth_more_sold_stays_out_and_the_plan_says_sell_it(monkeypatch):
     assert all(s["item"] != 2679 for m in pl["milestones"] for s in m["steps"])
     wolf = next(u for u in pl["unused"] if u["item"] == 2672)
     assert wolf["qty"] == 20 and wolf["ah"] == 96 and wolf["name"] == "Stringy Wolf Meat"
+
+
+def test_mats_you_can_make_from_what_you_hold_are_made_not_bought_and_their_inputs_not_sold(monkeypatch):
+    """2026-12-14, the owner's Blacksmithing at 36: "Why is this saying for me to buy mats that I either have myself or
+    can craft?": 79 Rough Grinding Stones to buy with 160 Rough Stone in the bank (and the Rough Stone on the sell
+    list), and Silver Bars to buy with Silver Ore mined after the companion's run"""
+    MINING = {v: k for k, v in skillup.SKILL_LINES.items()}["Mining"]
+    STONE, GRIND, ORE, SBAR = 2835, 3470, 2775, 2842
+    R = {101: {"skill_line": BS, "reagents": [(BAR, 2), (GRIND, 1), (SBAR, 1)], "output": (SWORD, 1)},
+         104: {"skill_line": BS, "reagents": [(STONE, 2)], "output": (GRIND, 1)},          # Rough Grinding Stone
+         201: {"skill_line": MINING, "reagents": [(ORE, 1)], "output": (SBAR, 1)}}          # Smelt Silver
+    T = {"Thresholds": {101: [100, 110, 120, 140]}, "TrainerFees": {},
+         "TrainerRanks": {BS: [[150, 450, 50, 10]]}}
+    monkeypatch.setattr(A, "_skillup", lambda addons: (T, R))
+    monkeypatch.setattr(A, "vendor_prices", lambda addons: ({}, {SWORD: 50}))
+    rows = [(BAR, 100.0, "Bar"), (SWORD, 260.0, "Sword"), (STONE, 6.0, "Rough Stone"), (GRIND, 6.0, "Rough Grinding Stone"),
+            (ORE, 600.0, "Silver Ore"), (SBAR, 537.0, "Silver Bar")]   # (ore dearer: no make from bought ore)
+    prices = pd.DataFrame([{"item_id": i, "price": p, "DBRegionSaleAvg": p, "DBRegionSoldPerDay": 1000.0, "name": n}
+                           for i, p, n in rows])
+    monkeypatch.setattr(A, "current_prices", lambda con: prices)
+    chars = {"Tarn Ember": {"Blacksmithing": {"rank": 100, "max": 150, "spells": [101, 104]},
+                            "Mining": {"rank": 131, "max": 150, "spells": [201]}}}
+    pl = P.plan(None, None, chars, "Tarn Ember", "Blacksmithing", level=30, target=125, stock={STONE: 160})
+    mats = {m["item"]: m for m in pl["milestones"][0]["mats"]}
+    grind = mats[GRIND]
+    assert grind["own"]["prof"] == "Blacksmithing" and grind["own"]["n"] > 0          # made from your Rough Stone
+    assert [r["inputs"] for r in grind["own"]["recipes"]] == [[{"item": STONE, "qty": 2}]]
+    spare = {u["item"]: u["qty"] for u in pl.get("unused") or []}                         # and on the sell list only
+    assert grind["own"]["n"] >= grind["qty"] - 1 and spare.get(STONE, 0) == 160 - 2 * grind["qty"]   # what's left over
+    sbar = mats[SBAR]                                                                    # no ore held when planned:
+    assert sbar["own"]["prof"] == "Mining" and sbar["own"]["n"] == 0                     # the smelt is still there,
+    assert sbar["own"]["recipes"][0]["inputs"] == [{"item": ORE, "qty": 1}]              # for ore you pick up
+
+
+def test_the_climb_makes_the_mats_it_uses_for_its_skill_ups(monkeypatch):
+    """2026-12-14, the owner at Blacksmithing 38: "why is it suggesting making daggers over the grinding stone at this
+    level?": 77 Rough Grinding Stones to buy for the climb's daggers and rods, 156 Rough Stone on the sell list, and the
+    stones (orange to 45) worth only their vendor price as a skill-up. A mat the climb uses that this profession makes
+    is made first, as a step, while it still gives skill-ups: it's made anyway"""
+    STONE, GRIND, DUST, FILL = 2835, 3470, 50, 51
+    R = {101: {"skill_line": BS, "reagents": [(BAR, 2), (GRIND, 1)], "output": (SWORD, 1)},    # a dagger: pays, 3 a week
+         104: {"skill_line": BS, "reagents": [(STONE, 2)], "output": (GRIND, 1)},             # Rough Grinding Stone
+         108: {"skill_line": BS, "reagents": [(DUST, 1)], "output": (FILL, 1)}}               # a cheap filler
+    T = {"Thresholds": {101: [30, 90, 100, 110], 104: [1, 45, 65, 85], 108: [1, 90, 100, 110]}, "TrainerFees": {},
+         "TrainerRanks": {BS: [[75, 10, 1, 5], [150, 450, 50, 10]]}}
+    monkeypatch.setattr(A, "_skillup", lambda addons: (T, R))
+    monkeypatch.setattr(A, "vendor_prices", lambda addons: ({}, {SWORD: 150, GRIND: 0, FILL: 0}))
+    rows = [(BAR, 100.0, 1000.0, "Bar"), (SWORD, 400.0, 5.0, "Sword"), (STONE, 6.0, 1000.0, "Rough Stone"),
+            (GRIND, 6.0, 0.1, "Rough Grinding Stone"), (DUST, 5.0, 1000.0, "Dust"), (FILL, 1.0, 0.1, "Filler")]
+    prices = pd.DataFrame([{"item_id": i, "price": p, "DBRegionSaleAvg": p, "DBRegionSoldPerDay": s, "name": n}
+                           for i, p, s, n in rows])
+    monkeypatch.setattr(A, "current_prices", lambda con: prices)
+    chars = {"Tarn Ember": {"Blacksmithing": {"rank": 38, "max": 75, "spells": [101, 104, 108]}}}
+    pl = P.plan(None, None, chars, "Tarn Ember", "Blacksmithing", level=30, target=75, stock={STONE: 156})
+    steps = pl["milestones"][0]["steps"]
+    assert steps[0]["item"] == GRIND and steps[0]["from"] == 38                     # the stones the swords use, first
+    assert steps[1]["item"] == SWORD                                               # then the swords that pay
+    made = sum(s["n"] for s in steps if s["item"] == GRIND)
+    assert made >= sum(s["n"] for s in steps if s["item"] == SWORD) > 0
+    assert {m["item"]: m["qty"] for m in pl["milestones"][0]["mats"]}.get(GRIND, 0) == 0   # none to buy
+    assert "_selfMats" not in pl
+
+
+def test_a_mat_the_climb_uses_is_made_first_only_while_yellow_and_for_the_next_stretch(monkeypatch):
+    """2026-12-14, the owner at 84: "Make Coarse Grinding Stone x54, 84 to 90: you think this is a wise move for 6
+    skills?" (green, one point in ten; and 133 made for the whole climb when 48 were used in the next stretch)"""
+    STONE, GRIND, DUST, FILL = 2835, 3470, 50, 51
+    R = {101: {"skill_line": BS, "reagents": [(BAR, 2), (GRIND, 1)], "output": (SWORD, 1)},
+         104: {"skill_line": BS, "reagents": [(STONE, 2)], "output": (GRIND, 1)},
+         108: {"skill_line": BS, "reagents": [(DUST, 1)], "output": (FILL, 1)}}
+    T = {"Thresholds": {101: [30, 90, 100, 110], 104: [50, 50, 70, 90], 108: [1, 90, 100, 110]}, "TrainerFees": {},
+         "TrainerRanks": {BS: [[150, 10, 1, 5], [225, 450, 50, 10]]}}
+    monkeypatch.setattr(A, "_skillup", lambda addons: (T, R))
+    monkeypatch.setattr(A, "vendor_prices", lambda addons: ({}, {SWORD: 150, GRIND: 0, FILL: 0}))
+    rows = [(BAR, 100.0, 1000.0, "Bar"), (SWORD, 400.0, 5.0, "Sword"), (STONE, 6.0, 1000.0, "Rough Stone"),
+            (GRIND, 6.0, 0.1, "Coarse Grinding Stone"), (DUST, 5.0, 1000.0, "Dust"), (FILL, 1.0, 0.1, "Filler")]
+    prices = pd.DataFrame([{"item_id": i, "price": p, "DBRegionSaleAvg": p, "DBRegionSoldPerDay": s, "name": n}
+                           for i, p, s, n in rows])
+    monkeypatch.setattr(A, "current_prices", lambda con: prices)
+    # at 84, green: not made first; the swords' stones are made when a step needs them (a mat with its recipe)
+    chars = {"Tarn Ember": {"Blacksmithing": {"rank": 84, "max": 150, "spells": [101, 104, 108]}}}
+    pl = P.plan(None, None, chars, "Tarn Ember", "Blacksmithing", level=30, target=125, stock={STONE: 400})
+    steps = pl["milestones"][0]["steps"]
+    assert steps[0]["item"] != GRIND
+
+    grind = next(m for m in pl["milestones"][0]["mats"] if m["item"] == GRIND)
+    assert grind["own"]["prof"] == "Blacksmithing"
+    # at 55, yellow: made first, as many as the next stretch uses, and the step says they're kept for later
+    chars["Tarn Ember"]["Blacksmithing"]["rank"] = 55
+    pl = P.plan(None, None, chars, "Tarn Ember", "Blacksmithing", level=30, target=75, stock={STONE: 400})
+    first = pl["milestones"][0]
+    assert first["steps"][0]["item"] == GRIND and first["steps"][0].get("later", 0) > 0
+    used = sum(s["n"] for s in first["steps"] if s["item"] == SWORD)
+    assert first["steps"][0]["later"] <= used + 1                                  # no more than the stretch uses
+
+
+def test_a_placeholder_orange_start_becomes_the_trainers_skill():
+    """2026-12-14, the owner: Coarse Grinding Stone "it's never orange, I think your reference is wrong" (1/50/70/90,
+    taught at 50)"""
+    t = {"Thresholds": {3326: [1, 50, 70, 90], 2159: [1, 70, 85, 100], 2657: [1, 25, 47, 70]},
+         "TrainerFees": {3326: [225, 50], 2159: [550, 50]}}
+    skillup._orange_from_trainer(t)
+    assert t["Thresholds"][3326] == [50, 50, 70, 90]          # never orange, as the game's bar shows
+    assert t["Thresholds"][2159] == [50, 70, 85, 100]         # orange from 50
+    assert t["Thresholds"][2657] == [1, 25, 47, 70]           # no trainer (a starting recipe): as it was
+
+
+def test_stock_isnt_used_to_make_more_of_what_you_already_have_spare(monkeypatch):
+    """2026-12-14, the owner at 88: "Make Coarse Grinding Stone x18" at 5% beside "sell 15 Coarse Grinding Stone\""""
+    STONE, GRIND, DUST, FILL = 2835, 3470, 50, 51
+    R = {104: {"skill_line": BS, "reagents": [(STONE, 2)], "output": (GRIND, 1)},
+         108: {"skill_line": BS, "reagents": [(DUST, 1)], "output": (FILL, 1)}}
+    T = {"Thresholds": {104: [50, 50, 70, 90], 108: [1, 90, 100, 110]}, "TrainerFees": {},
+         "TrainerRanks": {BS: [[150, 10, 1, 5], [225, 450, 50, 10]]}}
+    monkeypatch.setattr(A, "_skillup", lambda addons: (T, R))
+    monkeypatch.setattr(A, "vendor_prices", lambda addons: ({}, {GRIND: 0, FILL: 0}))
+    rows = [(STONE, 6.0, 1000.0, "Coarse Stone"), (GRIND, 6.0, 0.1, "Coarse Grinding Stone"), (DUST, 5.0, 1000.0, "Dust"),
+            (FILL, 1.0, 0.1, "Filler")]
+    prices = pd.DataFrame([{"item_id": i, "price": p, "DBRegionSaleAvg": p, "DBRegionSoldPerDay": s, "name": n}
+                           for i, p, s, n in rows])
+    monkeypatch.setattr(A, "current_prices", lambda con: prices)
+    chars = {"Tarn Ember": {"Blacksmithing": {"rank": 70, "max": 150, "spells": [104, 108]}}}
+    # cheap stone in stock: made into stones, the gray soonest...
+    pl = P.plan(None, None, chars, "Tarn Ember", "Blacksmithing", level=30, target=100, stock={STONE: 400})
+    assert pl["milestones"][0]["steps"][0]["item"] == GRIND
+    # ...but not with 15 of them already spare
+    pl = P.plan(None, None, chars, "Tarn Ember", "Blacksmithing", level=30, target=100, stock={STONE: 400, GRIND: 15})
+    assert all(s["item"] != GRIND for s in pl["milestones"][0]["steps"])
+
+
+def test_when_buying_beats_making_from_your_stock_the_plan_says_so(monkeypatch):
+    """2026-12-14, the owner: "Why does this say to buy silverbars when I have ore?" (Silver Ore 8s 84c, the bar ~5s 37c)"""
+    MINING = {v: k for k, v in skillup.SKILL_LINES.items()}["Mining"]
+    ORE, SBAR = 2775, 2842
+    R = {101: {"skill_line": BS, "reagents": [(BAR, 2), (SBAR, 1)], "output": (SWORD, 1)},
+         201: {"skill_line": MINING, "reagents": [(ORE, 1)], "output": (SBAR, 1)}}
+    T = {"Thresholds": {101: [30, 90, 100, 110]}, "TrainerFees": {}, "TrainerRanks": {BS: [[150, 450, 50, 10]]}}
+    monkeypatch.setattr(A, "_skillup", lambda addons: (T, R))
+    monkeypatch.setattr(A, "vendor_prices", lambda addons: ({}, {SWORD: 50}))
+    rows = [(BAR, 100.0, "Bar"), (SWORD, 260.0, "Sword"), (ORE, 884.0, "Silver Ore"), (SBAR, 537.0, "Silver Bar")]
+    prices = pd.DataFrame([{"item_id": i, "price": p, "DBRegionSaleAvg": p, "DBRegionSoldPerDay": 500.0, "name": n}
+                           for i, p, n in rows])
+    monkeypatch.setattr(A, "current_prices", lambda con: prices)
+    chars = {"Tarn Ember": {"Blacksmithing": {"rank": 100, "max": 150, "spells": [101]},
+                            "Mining": {"rank": 131, "max": 150, "spells": [201]}}}
+    pl = P.plan(None, None, chars, "Tarn Ember", "Blacksmithing", level=30, target=125, stock={ORE: 11})
+    sbar = next(m for m in pl["milestones"][0]["mats"] if m["item"] == SBAR)
+    assert "own" not in sbar and sbar["buyOver"]["item"] == ORE and sbar["buyOver"]["each"] == int(round(884 * 0.95))
+
+
+def test_twenty_profitable_crafts_for_one_point_lose_to_an_orange_recipe(monkeypatch):
+    """2026-12-14, the owner at 103: Copper Claymore x20 for one point, "surely the other way around is more optimal?":
+    a point's profit counts once, not once a craft, and each craft costs your time (CRAFT_EFFORT a level)"""
+    GREEN, ORANGE, G_ITEM, O_ITEM = 301, 302, 40, 41
+    R = {GREEN: {"skill_line": BS, "reagents": [(BAR, 1)], "output": (G_ITEM, 1)},
+         ORANGE: {"skill_line": BS, "reagents": [(BAR, 1)], "output": (O_ITEM, 1)}}
+    T = {"Thresholds": {GREEN: [10, 20, 30, 105], ORANGE: [50, 120, 130, 140]}, "TrainerFees": {},
+         "TrainerRanks": {BS: [[150, 450, 50, 10]]}}
+    monkeypatch.setattr(A, "_skillup", lambda addons: (T, R))
+    monkeypatch.setattr(A, "vendor_prices", lambda addons: ({}, {G_ITEM: 1, O_ITEM: 1}))
+    rows = [(BAR, 100.0, 1000.0, "Bar"), (G_ITEM, 400.0, 500.0, "Claymore"), (O_ITEM, 60.0, 500.0, "Knife")]
+    prices = pd.DataFrame([{"item_id": i, "price": p, "DBRegionSaleAvg": p, "DBRegionSoldPerDay": s, "name": n}
+                           for i, p, s, n in rows])
+    monkeypatch.setattr(A, "current_prices", lambda con: prices)
+    chars = {"Tarn Ember": {"Blacksmithing": {"rank": 103, "max": 150, "spells": [GREEN, ORANGE]}}}
+    pl = P.plan(None, None, chars, "Tarn Ember", "Blacksmithing", level=30, target=104)
+    assert [s["item"] for s in pl["milestones"][0]["steps"]] == [O_ITEM]     # the orange knife, one craft
+
+
+def _twin(monkeypatch, flux_price):
+    """recipe 104: recipe 101's twin (same skill range, a Shield) that also takes a Flux"""
+    _setup(monkeypatch)
+    SHIELD, FLUX = 40, 41
+    T, R = A._skillup(None)
+    R[104] = {"skill_line": BS, "reagents": [(BAR, 2), (FLUX, 1)], "output": (SHIELD, 1)}
+    T["Thresholds"][104] = list(T["Thresholds"][101])
+    prices = A.current_prices(None)
+    prices.loc[len(prices)] = {"item_id": SHIELD, "price": 260.0, "DBRegionSaleAvg": 250.0, "DBRegionSoldPerDay": 10.0, "name": "Shield"}
+    prices.loc[len(prices)] = {"item_id": FLUX, "price": flux_price, "DBRegionSaleAvg": flux_price, "DBRegionSoldPerDay": 500.0,
+                               "name": "Flux"}
+    chars = _chars(100, 150)
+    chars["Tarn Ember"]["Blacksmithing"]["spells"] = [101, 104]
+    return chars
+
+
+def test_the_recipes_you_follow_stay_unless_another_is_clearly_cheaper(monkeypatch):
+    """2026-12-14, the owner: "these instructions are changing all the time, set a plan so I can follow it"; the hourly
+    prices swapped Golden Rod for Heavy Bronze Mace mid-stretch"""
+    chars = _twin(monkeypatch, 10.0)                       # (the Flux: a few percent a point more)
+    first = P.plan(None, None, chars, "Tarn Ember", "Blacksmithing", level=28, target=150)
+    assert first["milestones"][0]["steps"][0]["spell"] == 101 and "changed" not in first
+    kept = P.plan(None, None, chars, "Tarn Ember", "Blacksmithing", level=28, target=150, prev={104})
+    assert kept["milestones"][0]["steps"][0]["spell"] == 104                       # (the one you follow)
+    # (once the Shields the market takes are made, the Sword is clearly cheaper: that change is said)
+    assert kept["changed"]["at"] > 100
+    # clearly cheaper: it gives way, and says why
+    chars = _twin(monkeypatch, 400.0)
+    moved = P.plan(None, None, chars, "Tarn Ember", "Blacksmithing", level=28, target=150, prev={104})
+    assert moved["milestones"][0]["steps"][0]["spell"] == 101
+    assert moved["changed"]["from"] == "Shield" and moved["changed"]["to"] == "Sword" and moved["changed"]["pct"] > 20

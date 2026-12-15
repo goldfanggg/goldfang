@@ -212,11 +212,13 @@ local function goalItems(me)
 	local g, plain = ns.GoalSetting(), function(c) return ns.UI.Plain(ns.Money(c or 0)) end
 	local pending = ns.GoalPending()
 	local companion = ns.HasCompanion and ns.HasCompanion()
-	items[#items + 1] = { header = "Goal", note = not companion and "saved: the Goldfang companion plans toward it"
+	items[#items + 1] = { header = "Goal", note = not companion and "saved"
 		or (pending and "saved: in use after the companion's next run" or "in use") }
 	if not companion then
-		items[#items + 1] = { text = "|cff8d8b85Without the companion Goldfang keeps your goal; the plan for it (steps, route, " ..
-			"how far along) comes from the Goldfang companion on your PC.|r" }
+		-- (2026-12-13, the addon-only review: it said "how far along" comes from the companion, while Plan and the Gold
+		-- page show it without)
+		items[#items + 1] = { text = "|cff8d8b85Plan and the Gold page show how far along you are and what the route's quests " ..
+			"pay on the way. The Goldfang companion adds the steps to reach it, ranked by what pays you best.|r" }
 	elseif pending then
 		items[#items + 1] = { text = "|cffe0a040Saved. /reload now so the companion can read it; it plans for it from its next run " ..
 			"(within the hour), then /reload again to see it.|r" }
@@ -404,7 +406,32 @@ local function moneyItems()
 		icon = "Interface\\Icons\\INV_Misc_Bag_10", click = "Click: set it.",
 		onClick = function() ns.Prompt("Gold to keep back (e.g. 10s, 1g):", ns.UI.PlainShort(ns.Reserve()), function(t)
 			local v = ns.ParseMoney(t); if v then s.reserve = v; if ns.RefreshPlan then ns.RefreshPlan() end end end) end }
-	items[#items + 1] = { title = "Max AH price", sub = string.format("The Buy tab pays up to %d%% of the plan's price.", ns.MaxPricePct()),
+	-- (2026-12-14, the owner: "I have ten gold, which its saying to spend all of it on mats?")
+	local SHARES = { { 1 / 4, "a quarter" }, { 1 / 3, "a third" }, { 1 / 2, "half" }, { 1, "all" } }
+	local cur = ns.CraftShare()
+	local label = "a third"
+	for _, x in ipairs(SHARES) do if math.abs(x[1] - cur) < 0.01 then label = x[2] end end
+	items[#items + 1] = { title = "Crafting while saving for a mount", sub = string.format("Your profession climb spends %s " ..
+		"of your gold at a time while you save for your next mount, and the next batch once those sell.", label == "all" and
+		"all" or label), icon = "Interface\\Icons\\INV_Misc_Coin_02", click = "Click: a quarter, a third, half or all.",
+		onClick = function()
+			local nextOne = SHARES[1]
+			for i, x in ipairs(SHARES) do if math.abs(x[1] - cur) < 0.01 then nextOne = SHARES[i % #SHARES + 1] end end
+			s.craftShare = nextOne[1]
+			if ns.RefreshPlan then ns.RefreshPlan() end
+			if ns.RefreshDetails then ns.RefreshDetails() end
+		end }
+	items[#items + 1] = toggleRow("Keep mats for my professions", ns.CraftKeepOn(), "The Post tab and the sell lists " ..
+		"leave out what your profession climbs still need, and what those are made from. Off: only the stretch you've " ..
+		"added to the Buy tab.", function()
+			s.keepCraftMats = not ns.CraftKeepOn() and nil or false
+			if ns.CraftKeepReset then ns.CraftKeepReset() end
+			if ns.RefreshPlan then ns.RefreshPlan() end
+			if ns.AHInvalidate then ns.AHInvalidate("post") end
+		end)
+	-- (the Buy tab and flips work from the companion's plan and hourly prices: said so without it, 2026-12-13)
+	local needs = not (ns.HasCompanion and ns.HasCompanion()) and " It needs the Goldfang companion." or ""
+	items[#items + 1] = { title = "Max AH price", sub = string.format("The Buy tab pays up to %d%% of the plan's price.", ns.MaxPricePct()) .. needs,
 		icon = "Interface\\Icons\\INV_Misc_Coin_01", click = "Click: set it.",
 		onClick = function()
 			local range = ns.MAX_PRICE_RANGE[1] .. "-" .. ns.MAX_PRICE_RANGE[2]
@@ -413,7 +440,7 @@ local function moneyItems()
 			end)
 		end }
 	items[#items + 1] = toggleRow("Hold flips and gear snipes", ns.HoldsOn(), "Shows buys that can take a few days to sell " ..
-		"before they pay off.",
+		"before they pay off." .. needs,
 		function() s.holds = not ns.HoldsOn(); if ns.AHInvalidate then ns.AHInvalidate("flip") end end)
 	items[#items + 1] = { header = "Panels" }
 	items[#items + 1] = toggleRow("AH panel", s.ahPanel ~= false, "Opens beside the auction house.",

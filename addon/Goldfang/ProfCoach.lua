@@ -11,7 +11,8 @@
 local _, ns = ...
 
 local GREY, WHITE, GOLD = "|cff8d8b85", "|cffffffff", "|cffd9aa45"
-local W, PAD = 240, 8
+local W, PAD = 340, 8
+local LIST_MAX = 380   -- (the checklist's most height before it scrolls)
 local panel
 local open = nil   -- { prof, rank, max } while a profession window is open
 
@@ -267,6 +268,16 @@ local function Build()
 	end)
 	trainB:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
 	panel.trainB, panel.t3 = trainB, t3
+	-- the whole next stretch under it, as Details > Professions > Crafting has it (2026-12-14, the owner: "the guide
+	-- needs a professions tab or something so I dont have to open details everytime to see the list"; "yes build the
+	-- panel version")
+	local scroll, child = UI.ScrollArea(panel)
+	scroll:SetPoint("TOPLEFT", PAD, -76)
+	scroll:SetPoint("BOTTOMRIGHT", -2, 6)
+	local host = CreateFrame("Frame", nil, child)
+	host:SetPoint("TOPLEFT")
+	host:SetPoint("RIGHT")
+	panel.scroll, panel.child, panel.list = scroll, child, UI.List(host)
 	panel:Hide()
 end
 
@@ -292,8 +303,29 @@ function ns.ProfCoachRefresh()
 	panel.sellText = adv.spare
 	panel.t3:SetText(tl and (GOLD .. tl.text .. "|r") or adv.spare and (GREY .. adv.spare .. "|r") or "")
 	if not tl and adv.spare then panel.trainTip, panel.trainClick = adv.spare .. ": the climb doesn't need it.", nil end
-	panel.trainB:SetShown(tl ~= nil or adv.spare ~= nil)
-	panel:SetHeight((tl or adv.spare) and 74 or 60)
+	local train = tl ~= nil or adv.spare ~= nil
+	panel.trainB:SetShown(train)
+	-- (each part as tall as its text, the next below it: the next craft's mats wrap to three lines and more, and ran out
+	-- of the box at a fixed height; 2026-12-14, the owner: "box breaks")
+	local textH = (panel.t1:GetStringHeight() or 12) + 2 + ((adv.sub and panel.t2:GetStringHeight()) or 0)
+	panel.nextB:SetHeight(math.max(14, textH))
+	local y = -22 - math.max(14, textH) - 6
+	panel.trainB:ClearAllPoints()
+	panel.trainB:SetPoint("TOPLEFT", PAD, y)
+	panel.trainB:SetPoint("TOPRIGHT", -PAD, y)
+	if train then y = y - 18 end
+	local items = ns.CraftingStretchItems and ns.CraftingStretchItems(open.prof)
+	local h = 0
+	if items then
+		panel.child:SetWidth(W - PAD - 4)
+		h = panel.list:Set(items) or 0
+		panel.child:SetHeight(h)
+		panel.scroll:ClearAllPoints()
+		panel.scroll:SetPoint("TOPLEFT", PAD, y - 2)
+		panel.scroll:SetPoint("BOTTOMRIGHT", -2, 6)
+	end
+	panel.scroll:SetShown(items ~= nil)
+	panel:SetHeight(-y + (items and (math.min(h, LIST_MAX) + 10) or 6))
 	panel:ClearAllPoints()
 	local win = windowFrame()
 	if win then
@@ -302,6 +334,44 @@ function ns.ProfCoachRefresh()
 		panel:SetPoint("LEFT", UIParent, "CENTER", 220, 120)
 	end
 	panel:Show()
+end
+
+-- the panel on its own, the profession window closed (the guide box's crafting row): your climb's list where you are
+function ns.ProfCoachOpen(prof)
+	local live = ns.LiveProfessions and ns.LiveProfessions()[prof]
+	if not (prof and ns.db) then return end
+	open = { prof = prof, rank = live and live.rank or 0, max = live and live.max or 0, standalone = true }
+	if panel then panel.closed = nil end
+	pcall(ns.ProfCoachRefresh)
+end
+
+-- the guide box's crafting row: in a city or an inn (where you craft and buy), your climb's next craft; a click opens
+-- the panel with its list. { prof, text, tip, onClick } or nil
+local climbKept, climbAt = {}, {}
+local function climbRow(anywhere)
+	if (not anywhere and not (IsResting and IsResting())) or ns.windowOpen then return nil end
+	local me = ns.PlayerName and ns.PlayerName()
+	local pp = me and ns.data and ns.data.plan and ns.data.plan.profPlans and ns.data.plan.profPlans[me]
+	for prof, pl in pairs(pp or {}) do
+		local live = ns.LiveProfessions and ns.LiveProfessions()[prof]
+		local adv = live and ns.ProfCoachAdvice(prof, live.rank, live.max)
+		if adv and adv.title then
+			local p = prof
+			return { prof = prof, text = string.format("%s %d/%d: %s", prof, live.rank, live.max, adv.title:gsub("^Next: ", "")),
+				tip = { prof .. ": your climb", "Click: its list beside you, the buys, the crafts and what's left. It opens by " ..
+					"the profession window too." },
+				onClick = function() ns.ProfCoachOpen(p) end }
+		end
+	end
+	return nil
+end
+-- (kept CLIMB_KEEP seconds: the guide box asks on every redraw)
+local CLIMB_KEEP = 10
+function ns.ProfClimbRow(anywhere)   -- (anywhere: the Gold tab's, not only in a city or an inn)
+	local k = anywhere and "any" or "rest"
+	local now = GetTime and GetTime() or 0
+	if now - (climbAt[k] or -1e9) > CLIMB_KEEP then climbKept[k], climbAt[k] = climbRow(anywhere) or false, now end
+	return climbKept[k] or nil
 end
 
 function ns.ProfCoachClick()

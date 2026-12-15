@@ -285,7 +285,12 @@ function ns.Near(what)
 		kind, label = "ClassHunter pets", "a pet trainer"
 	else
 		for _, p in ipairs(PROFESSIONS) do
-			if p:lower() == what or p:lower():sub(1, #what) == what then kind, label = p, "a " .. p:lower() .. " trainer" end
+			if p:lower() == what or p:lower():sub(1, #what) == what then
+				kind, label = p, "a " .. p:lower() .. " trainer"
+				-- (your next rank due: a trainer who teaches it, ns.RankTrainerKind)
+				local rank = ns.RankDueAtTrainer and ns.RankDueAtTrainer(p)
+				if rank and ns.RankTrainerKind then kind = ns.RankTrainerKind(p, rank); label = "a trainer for " .. rank .. " " .. p end
+			end
 		end
 	end
 	if not kind then

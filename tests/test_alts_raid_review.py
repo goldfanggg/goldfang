@@ -336,3 +336,18 @@ def test_a_rise_is_wait_to_buy_and_sell_what_you_supply(con, monkeypatch):  # no
     prices = pd.DataFrame([{"item_id": i, "price": 1000.0, "DBRegionSaleAvg": 900.0, "DBRegionSoldPerDay": 50.0} for i in (4304, 2772)])
     sup = {x["item"]: x["verdict"] for x in RP.supply(con, prices=prices)}
     assert sup == {4304: "risen", 2772: "sell"}
+
+
+def test_your_own_mail_errand_goes_by_what_you_hold_now():
+    """2026-12-14, the owner's bank told to "Mail Coarse Stone x129 to Code Execution": "my bank doesn't have any stone"
+    (it was in the mail by then). Yours are checked against your bags and bank; another character's stay as written"""
+    L, ns = boot(ALTS)
+    L.execute("UnitName = function() return 'Lira', 'Ember' end")
+    me = ns.PlayerName()
+    assert me == "Lira Ember"
+    L.execute("MOCK.counts[2318] = 0")
+    assert "Mail Light Leather" not in strip(ns.SummaryText("Lira Ember", 100000))          # none left: no step
+    L.execute("MOCK.counts[2318] = 12")
+    assert "Mail Light Leather x12 to Oro Ember" in strip(ns.SummaryText("Lira Ember", 100000))   # what you have
+    L.execute("MOCK.counts[2318] = 50")
+    assert "Mail Light Leather x34 to Oro Ember" in strip(ns.SummaryText("Lira Ember", 100000))   # as planned

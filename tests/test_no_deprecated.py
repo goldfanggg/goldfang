@@ -12,6 +12,7 @@ DEPRECATED = (
     "GetAddOnMetadata", "IsAddOnLoaded", "GetNumSpellTabs", "GetSpellTabInfo", "GetSpellBookItemName",
     "GetNumQuestLogEntries", "GetQuestLogTitle", "GetQuestLogIndexByID", "GetQuestLogLeaderBoard", "GetMerchantItemInfo",
     "GetSpellSubtext", "IsSpellKnown", "UnitAura", "UnitBuff", "UnitDebuff", "GetSpellCooldown", "GetSpellTexture",
+    "GetFactionInfoByID", "GetQuestGreenRange", "GetNumPartyMembers", "GetNumRaidMembers",
 )
 CALL = re.compile(r"(?<![.\w:])(" + "|".join(DEPRECATED) + r")\b")
 
@@ -31,3 +32,14 @@ def test_the_addon_asks_only_the_newer_calls():
                 for m in CALL.finditer(code(line)):
                     found.append(f"{folder}/{p.name}:{n}: {m.group(1)}")
     assert found == []
+
+
+def test_your_standing_comes_from_the_newer_reputation_call():
+    """2026-12-13: C_Reputation.GetFactionDataByID, not GetFactionInfoByID: its name, the standing's label and how far
+    into it you are"""
+    from tests.test_addon_lua import load_addon
+    L, ns = load_addon(None, setup="""FACTION_STANDING_LABEL5 = 'Friendly'
+C_Reputation = { GetFactionDataByID = function(id) return { name = 'Booty Bay', reaction = 5,
+  currentReactionThreshold = 3000, nextReactionThreshold = 9000, currentStanding = 4200 } end }""")
+    name, label, into, size = ns.RepStanding(21)
+    assert (name, label, into, size) == ("Booty Bay", "Friendly", 1200, 6000)

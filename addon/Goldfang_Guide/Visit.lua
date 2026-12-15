@@ -363,7 +363,8 @@ local function profWanted()
 		local due = ns.ProfessionRankDue and ns.ProfessionRankDue(pr)
 		-- (a trainer's rank only: Cooking's, First Aid's and Fishing's Expert is a book, their Artisan a quest)
 		if due and due.ready and (due.how or "trainer") == "trainer" and not profAsked()["rank:" .. pr.name .. ":" .. pr.max] then
-			return { prof = pr.name, key = "rank:" .. pr.name .. ":" .. pr.max, title = string.format("Train %s %s", due.name, pr.name),
+			return { prof = pr.name, kind = ns.RankTrainerKind and ns.RankTrainerKind(pr.name, due.name) or pr.name,
+				key = "rank:" .. pr.name .. ":" .. pr.max, title = string.format("Train %s %s", due.name, pr.name),
 				why = string.format("%s %d/%d: the next rank lets it climb again", pr.name, pr.rank, pr.max) }
 		end
 	end
@@ -551,7 +552,7 @@ local function visitOrder(order, log, here, px, py, zoneKey)
 		if v then nodes.vendor = v; keys[#keys + 1] = "vendor"; present.vendor = v end
 		local ah = wantAH and auctioneerAt(here, pts, me) or nil
 		if ah then nodes.ah = ah; keys[#keys + 1] = "ah"; present.ah = ah end
-		local pt = wantProf and auctioneerAt(here, pts, me, wantProf.prof) or nil
+		local pt = wantProf and auctioneerAt(here, pts, me, wantProf.kind or wantProf.prof) or nil
 		if pt then pt.want = wantProf; nodes.proftrain = pt; keys[#keys + 1] = "proftrain"; present.proftrain = pt end
 		if nowStops + (v and 1 or 0) + (ah and 1 or 0) + (pt and 1 or 0) < 2 then return nil end   -- (one stop on its own: the guide as it was)
 		local sx, sy = 0, 0
@@ -619,7 +620,7 @@ local function visitOrder(order, log, here, px, py, zoneKey)
 			if not visit.proftrain then
 				local pts = {}
 				for _, p in pairs(visit.pts) do pts[#pts + 1] = p end
-				local a = auctioneerAt(here, pts, me, wantProf.prof)
+				local a = auctioneerAt(here, pts, me, wantProf.kind or wantProf.prof)
 				if a then a.want = wantProf; visit.proftrain = a; visit.pts.proftrain = a end
 			end
 			if visit.proftrain then present.proftrain = visit.proftrain end

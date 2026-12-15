@@ -177,6 +177,7 @@ function ns.ReportCopy(r)
 	local UI = ns.UI
 	if not copyFrame then
 		copyFrame = CreateFrame("Frame", "GoldfangReportCopyFrame", UIParent, "BackdropTemplate")
+		if UISpecialFrames then table.insert(UISpecialFrames, "GoldfangReportCopyFrame") end
 		copyFrame:SetSize(460, 300)
 		copyFrame:SetPoint("CENTER", 0, 120)
 		copyFrame:SetFrameStrata("DIALOG")
@@ -212,6 +213,7 @@ function ns.CopyWindow(title, note, text, extra)
 	local UI = ns.UI
 	if not anyCopy then
 		anyCopy = CreateFrame("Frame", "GoldfangCopyWindow", UIParent, "BackdropTemplate")
+		if UISpecialFrames then table.insert(UISpecialFrames, "GoldfangCopyWindow") end
 		anyCopy:SetSize(460, 200)
 		anyCopy:SetPoint("CENTER", 0, 120)
 		anyCopy:SetFrameStrata("DIALOG")
@@ -266,6 +268,7 @@ end
 local function build()
 	local UI = ns.UI
 	frame = CreateFrame("Frame", "GoldfangReportFrame", UIParent, "BackdropTemplate")
+	if UISpecialFrames then table.insert(UISpecialFrames, "GoldfangReportFrame") end   -- (Escape closes it, 2026-12-14)
 	frame:SetSize(460, 430)
 	frame:SetPoint("CENTER", 0, 60)
 	frame:SetFrameStrata("DIALOG")

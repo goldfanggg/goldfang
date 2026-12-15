@@ -44,6 +44,9 @@ function ns.GuideSoonItems()
 			end
 		end
 		wi[#wq + 1] = #wit + 1
+		-- (each at its own size, ns.FitArray: 471 quests and 619 items had room for 512 and 1,024; 2026-12-14 memory pass)
+		local nq = #wq
+		wq, wr, wi, wit = ns.FitArray(wq, nq), ns.FitArray(wr, nq), ns.FitArray(wi, nq + 1), ns.FitArray(wit)
 	end
 	soon, soonLvl, soonDirty = {}, level, false
 	for n = 1, #wq do
