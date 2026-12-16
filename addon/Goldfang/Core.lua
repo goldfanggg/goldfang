@@ -80,6 +80,15 @@ function ns.LootRow(r)
 end
 -- a row's time, any list's (a session's start)
 -- the rows the companion has copied (Data.lua's copied), once COPIED_KEEP old, and the scans it has but the newest
+-- merchants' prices seen (Vendor.lua): a month's worth is all the companion's vendor price check uses
+function ns.PruneMerchantSeen(db, now)
+	if type(db.merchantSeen) ~= "table" then return end
+	for id, v in pairs(db.merchantSeen) do
+		local t = type(v) == "string" and tonumber(v:match("^[^:]*:[^:]*:(%d+)"))
+		if not t or now - t > 30 * 86400 then db.merchantSeen[id] = nil end
+	end
+end
+
 function ns.PruneCopied(db, now)
 	local cp = ns.data and ns.data.copied
 	if type(cp) ~= "table" then return end
@@ -524,6 +533,7 @@ local function InitDB()
 	prune(db.minutes, HEAVY_DAYS * 86400, HEAVY_MAX)
 	prune(db.loot, HEAVY_DAYS * 86400, HEAVY_MAX)
 	ns.PruneCopied(db, now)
+	ns.PruneMerchantSeen(db, now)
 	-- (older saved data: a table a row, made strings: ns.MinuteString, ns.LootString)
 	for i, r in ipairs(db.minutes) do if type(r) == "table" then db.minutes[i] = ns.MinuteString(r) end end
 	for i, r in ipairs(db.loot) do if type(r) == "table" then db.loot[i] = ns.LootString(r) end end
@@ -718,6 +728,8 @@ function ns.UseShippedPrices()
 	if type(snap) ~= "table" or ns.pricesAt then return false end
 	local r = GetCurrentRegion and SHIPPED_REGIONS[GetCurrentRegion()]
 	local build = r and snap[r]
+	-- (the raid lockout's price pattern, kept for Gold.lua's ns.Lockout: 2026-12-15)
+	ns.lockoutShipped = r and type(snap.lockout) == "table" and type(snap.lockout[r]) == "table" and snap.lockout[r] or nil
 	ns.pricesShipped = nil
 	if type(build) ~= "function" then return false end
 	local ok, t = pcall(build)
@@ -1010,6 +1022,13 @@ On("PLAYER_LOGIN", function()
 	ns.Rebaseline()
 	C_Timer.NewTicker(60, ns.Timed and ns.Timed("Every minute: session", Heartbeat) or Heartbeat)
 	if ns.OnLogin then ns.OnLogin() end
+	-- the first login with the companion's data: one line saying it's connected (2026-12-15, the companion review: after
+	-- setup nothing in the game said the companion had worked)
+	if ns.db and not ns.db.companionSeen and ns.data and ns.data.plan and ns.data.generated then
+		ns.db.companionSeen = time()
+		ns.Print(string.format("the companion is connected: your realm's prices and your plan are from %s. They update every " ..
+			"hour, and /reload brings in the newest.", date("%H:%M", ns.data.generated)))
+	end
 	-- (Speed.lua: the passes timed by name from now on, and named frames as they come)
 	local okW, W = pcall(ns.SpeedPart or error, "wrap")
 	if okW and debugprofilestop then pcall(W.login) end

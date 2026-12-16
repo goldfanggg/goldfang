@@ -204,9 +204,7 @@ local function block(i)
 		ns.NextHover(true)   -- (faded in a fight: full again while you look)
 		if not (self.tip and GameTooltip) then return end
 		GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-		for k, l in ipairs(self.tip) do
-			if k == 1 then GameTooltip:AddLine(l, 1, 0.82, 0, true) else GameTooltip:AddLine(l, 0.85, 0.85, 0.85, true) end
-		end
+		ns.UI.TipLines(self.tip)
 		GameTooltip:Show()
 	end)
 	b:SetScript("OnLeave", function() ns.NextHover(false); if GameTooltip then GameTooltip:Hide() end end)
@@ -454,7 +452,7 @@ function ns.NextHeader(show, goal, y)
 	end
 	if not show then h:Hide(); return y end
 	local level = UnitLevel and UnitLevel("player") or 1
-	local pct, name = ns.headGoalPct, goal and goal.name
+	local pct, name = (goal and goal.headPct) or ns.headGoalPct, goal and goal.name   -- (headPct: the mount's, no companion)
 	if pct then
 		h.right:SetText(GREY .. string.format("level %d · %d%%", level, pct) .. "|r")
 	else
@@ -619,9 +617,7 @@ local function placeButton(label, x, y, onClick, tip, right)
 			if enter then enter(self) end
 			if not (self.tip and GameTooltip) then return end
 			GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-			for k, l in ipairs(self.tip) do
-				if k == 1 then GameTooltip:AddLine(l, 1, 0.82, 0, true) else GameTooltip:AddLine(l, 0.85, 0.85, 0.85, true) end
-			end
+			ns.UI.TipLines(self.tip)
 			GameTooltip:Show()
 		end)
 		b:SetScript("OnLeave", function(self)
@@ -804,7 +800,8 @@ local function liveLines(me, skip)
 	local grind = ns.GrindLine and ns.GrindLine(me)
 	if grind then live[#live + 1] = grind end
 	local crowd = ns.CrowdLine and ns.CrowdLine()
-	if crowd then live[#live + 1] = crowd end
+	-- (only when it's busy, or can't tell: "0 of 1 mobs tagged by others (quiet)" told you nothing, 2026-12-15)
+	if crowd and not crowd:find("(quiet)", 1, true) then live[#live + 1] = crowd end
 	local dg = not skip.dungeon and ns.DungeonAdvice and ns.GuideOn and ns.GuideOn() and dungeonAdvice()   -- a dungeon at its best now
 	if dg then
 		live[#live + 1] = string.format("%sDungeon now: %s (%d-%d), %d quests (Details > Dungeons)|r", GREY, dg.name, dg.lo, dg.hi, dg.n)
@@ -823,7 +820,9 @@ local function liveLines(me, skip)
 	return live
 end
 
--- the gold plan's first steps (Today's model): { "1. Post on the AH: ...", ... }
+-- the gold plan's first steps (Today's model): { "1. Post on the AH", ... }: each step's title, short; what's in it is
+-- on the Gold page (2026-12-15, the owner: the hover was "a mass of text": a step listed every item it buys)
+local GOLD_LINE = 52
 local function goldLines(model)
 	local out = {}
 	for i, st in ipairs(model.steps or {}) do
@@ -832,7 +831,9 @@ local function goldLines(model)
 		local title, sub = m.title, m.sub
 		if not title and ns.SplitStep then title, sub = ns.SplitStep(st.text) end
 		if title and title ~= "" then
-			out[#out + 1] = string.format("%d. %s%s", st.n or i, ns.UI.Plain(title), sub and (": " .. ns.UI.Plain(sub)) or "")
+			local t = ns.UI.Plain(title)
+			if #t > GOLD_LINE then t = t:sub(1, GOLD_LINE - 3):gsub("[%s,]+%S*$", "") .. "..." end
+			out[#out + 1] = string.format("%d. %s", st.n or i, t)
 		end
 	end
 	return out
@@ -1358,9 +1359,7 @@ local function chip(i)
 		ns.NextHover(true)
 		if not GameTooltip then return end
 		GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-		for k, l in ipairs(chipTip(self)) do
-			if k == 1 then GameTooltip:AddLine(l, 1, 0.82, 0, true) else GameTooltip:AddLine(l, 0.85, 0.85, 0.85, true) end
-		end
+		ns.UI.TipLines(chipTip(self))
 		GameTooltip:Show()
 	end)
 	c:SetScript("OnLeave", function() ns.NextHover(false); if GameTooltip then GameTooltip:Hide() end end)
@@ -1512,9 +1511,7 @@ local function placeSpine(y, sp, mline, tip, mount)
 			ns.NextHover(true)
 			if not (self.tip and GameTooltip) then return end
 			GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-			for k, l in ipairs(self.tip) do
-				if k == 1 then GameTooltip:AddLine(l, 1, 0.82, 0, true) else GameTooltip:AddLine(l, 0.85, 0.85, 0.85, true) end
-			end
+			ns.UI.TipLines(self.tip)
 			GameTooltip:Show()
 		end)
 		s:SetScript("OnLeave", function() ns.NextHover(false); if GameTooltip then GameTooltip:Hide() end end)
@@ -1799,6 +1796,13 @@ local function contextRows(me, g, log, note, full)
 	end
 	local sug = keptRow("suggest", function() local t = {}; suggestRows(t); return t end)   -- (a dungeon at its best, an event on)
 	for i, s in ipairs(sug) do s.key = s.key or (i == 1 and "dungeon" or "event"); ctx[#ctx + 1] = s end
+	-- today's bounty while it isn't done, last of all (not in CTX_ORDER): on the box when there's room, else on the
+	-- status line's hover (Fun.lua's ns.BountyRow; 2026-12-15, the engagement review)
+	local br = not quietNowIs() and ns.BountyRow and ns.BountyRow()
+	if br and not br.done then
+		ctx[#ctx + 1] = { key = "bounty", text = GREY .. br.text .. "|r", icon = ICONS.note, tip = br.tip, onClick = br.onClick,
+			plain = br.text }
+	end
 	-- in CTX_ORDER (stable: rows of one kind keep their order)
 	local ordered = true
 	for i = 2, #ctx do
@@ -1898,38 +1902,47 @@ local function guideBox(me, guide, log, gold, model, head, steps)
 	local level, pct = sp.level, math.floor(sp.pct * 100)
 	local ghostPct = math.floor(sp.ghost * 100 + 0.5)
 	local listOpen = ns.db.settings.nextQuestsShown == true
-	local stip = { string.format("Level %d · %d%% of the way to %d", level, pct, level + 1) }
-	if sp.quests > 0 and ghostPct > 0 then
-		stip[#stip + 1] = sp.ding and string.format("Hand in your %d finished %s: that's level %d", sp.quests,
-			sp.quests == 1 and "quest" or "quests", level + 1)
-			or string.format("Your %d finished %s add %d%% when you hand %s in", sp.quests, sp.quests == 1 and "quest" or "quests",
-				ghostPct, sp.quests == 1 and "it" or "them")
-	end
-	if head then stip[#stip + 1] = "Goal: " .. head end
+	-- two hovers, each its own (2026-12-15, the owner: "can we structure these tooltips better so its not just a mass
+	-- of text that no one will read", and "tool tip right above shows a lot of the same text"): the bar's has your
+	-- level, your goal and its mount money and your pace; the status line's has what the bar's doesn't: the gold
+	-- steps, what's here right now, your quests. Sections with their figures side by side (UI.TipLines)
+	local handIn = (sp.quests > 0 and ghostPct > 0) and (sp.ding and string.format("Hand in your %d finished %s: that's level %d.",
+			sp.quests, sp.quests == 1 and "quest" or "quests", level + 1)
+		or string.format("Your %d finished %s add %d%% when you hand %s in.", sp.quests, sp.quests == 1 and "quest" or "quests",
+			ghostPct, sp.quests == 1 and "it" or "them")) or nil
 	local mline, mtip, mount = nil, nil, nil   -- Mount money: "38g/100g" and its figures (Gold.lua)
 	if ns.MountLine then mline, mtip, mount = ns.MountLine() end
-	for _, l in ipairs(mtip or {}) do stip[#stip + 1] = l end
-	local spineTip = { stip[1] }
-	for k = 2, #stip do spineTip[#spineTip + 1] = stip[k] end
-	local pace = ns.PaceLine and ns.PaceLine()
-	if pace then spineTip[#spineTip + 1] = pace end
+	local spineTip = { string.format("Level %d · %d%% of the way to %d", level, pct, level + 1) }
+	if handIn then spineTip[#spineTip + 1] = { note = handIn } end
+	-- (the goal, when it isn't the mount money below: that one heads its own section)
+	if head and not mline then spineTip[#spineTip + 1] = { l = "Goal", r = head } end
+	for _, l in ipairs(mtip or {}) do spineTip[#spineTip + 1] = l end
+	for _, l in ipairs(ns.PaceRows and ns.PaceRows() or {}) do spineTip[#spineTip + 1] = l end
 	-- (a click opens the page about it, 2026-12-10: the Gold page for your mount money, else the guide's)
-	spineTip[#spineTip + 1] = mline and "Click: your mount money on the Gold page." or "Click: the Guide page."
+	spineTip[#spineTip + 1] = { click = mline and "Click: your mount money on the Gold page" or "Click: the Guide page" }
 	y = placeSpine(y, sp, mline, spineTip, mount)
 	frame.spine.onClick = function() if ns.ShowDetails then ns.ShowDetails(mline and "gold" or "guide") end end
+	local stip = { string.format("Level %d · %d%% · quests %d/%d", level, pct, #log, max) }
+	if handIn then stip[#stip + 1] = { note = handIn } end
 	local gl = goldLines(model)
 	if #gl > 0 then
-		stip[#stip + 1] = "Gold steps (Details > Gold):"
-		for _, l in ipairs(gl) do stip[#stip + 1] = "  " .. l end
+		stip[#stip + 1] = { head = "Gold steps", right = "Details > Gold" }
+		for _, l in ipairs(gl) do stip[#stip + 1] = l end
 	end
-	local live = liveLines(me, ctxKeys)
-	if #live > 0 then
-		stip[#stip + 1] = "Right now:"
-		for _, l in ipairs(live) do stip[#stip + 1] = "  " .. ns.UI.Plain(l) end
+	-- what's here now, and the rows the box had no room for: "Label: what" side by side when it's short
+	local now = {}
+	for _, l in ipairs(liveLines(me, ctxKeys)) do now[#now + 1] = ns.UI.Plain(l) end
+	for _, l in ipairs(more) do now[#now + 1] = ns.UI.Plain(l) end
+	if #now > 0 then
+		stip[#stip + 1] = { head = "Right now" }
+		for _, l in ipairs(now) do
+			local a, b = l:match("^([^:]+):%s*(.+)$")
+			stip[#stip + 1] = (a and #a <= 22 and #b <= 46) and { l = a, r = b } or l
+		end
 	end
-	for _, l in ipairs(more) do stip[#stip + 1] = l end
-	stip[#stip + 1] = string.format("Quests %d/%d · %s to hand in", #log, max, ns.UI.PlainShort(gold))
-	stip[#stip + 1] = listOpen and "Click: fold your quests" or "Click: your quests, each with what's left and where to hand it in"
+	stip[#stip + 1] = { head = "Your quests", right = string.format("%d/%d", #log, max) }
+	stip[#stip + 1] = { l = "To hand in", r = ns.UI.PlainShort(gold) }
+	stip[#stip + 1] = { click = listOpen and "Click: fold your quests" or "Click: your quests, with what's left and where to hand each in" }
 	local _, wOpen = placeButton("Details", 0, y - 3, function() if ns.ShowDetails then ns.ShowDetails("today") end end,
 		{ "Details", "Everything else in Goldfang: Today, your plan, the leveling guide's pages, your review, trophies and Settings." }, true)
 	-- (2026-12-10, the owner: a new player "didn't seem to realize how much extra there was outside of the guide panel":
@@ -1961,8 +1974,12 @@ end
 -- show?")
 local function goldBox(me, log, gold, model, goldOnly, goal)
 	local n, y = 0, 0
-	if goldOnly then y = ns.NextHeader(true, goal, y) + 4 end   -- (your goal and how far along, with its bar)
-	frame.versionsRow = nil
+	-- (no companion: the Gold tab from the addon's own data, your mount money at its top: 2026-12-15, ns.GoldTabRows)
+	local own = goldOnly and not (ns.HasCompanion and ns.HasCompanion())
+	local ownHead = own and not goal and ns.MountGoalHead and ns.MountGoalHead()
+	if ownHead then ownHead = { name = ownHead.name, headPct = ownHead.pct } end
+	if goldOnly then y = ns.NextHeader(true, goal or ownHead or nil, y) + 4 end   -- (your goal and how far along, with its bar)
+	frame.versionsRow, frame.bountyRow = nil, nil
 	local vr = versionsRow()   -- (the companion and this addon at different versions: first)
 	if vr then
 		n = n + 1
@@ -2014,6 +2031,35 @@ local function goldBox(me, log, gold, model, goldOnly, goal)
 				if m.action and ns.StepClick then return ns.StepClick(m.action) end
 				openToday()
 			end })
+	end
+	-- (the companion's quiet line stays last, under the timed plan and the bounty)
+	local quiet = {}
+	if own and ns.GoldTabRows then
+		for _, r in ipairs(ns.GoldTabRows()) do
+			if r.quiet then
+				quiet[#quiet + 1] = r
+			else
+				n = n + 1
+				y = placeBlock(n, y, (r.warn and RED or WHITE) .. r.text .. "|r", nil,
+					{ icon = r.icon, row = true, tip = r.tip, onClick = r.onClick, wrap = true, maxLines = r.wrap or 2 })
+			end
+		end
+	end
+	-- a timed gold plan running (Gold.lua), the raid lockout's best day to sell (Gold.lua) and today's bounty
+	-- (Fun.lua): 2026-12-15, the engagement review
+	for _, r in ipairs({ ns.HourBoxRow and ns.HourBoxRow() or false, goldOnly and ns.LockoutRow and ns.LockoutRow() or false,
+			goldOnly and ns.BountyRow and ns.BountyRow() or false }) do
+		if r then
+			n = n + 1
+			y = placeBlock(n, y, (r.done and GREY or WHITE) .. r.text .. "|r", nil, { icon = r.icon or ICONS.note, row = true,
+				tip = r.tip, onClick = r.onClick, wrap = true, maxLines = 2 })
+			if r.tip and r.tip[1] == "Today's bounty" then frame.bountyRow = blocks[n] end   -- (tests)
+		end
+	end
+	for _, r in ipairs(quiet) do
+		n = n + 1
+		y = placeBlock(n, y, GREY .. r.text .. "|r", nil,
+			{ icon = r.icon, row = true, tip = r.tip, onClick = r.onClick, wrap = true, maxLines = r.wrap or 2 })
 	end
 	-- your crafting climb's next craft, wherever you are: a click opens its list (ProfCoach.lua, 2026-12-14's Gold tab)
 	local cl = ns.ProfClimbRow and ns.ProfClimbRow(true)
@@ -2160,6 +2206,9 @@ refresh = function()
 	local goal = adv and adv.goal
 	local head = (goal and goal.name and (goal.name .. (ns.headGoal and (" · " .. ns.UI.Plain(ns.headGoal)) or "")))
 		or (ns.headGoal and ns.UI.Plain(ns.headGoal)) or nil
+	-- (a bank character has no mount to save for: the account's goal isn't its own, and Today says the bank's part.
+	-- 2026-12-15, the owner on a bank: "the mount text in the header breaks")
+	if ns.IsBank and ns.IsBank(me) then head = nil end
 	local model = (companion and ns.summaryModel) or { steps = {} }
 	-- the levelling guide (Guide.lua): the step you're on (the arrow points at it), then the two after it. With it, the
 	-- guide's box; without, the gold plan's
@@ -2183,7 +2232,11 @@ refresh = function()
 		frame.head:SetPoint("LEFT", frame.tabGold, "RIGHT", 6, 0)
 		frame.head:SetPoint("RIGHT", frame.gear, "LEFT", -6, 0)
 		frame.head:SetWordWrap(false)
-	else frame.head:SetPoint("LEFT", frame.bar, "LEFT", ns.UI.MARK_W - 3, 0) end
+	else   -- (and here: the gold box's title ran under the gear and Details too, 2026-12-15 on a bank character)
+		frame.head:SetPoint("LEFT", frame.bar, "LEFT", ns.UI.MARK_W - 3, 0)
+		frame.head:SetPoint("RIGHT", frame.gear, "LEFT", -6, 0)
+		frame.head:SetWordWrap(false)
+	end
 	local log, gold = sortedLog()
 	local max = ns.QuestLogMax and ns.QuestLogMax() or 20
 	frame.questHead = #log > 0 and string.format("Quests  %d/%d · %s to hand in", #log, max, ns.UI.PlainShort(gold)) or nil

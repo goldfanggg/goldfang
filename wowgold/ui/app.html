@@ -95,14 +95,19 @@ label.chk.sub input:disabled + span { opacity: .45; }
   <h1>Ready</h1>
   <p class="muted">Goldfang updates every hour from the tray by the clock. Closing this window keeps it running there.</p>
   <label class="chk"><input type="checkbox" id="startup" checked><span>Start with Windows (recommended: it keeps your data fresh)</span></label>
-  <p class="muted" style="margin-top:12px">One thing to do: log in to the game once with Goldfang ticked in the AddOns list.</p>
+  <p class="muted" style="margin-top:12px">After Finish, the first update takes a minute or two. This window then says the one
+    thing left to do in the game.</p>
   <div class="note bad" id="finishnote"></div>
   <div class="nav"><button class="btn" id="back3">Back</button><button class="btn gold" id="finish">Finish</button></div>
 </section>
 
 <!-- the main window -->
 <section id="home" class="hide">
+  <div class="tell hide" id="donecard"><b>Done</b><p id="donetext"></p>
+    <div class="row"><button class="btn gold" id="doneok">Got it</button></div></div>
   <div class="status"><span class="dot" id="dot"></span><span id="statustext"></span></div>
+  <div class="note hide" id="matchnote"></div>
+  <div class="row hide" id="matchrow"><button class="btn" id="matchget">Get beta builds</button></div>
   <div class="tiles">
     <div class="tile"><div class="k caps">Last refresh</div><div class="v" id="last"></div></div>
     <div class="tile"><div class="k caps">Next refresh</div><div class="v" id="next"></div></div>
@@ -122,6 +127,7 @@ label.chk.sub input:disabled + span { opacity: .45; }
   <div class="field"><div class="k caps">World of Warcraft folder</div>
     <div class="path"><input id="wow2" spellcheck="false"><button class="btn" id="browse2">Change</button></div>
     <div class="note" id="wownote2"></div>
+    <div class="note" id="acctnote"></div>
     <div class="row" style="margin-top:10px"><button class="btn" id="reinstall">Reinstall the addon</button></div>
     <div class="note">Puts this version's addon back in the folder above, if it's missing or broken. New versions come
       by themselves (Check for updates, below).</div></div>
@@ -192,6 +198,9 @@ async function refresh() {
   const dot = $("dot");
   dot.className = "dot " + (S.busy ? "busy" : S.problem ? "bad" : "ok");
   $("statustext").textContent = S.busy ? (S.stage ? S.stage + "…" : "Updating Goldfang's data…") : (S.problem || "Prices and plans up to date");
+  $("donecard").classList.toggle("hide", !S.done || S.busy); $("donetext").textContent = S.done || "";
+  $("matchnote").classList.toggle("hide", !S.note); $("matchnote").textContent = S.note || "";
+  $("matchrow").classList.toggle("hide", !S.note || S.early);
   $("last").textContent = when(S.last_run); $("next").textContent = when(S.next_run);
   $("prices").textContent = age(S.prices_age); $("chars").textContent = S.characters == null ? "–" : S.characters;
   $("shareline").innerHTML = S.share
@@ -238,6 +247,9 @@ $("finish").onclick = async () => {
 };
 
 $("runnow").onclick = async () => { await api().run_now(); refresh(); };
+$("doneok").onclick = async () => { await api().close_done(); refresh(); };
+// (the addon is newer than this companion: beta builds match it, explained first as in Settings)
+$("matchget").onclick = () => { show("settings"); fillSettings(true); $("earlybox").classList.remove("hide"); };
 $("review").onclick = () => api().open_review();
 $("dashboard").onclick = async () => {
   $("dashboard").disabled = true;
@@ -253,6 +265,10 @@ function fillSettings(first) {
   if (first) { $("wow2").value = S.wow_dir || ""; $("wownote2").textContent = ""; $("previewbox").classList.add("hide"); }
   $("share2").checked = S.share; $("startup2").checked = S.startup; $("autoupdate").checked = S.auto_update;
   $("notify").checked = S.notifications !== false;
+  const ac = S.account;   // (which account's saved files are read)
+  $("acctnote").textContent = !ac ? "" : ac.count > 1
+    ? `Reading account ${ac.name}, ${ac.fixed ? "the one set in wowgold.toml" : "the one played last"} (${ac.count} on this PC).`
+    : `Reading account ${ac.name}.`;
   $("early").checked = !!S.early;
   $("earlynote").textContent = S.early ? "On: beta builds reach you first. Something wrong? Tell us in #beta-feedback on Discord." : "";
   const u = S.update || {};

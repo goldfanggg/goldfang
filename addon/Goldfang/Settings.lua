@@ -476,6 +476,9 @@ local function funItems()
 	-- (Fun.lua, 2026-11-30)
 	items[#items + 1] = toggleRow("Daily bounty", s.bounty ~= false, "A small gold challenge each day, with a streak to keep.",
 		function() s.bounty = s.bounty == false end)
+	items[#items + 1] = toggleRow("Weekly card", s.weekCard ~= false, "A card on your first login after the weekly " ..
+		"reset with your last week: gold earned, sales, your best session, levels, gold plans, Hoard finds and trophies.",
+		function() s.weekCard = s.weekCard == false end)
 	items[#items + 1] = toggleRow("Trophies and jackpots", s.fun ~= false, "A card at the top of the screen when you earn " ..
 		"a trophy, finish a bounty or loot something worth a lot. The chat line shows either way.",
 		function() s.fun = s.fun == false end)

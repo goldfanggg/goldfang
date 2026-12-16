@@ -1173,7 +1173,11 @@ end
 
 local function ahItems()
 	local cur = current()
-	if NEEDS[tab] and not (ns.HasCompanion and ns.HasCompanion()) then return { { text = NEEDS[tab] } } end
+	-- (and where to get it, by clicking: 2026-12-15, the addon-only review: the auction house is where a gold-minded
+	-- player most wants it, and the tabs named it with nothing to click)
+	if NEEDS[tab] and not (ns.HasCompanion and ns.HasCompanion()) then
+		return ns.NeedsCompanion and ns.NeedsCompanion(tab) or { { text = NEEDS[tab] } }   -- (its own page, 2026-12-15)
+	end
 	if tab == "snipe" then return snipeItems(cur) end
 	if tab == "cancel" and not ownedLoaded then
 		return { { text = "Click the button to load your auctions; then each one is checked against the cheapest other seller." } }

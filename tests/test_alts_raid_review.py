@@ -103,6 +103,28 @@ def test_alt_plans_mail_mats_to_who_levels_with_them_and_spare_gold_to_the_goal(
     assert out["Bank Ember"]["trader"] and not [t for t in out["Bank Ember"]["todo"] if t["kind"] == "gold"]
 
 
+def test_your_own_plans_keep_what_they_need_and_only_the_rest_is_mailed(con, addons):  # noqa: F811
+    # 2026-12-15, the owner: "why would I mail my cloth to a char with first aid when I have tailoring?" Vzi held 47
+    # Linen Cloth and his Tailoring needed 42 for its next stretch; all 47 were to go to an alt's First Aid
+    LINEN = 2589
+    chars = {"Tarn Ember": {"Tailoring": {"rank": 20, "max": 75, "spells": set()}},
+             "Lira Ember": {"First Aid": {"rank": 60, "max": 75, "spells": set()}}}
+    plans = {"Tarn Ember": {"Tailoring": {"from": 20, "capNow": 75, "stretchCap": 75,
+                                       "matsNow": [{"item": LINEN, "qty": 42, "vendor": False}]}},
+             "Lira Ember": {"First Aid": {"from": 60, "capNow": 75, "stretchCap": 75,
+                                         "matsNow": [{"item": LINEN, "qty": 40, "vendor": False}]}}}
+    prices = pd.DataFrame({"price": {LINEN: 100}, "DBRegionSaleAvg": {LINEN: 100}, "DBRegionSoldPerDay": {LINEN: 5000},
+                           "name": {LINEN: "Linen Cloth"}})
+
+    def mails(held):
+        inv = pd.DataFrame([("Tarn Ember", "bags", LINEN, held)], columns=["character", "location", "item_id", "quantity"])
+        out = AL.plans(con, addons, chars, inv, plans, [], prices, {}, None)
+        return [(t["title"], t["qty"]) for t in out["Tarn Ember"]["todo"] if t["kind"] == "mail"]
+    assert mails(47) == [("Mail Linen Cloth x5 to Lira Ember", 5)]   # (the 5 spare, not all 47)
+    assert mails(42) == []                                          # (none spare)
+    assert mails(82) == [("Mail Linen Cloth x40 to Lira Ember", 40)]  # (82 held, 42 kept: the 40 spare go)
+
+
 def test_profession_plans_list_the_mats_for_the_next_stretch(con, addons):  # noqa: F811
     from wowgold import profplan
     _region(con, ORE, DBMarket=10, DBRegionSaleAvg=10, DBRegionSoldPerDay=500)

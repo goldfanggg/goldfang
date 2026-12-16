@@ -20,7 +20,7 @@ it: everything to do with gold keeps working.
 
 ## The companion (optional, Windows)
 
-The companion is a small app that runs in the background, and we recommend it. Goldfang works without it, but it does
+The companion is a Windows app that runs in the background, and we recommend it. Goldfang works without it, but it does
 a lot more with it:
 
 - **Prices every hour.** Your auction house's prices come in on the hour, with no accounts or keys.
@@ -38,9 +38,12 @@ a lot more with it:
 1. Log in to the game once with Goldfang on, so the companion has something to read.
 2. Run `GoldfangCompanionSetup.exe`. It's code-signed, but while the signature is new Windows may still say "Windows
    protected your PC". Click **More info**, then **Run anyway**.
-3. Pick your World of Warcraft folder (the one with `_forever_` in it) and click **Save**.
-4. It sits by the clock. Right-click it to open its window or to **Refresh now** (new prices and plans now, not on the hour). In game, `/reload` after an update
-   to see the new plan.
+3. It finds your World of Warcraft folder by itself in most cases. If it doesn't, pick the folder (the one with
+   `_forever_` in it). Click **Next**, choose what to share on the next page, then **Finish**.
+4. After the first update, a minute or two, the window says the one thing left to do in the game: `/reload`, or start
+   the game again if the addon was new to it. In the game, a line in chat says the companion is connected.
+5. It sits by the clock. Right-click it to open its window or to **Refresh now** (new prices and plans now, not on the
+   hour). In the game, `/reload` after an update to see the new plan.
 
 Prices need no setup. The companion downloads your realm's auction house prices every hour. It works out your realm
 from your own visits to the auction house, so open it in game once. Your own **Scan prices** in the AH panel adds to
@@ -54,9 +57,12 @@ kept as Windows environment variables, never in a file.
 
 ## First run
 
-A new character gets a welcome window. It asks a few questions (your route, Mount money, dungeon and group quests,
-and whether to share data) and you can change any of them later in Settings. Then open the auction house and click
-**Scan prices** in the Goldfang AH panel, so the tooltips and post prices have something to go on.
+A new character gets a welcome window. It asks which route you want and whether to help with mount money (and, with
+the companion, whether to share data), and you can change any of them later in Settings. Dungeon and group quests are
+asked in the guide box when the first one comes up. A two-card tour follows on your first character, and then a
+card with your first look: your gold, what your bags would fetch on the auction house against a vendor, and how far
+away your next mount is. Then open the auction house and click **Scan prices** in the Goldfang AH panel, so the
+tooltips and post prices have something to go on.
 
 ## Where things are
 
@@ -82,12 +88,21 @@ and whether to share data) and you can change any of them later in Settings. The
 
 - **Got an hour?** A plan for 30 minutes, an hour or two hours: post what's in your bags, work your flips, make your
   crafts, then spend the rest on the best farm or gathering for your level. `/gf hour 45` plans any length of time.
+  Click **Start this plan** and Goldfang counts what you make while it runs: coin, loot and auction sales. When the time
+  is up (or you click the row again), a card says what the plan said against what you made, and keeps a record of how
+  many of your plans paid.
 - **Mount money**: how much you need for your mount at 40 and at 60, how much you're short, and where to farm the rest.
   When the gap is big early on, it tells you which farm opens up nearer the mount's level and how long it takes there.
 - **Gathering that pays**: which gathering profession earns most over the next levels, at today's prices.
+- **Farms for your class**: from level 55, Details > Where gold pays lists the level 60 farms players report for your
+  class, with what each needs and its risks. Once you've spent half an hour in that dungeon, it shows your own measured
+  rate instead, and a card says so when your rate beats what players report.
 - **Selling**: what's in your bags that's worth more on the AH than at a vendor, when your auction house is busiest,
   and any of your auctions that someone has undercut.
 - **Did it pay?**: your auction sales this week and what your flips made.
+- **Sells best today**: Goldfang measures, across your region's auction houses, which day of the week each item sells
+  best on since raids opened. When two or more weeks agree and you hold some, the guide box's Gold tab names them on
+  that day. Raid consumables have sold best in the first days after the weekly reset, and Dreamfoil the day before it.
 - **Cheap now**: items you use or watch that are 20% or more under their usual price.
 
 A few things happen without you asking:
@@ -106,8 +121,17 @@ Each of these can be turned off in Details > Settings > Money and AH.
   who won when the party breaks up.
 - **Trophies**: gold milestones, your first sales, a good day out and more, in Details > Trophies.
 - **Jackpot**: coins rain down when you loot something worth a lot.
-- **Daily bounty**: one small gold challenge a day, with a streak for days in a row.
-- **Brag card**: `/gf brag` puts your week in one line to copy.
+- **Daily bounty**: one small gold challenge a day, with a streak for days in a row. It has a row on the guide box's
+  Gold tab, and under Leveling when there's room.
+- **The Hoard**: rare world drops and recipes to collect, in Details > Hoard. A find of 1 in 1,000 or rarer gets a card
+  that stays until you close it, with what it's worth and a line to copy.
+- **Your pace**: when you level up, chat says how long the level took against your usual for those levels, on all
+  your characters, and when it's your quickest pace there yet.
+- **Weekly card**: on your first login after the weekly reset, a card shows your last week: gold earned out in the
+  world, auction house sales, your best session, levels, timed gold plans, Hoard finds and trophies. It has no
+  character name, Print Screen saves it as a picture, and Copy line gives it as one line. Details > Trophies > **Last
+  week's card** shows it again, and Details > Settings > Fun and friends > **Weekly card** turns it off.
+- **Brag card**: Details > Trophies > **Share my week** (or `/gf brag`) puts the last seven days in one line to copy.
 
 **Leaderboards** on goldfang.gg are opt in, per character: Details > Settings > Fun and friends > **Leaderboard on
 goldfang.gg**, then pick a name (3 to 16 letters, numbers or spaces), or `/gf board on`. They show this week's gold earned out in the world, gold an hour and bounty streaks. Only
@@ -190,7 +214,8 @@ It aims for your goal's gold at 40 and 1,000g at 60. **Gold at 60**, under it in
 
 ### Questions it asks
 
-- **Dungeon quests**: Yes keeps them in (you'll want a group), No keeps the route to solo questing.
+- **Dungeon quests**: asked once, when the first dungeon quest comes up. Yes keeps them in (you'll want a group), No
+  keeps the route to solo questing.
 - **Group and elite quests**: asked one at a time, when the guide reaches each.
 - **Skipped twice**: skip the same quest twice and it asks whether to leave it out for good.
 
@@ -225,7 +250,9 @@ Then "You're caught up" and the normal guide.
 - **Details > Events** lists the world events and their quests. Follow one (`/gf event winter veil`) and the guide does
   its quests first.
 - **Details > Class quests** lists your class's quests in order and where you are with each. "Do my class quests
-  first" (or `/gf class`) puts every one you can do now before the route, say before a dungeon you want to tank.
+  first" (or `/gf class`) puts every one you can do now before the route, say before a dungeon you want to tank. A
+  class quest that needs something from inside a dungeon is listed with that dungeon, and the guide plans it with the
+  dungeon's run (Details > Dungeons).
 - **Details > Reputation** lists each faction's quests. Plan one (`/gf rep timbermaw`) and its quests come first.
 - **Details > Professions** shows when each rank can be trained, and for mining and herbalism where to level.
 

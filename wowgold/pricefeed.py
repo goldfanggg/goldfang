@@ -156,6 +156,78 @@ def house_hist(con, house: int, now: int | None = None) -> dict:
     return out
 
 
+# ---- the raid lockout's price pattern (2026-12-15, the engagement review's "weekly ritual for raid night", the owner:
+# "build the measured version"). The review said raid mats sell best the day before the reset; the one lockout so far
+# (raids opened Dec 9) had them highest on the days after it. So it's measured, never assumed: from feed_daily, each
+# house's day medians by day of the lockout (0 the reset's weekday: Tuesday in the Americas, Wednesday in Europe and
+# Asia's), each against that house's median for the week, the median across houses; an item's best day is sent only
+# when LOCKOUT_WEEKS whole lockouts since raids opened have it LOCKOUT_LIFT or more over the week on average, and each
+# of them has it at least half that (one week's spike isn't a pattern), from LOCKOUT_HOUSES or more houses a day.
+#   lockout = {"resetDay": the reset's weekday (0 Monday), "weeks": whole lockouts measured,
+#              "items": {item: [best day (0-6 from the reset), its lift (0.18: 18% over the week), lockouts]}}
+LOCKOUT_WEEKS = 2
+LOCKOUT_LIFT = 0.10
+LOCKOUT_HOUSES = 4
+RESET_WEEKDAY = {"us": 1, "eu": 2, "kr": 2, "tw": 2}
+
+
+def lockout(con, region: str, now: int | None = None) -> dict:
+    """the region's lockout pattern from feed_daily (above), or {} before raids open"""
+    import datetime as dt
+    import pandas as pd
+    from . import analytics as A
+    _ensure_daily(con)
+    wd = RESET_WEEKDAY.get(region, 1)
+    today = dt.datetime.fromtimestamp(int(now or time.time()), dt.timezone.utc).date()
+    start = A.RAID_UNLOCK - dt.timedelta(days=(A.RAID_UNLOCK.weekday() - wd) % 7)   # (the lockout raids opened in)
+    out = {"resetDay": wd, "weeks": 0, "items": {}}
+    whole = (today - start).days // 7   # (whole lockouts before today's)
+    if whole <= 0:
+        return out
+    df = pd.read_sql_query("SELECT house_id, item_id, day, med FROM feed_daily WHERE day >= ? AND day < ? AND med > 0",
+                           con, params=(start.isoformat(), (start + dt.timedelta(days=7 * whole)).isoformat()))
+    out["weeks"] = whole
+    if df.empty:
+        return out
+    days = (pd.to_datetime(df["day"]).dt.date - start).map(lambda d: d.days)
+    df = df.assign(week=days // 7, idx=days % 7)
+    key = ["house_id", "item_id", "week"]
+    df = df[df.groupby(key)["med"].transform("count") == 7]        # (a house's whole week of the item)
+    if df.empty:
+        return out
+    df = df.assign(rel=df["med"] / df.groupby(key)["med"].transform("median"))
+    prof = df.groupby(["item_id", "week", "idx"]).agg(rel=("rel", "median"), n=("house_id", "nunique")).reset_index()
+    prof = prof[prof["n"] >= LOCKOUT_HOUSES]
+    for item, g in prof.groupby("item_id"):
+        weeks = [w for w, x in g.groupby("week") if len(x) == 7]
+        if len(weeks) < LOCKOUT_WEEKS:
+            continue
+        g = g[g["week"].isin(weeks)]
+        mean = g.groupby("idx")["rel"].mean()
+        best = int(mean.idxmax())
+        lift = float(mean[best]) - 1
+        if lift < LOCKOUT_LIFT:
+            continue
+        if (g[g["idx"] == best]["rel"] < 1 + LOCKOUT_LIFT / 2).any():
+            continue
+        out["items"][str(int(item))] = [best, round(lift, 3), len(weeks)]
+    return out
+
+
+def lockout_of(feed: dict) -> dict:
+    """the feed's lockout pattern: {"resetDay", "weeks", "items": {item: (best, lift, lockouts)}}, or {} (an older
+    feed, or a bad one)"""
+    lo = feed.get("lockout") if isinstance(feed, dict) else None
+    if not isinstance(lo, dict) or not isinstance(lo.get("items"), dict):
+        return {}
+    items = {}
+    for i, v in lo["items"].items():
+        if (isinstance(v, list) and len(v) == 3 and isinstance(v[0], int) and 0 <= v[0] <= 6
+                and isinstance(v[1], (int, float)) and isinstance(v[2], int)):
+            items[int(i)] = (v[0], float(v[1]), v[2])
+    return {"resetDay": int(lo.get("resetDay") or 0), "weeks": int(lo.get("weeks") or 0), "items": items}
+
+
 def build(con, houses: list[dict], region: str, now: int | None = None) -> dict:
     """the feed: {v, at, region, source, fields, histFields, houses: {house: {name, at, items, hist}}}"""
     now = int(now or time.time())
@@ -177,6 +249,10 @@ def build(con, houses: list[dict], region: str, now: int | None = None) -> dict:
             hrs = None
         if hrs:
             out["houses"][str(h["id"])]["hours"] = [int(round(x * 1000)) for x in hrs]
+    try:   # (the raid lockout's price pattern, measured across the region's houses: lockout() above)
+        out["lockout"] = lockout(con, region, now)
+    except Exception:  # noqa: BLE001  (only adds)
+        pass
     # (its time is its newest house's, not now: a run whose pulls all failed sends what it had with its old time, and
     # the server's health page shows it going stale; 2026-11-26 review)
     if out["houses"]:

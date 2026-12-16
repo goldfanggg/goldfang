@@ -602,6 +602,44 @@ def match_problem(root: Path) -> str:
     return words(load_match(root))
 
 
+def match_note(root: Path) -> tuple[str, bool]:
+    """(the line for the window, whether it's a problem). An addon newer than this companion while the plan and prices
+    still reach it (a CurseForge beta file with a Stable companion) is a note, not a problem: it was a red warning
+    for good on the Stable track, with nothing the player could do (2026-12-15, the companion review)"""
+    from .addon import load_match
+    from .dataformat import ADDON_NEWER, words
+    m = load_match(root)
+    w = words(m)
+    if not w:
+        return "", False
+    if m.get("mismatch") == ADDON_NEWER and "data" in (m.get("write") or []):
+        return (f"Your Goldfang addon ({m.get('addon')}) is newer than this companion ({m.get('companion')}). Prices and "
+                "plans still reach the game, and the addon keeps the route it came with. Get beta builds to match it."), False
+    return w, True
+
+
+DONE_DAYS = 3   # the "Done" card stays this long after setup, or till it's closed
+
+
+def done_words(root: Path) -> str:
+    """after setup, once the first update has finished: the one thing left to do in the game, till it's closed
+    (2026-12-15, the companion review: setup ended on "log in to the game once", wrong with the game open, and a new
+    addon folder needs the game started again, not a /reload)"""
+    try:
+        c = json.loads((root / "data" / "companion.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    at, lr = int(c.get("setup") or 0), last_run(root)
+    if not at or c.get("done_seen") or time.time() - at > DONE_DAYS * 86400 or not lr.get("ok", False) \
+            or int(lr.get("t") or 0) < at:
+        return ""
+    if c.get("fresh_addon"):
+        return ("Done: your first plan is ready. Close World of Warcraft if it's open and start it again, because the game "
+                "only finds a new addon when it starts. Then log in, and Goldfang's box shows your plan.")
+    return ("Done: your first plan is ready. In the game, type /reload, or log in if it isn't running, and Goldfang's box "
+            "shows your plan.")
+
+
 def sync_failed(root: Path, error: str | None) -> None:
     """the addon couldn't be put in the game folder (error), or it could (None): work/addon-sync.json, said by status"""
     p = root / "work" / "addon-sync.json"
@@ -635,6 +673,14 @@ STAGES = (("addon:", "Finishing up"), ("report:", "Building your guide and level
           ("reports:", "Sharing your data"), ("files (", "Reading your game's saved files"), ("=====", "Starting"))
 
 
+def _route_ships() -> bool:
+    """the companion carries the release's checked route (wowgold.release.ROUTE_FILE): it isn't planned here (its file
+    only: read on every look at the window while it updates)"""
+    from .paths import resource_root
+    from .release import ROUTE_FILE
+    return (resource_root() / "release" / ROUTE_FILE).is_file()
+
+
 def stage_words(root: Path) -> str:
     """the update in a few words, while it runs"""
     try:
@@ -649,7 +695,10 @@ def stage_words(root: Path) -> str:
     for line in reversed(lines):
         for start, words in STAGES:
             if line.startswith(start):
-                if words.startswith("Building your guide") and not any((root / "work" / "route_cache").glob("route_*.json")):
+                # (only when the route is planned here: the companion carries the release's, so a player's runs take
+                # seconds, and the note sat on every hourly run. 2026-12-15, the companion review)
+                if words.startswith("Building your guide") and not _route_ships() \
+                        and not any((root / "work" / "route_cache").glob("route_*.json")):
                     words += " (the first time takes up to half an hour)"
                 return words
     return ""
@@ -835,11 +884,24 @@ class Api:
                 pass
         out["wow_check"] = folder_check(out["wow_dir"]) if out["wow_dir"] else {
             "ok": False, "msg": "Couldn't find World of Warcraft Forever by itself: pick its folder.", "path": ""}
+        out["account"] = None   # (which account's saved files are read: the one played last, unless one is set)
+        with contextlib.suppress(Exception):
+            from .paths import NO_ACCOUNT, discover
+            from .pipeline import load_config
+            fixed = load_config(root).get("account")
+            fp = discover(out["wow_dir"] or None, fixed)
+            ar = fp.client / "WTF" / "Account"
+            n = sum(1 for p in ar.iterdir() if p.is_dir() and (p / "SavedVariables").is_dir()) if ar.is_dir() else 0
+            if fp.account.name != NO_ACCOUNT:
+                out["account"] = {"name": fp.account.name, "count": n, "fixed": bool(fixed)}
         lr = last_run(root)
         out["last_run"] = lr.get("t")
         out["problem"] = ((lr.get("note") or "") if lr.get("ok", True)
                           else "The last update didn't finish. Goldfang tries again every hour.")
-        out["problem"] = sync_problem(root) or match_problem(root) or out["problem"]
+        note, serious = match_note(root)
+        out["problem"] = sync_problem(root) or (note if serious else "") or out["problem"]
+        out["note"] = "" if serious else note
+        out["done"] = done_words(root)
         out["next_run"] = int(time.time() + seconds_to_next_run()) + 1   # (:35, not 12:34:59)
         out["prices_age"], out["characters"] = None, None
         try:
@@ -934,18 +996,35 @@ class Api:
         for k in S.PARTS:
             sh[k] = k in chosen
         write_settings(root, chosen_here(s))
+        fresh = False   # (no Goldfang folder in the game before: the game has to start again to find it)
         if d.get("install", True):
+            with contextlib.suppress(Exception):
+                from .addon import addon_dir
+                from .pipeline import load_config
+                fresh = not addon_dir(load_config(root)).is_dir()
             r = self.install_addon()
             if not r["ok"]:
                 return r
         with contextlib.suppress(Exception):
             autostart(bool(d.get("startup")))
         (root / "data").mkdir(parents=True, exist_ok=True)
-        (root / "data" / "companion.json").write_text(json.dumps({"setup": int(time.time())}), encoding="utf-8")
+        (root / "data" / "companion.json").write_text(json.dumps({"setup": int(time.time()), "fresh_addon": fresh}),
+                                                      encoding="utf-8")
         self._tray.start_loop()
         return {"ok": True, "msg": ""}
 
     # -- the main window
+    @ours_only
+    def close_done(self) -> None:
+        """the "Done" card closed"""
+        p = self._root / "data" / "companion.json"
+        try:
+            c = json.loads(p.read_text(encoding="utf-8"))
+            c["done_seen"] = int(time.time())
+            p.write_text(json.dumps(c), encoding="utf-8")
+        except (OSError, ValueError):
+            pass
+
     @ours_only
     def run_now(self) -> bool:
         threading.Thread(target=self._tray.run_now, daemon=True).start()

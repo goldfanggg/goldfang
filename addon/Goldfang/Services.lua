@@ -52,12 +52,16 @@ local function mine() return ns.Side() or "H" end
 -- WALK_FEW nearest in a straight line on your continent, walked to at once (Walk.lua); one there's no way to on foot
 -- counts as UNWALKED times its straight line; without a walking map, the straight line as before
 local WALK_FEW, UNWALKED = 8, 2
-local WALK_AGAIN, WALK_FOR = 100, 300   -- yards moved, seconds: worked out again (2026-12-02: 25 and 10, the stutter)
+-- yards moved, seconds: worked out again (2026-12-02: 25 and 10, the stutter; 100 yards till 2026-12-15, when the speed
+-- check's camp measured each a whole new search, ~12,000 squares, for the nearest mailbox, inn and food 2 to 4 km off
+-- every 100 yards you went round the camp, the owner: "this should be more efficient and less laggy". Which one's
+-- nearest, and the walk there, hardly change in a few hundred yards of a far walk)
+local WALK_AGAIN, WALK_FOR = 250, 300
 -- (2026-12-12, the owner's Goldfang Perf in Hillsbrad: "Walking routes" ~120 slices of searching after every fight, the
 -- eight kinds asked again each guide pass after one: the answer was kept by the 100-yard square you were in, so a step
 -- over a square's edge in a fight searched again, and for 30 seconds, though it hangs on where you are alone. Now kept
 -- while you're within WALK_AGAIN yards of where it was worked out, or WALK_SHARE of the walk when it's far, 5 minutes)
-local WALK_SHARE = 0.15
+local WALK_SHARE = 0.25
 local function walkKept(c, pc, px, py)
 	if not (c and c.pc == pc and c.px) then return false end
 	local d = math.sqrt((px - c.px) ^ 2 + (py - c.py) ^ 2)
@@ -233,9 +237,26 @@ function ns.NearestService(kind, straight)
 	local limit = math.min(8000, math.max(3000, cands[1].yards * 4))
 	local sx, sy = px, py   -- (from where the last search near here started: one search shared, Walk.lua)
 	if ns.WalkOrigin then sx, sy = ns.WalkOrigin(pc, px, py) end
-	if not ns.WalkLater then return settle(ns.WalkFrom(pc, sx, sy, targets, limit)) end
+	-- the nearest first, and none searched that can't beat the best walk so far: a walk is never shorter than the straight
+	-- line, so a place whose straight line is already longer is out, and no search goes past the best walk found
+	-- (2026-12-15, the speed check's camp: each kind's search carried on to its eighth nearest place, 3,000 yards and
+	-- more, with the nearest a few hundred yards off; the owner: "this should be more efficient and less laggy")
+	local function walkFew()
+		local out, best = {}, nil
+		for k, t in ipairs(targets) do
+			if best and few[k].yards >= best then break end
+			local r = ns.WalkFrom(pc, sx, sy, { t }, best and math.min(limit, best) or limit)
+			if r == nil then return nil end   -- (no walking map here)
+			if r[1] then
+				out[k] = r[1]
+				if not best or r[1] < best then best = r[1] end
+			end
+		end
+		return out
+	end
+	if not ns.WalkLater then return settle(walkFew()) end
 	-- (a frame at a time, Walk.lua: the last answer meanwhile, or the nearest in a straight line)
-	ns.WalkLater("svc:" .. kind, function() return ns.WalkFrom(pc, sx, sy, targets, limit) end, function(walked)
+	ns.WalkLater("svc:" .. kind, walkFew, function(walked)
 		settle(walked)   -- (the guide's next look has it: not worked out again for it, that's the dear part)
 	end)
 	if c then return c.best, c.by end

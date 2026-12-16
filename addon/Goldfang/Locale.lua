@@ -118,11 +118,6 @@ LANG.deDE = function() return {
 	["Show my mount money and what I'm short"] = "Zeig mir mein Reittiergeld und was mir fehlt",
 	["No thanks"] = "Nein danke",
 	["Dungeon quests"] = "Dungeonquests",
-	["Yes, I'll group for them"] = "Ja, dafür suche ich mir eine Gruppe",
-	["No, solo only"] = "Nein, nur solo",
-	["Group and elite quests"] = "Gruppen- und Elitequests",
-	["Ask me as I come to each one"] = "Frag mich bei jeder einzelnen",
-	["Leave them out"] = "Lass sie weg",
 	["Help make Goldfang better?"] = "Hilfst du mit, Goldfang besser zu machen?",
 	["Goldfang plans the route from how long quests really take and how fast mobs die, and its gold advice from what really sells and what mobs drop. The more players share, the better both get. Only numbers combined from 3 or more players are published, never one player's, and never your name."] =
 		"Goldfang plant die Route danach, wie lange Quests wirklich dauern und wie schnell Gegner fallen, und seine Goldtipps danach, was sich wirklich verkauft und was Gegner fallen lassen. Je mehr Spieler teilen, desto besser wird beides. Veröffentlicht werden nur Zahlen, die aus 3 oder mehr Spielern zusammengefasst sind, nie die eines einzelnen Spielers und nie dein Name.",
@@ -135,6 +130,7 @@ LANG.deDE = function() return {
 	["Don't share"] = "Nichts teilen",
 	["nothing leaves your PC"] = "nichts verlässt deinen PC",
 	["Skip"] = "Überspringen",
+	["Get the companion"] = "Begleit-App holen",
 	["Start"] = "Los geht's",
 	["Pick one for sharing to start (you can change it any time)"] = "Wähle eine Option zum Teilen, um zu starten (du kannst sie jederzeit ändern)",
 	["All of it in Details > Settings later."] = "Alles davon kannst du später unter Details > Settings ändern.",
@@ -157,18 +153,12 @@ LANG.deDE = function() return {
 	["The guide box"] = "Das Guide-Fenster",
 	["This box shows your next step while you play. Hover over any line to see more about it. The Details button opens the rest of Goldfang, and the gear button opens Settings."] = "Dieses Fenster zeigt dir beim Spielen deinen nächsten Schritt. Fahre mit der Maus über eine Zeile, um mehr darüber zu sehen. Der Knopf Details öffnet den Rest von Goldfang, das Zahnrad öffnet Settings.",
 	["Details"] = "Details",
-	["Details is where everything else lives: your plan, the Gold page (a gold plan for the time you have, your mount money and what to sell), the leveling guide's pages and your weekly review."] = "Unter Details findest du alles andere: deinen Plan, die Seite Gold (ein Goldplan für die Zeit, die du hast, dein Reittiergeld und was du verkaufen solltest), die Seiten des Levelguides und deinen Wochenrückblick.",
-	["At the auction house"] = "Im Auktionshaus",
-	["When you open the auction house, Goldfang's panel opens beside it so you can post, buy, flip and snipe at today's prices. Each click does one thing, and nothing happens unless you click."] =
-		"Wenn du das Auktionshaus öffnest, öffnet sich daneben Goldfangs Leiste, damit du zu den heutigen Preisen einstellen, kaufen, weiterverkaufen und Schnäppchen schießen kannst. Jeder Klick macht genau eine Sache, und ohne deinen Klick passiert nichts.",
+	["Details holds everything else: your plan, the Gold page and the leveling guide's pages. At the auction house, Goldfang's panel opens beside it, and nothing happens unless you click. If something looks wrong, click Report at the top of Details."] =
+		"Unter Details findest du alles andere: deinen Plan, die Seite Gold und die Seiten des Levelguides. Im Auktionshaus öffnet sich daneben Goldfangs Leiste, und ohne deinen Klick passiert nichts. Wenn etwas falsch aussieht, klicke oben in Details auf Report.",
+	["Details holds everything else: your goal, the Gold page and the leveling guide's pages. At the auction house, Goldfang's panel opens beside it, and nothing happens unless you click. The Goldfang companion, a small Windows app linked on Details > Today, adds your auction house's prices every hour. If something looks wrong, click Report at the top of Details."] =
+		"Unter Details findest du alles andere: dein Ziel, die Seite Gold und die Seiten des Levelguides. Im Auktionshaus öffnet sich daneben Goldfangs Leiste, und ohne deinen Klick passiert nichts. Die Goldfang-Begleit-App, ein kleines Windows-Programm mit Link unter Details > Today, liefert stündlich die Preise deines Auktionshauses. Wenn etwas falsch aussieht, klicke oben in Details auf Report.",
 	["Help"] = "Hilfe",
-	["If something looks wrong, click Report at the top of Details and tell us what happened. Details > Settings > Help has more help, and you can take this tour again from there."] = "Wenn etwas falsch aussieht, klicke oben in Details auf Report und erzähl uns, was passiert ist. Unter Details > Settings > Help gibt es mehr Hilfe, und dort kannst du diese Tour erneut starten.",
 	["The Goldfang companion"] = "Die Goldfang-Begleit-App",
-	["Goldfang works on its own. The Goldfang companion, a small Windows app from goldfang.gg, adds your auction house's prices every hour, a plan for your goal and a weekly review. Details > Today has a link to it."] = "Goldfang funktioniert auch allein. Die Goldfang-Begleit-App, ein kleines Windows-Programm von goldfang.gg, liefert stündlich die Preise deines Auktionshauses, einen Plan für dein Ziel und einen Wochenrückblick. Unter Details > Today findest du einen Link dazu.",
-	["Details is where everything else lives: your goal, the Gold page (a gold plan for the time you have, your mount money and what to sell), the leveling guide's pages, quest search and your trophies."] =
-		"Unter Details findest du alles andere: dein Ziel, die Seite Gold (ein Goldplan für die Zeit, die du hast, dein Reittiergeld und was du verkaufen solltest), die Seiten des Levelguides, die Questsuche und deine Trophäen.",
-	["When you open the auction house, Goldfang's panel opens beside it so you can post at today's prices and scan the auction house for your realm's own prices. Each click does one thing, and nothing happens unless you click."] =
-		"Wenn du das Auktionshaus öffnest, öffnet sich daneben Goldfangs Leiste, damit du zu den heutigen Preisen einstellen und das Auktionshaus nach den Preisen deines Realms durchsuchen kannst. Jeder Klick macht genau eine Sache, und ohne deinen Klick passiert nichts.",
 	["Next"] = "Weiter",
 	["Done"] = "Fertig",
 	["{1} of {2}"] = "{1} von {2}",
@@ -263,11 +253,6 @@ LANG.frFR = function() return {
 	["Show my mount money and what I'm short"] = "Afficher l'argent pour ma monture et ce qu'il me manque",
 	["No thanks"] = "Non merci",
 	["Dungeon quests"] = "Quêtes de donjon",
-	["Yes, I'll group for them"] = "Oui, je me grouperai pour elles",
-	["No, solo only"] = "Non, en solo uniquement",
-	["Group and elite quests"] = "Quêtes de groupe et élites",
-	["Ask me as I come to each one"] = "Me demander à chaque fois",
-	["Leave them out"] = "Les laisser de côté",
 	["Help make Goldfang better?"] = "Aider à améliorer Goldfang ?",
 	["Goldfang plans the route from how long quests really take and how fast mobs die, and its gold advice from what really sells and what mobs drop. The more players share, the better both get. Only numbers combined from 3 or more players are published, never one player's, and never your name."] =
 		"Goldfang prévoit l'itinéraire selon le temps que prennent vraiment les quêtes et la vitesse à laquelle les monstres meurent, et ses conseils pour l'or selon ce qui se vend vraiment et ce que lâchent les monstres. Plus les joueurs partagent, meilleurs ils deviennent. Seuls des chiffres regroupant 3 joueurs ou plus sont publiés, jamais ceux d'un seul joueur, et jamais votre nom.",
@@ -280,6 +265,7 @@ LANG.frFR = function() return {
 	["Don't share"] = "Ne pas partager",
 	["nothing leaves your PC"] = "rien ne quitte votre PC",
 	["Skip"] = "Passer",
+	["Get the companion"] = "Obtenir le compagnon",
 	["Start"] = "Commencer",
 	["Pick one for sharing to start (you can change it any time)"] = "Choisissez une option de partage pour commencer (vous pourrez la changer à tout moment)",
 	["All of it in Details > Settings later."] = "Tout cela se règle plus tard dans Details > Settings.",
@@ -300,18 +286,12 @@ LANG.frFR = function() return {
 	["The guide box"] = "La fenêtre du guide",
 	["This box shows your next step while you play. Hover over any line to see more about it. The Details button opens the rest of Goldfang, and the gear button opens Settings."] = "Cette fenêtre affiche votre prochaine étape pendant que vous jouez. Survolez une ligne pour en savoir plus. Le bouton Details ouvre le reste de Goldfang, et le bouton en forme d'engrenage ouvre Settings.",
 	["Details"] = "Details",
-	["Details is where everything else lives: your plan, the Gold page (a gold plan for the time you have, your mount money and what to sell), the leveling guide's pages and your weekly review."] = "Details contient tout le reste : votre plan, la page Gold (un plan pour l'or selon le temps dont vous disposez, l'argent pour votre monture et ce qu'il faut vendre), les pages du guide de progression et votre bilan de la semaine.",
-	["At the auction house"] = "À l'hôtel des ventes",
-	["When you open the auction house, Goldfang's panel opens beside it so you can post, buy, flip and snipe at today's prices. Each click does one thing, and nothing happens unless you click."] =
-		"Quand vous ouvrez l'hôtel des ventes, le panneau de Goldfang s'ouvre à côté pour mettre en vente, acheter, revendre et saisir les bonnes affaires aux prix du jour. Chaque clic fait une seule chose, et rien ne se passe sans votre clic.",
+	["Details holds everything else: your plan, the Gold page and the leveling guide's pages. At the auction house, Goldfang's panel opens beside it, and nothing happens unless you click. If something looks wrong, click Report at the top of Details."] =
+		"Details contient tout le reste : votre plan, la page Gold et les pages du guide de progression. À l'hôtel des ventes, la fenêtre de Goldfang s'ouvre à côté, et rien ne se passe sans votre clic. Si quelque chose semble faux, cliquez sur Report en haut de Details.",
+	["Details holds everything else: your goal, the Gold page and the leveling guide's pages. At the auction house, Goldfang's panel opens beside it, and nothing happens unless you click. The Goldfang companion, a small Windows app linked on Details > Today, adds your auction house's prices every hour. If something looks wrong, click Report at the top of Details."] =
+		"Details contient tout le reste : votre objectif, la page Gold et les pages du guide de progression. À l'hôtel des ventes, la fenêtre de Goldfang s'ouvre à côté, et rien ne se passe sans votre clic. L'application compagnon Goldfang, un petit programme Windows dont le lien est dans Details > Today, ajoute chaque heure les prix de votre hôtel des ventes. Si quelque chose semble faux, cliquez sur Report en haut de Details.",
 	["Help"] = "Aide",
-	["If something looks wrong, click Report at the top of Details and tell us what happened. Details > Settings > Help has more help, and you can take this tour again from there."] = "Si quelque chose semble incorrect, cliquez sur Report en haut de Details et racontez-nous ce qui s'est passé. Details > Settings > Help propose plus d'aide, et vous pouvez y refaire cette visite.",
 	["The Goldfang companion"] = "L'application compagnon Goldfang",
-	["Goldfang works on its own. The Goldfang companion, a small Windows app from goldfang.gg, adds your auction house's prices every hour, a plan for your goal and a weekly review. Details > Today has a link to it."] = "Goldfang fonctionne seul. L'application compagnon Goldfang, un petit programme Windows disponible sur goldfang.gg, ajoute chaque heure les prix de votre hôtel des ventes, un plan pour votre objectif et un bilan de la semaine. Details > Today contient un lien vers elle.",
-	["Details is where everything else lives: your goal, the Gold page (a gold plan for the time you have, your mount money and what to sell), the leveling guide's pages, quest search and your trophies."] =
-		"Details contient tout le reste : votre objectif, la page Gold (un plan pour l'or selon le temps dont vous disposez, l'argent pour votre monture et ce qu'il faut vendre), les pages du guide de progression, la recherche de quêtes et vos trophées.",
-	["When you open the auction house, Goldfang's panel opens beside it so you can post at today's prices and scan the auction house for your realm's own prices. Each click does one thing, and nothing happens unless you click."] =
-		"Quand vous ouvrez l'hôtel des ventes, le panneau de Goldfang s'ouvre à côté pour mettre en vente aux prix du jour et analyser l'hôtel des ventes afin d'obtenir les prix de votre royaume. Chaque clic fait une seule chose, et rien ne se passe sans votre clic.",
 	["Next"] = "Suivant",
 	["Done"] = "Terminé",
 	["{1} of {2}"] = "{1} sur {2}",
@@ -406,11 +386,6 @@ LANG.esES = function() return {
 	["Show my mount money and what I'm short"] = "Mostrar mi dinero para la montura y lo que me falta",
 	["No thanks"] = "No, gracias",
 	["Dungeon quests"] = "Misiones de mazmorra",
-	["Yes, I'll group for them"] = "Sí, buscaré grupo para ellas",
-	["No, solo only"] = "No, solo en solitario",
-	["Group and elite quests"] = "Misiones de grupo y élite",
-	["Ask me as I come to each one"] = "Preguntarme en cada una",
-	["Leave them out"] = "Dejarlas fuera",
 	["Help make Goldfang better?"] = "¿Ayudas a mejorar Goldfang?",
 	["Goldfang plans the route from how long quests really take and how fast mobs die, and its gold advice from what really sells and what mobs drop. The more players share, the better both get. Only numbers combined from 3 or more players are published, never one player's, and never your name."] =
 		"Goldfang planifica la ruta según lo que tardan de verdad las misiones y lo rápido que mueren los enemigos, y sus consejos de oro según lo que de verdad se vende y lo que sueltan los enemigos. Cuantos más jugadores comparten, mejores son ambos. Solo se publican cifras combinadas de 3 o más jugadores, nunca las de un solo jugador y nunca tu nombre.",
@@ -423,6 +398,7 @@ LANG.esES = function() return {
 	["Don't share"] = "No compartir",
 	["nothing leaves your PC"] = "nada sale de tu PC",
 	["Skip"] = "Omitir",
+	["Get the companion"] = "Obtener la aplicación complementaria",
 	["Start"] = "Empezar",
 	["Pick one for sharing to start (you can change it any time)"] = "Elige una opción para compartir y empezar (puedes cambiarla cuando quieras)",
 	["All of it in Details > Settings later."] = "Todo esto se puede cambiar luego en Details > Settings.",
@@ -443,17 +419,12 @@ LANG.esES = function() return {
 	["The guide box"] = "La ventana de la guía",
 	["This box shows your next step while you play. Hover over any line to see more about it. The Details button opens the rest of Goldfang, and the gear button opens Settings."] = "Esta ventana muestra tu siguiente paso mientras juegas. Pasa el ratón por cualquier línea para ver más. El botón Details abre el resto de Goldfang y el botón del engranaje abre Settings.",
 	["Details"] = "Details",
-	["Details is where everything else lives: your plan, the Gold page (a gold plan for the time you have, your mount money and what to sell), the leveling guide's pages and your weekly review."] = "En Details está todo lo demás: tu plan, la página Gold (un plan de oro para el tiempo que tienes, tu dinero para la montura y qué vender), las páginas de la guía de subida de nivel y tu resumen semanal.",
-	["At the auction house"] = "En la casa de subastas",
-	["When you open the auction house, Goldfang's panel opens beside it so you can post, buy, flip and snipe at today's prices. Each click does one thing, and nothing happens unless you click."] = "Cuando abres la casa de subastas, el panel de Goldfang se abre a su lado para que publiques, compres, revendas y caces gangas a los precios de hoy. Cada clic hace una sola cosa, y no pasa nada si no haces clic.",
+	["Details holds everything else: your plan, the Gold page and the leveling guide's pages. At the auction house, Goldfang's panel opens beside it, and nothing happens unless you click. If something looks wrong, click Report at the top of Details."] =
+		"En Details está todo lo demás: tu plan, la página Gold y las páginas de la guía de subida de nivel. En la casa de subastas, el panel de Goldfang se abre al lado, y no pasa nada si no haces clic. Si algo parece estar mal, haz clic en Report arriba en Details.",
+	["Details holds everything else: your goal, the Gold page and the leveling guide's pages. At the auction house, Goldfang's panel opens beside it, and nothing happens unless you click. The Goldfang companion, a small Windows app linked on Details > Today, adds your auction house's prices every hour. If something looks wrong, click Report at the top of Details."] =
+		"En Details está todo lo demás: tu objetivo, la página Gold y las páginas de la guía de subida de nivel. En la casa de subastas, el panel de Goldfang se abre al lado, y no pasa nada si no haces clic. La aplicación complementaria de Goldfang, un pequeño programa de Windows enlazado en Details > Today, añade cada hora los precios de tu casa de subastas. Si algo parece estar mal, haz clic en Report arriba en Details.",
 	["Help"] = "Ayuda",
-	["If something looks wrong, click Report at the top of Details and tell us what happened. Details > Settings > Help has more help, and you can take this tour again from there."] = "Si algo parece incorrecto, haz clic en Report arriba en Details y cuéntanos qué pasó. En Details > Settings > Help hay más ayuda, y desde allí puedes repetir este recorrido.",
 	["The Goldfang companion"] = "La aplicación complementaria de Goldfang",
-	["Goldfang works on its own. The Goldfang companion, a small Windows app from goldfang.gg, adds your auction house's prices every hour, a plan for your goal and a weekly review. Details > Today has a link to it."] = "Goldfang funciona por sí solo. La aplicación complementaria de Goldfang, un pequeño programa para Windows de goldfang.gg, añade cada hora los precios de tu casa de subastas, un plan para tu objetivo y un resumen semanal. En Details > Today hay un enlace.",
-	["Details is where everything else lives: your goal, the Gold page (a gold plan for the time you have, your mount money and what to sell), the leveling guide's pages, quest search and your trophies."] =
-		"En Details está todo lo demás: tu objetivo, la página Gold (un plan de oro para el tiempo que tienes, tu dinero para la montura y qué vender), las páginas de la guía de subida de nivel, la búsqueda de misiones y tus trofeos.",
-	["When you open the auction house, Goldfang's panel opens beside it so you can post at today's prices and scan the auction house for your realm's own prices. Each click does one thing, and nothing happens unless you click."] =
-		"Cuando abres la casa de subastas, el panel de Goldfang se abre a su lado para que publiques a los precios de hoy y escanees la casa de subastas para conocer los precios de tu reino. Cada clic hace una sola cosa, y no pasa nada si no haces clic.",
 	["Next"] = "Siguiente",
 	["Done"] = "Hecho",
 	["{1} of {2}"] = "{1} de {2}",
@@ -548,11 +519,6 @@ LANG.ruRU = function() return {
 	["Show my mount money and what I'm short"] = "Показывать деньги на транспорт и сколько не хватает",
 	["No thanks"] = "Нет, спасибо",
 	["Dungeon quests"] = "Задания в подземельях",
-	["Yes, I'll group for them"] = "Да, я соберу группу",
-	["No, solo only"] = "Нет, только в одиночку",
-	["Group and elite quests"] = "Групповые и элитные задания",
-	["Ask me as I come to each one"] = "Спрашивать о каждом",
-	["Leave them out"] = "Пропускать их",
 	["Help make Goldfang better?"] = "Поможете улучшить Goldfang?",
 	["Goldfang plans the route from how long quests really take and how fast mobs die, and its gold advice from what really sells and what mobs drop. The more players share, the better both get. Only numbers combined from 3 or more players are published, never one player's, and never your name."] =
 		"Goldfang строит маршрут по тому, сколько на самом деле занимают задания и как быстро гибнут противники, а советы по золоту — по тому, что на самом деле продаётся и что падает с противников. Чем больше игроков делятся данными, тем лучше и то и другое. Публикуются только числа, объединённые от 3 и более игроков, никогда данные одного игрока и никогда ваше имя.",
@@ -565,6 +531,7 @@ LANG.ruRU = function() return {
 	["Don't share"] = "Не делиться",
 	["nothing leaves your PC"] = "ничего не покидает ваш компьютер",
 	["Skip"] = "Пропустить",
+	["Get the companion"] = "Скачать компаньон",
 	["Start"] = "Начать",
 	["Pick one for sharing to start (you can change it any time)"] = "Выберите вариант обмена данными, чтобы начать (его можно изменить в любое время)",
 	["All of it in Details > Settings later."] = "Всё это можно изменить позже в Details > Settings.",
@@ -585,18 +552,12 @@ LANG.ruRU = function() return {
 	["The guide box"] = "Окно гида",
 	["This box shows your next step while you play. Hover over any line to see more about it. The Details button opens the rest of Goldfang, and the gear button opens Settings."] = "Это окно показывает ваш следующий шаг во время игры. Наведите курсор на любую строку, чтобы узнать больше. Кнопка Details открывает остальной Goldfang, а кнопка с шестерёнкой открывает Settings.",
 	["Details"] = "Details",
-	["Details is where everything else lives: your plan, the Gold page (a gold plan for the time you have, your mount money and what to sell), the leveling guide's pages and your weekly review."] = "В окне Details находится всё остальное: ваш план, страница Gold (план заработка на ваше время, деньги на транспорт и что продать), страницы гида по прокачке и ваш недельный обзор.",
-	["At the auction house"] = "На аукционе",
-	["When you open the auction house, Goldfang's panel opens beside it so you can post, buy, flip and snipe at today's prices. Each click does one thing, and nothing happens unless you click."] =
-		"Когда вы открываете аукцион, рядом открывается панель Goldfang, чтобы выставлять, покупать, перепродавать и ловить выгодные лоты по сегодняшним ценам. Каждый щелчок делает одно действие, и без вашего щелчка ничего не происходит.",
+	["Details holds everything else: your plan, the Gold page and the leveling guide's pages. At the auction house, Goldfang's panel opens beside it, and nothing happens unless you click. If something looks wrong, click Report at the top of Details."] =
+		"В окне Details находится всё остальное: ваш план, страница Gold и страницы гида по прокачке. На аукционе рядом открывается панель Goldfang, и без вашего щелчка ничего не происходит. Если что-то выглядит неправильно, нажмите Report вверху окна Details.",
+	["Details holds everything else: your goal, the Gold page and the leveling guide's pages. At the auction house, Goldfang's panel opens beside it, and nothing happens unless you click. The Goldfang companion, a small Windows app linked on Details > Today, adds your auction house's prices every hour. If something looks wrong, click Report at the top of Details."] =
+		"В окне Details находится всё остальное: ваша цель, страница Gold и страницы гида по прокачке. На аукционе рядом открывается панель Goldfang, и без вашего щелчка ничего не происходит. Приложение-компаньон Goldfang, небольшая программа для Windows (ссылка в Details > Today), каждый час добавляет цены вашего аукциона. Если что-то выглядит неправильно, нажмите Report вверху окна Details.",
 	["Help"] = "Помощь",
-	["If something looks wrong, click Report at the top of Details and tell us what happened. Details > Settings > Help has more help, and you can take this tour again from there."] = "Если что-то выглядит неправильно, нажмите Report вверху окна Details и расскажите, что случилось. В Details > Settings > Help есть больше справки, и оттуда можно пройти этот обзор снова.",
 	["The Goldfang companion"] = "Приложение-компаньон Goldfang",
-	["Goldfang works on its own. The Goldfang companion, a small Windows app from goldfang.gg, adds your auction house's prices every hour, a plan for your goal and a weekly review. Details > Today has a link to it."] = "Goldfang работает и сам по себе. Приложение-компаньон Goldfang, небольшая программа для Windows с goldfang.gg, каждый час добавляет цены вашего аукциона, план для вашей цели и недельный обзор. Ссылка на него есть в Details > Today.",
-	["Details is where everything else lives: your goal, the Gold page (a gold plan for the time you have, your mount money and what to sell), the leveling guide's pages, quest search and your trophies."] =
-		"В окне Details находится всё остальное: ваша цель, страница Gold (план заработка на ваше время, деньги на транспорт и что продать), страницы гида по прокачке, поиск заданий и ваши трофеи.",
-	["When you open the auction house, Goldfang's panel opens beside it so you can post at today's prices and scan the auction house for your realm's own prices. Each click does one thing, and nothing happens unless you click."] =
-		"Когда вы открываете аукцион, рядом открывается панель Goldfang, чтобы выставлять лоты по сегодняшним ценам и сканировать аукцион, узнавая цены вашего мира. Каждый щелчок делает одно действие, и без вашего щелчка ничего не происходит.",
 	["Next"] = "Далее",
 	["Done"] = "Готово",
 	["{1} of {2}"] = "{1} из {2}",
@@ -691,11 +652,6 @@ LANG.ptBR = function() return {
 	["Show my mount money and what I'm short"] = "Mostrar meu dinheiro da montaria e quanto falta",
 	["No thanks"] = "Não, obrigado",
 	["Dungeon quests"] = "Missões de masmorra",
-	["Yes, I'll group for them"] = "Sim, vou formar grupo para elas",
-	["No, solo only"] = "Não, só sozinho",
-	["Group and elite quests"] = "Missões de grupo e de elite",
-	["Ask me as I come to each one"] = "Perguntar em cada uma",
-	["Leave them out"] = "Deixar de fora",
 	["Help make Goldfang better?"] = "Quer ajudar a melhorar o Goldfang?",
 	["Goldfang plans the route from how long quests really take and how fast mobs die, and its gold advice from what really sells and what mobs drop. The more players share, the better both get. Only numbers combined from 3 or more players are published, never one player's, and never your name."] =
 		"O Goldfang planeja a rota pelo tempo que as missões realmente levam e pela rapidez com que os inimigos morrem, e as dicas de ouro pelo que realmente vende e pelo que os inimigos deixam cair. Quanto mais jogadores compartilham, melhores ficam os dois. Só são publicados números combinados de 3 ou mais jogadores, nunca os de um só jogador e nunca o seu nome.",
@@ -708,6 +664,7 @@ LANG.ptBR = function() return {
 	["Don't share"] = "Não compartilhar",
 	["nothing leaves your PC"] = "nada sai do seu PC",
 	["Skip"] = "Pular",
+	["Get the companion"] = "Obter o companheiro",
 	["Start"] = "Começar",
 	["Pick one for sharing to start (you can change it any time)"] = "Escolha uma opção de compartilhamento para começar (você pode mudá-la quando quiser)",
 	["All of it in Details > Settings later."] = "Tudo isso pode ser mudado depois em Details > Settings.",
@@ -728,18 +685,12 @@ LANG.ptBR = function() return {
 	["The guide box"] = "A janela do guia",
 	["This box shows your next step while you play. Hover over any line to see more about it. The Details button opens the rest of Goldfang, and the gear button opens Settings."] = "Esta janela mostra seu próximo passo enquanto você joga. Passe o mouse sobre qualquer linha para ver mais. O botão Details abre o resto do Goldfang, e o botão de engrenagem abre Settings.",
 	["Details"] = "Details",
-	["Details is where everything else lives: your plan, the Gold page (a gold plan for the time you have, your mount money and what to sell), the leveling guide's pages and your weekly review."] = "Em Details fica todo o resto: seu plano, a página Gold (um plano de ouro para o tempo que você tem, seu dinheiro da montaria e o que vender), as páginas do guia de evolução e seu resumo semanal.",
-	["At the auction house"] = "Na casa de leilões",
-	["When you open the auction house, Goldfang's panel opens beside it so you can post, buy, flip and snipe at today's prices. Each click does one thing, and nothing happens unless you click."] =
-		"Quando você abre a casa de leilões, o painel do Goldfang abre ao lado para você anunciar, comprar, revender e pegar pechinchas pelos preços de hoje. Cada clique faz uma coisa só, e nada acontece sem o seu clique.",
+	["Details holds everything else: your plan, the Gold page and the leveling guide's pages. At the auction house, Goldfang's panel opens beside it, and nothing happens unless you click. If something looks wrong, click Report at the top of Details."] =
+		"Em Details fica todo o resto: seu plano, a página Gold e as páginas do guia de evolução. Na casa de leilões, o painel do Goldfang abre ao lado, e nada acontece sem o seu clique. Se algo parecer errado, clique em Report no topo de Details.",
+	["Details holds everything else: your goal, the Gold page and the leveling guide's pages. At the auction house, Goldfang's panel opens beside it, and nothing happens unless you click. The Goldfang companion, a small Windows app linked on Details > Today, adds your auction house's prices every hour. If something looks wrong, click Report at the top of Details."] =
+		"Em Details fica todo o resto: sua meta, a página Gold e as páginas do guia de evolução. Na casa de leilões, o painel do Goldfang abre ao lado, e nada acontece sem o seu clique. O aplicativo companheiro do Goldfang, um pequeno programa para Windows com link em Details > Today, adiciona a cada hora os preços da sua casa de leilões. Se algo parecer errado, clique em Report no topo de Details.",
 	["Help"] = "Ajuda",
-	["If something looks wrong, click Report at the top of Details and tell us what happened. Details > Settings > Help has more help, and you can take this tour again from there."] = "Se algo parecer errado, clique em Report no topo de Details e conte o que aconteceu. Em Details > Settings > Help há mais ajuda, e de lá você pode refazer este tour.",
 	["The Goldfang companion"] = "O aplicativo companheiro do Goldfang",
-	["Goldfang works on its own. The Goldfang companion, a small Windows app from goldfang.gg, adds your auction house's prices every hour, a plan for your goal and a weekly review. Details > Today has a link to it."] = "O Goldfang funciona sozinho. O aplicativo companheiro do Goldfang, um pequeno programa para Windows do goldfang.gg, adiciona a cada hora os preços da sua casa de leilões, um plano para sua meta e um resumo semanal. Em Details > Today há um link para ele.",
-	["Details is where everything else lives: your goal, the Gold page (a gold plan for the time you have, your mount money and what to sell), the leveling guide's pages, quest search and your trophies."] =
-		"Em Details fica todo o resto: sua meta, a página Gold (um plano de ouro para o tempo que você tem, seu dinheiro da montaria e o que vender), as páginas do guia de evolução, a busca de missões e seus troféus.",
-	["When you open the auction house, Goldfang's panel opens beside it so you can post at today's prices and scan the auction house for your realm's own prices. Each click does one thing, and nothing happens unless you click."] =
-		"Quando você abre a casa de leilões, o painel do Goldfang abre ao lado para você anunciar pelos preços de hoje e escanear a casa de leilões em busca dos preços do seu reino. Cada clique faz uma coisa só, e nada acontece sem o seu clique.",
 	["Next"] = "Próximo",
 	["Done"] = "Concluído",
 	["{1} of {2}"] = "{1} de {2}",

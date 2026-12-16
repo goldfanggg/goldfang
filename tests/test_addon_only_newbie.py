@@ -134,10 +134,16 @@ def test_plan_shows_your_goal_without_the_companion(newbie):
 
 def test_pages_that_need_the_companion_say_what_they_show_in_sentences(newbie):
     _, L, ns = newbie
-    for key in ("market", "flips", "review"):
-        _, texts = page(L, ns, key)
-        assert texts[0] == "Needs the Goldfang companion"
-        assert texts[1].startswith("This page shows ") and texts[1].count("hourly") <= 1 and texts[1].endswith("works without it.")
+    # (2026-12-15, the owner: a page that says what it would do, that it's only with the companion, and why, worded as
+    # what the player gets)
+    for key, title in (("market", "Market"), ("flips", "Flips"), ("review", "Review")):
+        rows, texts = page(L, ns, key)
+        assert texts[0] == title + ": only with the companion"
+        assert texts[1].startswith("This page is only available with the Goldfang companion, a Windows app")
+        why = texts.index("Why only with the companion")
+        assert why > 2 and all(t.endswith(".") for t in texts[why + 1:why + 3]), texts
+        assert "you" in texts[why + 1] or "your" in texts[why + 1]                 # (the player's reason, not ours)
+        assert texts[-1].startswith("Get the Goldfang companion") and rows[-1]["onClick"]
     _, texts = page(L, ns, "characters")
     assert texts[0].startswith("Your characters")                               # (the list Goldfang has: Settings)
 
@@ -161,8 +167,8 @@ def test_the_tour_names_only_what_a_player_without_the_companion_has(newbie):
             break
         cards.append(str(L.execute("return GoldfangTour.text:GetText()")))
         L.execute("GoldfangTour.next._scripts.OnClick(GoldfangTour.next)")
-    assert len(cards) == 5 and "companion" in cards[-1]
-    assert not any("weekly review" in c or "flip" in c for c in cards[:-1])
+    assert len(cards) == 2 and "companion" in cards[-1]   # (two cards since 2026-12-15; the companion's in the last)
+    assert not any("weekly review" in c or "flip" in c for c in cards)
 
 
 def test_the_welcome_says_where_report_is_and_when_sharing_starts(newbie):

@@ -519,6 +519,47 @@ end
 --   { progress = value (0 to 1), label, right, tip }   how far along, as a bar
 local TILE_H, TAB_H, TROW_H, THEAD_H = 46, 22, 18, 18
 
+-- a tooltip's lines (2026-12-15, the owner: "can we structure these tooltips better so its not just a mass of text that
+-- no one will read"): the first its title, gold; then each a string (a line, wrapped), { head =, right = } a section's
+-- heading with a gap above it, { l =, r =, warn = } a label and its value side by side, { note = } a grey aside, or
+-- { click = } what a click does, last, after a gap
+function UI.TipLines(tip)
+	if not GameTooltip then return end
+	for k, l in ipairs(tip or {}) do
+		if type(l) == "string" then
+			if k == 1 then GameTooltip:AddLine(l, 1, 0.82, 0, true) else GameTooltip:AddLine(l, 0.85, 0.85, 0.85, true) end
+		elseif type(l) == "table" then
+			if l.head then
+				GameTooltip:AddLine(" ")
+				if l.right and GameTooltip.AddDoubleLine then GameTooltip:AddDoubleLine(l.head, l.right, 1, 0.82, 0, 1, 0.82, 0)
+				else GameTooltip:AddLine(l.head .. (l.right and ("  " .. l.right) or ""), 1, 0.82, 0) end
+			elseif l.l then
+				local r, g, b = 1, 1, 1
+				if l.warn then r, g, b = 0.94, 0.63, 0.25 end
+				if GameTooltip.AddDoubleLine then GameTooltip:AddDoubleLine(l.l, l.r or "", 0.72, 0.72, 0.72, r, g, b)
+				else GameTooltip:AddLine(l.l .. ": " .. (l.r or ""), 0.85, 0.85, 0.85) end
+			elseif l.note then
+				GameTooltip:AddLine(l.note, 0.6, 0.6, 0.57, true)
+			elseif l.click then
+				GameTooltip:AddLine(" ")
+				GameTooltip:AddLine(l.click, 0.5, 0.85, 0.5, true)
+			end
+		end
+	end
+end
+-- the same lines as plain text, one a line (tests, and anywhere a tip is read rather than shown)
+function UI.TipText(tip)
+	local out = {}
+	for _, l in ipairs(tip or {}) do
+		if type(l) == "string" then out[#out + 1] = l
+		elseif type(l) == "table" then
+			out[#out + 1] = l.head and (l.head .. (l.right and ("  " .. l.right) or ""))
+				or l.l and (l.l .. ": " .. (l.r or "")) or l.note or l.click or ""
+		end
+	end
+	return table.concat(out, "\n")
+end
+
 local function showTip(self)
 	local t = self.tipLines
 	if self.item and GameTooltip and GameTooltip.SetItemByID then
@@ -531,9 +572,7 @@ local function showTip(self)
 	if not (t and GameTooltip) then return end
 	GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 	if type(t) == "string" then t = { t } end
-	for k, l in ipairs(t) do
-		if k == 1 then GameTooltip:AddLine(l, 1, 0.82, 0, true) else GameTooltip:AddLine(l, 0.85, 0.85, 0.85, true) end
-	end
+	UI.TipLines(t)
 	GameTooltip:Show()
 end
 local function hideTip() if GameTooltip then GameTooltip:Hide() end end

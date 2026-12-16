@@ -193,7 +193,7 @@ def test_details_gold_lists_your_classs_farms_as_reported_with_the_last_nerf():
     L, ns = _boot("HUNTER", 60)
     items = _rows(ns, ns.GatherItems())
     i = next(k for k, x in enumerate(items) if x.header == "Farms for your class")
-    assert "reported by players; your own rate once measured" in items[i].note
+    assert "reported by players; your own rate after half an hour there" in items[i].note
     f = items[i + 1]
     assert f.title == "Dire Maul North Tribute" and f.pill == "reported" and f.value == "~55-90g/h"
     assert "Last nerf: Dec 7" in f.tip and "last nerf" not in f.sub and "second player" in f.tip   # (the nerf on the hover: the row stays short)
@@ -218,5 +218,5 @@ def test_your_own_measured_rate_there_replaces_the_reported_one():
           instances = { { zone = 'Dire Maul', hours = 2.5, runs = 9, gph = 610000, xph = 0 } } } } } } }""", ns)
     items = _rows(ns, ns.GatherItems())
     f = items[next(k for k, x in enumerate(items) if x.header == "Farms for your class") + 1]
-    assert f.pill == "measured" and f.value.startswith("~61") and "Your own runs: 9" in f.sub and "measured" in f.sub
+    assert f.pill == "measured" and f.value.startswith("~61") and "Your measured rate, over 9 runs, 2.5 h" in f.sub
     assert "players report ~55-90g/h" in f.sub

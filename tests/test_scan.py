@@ -140,7 +140,8 @@ def test_the_scan_prices_button_shows_how_far_it_has_got():
     labels = list(L.execute("return MOCK.labels").values())
     assert labels == ["Scanning: first page...", "Scanning: page 2, 2 items", "Scan prices"]
     printed = list(L.execute("return MOCK.printed").values())
-    assert printed[-1].startswith("AH scan done: 3 items priced") and "/reload" in printed[-1]
+    # (no companion here: what the scan did for you, not "/reload ... for the companion": 2026-12-15)
+    assert printed[-1].startswith("AH scan done: 3 items priced") and "now use your own realm's prices" in printed[-1]
     # the dump: per cent of the rows read
     L, ns = boot("""
 C_AuctionHouse.ReplicateItems = function() end

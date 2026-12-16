@@ -150,7 +150,10 @@ def plans(con, addons: str, chars: dict, inv: pd.DataFrame, prof_plans: dict, cr
         for (who, iid), qty in sorted(need.items(), key=lambda kv: -kv[1] * value(kv[0][1])):
             if who == char or rs(who) != rs(char) or iid not in mine:
                 continue
-            have = sum(mine[iid].values()) - mailed.get(iid, 0)
+            # (what this character's own plans need stays here: only the rest is mailed. 2026-12-15, the owner: "why
+            # would I mail my cloth to a char with first aid when I have tailoring?", 47 Linen Cloth to an alt's First
+            # Aid while this character's Tailoring needed 42 for its Bolts of Linen Cloth)
+            have = sum(mine[iid].values()) - mailed.get(iid, 0) - need.get((char, iid), 0)
             q = min(have, qty)
             v = q * value(iid)
             if q <= 0 or v < MAIL_MIN:

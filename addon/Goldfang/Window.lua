@@ -221,13 +221,16 @@ function ns.OnLogin()
 	if first then
 		ns.db.welcomed = time()
 		DEFAULT_CHAT_FRAME:AddMessage("|cffd4af37Goldfang:|r welcome! The guide box on screen shows your next steps; its " ..
-			"Details button opens the rest (setup is on Today).")
+			"Details button opens the rest.")
 	end
 	-- the old middle window left open (before 2026-12-03): Details at Today instead, once
 	local w = ns.db and ns.db.settings.window
 	local was = w and w.shown
 	if w then w.shown = nil end
-	if ns.db and ((first and not (ns.HasCompanion and ns.HasCompanion())) or was) then
+	-- (not on a first login any more: the welcome, the two-card tour and the first look are the setup, and Details at
+	-- Today was a fourth window over them, ~110 KB built before anyone asked. 2026-12-15, the engagement review's
+	-- one-screen setup)
+	if ns.db and was then
 		ns.ShowDetails("today")
 	elseif ns.RestoreDetails then
 		ns.RestoreDetails()

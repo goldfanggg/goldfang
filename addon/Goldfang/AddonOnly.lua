@@ -25,7 +25,7 @@ function ns.HasCompanion() return ns.data ~= nil and ns.data.plan ~= nil end
 -- where to get the companion, by clicking (2026-12-12: 76 CurseForge downloads and no new companion in a week; the
 -- addon named the companion in a dozen places and said where to get it in none a player could click). One row for
 -- the screens a player without it sees; its click opens the link to copy, since the game can't open a browser.
-local COMPANION_URL = "https://goldfang.gg/download.html"
+local COMPANION_URL = "https://goldfang.gg/download.html#companion"   -- (its own card on the page, 2026-12-15)
 -- (a player who doesn't want it hides the row: the link window's "Don't show this again", on all their characters;
 -- Details > Settings > Help brings it back. 2026-12-12, the owner: "is there a way to remove the row for someone that
 -- doesn't want it?")
@@ -38,10 +38,11 @@ end
 function ns.CompanionLink()
 	if not ns.CopyWindow then return end
 	ns.CopyWindow("The Goldfang companion",
-		"The Goldfang companion is a small Windows app. Every hour it brings in your auction house's prices, with no " ..
-		"account or keys needed, and from your own play it builds a plan for your goal, your gold per hour by activity, " ..
-		"flips and a weekly review. It keeps Goldfang up to date too. Press Ctrl+C to copy the link, then open it in " ..
-		"your web browser.", COMPANION_URL,
+		"The Goldfang companion is a Windows app. Every hour it brings in your own auction house's prices, with no " ..
+		"account or keys needed. From them it finds the cheapest way to level your professions, flips listed under " ..
+		"what they sell for, and price errors to snipe, and from your own play it builds a plan for your goal and a " ..
+		"weekly review. Without it, Goldfang uses the region's prices your version came with. Press Ctrl+C to copy the " ..
+		"link, then open it in your web browser.", COMPANION_URL,
 		{ label = "Don't show this again", onClick = function() ns.SetCompanionPrompt(false) end })
 end
 function ns.CompanionRow()
@@ -49,8 +50,8 @@ function ns.CompanionRow()
 		return { text = GREY .. "Some pages need the Goldfang companion. Details > Settings > Help can show where to get it again.|r" }
 	end
 	return { title = "Get the Goldfang companion",
-		sub = "A small Windows app that adds your auction house's prices every hour, a plan for your goal and a weekly " ..
-			"review. Click for the link.",
+		sub = "A Windows app that brings in your auction house's prices every hour, and from them the cheapest way to level " ..
+			"your professions, flips and a plan for your goal. Click for the link.",
 		icon = "Interface\\Icons\\INV_Misc_Note_01", pill = "optional", onClick = ns.CompanionLink }
 end
 
@@ -79,6 +80,16 @@ function ns.AddonOnlyPricesRow()
 			sub = (age and age > 86400 * 2) and "Your last scan is over 2 days old. Open the auction house and click Scan " ..
 				"prices in Goldfang's panel to bring them up to date." or "They're in your item tooltips and the AH panel's post prices.",
 			icon = "Interface\\Icons\\INV_Misc_Coin_02" }
+	end
+	-- (past a week old, said plainly with what to do: they're only replaced when Goldfang updates. 2026-12-15, the
+	-- addon-only review: nothing changed at 7, 30 or 90 days)
+	if ns.pricesSource == "snapshot" and ns.pricesAt and time() - ns.pricesAt > 7 * 86400 then
+		local d = math.floor((time() - ns.pricesAt) / 86400)
+		return { title = string.format("Your region's auction prices are %d days old", d),
+			sub = "They came with your version of Goldfang. Update Goldfang in the CurseForge app for new ones, or click Scan " ..
+				"prices in Goldfang's panel at an auction house for your own realm's." ..
+				(d > 30 and " Until then, the Gold page's figures are rough." or ""),
+			icon = "Interface\\Icons\\INV_Misc_Coin_02", pill = "old", pillStyle = "warn" }
 	end
 	if ns.pricesSource == "snapshot" then
 		return { title = "Your region's auction prices came with Goldfang",
@@ -231,11 +242,99 @@ function ns.AddonOnlyPlan(me)
 end
 
 -- a Details section that needs the companion: what it would show, in whole sentences
+-- The pages only the companion can fill, each as a page of its own (2026-12-15, the owner: "a page that explains what
+-- it would do but that it's only available when using the companion app and why that's the case, I want to be open
+-- and honest but also very clear", and "it needs to be worded as a benefit for them, not just for us"): what you'd
+-- see, why only the companion can work it out, and what works now. Each "why" is the page's real reason.
+local COIN, CHART, BAG, NOTE = "Interface\\Icons\\INV_Misc_Coin_02", "Interface\\Icons\\INV_Misc_Note_02",
+	"Interface\\Icons\\INV_Misc_Bag_10", "Interface\\Icons\\INV_Misc_Note_01"
+local PAGES = {
+	crafting = { title = "Crafting plans",
+		see = { { "The cheapest way to level each profession", "Step by step at your realm's prices: what to make, what " ..
+				"to buy, and what to sell back.", "Interface\\Icons\\Trade_BlackSmithing" },
+			{ "What it saves you", "What the whole climb costs, next to what it would cost to buy every material and " ..
+				"vendor what you make.", COIN },
+			{ "Your own stock first", "It uses what you and your alts already hold before it asks you to buy anything.", BAG },
+			{ "What pays once you're there", "Recipes that make a profit, with how many a week your auction house buys.", CHART } },
+		why = "A climb is planned from every recipe's materials at your realm's prices this hour. The game gives an addon " ..
+			"prices only when you scan the auction house yourself, and working out a whole climb is more than an addon " ..
+			"can do without slowing your game.",
+		now = "Your professions tab works without it: your ranks, the next trainer, and what each rank needs." },
+	flips = { title = "Flips",
+		see = { { "Items listed under what they sell for", "To buy and post again, checked against what they really sell " ..
+				"for on your realm, not just against other listings.", COIN },
+			{ "Vendor items worth more at the auction house", "Things a vendor sells that go for more on your realm.", BAG },
+			{ "Only what fits your gold", "Flips you can afford now, with new ones every hour.", CHART } },
+		why = "A flip is only a flip against what an item really sells for on your realm. The game shows an addon what's " ..
+			"listed, not what sold, so that comes from the price history the companion keeps for you every hour.",
+		now = "Scan prices at the auction house works without it, and keeps your tooltips and posting prices current." },
+	market = { title = "Market",
+		see = { { "What's rising and falling", "Prices on your realm's auction house over the last days and weeks.", CHART },
+			{ "What to stock up on before raid week", "Consumables that sell higher once raids open, and when to post them.", COIN },
+			{ "What you hold that's worth selling", "Your goods that are up right now.", BAG } },
+		why = "Rising and falling needs your realm's prices over days and weeks. The companion brings them in every hour " ..
+			"and keeps the history for you, so you don't have to scan every day.",
+		now = "Scan prices at the auction house works without it, and keeps your tooltips and posting prices current." },
+	review = { title = "Review",
+		see = { { "Your week", "Where your gold came from and where it went.", CHART },
+			{ "How the advice worked out", "What Goldfang suggested, and what it earned you.", COIN },
+			{ "Your gold over time", "Your gold week by week, and what your goods are worth.", BAG } },
+		why = "The review compares your whole week of play with your realm's prices over that week. The companion keeps " ..
+			"both on your PC and works the review out after you log out." },
+	characters = { title = "Characters",
+		see = { { "Each character's errands", "Materials to mail to another character, training that's due, and gold to " ..
+				"send.", BAG },
+			{ "What each one holds", "Goods across your characters, valued at your realm's prices.", COIN } },
+		why = "Errands come from the companion's plans for each of your characters: what each one's crafting needs and " ..
+			"which of your other characters holds it." },
+	route = { title = "Where gold pays",
+		see = { { "What each way of playing pays you", "Questing, farming and crafting, an hour each, timed from your own " ..
+			"play.", CHART } },
+		why = "Your own rates come from your play over many sessions, priced at your realm's prices. The companion keeps " ..
+			"both and works them out for you." },
+	plan = { title = "Your plan",
+		see = { { "A plan for your goal", "What to do next for your mount or your gold goal, from your realm's prices " ..
+			"and your own pace.", COIN } },
+		why = "The plan is worked out from your realm's prices this hour and your own play, which the companion keeps for you." },
+	buy = { title = "Buy",
+		see = { { "What to buy for your crafting plan", "The materials your next stretch needs, and what each should " ..
+			"cost on your realm.", BAG } },
+		why = "The shopping list comes from the companion's crafting plan, worked out from your realm's prices this hour.",
+		now = "Scan prices works without it, and keeps your tooltips and posting prices current." },
+	snipe = { title = "Snipe",
+		see = { { "Price errors to snipe", "Listings far under what the item really sells for on your " ..
+			"realm.", COIN } },
+		why = "A price error only shows against what an item usually sells for on your realm, which comes from the price " ..
+			"history the companion keeps for you every hour.",
+		now = "Scan prices works without it, and keeps your tooltips and posting prices current." },
+}
+PAGES.flip = PAGES.flips
+ns.COMPANION_PAGES = PAGES   -- (tests)
+
 function ns.NeedsCompanion(key)
-	return { { header = "Needs the Goldfang companion" },
-		{ text = string.format("%sThis page shows %s. The Goldfang companion works it out every hour from your auction " ..
-			"house's prices and your own play. Everything else in Goldfang works without it.|r", GREY, NEEDS[key] or "the plan") },
-		ns.CompanionRow() }
+	local pg = PAGES[key]
+	if not pg then
+		return { { header = "Only with the Goldfang companion" },
+			{ text = string.format("%sThis page shows %s. It's only available with the Goldfang companion, a Windows app " ..
+				"that brings in your realm's prices every hour.|r", GREY, NEEDS[key] or "the plan") }, ns.CompanionRow() }
+	end
+	local items = { { header = pg.title .. ": only with the companion" },
+		{ lead = true, text = WHITE .. "This page is only available with the Goldfang companion, a Windows app that runs " ..
+			"beside the game. Here's what it would show you.|r" } }
+	for _, s in ipairs(pg.see) do
+		items[#items + 1] = { title = s[1], sub = s[2], icon = s[3], dim = true }
+	end
+	items[#items + 1] = { header = "Why only with the companion" }
+	items[#items + 1] = { text = pg.why }
+	items[#items + 1] = { text = GREY .. "Addons can't go online, and heavy sums inside the game slow it down. The " ..
+		"companion does both outside the game, so you get fresh prices every hour without scanning, and plans that " ..
+		"don't slow your game. Goldfang picks up its results when you log in. It shares nothing unless you turn sharing on.|r" }
+	if pg.now then
+		items[#items + 1] = { header = "Without it" }
+		items[#items + 1] = { text = pg.now }
+	end
+	items[#items + 1] = ns.CompanionRow()
+	return items
 end
 
 -- Where gold pays without the companion: the gathering and farms that pay at your level (they need only the quest data

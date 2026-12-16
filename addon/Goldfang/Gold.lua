@@ -402,29 +402,36 @@ function ns.MountBankTip(m)
 			.. "and the bank alt posts it." }
 end
 
--- "38g/100g" for the status line, and its hover lines
+-- "38g/100g" for the status line, and its hover lines: a section (UI.TipLines) with the figures side by side and what
+-- closes the gap under them (2026-12-15, the owner: "structure these tooltips better so its not just a mass of text")
 function ns.MountLine()
 	if not (ns.MountMoney and ns.MountMoney()) then return nil end
 	local m = ns.MountProgress()
 	if not m then return nil end
-	local tip = { string.format("Mount money: %s of %s by level %d", ns.MountHaveWords(m), roundGold(m.target), m.level)
-			.. (m.what and (m.level >= 60 and string.format(" (the %s quest chain's gold and materials; it gives the riding)", m.what)
-				or string.format(" (class training only; your class quest gives the %s)", m.what)) or ""),
-		m.measured and string.format("You'll earn ~%s more on the way, after training", roundGold(m.toCome))
-			or string.format("The route's quests pay ~%s more on the way", roundGold(m.toCome)) }
-	if (m.goods or 0) > 0 then
-		tip[#tip + 1] = "Items: what your characters hold that sells on the AH, after the cut"
-	end
-	if (m.kept or 0) > 0 then
-		tip[#tip + 1] = string.format("Not counted: ~%s of materials your profession climbs will use", roundGold(m.kept))
+	local name = m.what and string.format("%s at %d", m.what, m.level)
+		or (m.level >= 60 and "Epic mount at 60" or string.format("Riding at %d", m.level))
+	local tip = { { head = "Mount money: " .. name, right = string.format("%d%%", math.floor(math.min(1, (m.have or 0) / m.target) * 100)) } }
+	tip[#tip + 1] = { l = "Your gold", r = roundGold(m.gold or m.have) }
+	if (m.goods or 0) > 0 then tip[#tip + 1] = { l = "Items to sell, all characters", r = roundGold(m.goods) } end
+	tip[#tip + 1] = { l = string.format("Needed by level %d", m.level), r = roundGold(m.target) }
+	if (m.toCome or 0) > 0 then
+		tip[#tip + 1] = { l = m.measured and "You'll earn on the way" or "Quests on the way pay", r = "~" .. roundGold(m.toCome) }
 	end
 	if m.short > 0 then
+		tip[#tip + 1] = { l = "Still short", r = "~" .. roundGold(m.short), warn = true }
 		local w = shortWords(m)
-		tip[#tip + 1] = string.format("~%s short", roundGold(m.short)) .. (w and (": " .. w) or "")
+		if w then tip[#tip + 1] = { note = w:sub(1, 1):upper() .. w:sub(2) .. (w:match("[%.!]$") and "" or ".") } end
 		local bt = ns.MountBankTip(m)
-		if bt then tip[#tip + 1] = bt.title .. ": " .. bt.sub:sub(1, 1):lower() .. bt.sub:sub(2) end
+		if bt then tip[#tip + 1] = { note = bt.title .. ": " .. bt.sub:sub(1, 1):lower() .. bt.sub:sub(2) } end
 	else
-		tip[#tip + 1] = "On track: the quests to come cover the rest"
+		tip[#tip + 1] = { note = "On track: the quests to come cover the rest." }
+	end
+	if m.what then
+		tip[#tip + 1] = { note = m.level >= 60 and string.format("The %s quest chain's gold and materials; it gives the riding.", m.what)
+			or string.format("Class training only: your class quest gives the %s.", m.what) }
+	end
+	if (m.kept or 0) > 0 then
+		tip[#tip + 1] = { note = string.format("Not counted: ~%s of materials your profession climbs will use.", roundGold(m.kept)) }
 	end
 	-- (and the figures: the Next box's spine draws them as a bar without working them out again, UI step 2)
 	return string.format("%s/%s", wholeGold(m.gold or m.have), wholeGold(m.target)), tip, m
@@ -435,6 +442,172 @@ function ns.MountHaveWords(m)
 		return string.format("%s gold + %s in items to sell", roundGold(m.gold or m.have), roundGold(m.goods))
 	end
 	return roundGold(m.have)
+end
+
+-- ---------------------------------------------------------------- your own pace
+-- your gold an hour on this character, from your own sessions (ns.db.sessions: money at the start and at the end, the
+-- training, repairs and buys taken off, so it's the gold you really keep an hour): { gph, hours } or nil, under
+-- PACE_MIN_H hours played in the last PACE_DAYS days, or nothing kept. (2026-12-15, the engagement review: players ask
+-- "how long until my mount?", and Goldfang answered with how much gold they're short; hours are the honest unit.)
+local PACE_DAYS, PACE_MIN_H = 14, 2
+local paceAt, paceKept = -1000, nil
+function ns.GoldPace()
+	local now = GetTime and GetTime() or 0
+	if now - paceAt < 60 then return paceKept end
+	paceAt, paceKept = now, nil
+	if not (ns.db and ns.db.sessions and ns.CharKey) then return nil end
+	local me, since = ns.CharKey(), time() - PACE_DAYS * 86400
+	local secs, net = 0, 0
+	for _, s in ipairs(ns.db.sessions) do
+		if type(s) == "table" and s.char == me and s.start and s.start >= since and s.startMoney then
+			local stop = s.stop or s.last
+			local money = s.stopMoney or s.lastMoney
+			if stop and money and stop > s.start then
+				secs, net = secs + (stop - s.start), net + (money - s.startMoney)
+			end
+		end
+	end
+	if secs < PACE_MIN_H * 3600 or net <= 0 then return nil end
+	paceKept = { gph = net / (secs / 3600), hours = secs / 3600 }
+	return paceKept
+end
+
+-- the mount you're saving for, as the Gold tab's head says it: { name, pct } or nil (Mount money off, or both bought)
+local function mountName(m)
+	if m.what then return string.format("%s at %d", m.what, m.level) end
+	return m.level >= 60 and "Epic mount at 60" or string.format("Riding at %d", m.level)
+end
+function ns.MountGoalHead()
+	if not (ns.MountMoney and ns.MountMoney()) then return nil end
+	local m = ns.MountProgress()
+	if not (m and m.target and m.target > 0) then return nil end
+	return { name = string.format("%s: %s / %s", mountName(m), (m.have or 0) <= 0 and "0g" or wholeGold(m.have), wholeGold(m.target)),
+		pct = math.floor(math.min(1, (m.have or 0) / m.target) * 100), m = m }
+end
+
+-- how long until you have it, in hours of your play: "About 14 hours of play at your pace." (your own gold an hour,
+-- ns.GoldPace), else what closes the gap (shortWords), else that the quests cover it. One or two whole sentences.
+-- (brief: without the quests' sentence, which the Gold tab puts on its row's hover: the box has two lines a row)
+function ns.MountHoursWords(m, brief)
+	m = m or ns.MountProgress()
+	if not m then return nil end
+	local need = math.max(0, (m.target or 0) - (m.have or 0))
+	if need <= 0 then
+		return string.format("You have the gold for it. Train it at level %d.", m.level)
+	end
+	local p = ns.GoldPace()
+	if p and p.gph > 0 then
+		local h = need / p.gph
+		local hours = h >= 1.5 and string.format("about %d hours", math.floor(h + 0.5)) or
+			h >= 0.75 and "about an hour" or "under an hour"
+		return string.format("%s%s of play at your pace, which is %s an hour over your last %d hours on this character.",
+			hours:sub(1, 1):upper(), hours:sub(2), roundGold(p.gph), math.floor(p.hours + 0.5))
+	end
+	if (m.short or 0) <= 0 then
+		return string.format("The quests on your way to %d pay the rest.", m.level)
+	end
+	local quests = (not brief and (m.toCome or 0) >= 10000) and string.format("The quests on your route pay about %s of it on the way. ",
+		roundGold(m.toCome)) or ""
+	-- (at 60, the hours of the best farm for the rest, said whole: shortWords' is the status line's, short)
+	local f = m.farm
+	if m.level == 60 and f and m.hours and m.hours <= NOW_OK then
+		local h = m.hours >= 1.5 and string.format("%d hours", math.floor(m.hours + 0.5)) or "an hour"
+		if quests == "" then
+			return string.format("About %s of farming %s at about %s an hour, after what your quests still pay.", h,
+				f.name or "the best farm", plain(f.gph))
+		end
+		return string.format("%sThe rest is about %s of farming %s at about %s an hour.", quests, h,
+			f.name or "the best farm", plain(f.gph))
+	end
+	local s = shortWords(m)
+	if not s then return quests ~= "" and quests:sub(1, -2) or nil end
+	s = s:sub(1, 1):upper() .. s:sub(2)
+	return quests .. (s:match("[%.!]$") and s or (s .. "."))
+end
+
+-- ---------------------------------------------------------------- the Gold tab without the companion
+-- What the guide box's Gold tab shows from the addon's own data when there's no companion (2026-12-15, the addon-only
+-- review: the tab said "No gold steps right now. Details > Today has your plan." with a goal set, and Today has no plan
+-- then; its hover promised mount money, what to post, flips and crafting): your mount in hours, what in your bags to
+-- post, what's worth gathering here, the best gold an hour at 60, how old the prices are, and what the companion adds.
+-- { {text, sub, icon, tip, onClick, warn}, ... } (Tracker.lua places them). Kept GOLD_TAB_KEEP seconds: the box redraws
+-- every few seconds on the move.
+local GOLD_TAB_KEEP, PRICES_OLD, PRICES_ROUGH = 10, 7 * 86400, 30 * 86400
+local tabAt, tabKept = -1000, nil
+function ns.GoldTabRowsReset() tabAt, paceAt = -1000, -1000 end
+local ICON_BAGS, ICON_NODE, ICON_FARM, ICON_COIN, ICON_NOTE = "Interface\\Icons\\INV_Misc_Bag_08",
+	"Interface\\Icons\\INV_Ore_Copper_01", "Interface\\Icons\\INV_Misc_Coin_02", "Interface\\Icons\\INV_Misc_Coin_01",
+	"Interface\\Icons\\INV_Misc_Note_01"
+local function openGold() if ns.ShowDetails then ns.ShowDetails("gold") end end
+function ns.GoldTabRows()
+	local now = GetTime and GetTime() or 0
+	if tabKept and now - tabAt < GOLD_TAB_KEEP then return tabKept end
+	local rows = {}
+	local level = UnitLevel and UnitLevel("player") or 1
+	-- your mount, in hours (its gold and bar are the tab's head: ns.MountGoalHead)
+	local head = ns.MountGoalHead()
+	local farmSaid = head and head.m.level == 60 and head.m.farm and not ns.GoldPace()   -- (the mount's row names it)
+	if head then
+		local w = ns.MountHoursWords(head.m, true)
+		if w then
+			local m = head.m
+			rows[#rows + 1] = { text = w, icon = ICON_COIN, onClick = openGold, wrap = 3,
+				tip = { mountName(m), string.format("You have %s of %s.", (m.have or 0) <= 0 and "no gold yet" or ns.MountHaveWords(m),
+						roundGold(m.target)),
+					(m.toCome or 0) >= 10000 and string.format("The quests on your route pay about %s more on the way.",
+						roundGold(m.toCome)) or "Your route has no quest gold of note left before it.",
+					ns.GoldPace() and "Your pace is the gold you kept an hour in your own play: what you earned, less training, "
+						.. "repairs and buys." or "Once you've played a couple of hours, this says how many hours of your own play it is.",
+					"Click: the Gold page" } }
+		end
+	end
+	-- prices: how old the region's are, past a week (they're only replaced when Goldfang updates)
+	local age = (ns.pricesSource == "snapshot" and ns.pricesAt) and (time() - ns.pricesAt) or nil
+	local l = ns.LastScan and ns.LastScan()
+	local scanned = l and l.t and time() - l.t <= PRICES_OLD
+	if age and age > PRICES_OLD and not scanned then
+		rows[#rows + 1] = { warn = true, icon = ICON_NOTE,
+			text = string.format("Your prices are %d days old%s. Update Goldfang, or scan prices at an auction house.",
+				math.floor(age / 86400), age > PRICES_ROUGH and ", so these figures are rough" or ""),
+			tip = { "How old your prices are", "Goldfang comes with your region's auction prices from the day your version " ..
+				"was built. Updating Goldfang brings new ones, and the AH panel's Scan prices reads your own realm's." } }
+	end
+	-- what's in your bags to post
+	local bags = ns.BagsForAHText and ns.BagsForAHText(2)
+	if bags then
+		rows[#rows + 1] = { text = "Post on the auction house: " .. bags, icon = ICON_BAGS, onClick = openGold,
+			tip = { "Worth posting", "These sell on the auction house for clearly more than a vendor pays, and nothing of yours " ..
+				"needs them. Mail them to your bank character, or post them at the next auction house.", "Click: the Gold page" } }
+	end
+	-- what's worth gathering here (Mount money on, a gathering profession)
+	local gh = ns.GatherHereLine and ns.GatherHereLine()
+	if gh then
+		rows[#rows + 1] = { text = gh, icon = ICON_NODE, tip = { "Gather here", "The nodes in this zone worth most to you at " ..
+			"today's prices. Mouse over a node for its worth." } }
+	end
+	-- the best gold an hour: at 60, or with the guide off (before 60 the guide's quests pay best: 2026-12-14)
+	if (level >= 60 or not (ns.GuideOn and ns.GuideOn())) and not farmSaid then
+		local okP, p = pcall(ns.HourPlan, 60)
+		for _, s in ipairs(okP and p and p.steps or {}) do
+			if s.gph then
+				rows[#rows + 1] = { text = string.format("%s, about %s an hour", s.title, plain(s.gph)), icon = ICON_FARM,
+					onClick = openGold, tip = { s.title, (s.sub ~= "" and s.sub) or "The best gold an hour for your level.",
+						"Click: the Gold page's plan for an hour" } }
+				break
+			end
+		end
+	end
+	if #rows == 0 or (#rows == 1 and rows[1].warn) then
+		rows[#rows + 1] = { text = ns.HourEmptyText and ns.HourEmptyText() or "Questing pays best at your level.", onClick = openGold,
+			wrap = 3, tip = { "Gold", "Click: the Gold page" } }
+	end
+	-- what the companion adds, one quiet line (hidden with the link window's "Don't show this again")
+	if ns.CompanionPromptOn and ns.CompanionPromptOn() and ns.CompanionLink then
+		rows[#rows + 1] = { text = "The companion adds your realm's prices every hour, crafting picks and flips.",
+			quiet = true, onClick = ns.CompanionLink, tip = { "The Goldfang companion", "A Windows app. Click for the link." } }
+	end
+	tabAt, tabKept = now, rows
+	return rows
 end
 
 -- ---------------------------------------------------------------- which gathering professions pay
@@ -815,6 +988,316 @@ function ns.HourPrint(mins)
 	end
 end
 
+-- ---------------------------------------------------------------- did the hour pay?
+-- (2026-12-15, the engagement review's first idea: the store and the creator test promise a check the game didn't show)
+-- Start this plan, on the Gold page, keeps the plan's figure and counts what you make while it runs: coin out in the
+-- world, loot at what it sells for (as the session's, ns.LootEarned) and the AH sales your mailbox brings in. When its
+-- time is up, you click Done or you log out, a card says what the plan said against what you made, and keeps a record.
+-- Posting, flips and crafts pay as they sell, so the figure to beat is the steps that pay by the hour (farming,
+-- gathering). GoldfangDB.hourRun = { c, t, mins, est, later, coin }; hourRuns = { {t, c, mins, secs, est, made, paid} }
+local HOUR_RUNS, HOUR_PAID, HOUR_SHORT = 30, 0.9, 300
+local HOUR_ICON = "Interface\\Icons\\INV_Misc_PocketWatch_01"
+function ns.HourRun()
+	local r = ns.db and ns.db.hourRun
+	if type(r) == "table" and ns.CharKey and r.c == ns.CharKey() then return r end
+	return nil
+end
+function ns.HourStart(mins)
+	if not (ns.db and ns.CharKey) then return nil end
+	local p = ns.HourPlan(mins)
+	local est, later = 0, 0
+	for _, s in ipairs(p.steps) do
+		if s.gph then est = est + (s.gold or 0) else later = later + (s.gold or 0) end
+	end
+	ns.db.hourRun = { c = ns.CharKey(), t = time(), mins = p.mins, est = est, later = later, coin = 0 }
+	if ns.Print then
+		ns.Print(string.format("the clock is running: %d minutes. Goldfang counts what you make, and when the time's up it " ..
+			"shows whether the plan paid.", p.mins))
+	end
+	return ns.db.hourRun
+end
+-- money out in the world while it runs (Activity.lua's ns.OnFieldMoney: not the AH, mail, bank, trades or a vendor)
+function ns.HourCoin(delta)
+	local r = ns.HourRun()
+	if r and type(delta) == "number" and delta > 0 and time() <= r.t + r.mins * 60 then r.coin = (r.coin or 0) + delta end
+end
+-- what a run has made by `stop` (now if nil): { coin, loot, sales, posted, made, secs }
+function ns.HourMade(r, stop)
+	stop = math.min(stop or time(), r.t + r.mins * 60)
+	local loot = math.floor(ns.LootEarned and ns.LootEarned(r.c, r.t, stop) or 0)
+	local sales = 0
+	for _, o in ipairs(ns.db.outcomes or {}) do
+		if type(o) == "table" and o.r == "sold" and o.c == r.c and (o.t or 0) >= r.t and (o.t or 0) <= stop then
+			sales = sales + (o.m or 0)
+		end
+	end
+	local posted = 0
+	for _, a in pairs(ns.db.auctions and ns.db.auctions[r.c] or {}) do
+		if type(a) == "table" and (a.posted or 0) >= r.t and (a.posted or 0) <= stop then posted = posted + 1 end
+	end
+	local coin = math.floor(r.coin or 0)
+	return { coin = coin, loot = loot, sales = sales, posted = posted, made = coin + loot + sales, secs = math.max(0, stop - r.t) }
+end
+local function spanWords(mins)
+	return mins >= 60 and mins % 60 == 0 and (mins == 60 and "hour" or ((mins / 60) .. " hours")) or (mins .. " minutes")
+end
+-- the record: "7 of your last 9 plans paid", or nil before the second
+function ns.HourRecord()
+	local runs = ns.db and ns.db.hourRuns or {}
+	if #runs < 2 then return nil end
+	local paid = 0
+	for _, x in ipairs(runs) do if x.paid then paid = paid + 1 end end
+	return string.format("%d of your last %d plans paid.", paid, #runs)
+end
+-- the card's words for a finished run: title, lines, the line to copy
+function ns.HourWords(x)
+	local span = spanWords(x.mins)
+	local title = x.paid and string.format("Your %s paid", span) or string.format("Your %s came in under the plan", span)
+	local made = {}
+	if x.coin > 0 then made[#made + 1] = plain(x.coin) .. " in coin" end
+	if x.loot > 0 then made[#made + 1] = plain(x.loot) .. " in loot" end
+	if x.sales > 0 then made[#made + 1] = plain(x.sales) .. " in auction sales" end
+	local how = #made > 0 and (": " .. table.concat(made, ", ", 1, math.max(1, #made - 1)) ..
+		(#made > 1 and (" and " .. made[#made]) or "")) or ""
+	local took = ns.HoursMinutes and ns.HoursMinutes(x.secs) or (math.floor(x.secs / 60) .. " m")
+	local lines = {}
+	lines[#lines + 1] = x.est > 0 and string.format("The plan said about %s out in the world. You made %s in %s%s.", plain(x.est),
+		plain(x.made), took, how) or string.format("You made %s in %s%s.", plain(x.made), took, how)
+	if x.posted > 0 then
+		lines[#lines + 1] = (x.posted == 1 and "You posted 1 auction, which pays as it sells." or
+			string.format("You posted %d auctions, which pay as they sell.", x.posted)) ..
+			((x.later or 0) > 0 and string.format(" The plan put its posting, flips and crafts at about %s.", plain(x.later)) or "")
+	elseif (x.later or 0) > 0 then
+		lines[#lines + 1] = string.format("Posting, flips and crafts in the plan would add about %s as they sell.", plain(x.later))
+	end
+	local rec = ns.HourRecord()
+	if rec then lines[#lines + 1] = rec end
+	local line = x.est > 0 and string.format("My %s with Goldfang: the plan said %s, I made %s in %s. goldfang.gg", span,
+		plain(x.est), plain(x.made), took) or string.format("My %s with Goldfang: I made %s in %s. goldfang.gg", span, plain(x.made), took)
+	return title, lines, line
+end
+-- finish the run (time up, Done, or logout: `quiet` keeps the card for the next login). A run under HOUR_SHORT
+-- seconds is stopped, not counted
+function ns.HourFinish(quiet, stop)
+	local r = ns.HourRun()
+	if not r then return nil end
+	ns.db.hourRun = nil
+	local m = ns.HourMade(r, stop)
+	if m.secs < HOUR_SHORT then
+		if ns.Print and not quiet then ns.Print("the timed plan stopped before it really began, so it isn't counted.") end
+		return nil
+	end
+	local paid = r.est > 0 and m.made >= r.est * HOUR_PAID or (r.est <= 0 and (m.made > 0 or m.posted > 0))
+	local x = { t = r.t, c = r.c, mins = r.mins, secs = m.secs, est = r.est, later = r.later, made = m.made, paid = paid,
+		coin = m.coin, loot = m.loot, sales = m.sales, posted = m.posted }
+	ns.db.hourRuns = ns.db.hourRuns or {}
+	table.insert(ns.db.hourRuns, { t = x.t, c = x.c, mins = x.mins, secs = x.secs, est = x.est, made = x.made, paid = paid or nil })
+	while #ns.db.hourRuns > HOUR_RUNS do table.remove(ns.db.hourRuns, 1) end
+	if quiet then
+		ns.db.hourShow = x
+	else
+		ns.HourShow(x)
+	end
+	if ns.BountyCheck then pcall(ns.BountyCheck) end
+	return x
+end
+function ns.HourShow(x)
+	local title, lines, line = ns.HourWords(x)
+	if ns.Print then ns.Print(title .. ". " .. lines[1]) end
+	if ns.FunCard then ns.FunCard(title, lines, HOUR_ICON, line, true) end
+end
+-- time up: Fun.lua's OnUpdate asks, looked at every HOUR_LOOK seconds; at login, a run left from before is finished then
+local HOUR_LOOK, hourLooked = 2, -1000
+function ns.HourTick()
+	local now = GetTime and GetTime() or 0
+	if now - hourLooked < HOUR_LOOK then return end
+	hourLooked = now
+	local r = ns.db and ns.db.hourRun
+	if type(r) == "table" and time() >= (r.t or 0) + (r.mins or 60) * 60 and ns.HourRun() then ns.HourFinish() end
+end
+do
+	local f = CreateFrame("Frame")
+	pcall(f.RegisterEvent, f, "PLAYER_LOGOUT")
+	pcall(f.RegisterEvent, f, "PLAYER_ENTERING_WORLD")
+	f:SetScript("OnEvent", function(_, event, isLogin)
+		if not ns.db then return end
+		if event == "PLAYER_LOGOUT" then
+			if ns.HourRun() then pcall(ns.HourFinish, true) end
+			return
+		end
+		if isLogin and C_Timer and C_Timer.After then
+			C_Timer.After(8, function()
+				local r = ns.HourRun()
+				-- (a run the game closed on without a logout: what it made in its time, as far as the log has it)
+				if r and time() >= r.t + r.mins * 60 then pcall(ns.HourFinish) end
+				local x = ns.db.hourShow
+				if type(x) == "table" and ns.CharKey and x.c == ns.CharKey() then
+					ns.db.hourShow = nil
+					pcall(ns.HourShow, x)
+				end
+			end)
+		end
+	end)
+end
+-- the guide box's Gold tab row while a timed plan runs (Tracker.lua): kept HOUR_BOX_KEEP seconds, the box redraws often
+local HOUR_BOX_KEEP, hourBoxAt, hourBoxKept = 5, -1000, nil
+function ns.HourBoxRow()
+	local r = ns.HourRun()
+	if not r then return nil end
+	local t = GetTime and GetTime() or 0
+	if hourBoxKept and hourBoxKept.r == r and t - hourBoxAt < HOUR_BOX_KEEP then return hourBoxKept end
+	local m = ns.HourMade(r)
+	local left = math.max(0, math.ceil((r.t + r.mins * 60 - time()) / 60))
+	hourBoxAt = t
+	hourBoxKept = { r = r, icon = HOUR_ICON, text = string.format("Timed plan: %s so far, %d min left", plain(m.made), left),
+		tip = { "Your timed gold plan", r.est > 0 and string.format("The plan said about %s out in the world.", plain(r.est)) or nil,
+			"Coin, loot and auction sales count. When the time's up, a card shows whether the plan paid.",
+			"Click: the Gold page, to finish early" },
+		onClick = function() if ns.ShowDetails then ns.ShowDetails("gold") end end }
+	return hourBoxKept
+end
+
+-- ---------------------------------------------------------------- the raid lockout's best day
+-- a weekly reason to log in (2026-12-15, the engagement review's "weekly ritual for raid night", the owner: "build the
+-- measured version"): on the day of the raid lockout an item has sold best, measured across your region's auction
+-- houses over whole lockouts (wowgold.pricefeed.lockout: sent only when two or more agree), the guide box's Gold tab
+-- says which of yours to post today. The companion's plan.lockout, else the release's (ns.lockoutShipped). Nothing
+-- until the data says so: no guess about which day it is.
+local DAY_NAMES = { [0] = "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays", "Sundays" }
+local LOCKOUT_ICON = "Interface\\Icons\\INV_Potion_97"
+local LOCKOUT_KEEP = 30
+-- { resetDay, weeks, items = { [item] = { best, lift, weeks } } } or nil
+function ns.Lockout()
+	local lo = ns.data and ns.data.plan and ns.data.plan.lockout
+	if type(lo) == "table" and type(lo.items) == "table" then return lo end
+	local s = ns.lockoutShipped
+	if type(s) ~= "table" or type(s.i) ~= "table" then return nil end
+	local items = {}
+	for id, v in pairs(s.i) do items[id] = { best = v[1], lift = v[2], weeks = v[3] } end
+	return { resetDay = s.r or 1, weeks = s.w or 0, items = items }
+end
+-- today's day of the lockout, 0 the reset's weekday (UTC days, as the measure counts them)
+function ns.LockoutDay(lo)
+	local u = date("!*t", time())
+	local weekday = (u.wday + 5) % 7   -- (Monday 0, as Python counts)
+	return (weekday - ((lo and lo.resetDay) or 1)) % 7
+end
+-- what you hold that sells best today: { {item, n, lift, weeks}, ... } most lift first
+function ns.LockoutToday()
+	local lo = ns.Lockout()
+	if not lo then return {} end
+	local today, out = ns.LockoutDay(lo), {}
+	local count = C_Item and C_Item.GetItemCount
+	for id, v in pairs(lo.items) do
+		local n = (v.best == today and count) and (count(id, true) or 0) or 0
+		if n > 0 then out[#out + 1] = { item = id, n = n, lift = v.lift or 0, weeks = v.weeks or 0 } end
+	end
+	table.sort(out, function(a, b) if a.lift ~= b.lift then return a.lift > b.lift end return a.item < b.item end)
+	return out
+end
+local lockoutKept, lockoutAt = nil, -1000
+function ns.LockoutRow()
+	local t = GetTime and GetTime() or 0
+	if lockoutKept ~= nil and t - lockoutAt < LOCKOUT_KEEP then return lockoutKept or nil end
+	lockoutAt = t
+	local list = ns.LockoutToday()
+	if #list == 0 then lockoutKept = false; return nil end
+	local lo = ns.Lockout()
+	local names, tip = {}, { "The best day of the week to sell" }
+	local weeks, lift = 0, 0
+	for i, x in ipairs(list) do
+		local name = (ns.ItemName and ns.ItemName(x.item)) or ("item " .. x.item)
+		if i <= 2 then names[#names + 1] = string.format("%s x%d", name, x.n) end
+		weeks, lift = math.max(weeks, x.weeks), math.max(lift, x.lift)
+		tip[#tip + 1] = string.format("%s x%d: about %d%% over its usual price that week.", name, x.n, math.floor(x.lift * 100 + 0.5))
+	end
+	local day = DAY_NAMES[((lo.resetDay or 1) + ns.LockoutDay(lo)) % 7] or "today"
+	table.insert(tip, 2, string.format("In each of the last %d weeks since raids opened, these sold best on %s across " ..
+		"your region's auction houses, measured from their prices each day.", weeks, day))
+	tip[#tip + 1] = "Click: your Post tab at the auction house, or raid prep on Details > Market."
+	lockoutKept = { icon = LOCKOUT_ICON, tip = tip,
+		text = "Sells best today: " .. table.concat(names, ", ") .. (#list > 2 and string.format(" and %d more", #list - 2) or ""),
+		onClick = function()
+			if ns.AHIsOpen and ns.AHIsOpen() and ns.AHTab then ns.AHTab("post")
+			elseif ns.ShowDetails then ns.ShowDetails("market") end
+		end }
+	return lockoutKept
+end
+function ns.LockoutRowReset() lockoutKept, lockoutAt = nil, -1000 end   -- (tests)
+
+-- the Gold page's rows under the plan: start it, how it's going, the record
+function ns.HourRows(items, p)
+	local r = ns.HourRun()
+	if r then
+		local m = ns.HourMade(r)
+		local left = math.max(0, math.ceil((r.t + r.mins * 60 - time()) / 60))
+		items[#items + 1] = { title = string.format("Running: %d of %d minutes, %s so far", math.min(r.mins, r.mins - left), r.mins, plain(m.made)),
+			sub = (r.est > 0 and string.format("The plan said about %s out in the world. ", plain(r.est)) or "") ..
+				"Click when you're done to see how it went.",
+			icon = HOUR_ICON, pill = left .. " min left", pillStyle = "info", click = "Click: done, show how it went",
+			onClick = function()
+				ns.HourFinish()
+				if ns.RefreshDetails then ns.RefreshDetails() end
+			end }
+	elseif p and #p.steps > 0 and p.total > 0 then
+		items[#items + 1] = { title = "Start this plan", icon = HOUR_ICON,
+			sub = "Goldfang counts what you make while it runs, then shows whether the plan paid.",
+			click = "Click: start the clock", onClick = function()
+				ns.HourStart(p.mins)
+				if ns.RefreshDetails then ns.RefreshDetails() end
+			end }
+	end
+	local rec = ns.HourRecord()
+	if rec then items[#items + 1] = { text = GREY .. "Your timed plans: " .. rec:sub(1, 1):lower() .. rec:sub(2) .. "|r" } end
+end
+
+-- ---------------------------------------------------------------- the first look
+-- the setup ends on your own numbers (2026-12-15, the engagement review: "a first look card closes the setup with three
+-- numbers that work without the companion"): your gold, what your bags would fetch on the auction house against what a
+-- vendor pays, and your next mount in gold and hours. A card once a character, after the welcome and the tour.
+-- GoldfangDB.firstLook[character] = when it was shown
+local LOOK_ICON = "Interface\\Icons\\INV_Misc_Bag_10"
+local function lookGold(c)   -- (whole gold, else whole silver: "12g", "70s", "8c")
+	c = c or 0
+	if c <= 0 then return nil end
+	if c >= 10000 then return roundGold(c) end
+	return c >= 100 and (math.floor(c / 100 + 0.5) .. "s") or (math.floor(c) .. "c")
+end
+function ns.FirstLookLines()
+	local lines = {}
+	local have = lookGold(GetMoney and GetMoney() or 0)
+	lines[#lines + 1] = have and ("You have " .. have .. ".") or "You have no gold yet: your first quests pay some."
+	local list, total = {}, 0
+	if ns.BagsForAH then list, total = ns.BagsForAH() end
+	if list and #list > 0 and (total or 0) > 0 then
+		local vendor = 0
+		for _, x in ipairs(list) do vendor = vendor + ((ns.VendorPrice and ns.VendorPrice(x.item)) or 0) * (x.qty or 0) end
+		lines[#lines + 1] = string.format("Your bags hold about %s of things to sell on the auction house, where a vendor " ..
+			"would pay %s.", lookGold(total), lookGold(vendor) or "nothing")
+	else
+		lines[#lines + 1] = "Nothing in your bags sells for clearly more on the auction house than at a vendor yet."
+	end
+	local m = ns.MountProgress and ns.MountProgress()
+	if m and m.target then
+		local s = m.what and string.format("Your %s at level %d needs about %s.", m.what, m.level, roundGold(m.target))
+			or string.format("Your next mount, at level %d, needs about %s.", m.level, roundGold(m.target))
+		local h = ns.MountHoursWords and ns.MountHoursWords(m, true)
+		lines[#lines + 1] = h and (s .. " " .. h) or s
+	end
+	return lines
+end
+function ns.FirstLook(force)
+	if not ns.db then return nil end
+	ns.db.firstLook = ns.db.firstLook or {}
+	local me = ns.CharKey and ns.CharKey() or "?"
+	if ns.db.firstLook[me] and not force then return nil end
+	if ns.IsBank and ns.PlayerName and ns.IsBank(ns.PlayerName()) then return nil end   -- (a bank character: no mount)
+	ns.db.firstLook[me] = time()
+	local lines = ns.FirstLookLines()
+	lines[#lines + 1] = "Details > Gold has your mount money, a gold plan for the time you have and what to sell."
+	return ns.FunCard and ns.FunCard("Your first look", lines, LOOK_ICON, nil, true)
+end
+
 -- ---------------------------------------------------------------- class farms
 -- Level 60 farms players report for your class (2026-12-08, the gold methods update, approved by the owner: optional
 -- suggestions, "reported by players, not measured", with the last nerf; GoldMethods.lua, from wowgold/goldmethods.py,
@@ -845,7 +1328,59 @@ function ns.ClassFarms(cls, level)
 	return out
 end
 
--- your own rate in a dungeon (its zone, lower case): { gph, hours, runs } from the companion's measured dungeon runs
+-- a zone's name is the farm's (lower case), or one of its wings ("Dire Maul - North" for "dire maul")
+local function farmZone(z, zone)
+	if type(z) ~= "string" then return false end
+	z = z:lower()
+	return z == zone or z:sub(1, #zone + 1) == zone .. " "
+end
+
+-- your own rate there from Goldfang's own log, without the companion (2026-12-15, the engagement review: "label each
+-- class farm your measured rate or reported range"; the companion's measured runs were the only source): the minutes
+-- this character spent in that dungeon (Activity's minute rows, d = 1 and the dungeon's name), the coin in them, and
+-- the loot looted there at what it sells for. Kept till either log grows. { gph, hours, visits } or nil
+local OWN_GAP = 600    -- inside again this long after your last minute there: another visit
+local ownKept = {}
+local function ownRate(zone)
+	local db = ns.db
+	if not (db and ns.MinuteRow and ns.LootRow and ns.CharKey) then return nil end
+	local mins, loot = db.minutes or {}, db.loot or {}
+	local mine = ns.CharKey()
+	local key = #mins .. ":" .. #loot .. ":" .. mine
+	local k = ownKept[zone]
+	if k and k.key == key then return k.r end
+	local secs, money, visits, last = 0, 0, 0, nil
+	for _, row in ipairs(mins) do
+		-- (a cheap look first: only rows in a dungeon, ";1" after the zone, and this character's)
+		if type(row) ~= "string" or (row:find(mine, 1, true) and row:lower():find(zone, 1, true)) then
+			local m = ns.MinuteRow(row)
+			if m and m.c == mine and m.d == 1 and farmZone(m.z, zone) then
+				secs, money = secs + (m.f or 0), money + (m.m or 0)
+				if not last or (m.t or 0) - last > OWN_GAP then visits = visits + 1 end
+				last = m.t or last
+			end
+		end
+	end
+	local worth = 0
+	if secs > 0 then
+		for _, row in ipairs(loot) do
+			if type(row) ~= "string" or (row:find(mine, 1, true) and row:lower():find(zone, 1, true)) then
+				local l = ns.LootRow(row)
+				if l and l.c == mine and farmZone(l.z, zone) then
+					for id, q in pairs(l.items or {}) do worth = worth + q * ns.LootValue(tonumber(id) or id) end
+				end
+			end
+		end
+	end
+	local hours = secs / 3600
+	local made = math.max(0, money) + worth
+	local r = (hours >= FARM_MEASURED_H and made > 0) and { gph = made / hours, hours = hours, visits = visits, own = true } or nil
+	ownKept[zone] = { key = key, r = r }
+	return r
+end
+
+-- your own rate in a dungeon (its zone, lower case): { gph, hours, runs } from the companion's measured dungeon runs,
+-- else { gph, hours, visits, own = true } from Goldfang's own log (ownRate)
 function ns.ClassFarmMeasured(zone)
 	local me = ns.PlayerName and ns.PlayerName()
 	local a = me and ns.data and ns.data.plan and ns.data.plan.advice and ns.data.plan.advice[me]
@@ -856,10 +1391,16 @@ function ns.ClassFarmMeasured(zone)
 			end
 		end
 	end
-	return nil
+	return ownRate(zone)
 end
 
 local farmOpen = {}
+-- what a measured rate is over: "3 runs, 1.5 h" (the companion's runs) or "2 visits, 1.5 h" (Goldfang's own log)
+local function farmSpan(m)
+	local n, word = m.runs or m.visits or 0, m.runs and "run" or "visit"
+	if n <= 0 then return string.format("%.1f h", m.hours) end
+	return string.format("%d %s%s, %.1f h", n, word, n == 1 and "" or "s", m.hours)
+end
 local function range(f)
 	return (f.low == f.high or not f.high) and string.format("%dg", f.low or 0) or string.format("%d-%dg", f.low, f.high)
 end
@@ -870,17 +1411,17 @@ function ns.ClassFarmItems(items)
 		for i = #farms, 1, -1 do if farms[i].zone == "blackrock depths" then table.remove(farms, i) end end
 	end
 	if #farms == 0 then return end
-	items[#items + 1] = { header = "Farms for your class", note = "reported by players; your own rate once measured" }
+	items[#items + 1] = { header = "Farms for your class", note = "reported by players; your own rate after half an hour there" }
 	for _, f in ipairs(farms) do
 		local key = f.cls .. ":" .. f.title
 		local m = ns.ClassFarmMeasured(f.zone)
 		local said = string.format("Players report ~%s an hour", range(f))
 		local lines = { f.where, "Needs: " .. f.needs, "Last nerf: " .. f.nerf, "Risk: " .. f.risk }
 		if f.more ~= "" then lines[#lines + 1] = f.more end
-		lines[#lines + 1] = m and string.format("Your own runs: ~%s an hour (measured, %d run%s, %.1f h). %s", plain(m.gph),
-			m.runs, m.runs == 1 and "" or "s", m.hours, said) or (said .. ", not measured")
+		lines[#lines + 1] = m and string.format("Your measured rate: ~%s an hour over %s. %s.", plain(m.gph), farmSpan(m), said)
+			or (said .. ". Goldfang measures your own rate once you've spent half an hour there")
 		items[#items + 1] = { title = f.title,
-			sub = m and string.format("Your own runs: %d, %.1f h (measured) · players report ~%s/h", m.runs, m.hours, range(f))
+			sub = m and string.format("Your measured rate, over %s · players report ~%s/h", farmSpan(m), range(f))
 				or f.where,
 			value = m and ("~" .. ns.UI.Coin(m.gph, true) .. "/h") or ("~" .. range(f) .. "/h"),
 			pill = m and "measured" or "reported", pillStyle = m and "good" or "mute",
@@ -892,6 +1433,45 @@ function ns.ClassFarmItems(items)
 		if farmOpen[key] then
 			for i = 2, #lines do items[#items + 1] = { title = "   " .. lines[i], dim = true } end
 		end
+	end
+end
+
+-- your rate beat what players report (2026-12-15, the engagement review: "show a card when your rate beats the
+-- reported one"): a card once a farm and character, when you're back out of the dungeon, with a line to copy; the chat
+-- line shows either way. GoldfangDB.farmBeat["character|farm"] = the rate it was shown at
+local FARM_ICON = "Interface\\Icons\\INV_Misc_Coin_02"
+function ns.FarmBeatCheck()
+	if not ns.db or (ns.InstanceKind and ns.InstanceKind()) then return nil end   -- (outside: after the run)
+	ns.db.farmBeat = ns.db.farmBeat or {}
+	local mine = ns.CharKey and ns.CharKey() or "?"
+	for _, f in ipairs(ns.ClassFarms()) do
+		local k = mine .. "|" .. f.title
+		local m = not ns.db.farmBeat[k] and f.high and ns.ClassFarmMeasured(f.zone)
+		if m and m.gph > f.high * 10000 then
+			ns.db.farmBeat[k] = math.floor(m.gph)
+			local said = string.format("Your %s runs make about %s an hour, more than the %s an hour players report.",
+				f.title, roundGold(m.gph), range(f))
+			if ns.Print then ns.Print(said) end
+			if ns.FunCard then
+				ns.FunCard("Your rate beats the reports", {
+					string.format("Your %s runs make about %s an hour, measured over %s. Players report %s an hour.",
+						f.title, roundGold(m.gph), farmSpan(m), range(f)),
+					"Details > Where gold pays has the farm, what it needs and its risks." }, FARM_ICON,
+					string.format("My %s runs make about %s an hour, measured by Goldfang (players report %s). goldfang.gg",
+						f.title, roundGold(m.gph), range(f)))
+			end
+			return k
+		end
+	end
+	return nil
+end
+do
+	local ev = CreateFrame and CreateFrame("Frame")
+	if ev then
+		ev:RegisterEvent("PLAYER_ENTERING_WORLD")
+		ev:SetScript("OnEvent", function()
+			if C_Timer and C_Timer.After then C_Timer.After(5, function() pcall(ns.FarmBeatCheck) end) end
+		end)
 	end
 end
 
@@ -958,6 +1538,7 @@ function ns.GoldItems()
 	if #p.steps == 0 then
 		items[#items + 1] = { text = ns.HourEmptyText() }
 	end
+	ns.HourRows(items, p)
 	for i, s in ipairs(p.steps) do
 		items[#items + 1] = { title = string.format("%d. %s", i, s.title), sub = string.format("%d min%s", s.mins,
 			(s.sub and s.sub ~= "") and (" · " .. s.sub) or ""), value = s.gold and s.gold > 0 and ns.UI.Coin(s.gold, true) or nil,

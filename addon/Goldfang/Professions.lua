@@ -324,6 +324,10 @@ function ns.ProfessionItems()
 			items[#items + 1] = { title = GREY .. "Your climb|r", sub = (ns.data and ns.data.plan)
 				and "the next steps at your prices and what you have" or "the Goldfang companion plans the cheapest path at your prices",
 				click = "Click: this profession's page.", onClick = function() ns.ShowProfession(pname) end }
+			-- (and where to get it, by clicking: 2026-12-15, the addon-only review)
+			if not (ns.data and ns.data.plan) and ns.CompanionRow and ns.CompanionPromptOn and ns.CompanionPromptOn() then
+				items[#items + 1] = ns.CompanionRow()
+			end
 		end
 	end
 	return items

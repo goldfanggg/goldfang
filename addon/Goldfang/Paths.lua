@@ -492,6 +492,7 @@ local function pop(hf, hc)
 end
 
 local ROUTE_KEEP = 200
+local ON_ROUTE = 2      -- squares: this close to a route found to the same place, you're on it (its rest is your route)
 -- a route's line (below, walkedLine): worked out with its route, a frame at a time as it is, and kept as long as it is
 local walkedLine
 local smoothed = setmetatable({}, { __mode = "k" })   -- route (PathRoute's) -> its line
@@ -595,6 +596,33 @@ function ns.PathRoute(map, fx, fy, tx, ty, later)
 	local key = s .. ":" .. t
 	local hit = rc.r[key]
 	if hit ~= nil then return hit or nil end
+	-- on a route already found to the same place: what's left of it from its point nearest you, not a new search. The
+	-- key is your square, so each square you walked into searched again, the arrow's and the map's leg from you alike,
+	-- while you walked the route it had found (2026-12-15, the speed check: questing in a camp +32%; the owner: "wouldn't
+	-- that fix reduce the amount of things happening if they all read from the same source rather than calculating
+	-- multiple times?")
+	local tail = rc.toT and rc.toT[t]
+	if tail and tail.route and #tail.route >= 3 then
+		local r, bi, bd = tail.route, nil, nil
+		for i = 1, #r do
+			local d = (r[i].x - fx) ^ 2 + (r[i].y - fy) ^ 2
+			if not bd or d < bd then bi, bd = i, d end
+		end
+		if bd and bd <= (ON_ROUTE * 100 / GRID) ^ 2 and bi < #r - 1 then
+			local sl = tail.sl[bi]
+			if not sl then
+				sl = {}
+				for i = bi, #r do sl[#sl + 1] = r[i] end
+				tail.sl[bi] = sl
+			end
+			return sl
+		end
+	end
+	local function found(out)   -- (the newest route to each place: the next squares along it read from it)
+		if not out then return end
+		rc.toT = rc.toT or {}
+		rc.toT[t] = { route = out, sl = {} }
+	end
 	if later and ns.WalkLater and ns.WalkPause then
 		local job = "path:" .. map .. ":" .. key
 		if not ns.WalkBusy(job) then
@@ -606,9 +634,10 @@ function ns.PathRoute(map, fx, fy, tx, ty, later)
 				expanded = n or 0
 				local kept = routes[map]
 				if kept and kept.g == g then
-					if kept.n >= ROUTE_KEEP then kept.r, kept.n = {}, 0 end   -- (full: started again, so it's kept)
+					if kept.n >= ROUTE_KEEP then kept.r, kept.n, kept.toT = {}, 0, nil end   -- (full: started again, so it's kept)
 					kept.n = kept.n + 1
 					kept.r[key] = out or false
+					if kept == rc then found(out) end
 				end
 				if type(later) == "function" then later() end
 			end)
@@ -618,6 +647,7 @@ function ns.PathRoute(map, fx, fy, tx, ty, later)
 	local out, n = search(g, s, t, straight)
 	expanded = n
 	if rc.n < ROUTE_KEEP then rc.n = rc.n + 1; rc.r[key] = out or false end
+	found(out)
 	return out
 end
 

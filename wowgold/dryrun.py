@@ -1723,6 +1723,13 @@ def run(addon_dir: Path, sv: Path | None, char: tuple[str, str] = ("Tarn", "Embe
     if svp:
         step("SavedVariables", svp.read_text(encoding="utf-8"))
         L.execute("if type(GoldfangDB) == 'table' then GoldfangDB.speed = nil end")   # (the game's own, not this run's)
+        # (and its What's new seen as this build's own version: a window that opens once a version isn't play. 2026-12-15,
+        # the 0.29.94 speed check: the owner's saved data had seen 0.29.93, so only the new build opened What's new at
+        # login and /gf today counted it, +755%; every version gets the same login now)
+        import re as _re
+        _v = _re.search(r"## Version: *(\S+)", (src / "Goldfang.toc").read_text(encoding="utf-8"))
+        if _v:
+            L.execute(f"if type(GoldfangDB) == 'table' and GoldfangDB.whatsNewSeen then GoldfangDB.whatsNewSeen = '{_v.group(1)}' end")
     if play:   # (what the character holds and has chosen, there from login)
         setup_play(L, play)
     ns = L.table()

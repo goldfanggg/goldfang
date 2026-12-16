@@ -49,11 +49,20 @@ function ns.ClassQuestItems()
 		elseif x.from > level then pill, style = "at " .. x.from, "mute"
 		else pill, style = "later", "mute" end
 		local sub = "level " .. x.lvl
-		if not x.done then
-			local _, s = ns.GuideText({ k = x.inLog and "c" or "a", q = x.q, leg = 0 }, nil)
-			if s and s ~= "" then sub = sub .. " · " .. s end
+		if x.dungeon then
+			-- (a class quest the route leaves to a dungeon's run: its part is done inside, Details > Dungeons has the run)
+			if not (x.done or x.inLog) then pill, style = "dungeon", "info" end
+			items[#items + 1] = { title = x.name, sub = sub .. " · part of it is inside " .. x.dungeon, pill = pill, pillStyle = style,
+				tip = string.format("Something this quest needs is only found inside %s, so the guide plans it with that " ..
+					"dungeon's run.", x.dungeon), click = "Click: Details > Dungeons",
+				onClick = function() if ns.ShowDetails then ns.ShowDetails("dungeons") end end }
+		else
+			if not x.done then
+				local _, s = ns.GuideText({ k = x.inLog and "c" or "a", q = x.q, leg = 0 }, nil)
+				if s and s ~= "" then sub = sub .. " · " .. s end
+			end
+			items[#items + 1] = { title = x.name, sub = sub, pill = pill, pillStyle = style }
 		end
-		items[#items + 1] = { title = x.name, sub = sub, pill = pill, pillStyle = style }
 	end
 	return items
 end

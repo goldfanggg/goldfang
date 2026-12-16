@@ -72,6 +72,25 @@ local function npcID()
 	return tonumber(g:match("^%a+%-%d+%-%d+%-%d+%-%d+%-(%d+)"))
 end
 
+-- What this merchant charges, written down for the companion (2026-12-15, the owner: "yes build the vendor price check";
+-- Blizzard changed vendor prices on 2026-12-07 without a word in the notes): GoldfangDB.merchantSeen[item] =
+-- "price:stack:time:npc", the price as shown to you (your reputation's discount in it). One visit's items share a time,
+-- so the companion can tell the visit's discount from a changed price (wowgold.vendorcheck). Items that cost honor or
+-- tokens are left out. Read-only: the merchant's list, nothing bought.
+local function noteSeen()
+	if not (merchantOpen and ns.db and GetMerchantNumItems) then return end
+	ns.db.merchantSeen = ns.db.merchantSeen or {}
+	local seen, t, npc = ns.db.merchantSeen, time(), npcID() or 0
+	for i = 1, GetMerchantNumItems() or 0 do
+		local id, price, stack = merchantItem(i)
+		local extra = GetMerchantItemCostInfo and GetMerchantItemCostInfo(i)
+		if id and type(price) == "number" and not secret(price) and price > 0 and not (type(extra) == "number" and extra > 0) then
+			seen[id] = string.format("%d:%d:%d:%d", price, (type(stack) == "number" and stack > 0) and stack or 1, t, npc)
+		end
+	end
+end
+ns.NoteMerchantSeen = noteSeen   -- (tests)
+
 -- vendor flips this merchant sells but has none of right now (limited stock: one at a time, restocked on a timer)
 local soldOut = {}
 
@@ -354,6 +373,7 @@ f:SetScript("OnEvent", function(_, event, kind)
 	if event == "PLAYER_INTERACTION_MANAGER_FRAME_SHOW" or event == "PLAYER_INTERACTION_MANAGER_FRAME_HIDE" then
 		if not T or kind ~= T.Merchant then return end
 		merchantOpen = event == "PLAYER_INTERACTION_MANAGER_FRAME_SHOW"
+		if merchantOpen and C_Timer then C_Timer.After(1, function() pcall(noteSeen) end) end   -- (its list filled in)
 		if merchantOpen then
 			if ns.db.settings.vendorPanel ~= false then show() end
 		elseif panel then

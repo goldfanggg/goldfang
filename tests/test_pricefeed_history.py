@@ -49,6 +49,9 @@ def test_the_feeds_trends_are_the_companions_own(tmp_path, monkeypatch):
 
 
 def test_the_feed_carries_each_houses_history_and_the_companion_reads_it(tmp_path, monkeypatch):
+    # (raids not open yet, whatever today is: the pre-raid price is then the last week's median. From 2026-12-15 the
+    # test's week fell after the real Dec 9 and its "base" was an hour's price)
+    monkeypatch.setattr(A, "RAID_UNLOCK", dt.datetime.fromtimestamp(NOW, dt.timezone.utc).date() + dt.timedelta(days=30))
     con = connect(tmp_path / "feed.sqlite")
     _hourly(con, 114, PRICES)
     # the daily medians: the last two days each run; days before then as they were recorded

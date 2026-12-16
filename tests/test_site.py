@@ -80,3 +80,54 @@ def test_the_site_offers_the_version_it_is_told_and_hides_later_changelog_entrie
     assert S.version() == "0.29.69"
     vers = re.findall(r'class="ver">([^<]+)', S.changelog())
     assert vers[0] == "0.29.69" and all(S._vkey(v) <= S._vkey("0.29.69") for v in vers)
+
+
+def test_the_review_s_site_changes(tmp_path):
+    """2026-12-15, the website review: the hero says what Goldfang is beside a screenshot; light pictures with their
+    sizes; a wide share card; the companion card with its anchor, reason and facts; the leaderboard's invitation; the
+    dashboard shown to visitors; the changelog from the What's new lines"""
+    out = S.build(tmp_path / "site")
+    pages = {p.name: p.read_text(encoding="utf-8") for p in out.glob("*.html")}
+    home = pages["index.html"]
+    h1 = re.search(r"<h1>(.*?)</h1>", home, re.S).group(1)
+    assert "addon" in h1 and "WoW Forever" in h1 and 'src="hero-shot.webp"' in home
+    assert "WoW Forever" in re.search(r"<title>(.*?)</title>", home).group(1)
+    for name in ("index.html", "guide.html"):   # (the PNGs only behind a click)
+        assert not re.search(r'<img[^>]+src="shots/[^"]+\.png"', pages[name]), name
+        for img in re.findall(r"<img [^>]*>", pages[name]):
+            assert 'width="' in img and 'height="' in img, img
+    assert len(re.findall(r'<img [^>]*src="store/[^"]+\.jpg"[^>]*loading="lazy"', home)) == len(S.SHOTS)
+    from PIL import Image
+    with Image.open(out / S.SHARE_CARD) as im:
+        assert im.size == S.SHARE_SIZE == (1200, 630)
+    for name, text in pages.items():
+        assert f'content="{S.SITE}/{S.SHARE_CARD}"' in text and 'og:image:width" content="1200"' in text, name
+    dl = pages["download.html"]
+    card = re.search(r'<div class="card companion" id="companion">(.*?)</ol>', dl, re.S).group(1)
+    assert 'class="btn primary" href="downloads/GoldfangCompanionSetup-' in card
+    assert "shipped with your version" in card and "Sharing is off unless you turn it on." in card
+    assert re.search(r"about \d+ MB", card) and "small" not in card
+    assert "Run anyway" in dl and "isn't commonly downloaded" in dl
+    assert 'href="download.html#companion"' in home and 'href="download.html#companion"' in pages["leaderboard.html"]
+    assert 'id="lb-invite" hidden' in pages["leaderboard.html"]
+    js = (out / "leaderboard.js").read_text(encoding="utf-8")
+    assert f"var INVITE_UNDER = {S.BOARD_INVITE_UNDER};" in js and "invite.hidden" in js
+    if S.DASHBOARD:
+        assert 'href="download.html#companion"' in pages["me.html"] and "It needs no account" in pages["me.html"]
+    log = pages["changelog.html"]
+    assert "PLAN_SHOP" not in log and "Unreleased" not in log and f"{S.LINKS['github']}/blob/main/CHANGELOG.md" in log
+    v = S.version()
+    if v in S.whats_new():
+        assert html_line(S.whats_new()[v][0]) in log
+
+
+def html_line(s):
+    import html
+    return html.escape(S.sentence(s))
+
+
+def test_whats_new_reads_the_addon_s_lines_and_the_archive():
+    news = S.whats_new()
+    assert news["0.24.4"][0].startswith("A welcome for new characters")   # (site/whatsnew-older.json)
+    assert all(isinstance(x, str) and x and '\\"' not in x for ls in news.values() for x in ls)
+    assert S.sentence("Ends here") == "Ends here." and S.sentence("Done?") == "Done?"

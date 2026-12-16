@@ -89,8 +89,8 @@ end
 -- a character's first questions (2026-11-25, the owner, "1/2/3/4/6 are good to go", approving "Ask Fast / Balanced /
 -- Gold / Completionist, dungeons and group quests on a new character's first login (today it silently defaults to
 -- Gold)"; the same day, the paths collapsed: "Levelling or Completionist?", then "Help with mount money?"): with the
--- guide on and no route saved for this character, the box asks for one, then Mount money, then "Dungeon quests?" and
--- "Group quests?" if they've not been answered (those two are for all your characters). Until then the guide goes the
+-- guide on and no route saved for this character, the box asks for one, then Mount money (dungeon and group quests
+-- are asked as they come up, since 2026-12-15). Until then the guide goes the
 -- Levelling way, Mount money off. A character set up before (a route saved, or asked before) isn't asked again, except
 -- Mount money when it's never been answered (a Completionist from before the toggle). guideSetup[me]: nil not looked at
 -- yet, false being asked, true done. The question, or nil:
@@ -131,7 +131,6 @@ function ns.GuideFirstAsk()
 		if money == nil then return moneyQuestion() end
 		return nil
 	end
-	local function after() if ns.GuideChanged then ns.GuideChanged() end end
 	if not saved then
 		local answers = {}
 		for _, p in ipairs(FIRST_PATHS) do
@@ -142,28 +141,8 @@ function ns.GuideFirstAsk()
 			sub = "For this character. Change it any time: " .. ns.SettingPath("guide", "Route") .. "." }
 	end
 	if money == nil then return moneyQuestion() end
-	local s = ns.db.settings
-	if s.dungeonQuests == nil then
-		return { kind = "dungeons", title = "Dungeon quests?",
-			sub = "Quests done inside a dungeon, with a group. For all your characters; " ..
-				ns.SettingPath("guide", "Dungeon quests") .. " changes it.",
-			answers = { { text = "Yes", hint = "include them", choose = function() ns.GuideDungeonChoice(true) end },
-				{ text = "No", hint = "solo questing only", choose = function() ns.GuideDungeonChoice(false) end } } }
-	end
-	if s.groupQuests == nil then
-		local function choose(yes)
-			return function()
-				s.groupQuests = yes
-				ns.GuideInvalidate()
-				after()
-			end
-		end
-		return { kind = "group", title = "Group quests?",
-			sub = "Elite quests made for a group. For all your characters; " .. ns.SettingPath("guide", "Group quests") ..
-				" changes it.",
-			answers = { { text = "Yes", hint = "keep them, asked once each as you come to one", choose = choose(true) },
-				{ text = "No", hint = "leave them out: a route planned for solo questing", choose = choose(false) } } }
-	end
+	-- (dungeon and group quests aren't asked here since 2026-12-15, the engagement review: the box asks when the first
+	-- dungeon quest comes up, GuideDungeonAsk, and each group quest as you come to it, GuideGroupAsk)
 	S[me] = true
 	return nil
 end

@@ -90,6 +90,26 @@ end
 
 local function flipsItems(me)
 	local items, d = {}, ns.data
+	-- vendor prices that changed, seen at merchants (wowgold.vendorcheck, 2026-12-15: Blizzard changes them without notes)
+	local vc = d.plan.vendorChanged
+	local function coin(c)   -- (5g, 2g 40s, 25s, 8s 50c, 90c: no zeros)
+		local g, s, k = math.floor(c / 10000), math.floor(c / 100) % 100, c % 100
+		if g > 0 then return s > 0 and string.format("%dg %ds", g, s) or (g .. "g") end
+		if s > 0 then return k > 0 and string.format("%ds %dc", s, k) or (s .. "s") end
+		return k .. "c"
+	end
+	if type(vc) == "table" and #vc > 0 then
+		items[#items + 1] = { header = "Vendor prices that changed", note = "seen at merchants" }
+		for _, x in ipairs(vc) do
+			local up = (x.now or 0) > (x.was or 0)
+			items[#items + 1] = { item = x.item, showItem = true, title = name(x.item),
+				sub = string.format("A vendor now charges %s, %s from %s. Your flips and crafting plans use the new price.",
+					coin(x.now or 0), up and "up" or "down", coin(x.was or 0)),
+				pill = up and "up" or "down", pillStyle = up and "warn" or "good",
+				tip = "Prices before any reputation discount. Goldfang reads them from merchants you open, so a change shows " ..
+					"once you've visited one that sells it." }
+		end
+	end
 	local fr = d.plan.flipResults
 	items[#items + 1] = { header = "Did your flips pay?", note = string.format("last %d days", (fr and fr.days) or 14) }
 	if fr and fr.bought and fr.bought > 0 then

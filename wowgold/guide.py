@@ -1355,7 +1355,9 @@ def class_legs(quests: dict, npcs: dict, objects: dict, items: dict, zones: dict
             steps.append(f"t{ids}")
         if steps:
             legs.append({"zone": zone or 0, "cls": cq[order[0][0]]["cls"], "steps": steps,
-                         "lvl": min(lvl(q) for q in members)})
+                         "lvl": min(lvl(q) for q in members),
+                         # (any of its quests limited to races in the data: those say whose it is, not its zone)
+                         "raced": any((cq[q].get("races") or 0) > 0 for q in members)})
     legs.sort(key=lambda g: (g["lvl"], g["cls"]))
     return legs
 
@@ -1664,7 +1666,10 @@ def build_steps(db: dict, factions=("H",), paths=PATHS) -> dict[str, str]:
         everything = guide_quests(db, f)
         classes = []
         for leg in class_legs(everything, npcs, objects, items, zones):
-            classes += [f"z{leg['zone']}", f"k{leg['cls']}"] + leg["steps"]
+            # (a class leg in a race's starting zone is that race's: Forever's Skyborne class quests on Zephras Isle have
+            # no race in the data, and a Tauren warrior's Class quests listed The Warrior's Path there; 2026-12-15)
+            race = not leg.get("raced") and STARTERS.get(f, {}).get(zones.get(leg["zone"]) or "")
+            classes += [f"z{leg['zone']}"] + ([f"r{race}"] if race else []) + [f"k{leg['cls']}"] + leg["steps"]
         routes, ways = built[(f, tuple(paths), False)]
         out_q = {q for q, x in (db.get("quests") or {}).items() if NOT_LEVELLING.match(str(x.get("name") or ""))}
         routes = {k: drop_quests(" ".join(v), out_q).split() for k, v in routes.items()}

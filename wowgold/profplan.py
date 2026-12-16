@@ -641,6 +641,41 @@ def _plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None
     if seg:
         close_milestone()   # stopped between milestones (a cap, a level): the crafts up to there
 
+    # what the same climb costs the usual way (2026-12-15, the owner: the companion's features as reasons to get it, the
+    # saving first): every material bought at your realm's prices, each point the recipe whose bought mats cost least
+    # a point (its fee to learn it included), and what you make sold to a vendor. Same start, same end, same rank fees:
+    # the plan's net less this is what reselling at the market's pace, your own stock and the drops on your way save
+    usual = sum(t.get("fee") or 0 for t in training if t.get("cap"))
+    known_u = set(info["spells"]) | free_spells(T, R, line)
+    buy_cost = {}
+    for sp, r in recipes.items():
+        c = 0.0
+        for i, q in R[sp]["reagents"]:
+            s2 = sale(i)
+            if s2 is None:
+                c = None
+                break
+            c += s2 * q
+        if c is not None:
+            buy_cost[sp] = c - (r["vendor"] or 0) * r["q"]
+    for s in range(info["rank"], skill):
+        best_u = None
+        for sp, c in buy_cost.items():
+            r = recipes[sp]
+            if sp not in known_u and not (r["fee"] and r["fee"][1] <= s):
+                continue
+            ch = _chance(r["th"], s)
+            if ch <= 0:
+                continue
+            pp = c / ch + (r["fee"][0] if sp not in known_u else 0)
+            if best_u is None or pp < best_u[0]:
+                best_u = (pp, sp)
+        if best_u is None:
+            usual = None   # (the usual way can't get there from what's priced: no figure)
+            break
+        usual += best_u[0]
+        known_u.add(best_u[1])
+
     path = [{"item": recipes[sp]["item"], "name": names.get(recipes[sp]["item"]), "n": int(math.ceil(n))}
             for sp, n in crafts.items() if n >= 0.5]
     mats = sorted(({"item": i, "name": names.get(i), "qty": int(math.ceil(q)), "vendor": bool(vbuy.get(i))}
@@ -674,6 +709,8 @@ def _plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None
             keep.append({"item": i, "name": names.get(i), "need": int(math.ceil(q)), "zones": zones})
     if keep:
         out["keep"] = keep
+    if usual is not None and skill > info["rank"]:
+        out["usual"] = int(round(usual))
     if changed:
         out["changed"] = changed
     # your stock of this profession's reagents the climb leaves unused (2026-12-08, the owner: "now I have the meat but

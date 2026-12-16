@@ -165,6 +165,11 @@ CREATE TABLE IF NOT EXISTS hoard_finds (install TEXT, cid TEXT, item INTEGER, t 
                                         PRIMARY KEY (install, cid, item)) WITHOUT ROWID;
 -- installs the owner left out of everything shared (--block; its family with it), 2026-12-01
 CREATE TABLE IF NOT EXISTS blocked (install TEXT PRIMARY KEY, t INTEGER, why TEXT) WITHOUT ROWID;
+-- companions in use (2026-12-15, the owner: "add the count"): a day's count of installs that fetched the price feed, and
+-- how many of them shared in the two days before. feed_seen keeps today's keyed hashes only, so an install counts once a
+-- day; yesterday's go when today's first fetch comes. No install ids or addresses are kept
+CREATE TABLE IF NOT EXISTS feed_days (day INTEGER PRIMARY KEY, n INTEGER, sharing INTEGER) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS feed_seen (day INTEGER, h TEXT, PRIMARY KEY (day, h)) WITHOUT ROWID;
 -- Goldfang's slow moments (2026-12-06): its own work over 5 ms at a time, per install, version and tag, with what the
 -- player was doing at its worst (no names or times; t is when it was last sent). For the author (--slow), never published
 CREATE TABLE IF NOT EXISTS slow (install TEXT, version TEXT, tag TEXT, worst REAL, n INTEGER, band INTEGER, zone TEXT,
@@ -189,6 +194,7 @@ class Store:
         # folder no longer carries the key with it. No key: nothing derived from an address is stored at all, and the
         # per-address limits are off; the server itself won't start without one, main)
         self.ip_key = ip_secret.encode() if ip_secret else None
+        self._parsing = threading.BoundedSemaphore(PARSE_SLOTS)
         # (WAL: the hourly publish and the nightly backup read while uploads write, neither waits for the other; a
         # write that does meet a lock waits BUSY_MS, then the request gets 503, never a hang; 2026-11-29, the security pass)
         self.con = sqlite3.connect(str(path), check_same_thread=False, timeout=BUSY_MS / 1000)
@@ -291,6 +297,30 @@ class Store:
             row = self.con.execute("SELECT token_hash FROM installs WHERE install=?", (install,)).fetchone()
         return bool(row) and secrets.compare_digest(_h(token), row[0])
 
+    def feed_fetched(self, install: str, now: int | None = None) -> None:
+        """a known install fetched the price feed: counted once a day (feed_days), the day's keyed hash its only trace"""
+        now = int(now or time.time())
+        day = now // 86400
+        h = hmac.new(self.ip_key or b"goldfang feed", f"feed:{day}:{install}".encode(), hashlib.sha256).hexdigest()[:16]
+        with self.lock:
+            c = self.con
+            try:
+                c.execute("DELETE FROM feed_seen WHERE day < ?", (day,))
+                if c.execute("INSERT OR IGNORE INTO feed_seen VALUES (?, ?)", (day, h)).rowcount:
+                    shared = int(bool(c.execute("SELECT 1 FROM uploads WHERE install=? AND t >= ? AND kind IS NULL LIMIT 1",
+                                                (install, now - 2 * 86400)).fetchone()))
+                    c.execute("INSERT INTO feed_days VALUES (?, 1, ?) ON CONFLICT(day) DO UPDATE SET n = n + 1, "
+                              "sharing = sharing + excluded.sharing", (day, shared))
+                c.commit()
+            except sqlite3.Error:   # (a count is never worth a failed feed)
+                c.rollback()
+
+    def feed_days(self, days: int = 30) -> list[tuple[str, int, int]]:
+        """(date, installs that fetched the feed, of them sharing), newest first"""
+        with self.lock:
+            rows = self.con.execute("SELECT day, n, sharing FROM feed_days ORDER BY day DESC LIMIT ?", (days,)).fetchall()
+        return [(time.strftime("%Y-%m-%d", time.gmtime(d * 86400)), n, sh) for d, n, sh in rows]
+
     def accept(self, install: str, token: str, body: bytes, now: int | None = None, ip: str = "") -> tuple[int, dict]:
         """(HTTP status, answer). Totals per install are kept (an install's later upload adds to its earlier ones).
         Every attempt counts toward the daily limit; a bad row rejects the whole upload, nothing of it kept."""
@@ -323,17 +353,23 @@ class Store:
             c.execute("INSERT INTO uploads (install, t, bytes, region) VALUES (?,?,?,?)",
                       (install, now, len(body), None))   # counted whatever happens next
             c.commit()
-        # (read and checked with the lock let go: a big upload no longer holds every other request up; 2026-11-29)
+        # (read and checked with the lock let go: a big upload no longer holds every other request up; 2026-11-29),
+        # PARSE_SLOTS at a time (2026-12-15)
+        if not self._parsing.acquire(timeout=SLOT_WAIT):
+            return 503, {"error": "busy: try again in a minute"}
         try:
-            b = json.loads(_inflate(body), parse_constant=_no_constant)
-        except (ValueError, RecursionError, zlib.error) as e:
-            return 400, {"error": f"not a valid upload ({type(e).__name__})"}
-        if not isinstance(b, dict) or b.get("v") != 1:
-            return 400, {"error": "unknown bundle version"}
-        try:
-            region, rows = _validate(b, now)
-        except (TypeError, ValueError, KeyError, OverflowError, RecursionError) as e:
-            return 400, {"error": f"bad row: {e}"[:200]}
+            try:
+                b = json.loads(_inflate(body), parse_constant=_no_constant)
+            except (ValueError, RecursionError, zlib.error) as e:
+                return 400, {"error": f"not a valid upload ({type(e).__name__})"}
+            if not isinstance(b, dict) or b.get("v") != 1:
+                return 400, {"error": "unknown bundle version"}
+            try:
+                region, rows = _validate(b, now)
+            except (TypeError, ValueError, KeyError, OverflowError, RecursionError) as e:
+                return 400, {"error": f"bad row: {e}"[:200]}
+        finally:
+            self._parsing.release()
         with self.lock:
             c = self.con
             try:
@@ -867,7 +903,7 @@ class Store:
         now = int(now or time.time())
         with self.lock:
             c = self.con
-            cnt = counted(c, now)
+            cnt = one_a_family(c, counted(c, now))   # (one a family, as the published files: 2026-12-15)
             rows = c.execute(
                 "SELECT f.install, f.item, f.t, n.state, n.name FROM hoard_finds f "
                 "JOIN board b ON b.install = f.install AND b.cid = f.cid "
@@ -900,7 +936,7 @@ class Store:
         first = limit - R.MATCH_MAX_AGE
         played = 0
         with self._writing() as c:
-            cnt = counted(c, now)
+            cnt = one_a_family(c, counted(c, now))   # (one a family: fake installs from one PC can't fill a band)
             done = {d for (d,) in c.execute("SELECT day FROM ranked_settled WHERE day >= ?", (first,))}
             for (day,) in c.execute("SELECT DISTINCT day FROM ranked_days WHERE day BETWEEN ? AND ?", (first, limit)).fetchall():
                 if day in done:
@@ -997,7 +1033,7 @@ class Store:
         today = now // 86400
         with self.lock:
             c = self.con
-            cnt = counted(c, now)
+            cnt = one_a_family(c, counted(c, now))
             rows = c.execute(
                 "SELECT r.install, r.fp, r.last_day, r.matches, r.wins, b.level, n.state, n.name FROM ranked r "
                 "JOIN board b ON b.install = r.install AND b.cid = r.cid "
@@ -1034,7 +1070,9 @@ class Store:
         now = int(now or time.time())
         with self.lock:
             c = self.con
-            est = counted(c, now)   # (the blocked are off the boards too)
+            # (the blocked are off the boards too; and one install a family, so one PC's many installs can't fill
+            # the top places: 2026-12-15, the security review)
+            est = one_a_family(c, counted(c, now))
             rows = c.execute(
                 "SELECT b.install, b.level, b.earned, b.hours, b.streak, n.state, n.name FROM board b "
                 "LEFT JOIN names n ON n.name = b.name AND (n.owner IS NULL OR n.owner = b.install) "
@@ -1160,7 +1198,11 @@ class Store:
             return self.con.execute("SELECT install, t, why FROM blocked ORDER BY t").fetchall()
 
 
-MAX_INFLATED = 20_000_000      # an upload may expand to at most this (a gzip bomb stops here)
+MAX_INFLATED = 8_000_000       # an upload may expand to at most this (a gzip bomb stops here). 2026-12-15, the security
+# review: was 20 MB, and a 19 KB gzip of "1.5,1.5,..." to 20 MB took 183 MB to parse. The biggest real upload, a full
+# one from the owner's 17 days of play, is about 1 MB unpacked
+PARSE_SLOTS = 2                # uploads unpacked, parsed and checked at once (the rest wait SLOT_WAIT, then 503): with
+# MAX_CONNECTIONS of them at once, a few big ones could take the service past its 512 MB (2026-12-15, the security review)
 # what's published counts only installs this old, and each install once (2026-11-29, the security pass: drop rates and
 # sales were raw totals across installs, so one install sending "10 million drops" moved them, and a burst of new installs
 # from one address could outvote the rest)
@@ -2289,6 +2331,7 @@ def handler(store: Store, pub: Path, behind_proxy: bool = False, admin_key: str 
                     body = get_prices(pub, self.path[len("/v1/prices/"):-len(".json.gz")])
                     if body is None:
                         return self._send(404, b'{"error":"no price feed"}')
+                    store.feed_fetched(self.headers.get("X-Install", ""))
                     return self._send(200, body, "application/gzip")
             if self.path.startswith("/v1/data/") and self.path.endswith(".json.gz"):
                 region = self.path[len("/v1/data/"):-len(".json.gz")]
@@ -2357,6 +2400,8 @@ def main(argv=None) -> int:
     ap.add_argument("--slow", nargs="?", const="", metavar="VERSION",
                     help="list Goldfang's slow moments players sent in the last 30 days, by version and tag, worst first "
                          "(only VERSION's, given one), and exit")
+    ap.add_argument("--feed", action="store_true",
+                    help="list each day's companions in use (installs that fetched the price feed; of them sharing), and exit")
     ap.add_argument("--behind-proxy", action="store_true",
                     help="behind the host's web server on this machine: take the player's address from X-Forwarded-For")
     ap.add_argument("--backup", metavar="FILE", help="write a consistent copy of the database to FILE and exit")
@@ -2377,7 +2422,7 @@ def main(argv=None) -> int:
     # would run with the per-address limits on new installs and reports switched off (and those limits are part of what
     # keeps a burst of fake installs out of the published numbers). The listings, publish and backup don't need it
     serving = not (a.reports or a.errors or a.publish or a.backup or a.names or a.approve or a.reject or a.trust or a.admin
-                   or a.block or a.unblock or a.slow is not None)
+                   or a.block or a.unblock or a.slow is not None or a.feed)
     secret = ip_secret_from_env() if serving else None
     if serving and not secret:
         import sys
@@ -2395,6 +2440,10 @@ def main(argv=None) -> int:
                 print("Expected:", r["expected"])
             for line in r["ctx"]:
                 print("  " + line)
+        return 0
+    if a.feed:   # (2026-12-15: companions in use, a day at a time)
+        for d, n, sh in store.feed_days():
+            print(f"{d}  {n} fetched the price feed, {sh} of them sharing")
         return 0
     if a.approve or a.reject:   # (the leaderboards' names, 2026-11-30)
         for n in store.review_names(a.approve or [], "ok"):

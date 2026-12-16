@@ -609,3 +609,42 @@ def test_only_the_dips_that_bounce_are_dips(monkeypatch):
     monkeypatch.setattr(O, "price_trends", lambda con, days=O.TREND_DAYS: two if days == O.DIP_DAYS else week)
     monkeypatch.setattr(O, "_region_sold", lambda con: {1: 12.0, 2: 40.0, 3: 3.9, 4: 50.0})
     assert O.dips(None) == {1: -0.3}     # 2: at its usual price again; 3: sells 3.9 a day; 4: no 2-day dip
+
+
+def test_a_merchants_prices_are_written_down_for_the_vendor_price_check():
+    # (2026-12-15, the owner: "yes build the vendor price check"; wowgold.vendorcheck reads them)
+    L, ns, _ = boot()
+    L.execute("""MOCK.merchant = { { id = 13287, price = 2250, stack = 1, available = 1 }, { id = 2880, price = 500, stack = 5, available = -1 },
+        { id = 9999, price = 0, stack = 1, available = -1 } }
+      UnitGUID = function() return 'Creature-0-1-0-1-4610-0000AB' end
+      MOCK.fire('PLAYER_INTERACTION_MANAGER_FRAME_SHOW', 5)""")
+    seen = L.globals().GoldfangDB.merchantSeen
+    t = int(L.eval("time()"))
+    assert seen[13287] == f"2250:1:{t}:4610" and seen[2880] == f"500:5:{t}:4610"
+    assert seen[9999] is None                                                   # (no price: nothing to check)
+    from wowgold import vendorcheck as V
+    got = V.parse({int(k): v for k, v in seen.items()})
+    assert got[2880] == {"price": 500, "stack": 5, "t": t, "npc": 4610}
+    # a month on, the next login lets it go
+    L.execute("GoldfangDB.merchantSeen[2880] = '500:5:' .. (time() - 31 * 86400) .. ':4610'")
+    L.execute("local ns = ...; ns.PruneMerchantSeen(GoldfangDB, time())", ns)
+    kept = L.globals().GoldfangDB.merchantSeen
+    assert kept[13287] and kept[2880] is None
+
+
+def test_the_flips_page_lists_vendor_prices_that_changed():
+    L, ns, _ = boot()
+    L.execute("local ns = ...; ns.data.plan.vendorChanged = { { item = 13287, was = 2500, now = 50000, t = time(), npc = 4610 } }", ns)
+    rows = [r for r in ns.P.flipsItems("Tarn Ember").values()]
+    assert strip(str(rows[0].header)) == "Vendor prices that changed"
+    assert strip(str(rows[1].sub)) == ("A vendor now charges 5g, up from 25s. Your flips and crafting plans use the new "
+                                       "price.") and rows[1].pill == "up"
+
+
+def test_the_first_login_with_the_companions_data_says_its_connected():
+    # (2026-12-15, the companion review: after setup nothing in the game said the companion had worked)
+    L, ns, _ = boot()
+    chat = [strip(str(m)) for m in L.globals().MOCK.chat.values()]
+    said = [m for m in chat if "the companion is connected" in m]
+    assert len(said) == 1 and "your realm's prices and your plan are from " in said[0]
+    assert L.globals().GoldfangDB.companionSeen

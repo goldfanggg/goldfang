@@ -72,8 +72,11 @@ local function finish(stopped, why)
 		if ns.Print then
 			ns.Print(stopped and string.format("AH scan stopped (%s): kept the %d items it had priced. Scan again for the rest.",
 					why or "auction house closed", this.n)
-				or string.format("AH scan done: %d items priced (%s). /reload or log out to save it for the companion.", this.n,
-					this.mode == "dump" and "whole-market scan" or "browse"))
+				or string.format("AH scan done: %d items priced (%s). %s", this.n,
+					this.mode == "dump" and "whole-market scan" or "browse",
+					-- (no companion: what the scan did for you, not where it goes. 2026-12-15, the addon-only review)
+					(ns.HasCompanion and ns.HasCompanion()) and "/reload or log out to save it for the companion."
+						or "Your tooltips, bag worth and the AH panel now use your own realm's prices."))
 		end
 		progress()
 	end

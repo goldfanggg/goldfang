@@ -277,6 +277,7 @@ def main(argv=None) -> int:
             # no keys of your own: the price feed (2026-11-25, the owner: players won't make API keys). Set afresh each run:
             # the tray app runs this in one process, and a feed gone past 30 days mustn't carry on (2026-11-26 review)
             _A0.FEED, _A0.FEED_AT, _A0.FEED_USED, _A0.FEED_REGION, _A0.FEED_HIST = {}, 0, False, {}, {}
+            _A0.FEED_LOCKOUT = {}
             feed = {}
             # (with keys of your own but no TSM: the feed too, for its region-wide figures; 2026-11-26. And with characters
             # on another ruleset: its auction house's prices are the feed's, 2026-11-27)
@@ -301,6 +302,7 @@ def main(argv=None) -> int:
                     _A.FEED = _PF.rows_for(feed, house) if client is None else {}
                     _A.FEED_HIST = _PF.hist_for(feed, house)   # (used only where your own snapshots have none)
                     _A.FEED_HOURS = _PF.hours_for(feed, house)
+                    _A.FEED_LOCKOUT = _PF.lockout_of(feed)   # (the region's, measured across its houses)
                     _A.FEED_AT = int(((feed.get("houses") or {}).get(str(house)) or {}).get("at") or feed.get("at") or 0)
                     if _A.FEED:
                         log(f"prices: the price feed for your auction house ({len(_A.FEED)} items; {_PF.SOURCE})")

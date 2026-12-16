@@ -271,3 +271,32 @@ def test_goldfang_keeps_each_mailbox_as_opened_and_what_was_sent_since():
     L.execute("UnitName = function() return 'Vault', 'Ember' end; GetInboxNumItems = function() return 0 end; MOCK.fire('MAIL_INBOX_UPDATE')")
     v = L.eval("GoldfangDB.mailbox")["Vault Ember"]
     assert v["sent"] is None and dict(v["items"]) == {}
+
+
+def test_take_all_gold_takes_every_one_of_many_alike_and_passes_over_one_that_wont_come_out():
+    # 2026-12-15 in game, the owner: "Take all gold doesn't take all gold": five "Auction successful: Golden Rod" at the
+    # same price were one mail to the run, tried twice, and the other three left
+    L, ns = load_addon(DATA, setup=SETUP + TAKE)
+    L.execute("""MOCK.inbox = {}
+      for i = 1, 5 do table.insert(MOCK.inbox, { subject = 'Auction successful: Golden Rod', sender = 'Horde Auction House', money = 2664 }) end
+      table.insert(MOCK.inbox, { subject = 'Auction successful: Big Bronze Knife', sender = 'Horde Auction House', money = 3330 })
+      table.insert(MOCK.inbox, { subject = 'Auction successful: Big Bronze Knife', sender = 'Horde Auction House', money = 3330 })
+      MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')
+      MOCK.fire('PLAYER_INTERACTION_MANAGER_FRAME_SHOW', Enum.PlayerInteractionType.MailInfo)""")
+    ns.MailTakeAll("gold")
+    for _ in range(12):
+        L.execute("MOCK.fire('PLAYER_MONEY')")                           # (the money first: not a failed try)
+        L.execute("MOCK.fire('MAIL_INBOX_UPDATE')")
+    assert len(list(L.execute("return MOCK.inbox").values())) == 0
+    assert strip(L.execute("return GoldfangMailFrame.noteText")) == "Took 7 mails (1g 99s 80c)."
+    # one that won't come out: tried twice, then passed over, the rest taken
+    L.execute("""TakeInboxMoney = function(i) table.insert(MOCK.calls, 'money ' .. i); local m = MOCK.inbox[i]
+        if m.stuck then return end
+        m.money = 0; if not m.items then table.remove(MOCK.inbox, i) end end
+      MOCK.calls = {}
+      MOCK.inbox = { { subject = 'Stuck', sender = 'x', money = 100, stuck = true }, { subject = 'Fine', sender = 'x', money = 200 } }""")
+    ns.MailTakeAll("gold")
+    for _ in range(8):
+        L.execute("MOCK.fire('MAIL_INBOX_UPDATE')")
+    assert calls(L) == ["money 1", "money 1", "money 2"]
+    assert [m.subject for m in L.execute("return MOCK.inbox").values()] == ["Stuck"]

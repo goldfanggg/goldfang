@@ -6,6 +6,10 @@
 local _, ns = ...
 
 local HOARD_ICON = "Interface\\Icons\\INV_Misc_Book_09"
+-- a find this rare or rarer (1 in HOARD_RARE kills or more, 641 of the 799) gets a card that stays until you close it,
+-- with what it's worth and a line to copy (2026-12-15, the engagement review: "a 1-in-2,000 find gets a card that
+-- disappears within seconds"); a commoner one keeps the toast
+local HOARD_RARE = 1000
 local open = {}    -- set ids shown open on Details > Hoard
 
 -- each set's items unpacked from HoardData.lua's string the first time st.items is read: { id, name, one in N, level }
@@ -120,6 +124,24 @@ if seeder then
 	end)
 end
 
+-- the card for a rare find: its odds, its worth (on the AH where it sells, else a vendor's), the set, and a line to copy
+function ns.HoardCard(id, e, st, n, total)
+	local ah = ns.AHWorth and ns.AHWorth(id, 0.1) or nil
+	local vendor = ns.VendorPrice and ns.VendorPrice(id) or 0
+	local worth = math.floor(math.max(ah or 0, vendor or 0))
+	local plain = ns.UI.PlainShort
+	local lines = { string.format("A %s find, by Classic's odds.", oneIn(e[3])) }
+	if worth >= 100 then
+		lines[#lines + 1] = string.format("Worth about %s %s.", plain(worth),
+			(ah or 0) >= vendor and "on the auction house" or "at a vendor")
+	end
+	lines[#lines + 1] = string.format("%s: %d of %d found.", st.title, n, total)
+	local line = string.format("Found %s, a %s drop, for my Goldfang Hoard (%s: %d of %d). goldfang.gg", e[2], oneIn(e[3]),
+		st.title, n, total)
+	local icon = ns.UI.ItemIcon and ns.UI.ItemIcon(id) or HOARD_ICON
+	return ns.FunCard("Hoard: " .. e[2], lines, icon, line)
+end
+
 -- loot, as Gold.lua's ns.OnLooted has it ({ [item] = count })
 function ns.HoardLoot(items)
 	if not (ns.db and ns.HOARD) then return end
@@ -135,7 +157,9 @@ function ns.HoardLoot(items)
 			if ns.Print then
 				ns.Print(string.format("the Hoard: %s, %s (Classic's odds). %s: %d of %d.", e[2], oneIn(e[3]), st.title, n, total))
 			end
-			if ns.FunToast then
+			if e[3] >= HOARD_RARE and ns.FunCard then
+				ns.HoardCard(id, e, st, n, total)
+			elseif ns.FunToast then
 				ns.FunToast("Hoard: " .. e[2], string.format("%s · %s: %d of %d", oneIn(e[3]), st.title, n, total), HOARD_ICON, "coin")
 			end
 			if ns.TrophyCheck then ns.TrophyCheck({ hoard = true, hoardSet = n == total }) end

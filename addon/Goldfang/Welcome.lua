@@ -3,7 +3,9 @@
 -- sharing so there's a chance more people will share ... But you can build it").
 --
 -- Welcome: a character's first login with the guide's first-login questions still unanswered: what Goldfang is and where
--- things are, then the route, mount money, dungeon and group quests, and sharing, in one place. Nothing is pre-ticked
+-- things are, then the route, mount money and sharing, in one place (dungeon and group quests are asked in the guide
+-- box when the first one comes up, 2026-12-15, the engagement review: "about ten choices stand between install and
+-- play"; the setup ends on a first look at your gold, Gold.lua's ns.FirstLook). Nothing is pre-ticked
 -- for sharing, but Start needs an answer to it (a pre-ticked box isn't consent; a choice to make gets more yeses than a
 -- box to tick). Skip leaves everything as it was: the Next box asks the guide's questions one at a time as before.
 -- The sharing answer can't reach the companion's settings from here (an addon writes no files): it's kept in
@@ -16,6 +18,38 @@ local addonName, ns = ...
 
 -- the lines for players, newest first; the version's own (Goldfang.toc) shows
 ns.WHATS_NEW = {
+	["0.29.97"] = {
+		"Your first login after the weekly reset shows a card with your last week",
+		"Class farms show your own measured rate after half an hour in the dungeon",
+		"Setting up a new character takes one screen, and ends on your gold and your mount",
+		"The Gold tab will say which of your raid items sell best that day, once two weeks agree",
+		"The map's route line now stops where you fly or leave the map, as the guide does",
+		"Class quests now lists the ones done inside a dungeon, with the dungeon named",
+		"Take all gold now takes every gold mail, even many alike from the same sales",
+	},
+	["0.29.96"] = {
+		"Start a gold plan on the Gold page, and a card shows whether it paid",
+		"Leveling up now says how the level compared with your own usual pace",
+		"Rare Hoard finds get a card that stays until you close it",
+		"Today's bounty now has its own row in the guide box",
+	},
+	["0.29.95"] = {
+		"Goldfang now notices when a vendor changes a price, and its flips and plans follow",
+		"Mail errands no longer send away materials your own crafting still needs",
+		"Setting up the companion is quicker, and its window says the one step left in the game",
+	},
+	["0.29.94"] = {
+		"The crafting plan now shows how much gold it saves over buying every material",
+		"Pages that need the companion now say what they'd show you and why",
+		"The auction house's Buy, Flip and Snipe tabs explain what the companion finds there",
+	},
+	["0.29.93"] = {
+		"Without the companion, the Gold tab now shows your mount money and what to post or gather",
+		"After a couple of hours of play, the Gold tab says how many hours your mount is away",
+		"Item tooltips now show your own price scan first, and how old the region's prices are",
+		"When the prices Goldfang came with are over a week old, Today and the Gold tab say so",
+		"The auction house's Buy, Flip and Snipe tabs link to the companion",
+	},
 	["0.29.92"] = {
 		"The Gold tab shows your goal and its progress bar at the top of the box",
 		"The Gold tab's goal no longer runs under the settings gear",
@@ -290,7 +324,7 @@ function ns.WelcomeOpen()
 		-- (without Goldfang Guide, the levelling guide's own addon: no route, dungeon or group questions. 2026-11-29)
 		local guided = ns.HasGuide
 		local f = window("GoldfangWelcomeFrame", T("Welcome to Goldfang"), 460,
-			(guided and 520 or 330) + (pick and 72 or 0) + ((ns.EnglishClient and not ns.EnglishClient()) and 50 or 0))
+			(guided and 400 or 330) + (pick and 72 or 0) + ((ns.EnglishClient and not ns.EnglishClient()) and 50 or 0))
 		welcome = f
 		local intro = text(f, -34, T(guided and "Your next step is always in the guide box. Everything else is in " ..
 			"Details. Spot a problem? Click Report at the top of Details." or "Your next gold steps are always in the guide box. " ..
@@ -320,22 +354,19 @@ function ns.WelcomeOpen()
 		f.profs = text(f, y, pick or "", "GameFontHighlightSmall", { 0.72, 0.68, 0.60 })
 		f.profs:SetWordWrap(true)
 		y = y - (pick and 76 or 4)   -- (five lines: GatherPickText, 2026-12-14)
-		if guided then
-			head("Dungeon quests")
-			_, h = choices(f, y, { { key = "yes", label = T("Yes, I'll group for them") }, { key = "no", label = T("No, solo only") } },
-				ns.db.settings.dungeonQuests == false and "no" or "yes", function(k) f.pick.dungeons = k end)
-			y = y - h - 8
-			head("Group and elite quests")
-			_, h = choices(f, y, { { key = "yes", label = T("Ask me as I come to each one") }, { key = "no", label = T("Leave them out") } },
-				ns.db.settings.groupQuests == false and "no" or "yes", function(k) f.pick.group = k end)
-			y = y - h - 10
-		end
+		-- (dungeon and group quests: the guide box asks when the first of each comes up, GuideChoices.lua)
+		y = y - 6
 		head("Help make Goldfang better?")
 		local why = text(f, y, SHARE_WHY, "GameFontHighlightSmall", { 0.72, 0.68, 0.60 })
 		f.shareWhy = why
 		why:SetWordWrap(true)
 		y = y - math.max(44, math.ceil(why:GetStringHeight() or 0) + 8)
 		f.needsCompanion = text(f, y, "", "GameFontDisableSmall")
+		-- (without it, a button to where it is: 2026-12-15, the addon-only review: the welcome named it with nothing to click)
+		local get = UI.TextButton(f, T("Get the companion"), function() if ns.CompanionLink then ns.CompanionLink() end end,
+			"GameFontHighlightSmall")
+		get:SetPoint("TOPLEFT", f.needsCompanion, "TOPLEFT", 0, 2)
+		f.getCompanion = get   -- (tests)
 		y = y - (companion() and 0 or 14)
 		local prior = ns.db.shareChoice and ns.db.shareChoice.choice
 		f.pick.share = (prior and prior ~= "later") and prior or nil
@@ -360,8 +391,6 @@ function ns.WelcomeOpen()
 			local p = f.pick
 			if p.path and ns.SetGuidePath then ns.SetGuidePath(p.path) end
 			if ns.SetMountMoney then ns.SetMountMoney((p.money or ((ns.MountMoney and ns.MountMoney()) and "yes" or "no")) == "yes") end
-			if ns.GuideDungeonChoice then ns.GuideDungeonChoice((p.dungeons or (ns.db.settings.dungeonQuests == false and "no" or "yes")) == "yes") end
-			if guided then ns.db.settings.groupQuests = (p.group or (ns.db.settings.groupQuests == false and "no" or "yes")) == "yes" end
 			ns.db.guideSetup = ns.db.guideSetup or {}
 			-- (new to the guide, its questions answered here: "Starting from here" may be offered, Goldfang Guide's CatchUp.lua)
 			if ns.db.guideSetup[me()] ~= true and ns.CatchUpNew then ns.CatchUpNew() end
@@ -395,11 +424,41 @@ function ns.WelcomeOpen()
 	welcome.shareWhy:SetText(on and SHARE_WHY or T("Sharing needs the Goldfang companion, a small Windows app from goldfang.gg. " ..
 		"It asks you about sharing once you install it."))
 	for _, b in ipairs(welcome.shareButtons or {}) do b:SetShown(on) end
+	if welcome.getCompanion then welcome.getCompanion:SetShown(not on and ns.CompanionLink ~= nil) end
 	welcome:Show()
 end
 
 -- ------------------------------------------------------------------ What's new
 local NEWS_LINES = 9   -- (what the window holds above the sharing question)
+-- the lines about what only the companion does: not shown to a player without it (2026-12-15, the addon-only review:
+-- every CurseForge update opened a list of features the player didn't have, which made the addon look broken)
+ns.WHATS_NEW_COMPANION = {}
+for _, l in ipairs({
+	"Your crafting batch now stays the same until you've made it, so the buy list stops growing",
+	"Your crafting plan keeps its recipes unless another is clearly cheaper, and says why",
+	"When your bags are nearly full, the crafting list says what to sell and what to bank",
+	"The Post tab keeps the mats your profession climbs still need, and lists what it kept",
+	"Details > Settings > Money and AH > Keep mats for my professions turns that off",
+	"The Gold tab shows your goal, your gold steps and your crafting climb's next craft",
+	"The skill-up panel beside a profession window now shows your whole crafting list",
+	"In a city or an inn, the guide box has a row that opens your crafting list",
+	"The AH Buy tab now holds only what you've added to it",
+	"A crafting step now counts down as you make each item, and says when one more is needed",
+	"Steps waiting on a mat over your max say so, with what you can gather and do meanwhile",
+	"Crafting plans explain when buying a mat beats making it from what you hold",
+	"Crafting plans no longer ask for twenty crafts for a point when a better recipe exists",
+	"While you save for a mount, crafting spends a third of your gold at a time",
+	"Crafting plans no longer make more of a stone you already have spare",
+	"Vendor flips no longer send low levels to Moonglade or bank alts out of their city",
+	"Mats your own crafting needs are no longer mailed to your bank alt",
+	"Crafting plans no longer make dozens of green crafts for a few points",
+	"Crafting plans now make the mats you need from what you hold instead of buying them",
+	"Crafting plans make the mats your climb needs first, while they still give skill-ups",
+	"Crafting plans no longer tell you to sell what they're about to use",
+	"The crafting plan now shows how much gold it saves over buying every material",
+	"Goldfang now notices when a vendor changes a price, and its flips and plans follow",
+	"Mail errands no longer send away materials your own crafting still needs",
+}) do ns.WHATS_NEW_COMPANION[l] = true end
 local function vparts(v)
 	local t = {}
 	for n in tostring(v or ""):gmatch("%d+") do t[#t + 1] = tonumber(n) end
@@ -422,9 +481,18 @@ function ns.WhatsNewLines(v, seen)
 	end
 	table.sort(vs, function(a, b) return vnewer(a, b) end)
 	local out, more = {}, 0
+	local own = not (ns.HasCompanion and ns.HasCompanion())
+	local keep = {}
 	for _, k in ipairs(vs) do
-		local ls = ns.WHATS_NEW[k]
-		if #vs > 1 and #out < NEWS_LINES - 1 then out[#out + 1] = "|cff9d9d9d" .. k .. "|r" end
+		local ls = {}
+		for _, l in ipairs(ns.WHATS_NEW[k]) do
+			if not (own and ns.WHATS_NEW_COMPANION[l]) then ls[#ls + 1] = l end
+		end
+		if #ls > 0 then keep[#keep + 1] = { k = k, ls = ls } end
+	end
+	for _, x in ipairs(keep) do
+		local k, ls = x.k, x.ls
+		if #keep > 1 and #out < NEWS_LINES - 1 then out[#out + 1] = "|cff9d9d9d" .. k .. "|r" end
 		for _, l in ipairs(ls) do
 			if #out < NEWS_LINES then out[#out + 1] = "|cffd9aa45-|r " .. l else more = more + 1 end
 		end

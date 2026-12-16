@@ -13,7 +13,7 @@ ROWS = """local t = {}
     if f._parent == GoldfangTracker.body and f._shown and f.title then
       t[#t + 1] = { title = f.cardText or f.title:GetText() or '', body = (f.body._shown and f.body:GetText()) or '',
         dist = (f.dist and f.dist._shown and f.dist:GetText()) or '',
-        icon = f.icon._shown == true, lit = f.hl._shown == true, tip = f.tip and table.concat(f.tip, '\\n') or '',
+        icon = f.icon._shown == true, lit = f.hl._shown == true, tip = f.tip and TIPTEXT(f.tip) or '',
         click = f.onClick ~= nil or f.questID ~= nil, right = f.onRightClick ~= nil, frame = f, top = f.top }
     end
   end
@@ -22,7 +22,7 @@ ROWS = """local t = {}
 
 BUTTONS = """local t = {}
   for _, b in ipairs(GoldfangTracker._buttons or {}) do
-    if b._shown then t[#t + 1] = { text = b.text, frame = b, tip = b.tip and table.concat(b.tip, '\\n') or '' } end
+    if b._shown then t[#t + 1] = { text = b.text, frame = b, tip = b.tip and TIPTEXT(b.tip) or '' } end
   end
   return t"""
 
@@ -41,7 +41,7 @@ STRIP = """local t = {}
   local s = GoldfangTracker.strip
   if not (s and s._shown) then return t end
   for _, c in ipairs(s.chips) do
-    if c._shown then t[#t + 1] = { label = c.label:GetText(), now = c.line._shown == true, tip = table.concat(c.tipFor(c), '\\n'),
+    if c._shown then t[#t + 1] = { label = c.label:GetText(), now = c.line._shown == true, tip = TIPTEXT(c.tipFor(c)),
       frame = c, x = c.x, w = c.w } end
   end
   return t"""
@@ -84,8 +84,8 @@ def boot(log=True):
 
 
 def quiet(L, ns):
-    """Nothing for the context row: no step or objective right here, nothing to restock, no question."""
-    for f in ("GuideNearby", "GuideAsYouGo", "RestockLine", "PartyLines", "GuideUnneeded"):
+    """Nothing for the context row: no step or objective right here, nothing to restock, no question, no bounty."""
+    for f in ("GuideNearby", "GuideAsYouGo", "RestockLine", "PartyLines", "GuideUnneeded", "BountyRow"):
         setattr(ns, f, L.eval("function() return nil end"))
 
 
@@ -209,11 +209,16 @@ def test_the_status_line_has_the_goal_gold_and_right_now_on_hover_and_a_click_sh
     ns.GrindLine = L.eval("function() return 'Grinding Vile Familiar: 9c a kill' end")
     status = rows(L, ns)[-1]
     tip = status.tip
-    assert "Goal: Mount at 40 · 21%" in tip
-    assert "1. Mail 2s 00c from Bank Ember (has 7g 65s 90c) to Tarn Ember: Mailbox" in tip
-    assert "2. Then post: Copper Ore x7, Ruined Leather Scraps x15" in tip
-    assert "XP 6.2k/h · 7 in 26 m" in tip and "Here now: no hostile mobs in view (quiet)" in tip and "Grinding Vile Familiar" in tip
-    assert "Quests 1/20 · " in tip and "Click: your quests" in tip
+    # (2026-12-15, the owner: "structure these tooltips better" and "tool tip right above shows a lot of the same text":
+    # the goal and your pace are the bar's; here the gold steps by their titles, what's here, your quests)
+    spine = L.execute("return TIPTEXT(GoldfangTracker.spine.tip)")
+    assert "Mount at 40" in spine and "Mount at 40" not in tip
+    assert tip.startswith("Level 26 · 0% · quests 1/20")
+    assert "Gold steps  Details > Gold" in tip
+    assert "1. Mail 2s 00c from Bank Ember (has 7g 65s 90c) to..." in tip and "Mailbox" not in tip
+    assert "2. Then post" in tip and "Copper Ore" not in tip                  # (what's in a step: the Gold page)
+    assert "Grinding Vile Familiar: 9c a kill" in tip and "(quiet)" not in tip
+    assert "Your quests  1/20" in tip and "To hand in: " in tip and "Click: your quests" in tip
     assert not any(plain(x.title).startswith(("Gold:", "XP ")) for x in rows(L, ns))
     # a click: your quests under it, each with its objectives; another folds them
     assert not any(t.startswith("[") for t in titles(L, ns))
@@ -619,7 +624,9 @@ def test_the_map_the_minimap_and_the_arrow_share_one_way():
     assert via is not None and via.kind == "terrain"                   # (and the arrow points along that same way)
     step = ns.GuideMapPoints(1441)[1].where
     ns.ArrowTarget(step, "Past the hill")
-    assert ns.ArrowWalkYards(step) == 400                              # (its walk, for the guide box's place line)
+    # (its walk, for the guide box's place line: the search's length, then what's left of it as you walk along the way;
+    # 2026-12-15, the distance shrinks as you walk)
+    assert round(ns.ArrowWalkYards(step)) == 400
     assert ns.ArrowWalkYards(ns.GuideMapPoints(1441)[2].where) is None   # (not another step's)
     way = ns.GuideWay(1441)
     assert len(list(way[1].values())) == 4 and len(list(way.fromYou.values())) == 4   # (round the hill, as the arrow)
@@ -727,20 +734,52 @@ def test_the_line_from_you_heads_for_the_step_you_are_on_even_off_this_map_never
         { title = 'Accept from Krusk', where = { map = 1442, x = 30, y = 45 } },
         { title = 'Hand in at the Sepulcher', where = { area = 400, x = 20, y = 60 } } } end end""")(ns)
     pts = list(ns.GuideMapPoints(1441).values())
-    assert [(p.n, round(p.x), round(p.y), bool(p.off)) for p in pts] == [(1, 130, 45, True), (2, 20, 60, False)]
+    # (and nothing after it: the Sepulcher comes after Krusk, off this map. 2026-12-15, the owner: "Create the route,
+    # all guides and maps follow that guide")
+    assert [(p.n, round(p.x), round(p.y), bool(p.off)) for p in pts] == [(1, 130, 45, True)]
     way = ns.GuideWay(1441)
     assert [(round(p.x), round(p.y)) for p in way.fromYou.values()] == [(40, 45), (130, 45)]   # (toward Krusk)
     _, marks, _ = ns.DrawGuideMap(L.eval("CreateFrame('Frame')"), 1441, 1000, 1000, 1)
-    assert marks == 1                                                 # (no mark out past the map's edge)
-    # the step you're on far off this map (not even near it): no line from you, never one to the later step
+    assert marks == 0                                                 # (no mark out past the map's edge, nor after it)
+    # the step you're on far off this map (not even near it): no line from you, and none for the steps after it
     L.eval("""function(ns) ns.GuideSteps = function() return {
         { title = 'Far east', where = { map = 1500, x = 30, y = 45 } },
         { title = 'Hand in at the Sepulcher', where = { area = 400, x = 20, y = 60 } },
         { title = 'Then north', where = { area = 400, x = 20, y = 30 } } } end end""")(ns)
     ns.GuideWayReset()
     way = ns.GuideWay(1441)
-    assert way.fromYou is None
-    assert [(round(p.x), round(p.y)) for p in way[1].values()] == [(20, 60), (20, 30)]   # (the later steps' leg)
+    assert way.fromYou is None and way[1] is None and len(list(way.pts.values())) == 0
+
+
+def test_the_maps_way_stops_where_you_leave_it_for_a_flight_or_another_continent():
+    # 2026-12-15 in game, the owner with class quests first: Fly to Orgrimmar for The Windwatcher in Alterac, and the map's
+    # line ran from the flight master to the route's Thousand Needles stop, after the Eastern Kingdoms steps between
+    L, ns = boot(log=False)
+    L.execute("GoldfangDB.settings.learn = false")
+    ns.WalkLater = L.eval("function() return false end")
+    L.execute(MAP_LINES)
+    L.execute("""C_Map.GetWorldPosFromMapPos = function(map, v)
+        if map == 1416 then return 0, { x = v.x * 1000, y = v.y * 1000 } end   -- (another continent)
+        return 1, { x = (1 - v.y) * 1000, y = (1 - v.x) * 1000 } end
+      C_Map.GetBestMapForUnit = function() return 1441 end
+      C_Map.GetPlayerMapPosition = function(map) return { GetXY = function() return 0.40, 0.45 end } end""")
+    L.eval("""function(ns) ns.GuideSteps = function() return {
+        { title = 'Fly to Orgrimmar', st = { k = 'fly', q = 0 }, where = { map = 1441, x = 52, y = 30 } },
+        { title = 'Speak with Bathrah', st = { k = 'c', q = 1791 }, where = { map = 1416, x = 80, y = 67 } },
+        { title = 'Thousand Needles', st = { k = 'a', q = 5 }, where = { map = 1441, x = 45, y = 90 } } } end end""")(ns)
+    assert [(p.n, round(p.x)) for p in ns.GuideMapPoints(1441).values()] == [(1, 52)]   # (the flight master, then gone)
+    # a step on another continent first: the line stops before it
+    L.eval("""function(ns) ns.GuideSteps = function() return {
+        { title = 'Hand in here', st = { k = 't', q = 4 }, where = { map = 1441, x = 50, y = 40 } },
+        { title = 'Speak with Bathrah', st = { k = 'c', q = 1791 }, where = { map = 1416, x = 80, y = 67 } },
+        { title = 'Thousand Needles', st = { k = 'a', q = 5 }, where = { map = 1441, x = 45, y = 90 } } } end end""")(ns)
+    assert [p.n for p in ns.GuideMapPoints(1441).values()] == [1]
+    # the hearth (no place of its own): the line ends before it
+    L.eval("""function(ns) ns.GuideSteps = function() return {
+        { title = 'Hand in here', st = { k = 't', q = 4 }, where = { map = 1441, x = 50, y = 40 } },
+        { title = 'Hearth to the Crossroads', st = { k = 'hearth', q = 0 } },
+        { title = 'Thousand Needles', st = { k = 'a', q = 5 }, where = { map = 1441, x = 45, y = 90 } } } end end""")(ns)
+    assert [p.n for p in ns.GuideMapPoints(1441).values()] == [1]
 
 
 def test_the_minimap_button_opens_details_and_settings_and_can_be_hidden():
@@ -829,7 +868,7 @@ def test_the_gold_button_and_the_mount_money_bar_open_the_gold_page():
     assert L.execute("return GoldfangDB.settings.details.section") == "today"
     L.eval("function(f) f._scripts.OnMouseUp(f, 'LeftButton') end")(L.eval("GoldfangTracker.spine"))
     assert L.execute("return GoldfangDB.settings.details.section") in ("gold", "guide")
-    assert "Click:" in L.eval("GoldfangTracker.spine.tip")[len(L.eval("GoldfangTracker.spine.tip"))]
+    assert L.execute("return TIPTEXT(GoldfangTracker.spine.tip)").split("\n")[-1].startswith("Click:")
 
 
 def test_after_a_login_the_route_is_worked_out_a_frame_at_a_time_the_box_saying_so():

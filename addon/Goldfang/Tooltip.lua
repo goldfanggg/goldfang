@@ -86,6 +86,15 @@ end
 -- auction house, 2026-11-26), or Goldfang's own estimates from your auction house's snapshots (release plan section 5)
 local function own() return ns.pricesSource == "goldfang" end
 function ns.SaleWhere() return own() and "here, est." or "region" end
+-- the region's prices this version came with, past AGE_SHOWN old: "region, 12 days ago" (2026-12-15, the addon-only
+-- review: the tooltip said "Market 1s 91c (2842/day region)" with no date, and players post by it)
+local AGE_SHOWN = 3 * 86400
+local function saleWhere()
+	if ns.pricesSource == "snapshot" and ns.pricesAt and time() - ns.pricesAt > AGE_SHOWN then
+		return string.format("region, %d days ago", math.floor((time() - ns.pricesAt) / 86400))
+	end
+	return ns.SaleWhere()
+end
 
 -- the lines for an item only Prices.lua knows (not in the plan's data)
 -- the line under Market when the AH asks more than a vendor sells it for (ns.WorthCap: Black Lotus, Arcane Crystal at the
@@ -100,7 +109,7 @@ end
 local function priceOnlyLines(pi, itemID)
 	local lines = {}
 	if pi.price then
-		table.insert(lines, { "Market", ns.Money(pi.price) .. (pi.spd and (GREY .. "  (" .. perDay(pi.spd) .. "/day " .. ns.SaleWhere() .. ")|r") or "") })
+		table.insert(lines, { "Market", ns.Money(pi.price) .. (pi.spd and (GREY .. "  (" .. perDay(pi.spd) .. "/day " .. saleWhere() .. ")|r") or "") })
 		local c = capLine(itemID, pi.price)
 		if c then table.insert(lines, c) end
 	end
@@ -158,15 +167,17 @@ function ns.TooltipLines(itemID)
 	local it = d and d.items and d.items[itemID]
 	if not it then
 		local pi = ns.PriceInfo(itemID)
-		if not pi then   -- Goldfang on its own (no Prices.lua from the companion): your own AH scans (Scan.lua)
-			local price, at, q = ns.Live(itemID)
-			if price then
-				local when = ns.Ago(at)
-				return withDrops({ { "Your AH", "from " .. ns.Money(price) .. GREY .. "  (" .. (q and (q .. " listed, ") or "") ..
-					"your scan " .. when .. ")|r" } }, itemID)
-			end
+		-- your own AH scan (Scan.lua) first, whenever there's one and the companion's own look at your auction house
+		-- (pi.min) isn't here: 2026-12-15, the addon-only review: for any item in the region snapshot the scan was
+		-- skipped, so a scan looked as if it did nothing
+		local lines = {}
+		local price, at, q = ns.Live(itemID)
+		if price and not (pi and pi.min) then
+			lines[1] = { "Your AH", "from " .. ns.Money(price) .. GREY .. "  (" .. (q and (q .. " listed, ") or "") ..
+				"your scan " .. ns.Ago(at) .. ")|r" }
 		end
-		return withDrops(pi and priceOnlyLines(pi, itemID) or nil, itemID)
+		for _, l in ipairs(pi and priceOnlyLines(pi, itemID) or {}) do lines[#lines + 1] = l end
+		return withDrops(#lines > 0 and lines or nil, itemID)
 	end
 	local lines = {}
 	if it.p then

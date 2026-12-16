@@ -2,6 +2,84 @@
 
 ## Unreleased
 
+### Changed
+- A step on another continent can be a hearth away (Travel.lua): with your inn on that continent and the stone ready, the hearth (its cast and load, then on from the inn) is weighed against the crossing and your teleports, as one is on one continent, and taken when it saves a minute. Not when the crossing lands within 600 yards of the route's steps in the next hour (it's on the way), nor when the route has a better use for the stone before it's back (HearthBetterLater). The owner: a flight to Undercity and its zeppelin, then "Hearth to Freewind Post" as soon as Orgrimmar loaded: "why not just tell me to hearth? The stone works across continents". Played to 60: Orc 151.1 -> 150.3 h, Undead 147.4 -> 147.0, Human 141.8 -> 141.5, Night Elf 143.7 -> 143.5 (without the landing rule the Human was 0.8 h slower, hearthing from Darkshore past Menethil Harbor's steps).
+
+## 0.29.97 (2026-12-15): your week on a card
+
+### Changed
+- The welcome asks only the route and Mount money (and sharing, with the companion), with the gathering advice under them: dungeon quests are asked in the guide box when the first one comes up (GuideDungeonAsk) and group quests one at a time as you come to them (GuideGroupAsk), as Skip already did. GuideFirstAsk asks the route, then Mount money. The engagement review: about ten choices stood between install and play.
+- The first-time tour is two cards: the guide box, then Details with the AH panel, where to report a problem and (without it) the companion. Its words in German, French, Spanish, Russian and Portuguese, and the old cards' words out of Locale.lua.
+- A first login no longer opens Details at Today by itself: the welcome, the tour and the first look are the setup, and Details was a fourth window over them. A fresh install's memory after login: 7,036 KB (was 7,300, the limit).
+- The way from you is worked out once and followed, not searched again as you walk it (the speed check flagged questing in a camp; the owner: "wouldn't that fix reduce the amount of things happening if they all read from the same source"): the arrow keeps its terrain way while you're within 25 yards of it (Arrow.lua ROUND_ON, was a new search each 50-yard square every 2 seconds); a learned route found to a place serves every square along it, its rest from the point nearest you (Paths.lua ON_ROUTE, was a search per square, the arrow's and the map's alike); the map's leg from you is kept while you're on it and its step's spot moved under 20 yards (Pins.lua WAY_ON, WAY_TARGET); the minimap works out only the leg it draws; the arrow's search goes first in the shared queue (Walk.lua). The arrow's and the box's distance on a way round is what's left of it, shrinking as you walk, where it stood still for 50 yards at a time. Questing in a camp on its own in the test client: 587 ms of work, against 669 with the map's old rule.
+- The walks to the nearest mailbox, inn, food and the like search only as far as they can matter: places nearest first, none whose straight line is already longer than the best walk found (a walk is never shorter), and no search past it (Services.lua; each kind searched on to its eighth nearest place, 3,000 yards and more, with the nearest a few hundred yards off), and worked out again after 250 yards or a quarter of the walk (was 100 or 15%); the travel clock's walks leave out flight masters whose straight line is past its cap (Travel.lua). Found by the speed check after the map's searches stopped: the queue they had crowded had held these back. Against 0.29.96 in the speed check: running around 35-42% less work, the levelling characters' totals 18-24% less, a new character's 44%, frames over 1 ms down by half.
+- The guide box's tooltips have sections (UI.TipLines: a heading, a label and its value side by side, grey notes, the click last), and its two bottom hovers no longer repeat each other: the level bar's has your level, your goal's mount money (your gold, items to sell, what's needed, what the quests pay, what's short and what closes it) and your pace; the status line's has the gold steps by title (what's in them is on the Gold page), what's here now and your quests. The crowd line shows only when it's busy, and "Items:" and the other definitions are gone.
+
+### Added
+- A weekly card (Fun.lua's ns.WeekCheck, WeekShow, WeekSummary): on the first login after the weekly reset (the game's C_DateAndTime.GetSecondsUntilWeeklyReset, else Tuesday 15:00 UTC in the Americas and Wednesday 04:00 UTC in Europe), a framed card with last week on this ruleset's characters: gold earned out in the world (coin and loot), auction house sales, the best session, levels gained, timed gold plans that paid, the rarest Hoard find and new trophies. No name, Copy line, a Print Screen note. It waits for the welcome, What's new, the tour, another card or combat, and an empty week shows nothing. Details > Trophies > Last week's card shows it again; Details > Settings > Fun and friends > Weekly card turns it off. Level-ups are now logged with their time (GoldfangDB.levelsUp, the newest 120).
+- Class farms measure your own rate without the companion (Gold.lua's ownRate): this character's minutes in the dungeon (Activity's minute rows, d = 1, the dungeon or one of its wings by name), the coin in them and the loot looted there, from half an hour. The companion's measured runs still come first. The row says "Your measured rate, over N visits, H h".
+- The first look (Gold.lua's ns.FirstLook): the setup ends on a card with your gold, what your bags would fetch on the auction house (ns.BagsForAH) against what a vendor pays, and your next mount in gold and hours of play (ns.MountProgress, MountHoursWords). Once a character (GoldfangDB.firstLook), after the tour on your first character and straight after the welcome on the others; it shows with the fun cards off.
+- Sells best today (the engagement review's raid-night ritual, measured): the price feed producer (wowgold.pricefeed.lockout) works out from every house's daily medians (feed_daily) which day of the lockout each item sells best on, each against that house's week, the median across 4+ houses, from the lockout raids opened in; an item's day is sent only when 2+ whole lockouts give it 10%+ on average and each 5%+. The feed's "lockout" goes to the companion's plan.lockout and the release's PricesShipped.lua (ns.lockoutShipped); the guide box's Gold tab names what you hold (bags and bank) on its day (Gold.lua's ns.LockoutRow), a click opens the Post tab at the auction house or Details > Market. The first lockout (Dec 8-14) had raid consumables highest 1-3 days after the reset and Dreamfoil the day before it: the review's "the day before" holds for herbs only.
+- A card when your measured rate beats what players report (Gold.lua's ns.FarmBeatCheck), once a farm and character, after you leave the dungeon, with a chat line and a line to copy.
+
+### Fixed
+- Take all gold (and Take everything) left mails alike behind: five "Auction successful: Golden Rod" at one price were one mail to the run, tried twice, then passed over. Mails alike are now told apart by how many are left after a take, a take is judged only once the inbox has updated (or after 3 seconds), and a mail that won't come out is still passed over after two tries (Mail.lua).
+- The map's route line (world map and minimap) ran on past where you leave the map: after a flight, a boat, a teleport or your hearth, and past a step it can't place (another continent), to later steps on this map (with class quests first, Fly to Orgrimmar for The Windwatcher drew a line to the route's Thousand Needles stop for after). It stops there now, so the map shows the guide's steps and no others (Pins.lua's GuideMapPoints).
+- Details > Class quests left out your class quests the route plans with a dungeon's run (an objective only inside it: Brutal Armor's Vial of Phlogiston in Razorfen Kraul): they're listed in their place in the chain (after the quest they follow, else by level), marked with the dungeon, and a click opens Details > Dungeons (Guide.lua's ns.GuideClassQuests from the dungeons' steps).
+- Details > Class quests listed another race's class quests from its starting zone (a Tauren warrior had The Warrior's Path, the Skyborne's on Zephras Isle): a class quest with no race in the data whose giver is in another race's starting zone is left out, and the route data puts that race on such a class leg (guide.py).
+- The guide box's title ran under the gear and Details when it showed the gold box (no guide steps, as on a bank character): it stops at the gear in every layout now. A bank character's title has no mount goal (the account's goal isn't its own).
+
+## 0.29.96 (2026-12-15): did the hour pay?
+
+### Added
+- "Did the hour pay?" (Gold.lua's ns.HourStart, HourFinish): Start this plan under the Gold page's plan keeps its figure (the steps that pay by the hour; posting, flips and crafts pay as they sell) and counts coin out in the world, loot at what it sells for and the mailbox's auction sales while it runs. When the time's up, you click Done or you log out (the card then waits for the next login), a card says what the plan said against what you made, with a line to copy, and GoldfangDB.hourRuns keeps the record ("7 of your last 9 plans paid"). A run under 5 minutes isn't counted. The guide box's Gold tab has a row while it runs.
+- The level-up line compares the level with your usual (Pace.lua's ns.LevelUsual): the median of your whole levels in the same ten, on all your characters, each scaled by the XP its level takes (Classic's table, as wowgold.advisor's), from 3 of them. Faster, slower or about your usual, and "your quickest pace" with a card and the Better than ever trophy when it beats them all. Pace splits now note whether they were whole levels (begun at a level-up); older ones count but each character's lowest.
+- A card that stays until you close it (Fun.lua's ns.FunCard, Close, x or Esc), with Copy line: for Hoard finds of 1 in 1,000 or rarer (641 of the 799), with what they're worth, and for a timed plan's result.
+- The daily bounty is a row on the guide box's Gold tab, and under Leveling while it isn't done and there's room (else on the status line's hover). A new bounty kind, Finish a timed gold plan from the Gold page, where the plan has a farm.
+
+## 0.29.95 (2026-12-15): the companion's first five minutes
+
+### Added
+- A Done card in the companion window once the first update after setup finishes (companion.done_words): /reload, or start the game again when the addon folder was new to it (finish_setup's fresh_addon), until closed or for 3 days.
+- In the game, one chat line the first time the companion's data loads: it's connected, and the time its prices and plan are from (GoldfangDB.companionSeen).
+- The companion finds the game on any fixed drive (the usual folders under each) and from Battle.net's own install record (product.db), and its Settings say which account's saved files it reads.
+- The vendor price check (wowgold.vendorcheck): the addon writes down each merchant's prices as you open it (GoldfangDB.merchantSeen, a month kept), and the companion compares them with the recipe data's, taking out each visit's discount (reputation 5-20%, Bartering 10%, the one most of its items fit). A price that doesn't fit replaces the data's for everything (analytics.VENDOR_SEEN: flips, crafting plans, costs), and the Flips page lists the last two weeks' changes. Blizzard changed vendor prices without notes on 2026-12-07.
+
+### Changed
+- An addon newer than the companion whose plan and prices still go in (a CurseForge beta file with a Stable companion) is a grey note with a Get beta builds button, not a red warning for good (companion.match_note).
+- The installer has no Welcome or Tasks page: Start with Windows is asked once, in the companion's setup. Its last page no longer says to log in once; it says the window will tell you what to do.
+- "The first time takes up to half an hour" shows only when the route is planned on the PC, not on every hourly run.
+- The player guide's setup steps, PRIVACY.md's menu names and the README's companion link are up to date.
+
+### Fixed
+- Mail errands (alts.plans) sent another character the mats this character's own plans need now: a character keeps its own next stretch's and crafts' mats, and only the rest is mailed (47 Linen Cloth to an alt's First Aid while this character's Tailoring needed 42).
+
+## 0.29.94 (2026-12-15): what the companion is for
+
+### Added
+- The crafting plan's saving (profplan `usual`, ns.ProfSaving): the same climb with every material bought at your realm's prices, each point the recipe whose bought mats cost least, and the products vendored; Professions > Crafting shows the plan's cost against it when it saves 1g and a tenth or more.
+
+### Changed
+- Pages only the companion can fill (Market, Flips, Review, Characters, Professions > Crafting, and the AH's Buy, Flip and Snipe tabs) are a page each (ns.NeedsCompanion): what you'd see, why only the companion can work it out, worded as what you get, what works without it, and where to get it.
+
+## 0.29.93 (2026-12-15): gold without the companion
+
+### Added
+- The Gold tab without the companion (ns.GoldTabRows): your mount money at its top with its bar (ns.MountGoalHead), how far it is in hours, what in your bags to post, Gather here, the best farm at 60 or with the guide off, a warning when the shipped prices are over 7 days old, and one line on what the companion adds.
+- Your own pace (ns.GoldPace): the gold you kept an hour on this character over the last 14 days of sessions, from 2 hours played; the mount row turns it into hours of play.
+- A Get the companion button in the welcome, and the companion row under the AH Buy, Flip and Snipe tabs, Professions' "Your climb" row and a Ranked row that can't play without it.
+- What's new leaves out lines about companion-only features for players without it (ns.WHATS_NEW_COMPANION).
+
+### Changed
+- Item tooltips show the age of the region's shipped prices past 3 days ("region, 12 days ago").
+- Today's prices row warns when the shipped prices are over 7 days old, and calls the figures rough past 30.
+- The companion's pitch leads with profession climbs, flips and snipes, says what Goldfang uses without it, and links to download.html#companion; "small" is gone.
+- Without the companion, the scan's chat line says what the scan did, and a quest's pay says only "Classic data".
+
+### Fixed
+- Item tooltips skipped your own AH scan for any item in the shipped price snapshot (Tooltip.lua), so a scan looked as if it did nothing.
+- Ranked said "your first match is coming" forever for a player without the companion.
+
 ## 0.29.92 (2026-12-15): the Gold tab's goal, and a quicker plan while you shop
 
 ### Changed

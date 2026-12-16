@@ -67,3 +67,15 @@ def test_goal_ideas_in_settings_set_the_goal_and_today_says_when_its_reached():
     assert first["title"] == "Goal reached: pick the next one" and first["pill"] == "done"
     ns.data.plan.advice["Tarn Ember"].goal.level = 38                  # gold's there but not the level: not reached
     assert tab(L, "today")[0]["title"] != "Goal reached: pick the next one"
+
+
+def test_the_title_stops_at_the_gear_and_a_bank_character_shows_no_mount_goal():
+    # (2026-12-15, the owner on a bank character: "the mount text in the header breaks": the gold box's title ran under
+    # the gear and Details, and the account's mount goal isn't a bank's)
+    L, ns = boot(ALTS)
+    ns.RefreshTracker()
+    p = list(L.execute("return GoldfangTracker.head._point").values())
+    assert p[0] == "RIGHT" and L.execute("return GoldfangTracker.head._point[2] == GoldfangTracker.gear") and p[2] == "LEFT"
+    L.execute("local ns = ...; ns.SetBank(ns.PlayerName(), true)", ns)
+    ns.RefreshTracker()
+    assert strip(L.execute("return GoldfangTracker.head:GetText()")) == "Guide"

@@ -192,3 +192,108 @@ def test_notifications_can_be_turned_off(api, tmp_path):
     assert shown == ["one", "three"]
     page = (ROOT / "wowgold" / "ui" / "app.html").read_text(encoding="utf-8")
     assert 'id="notify"' in page and "set_notifications" in page
+
+
+# ------------------------------------------------------------- 2026-12-15, the companion review's first five minutes
+
+def _setup_at(tmp_path, t, fresh, seen=None):
+    (tmp_path / "data").mkdir(exist_ok=True)
+    c = {"setup": t, "fresh_addon": fresh}
+    if seen:
+        c["done_seen"] = seen
+    (tmp_path / "data" / "companion.json").write_text(json.dumps(c), encoding="utf-8")
+
+
+def _ran(tmp_path, t, ok=True):
+    (tmp_path / "work").mkdir(exist_ok=True)
+    (tmp_path / "work" / "companion-run.json").write_text(json.dumps({"t": t, "ok": ok, "note": ""}), encoding="utf-8")
+
+
+def test_after_setup_the_window_says_the_one_thing_left_to_do_in_the_game(api, tmp_path):
+    import time
+    now = int(time.time())
+    _setup_at(tmp_path, now - 300, fresh=True)
+    assert C.done_words(tmp_path) == ""                                    # (the first update hasn't finished)
+    _ran(tmp_path, now - 60)
+    w = api.state()["done"]
+    assert w.startswith("Done: your first plan is ready. Close World of Warcraft if it's open and start it again")
+    _setup_at(tmp_path, now - 300, fresh=False)                             # (the addon was there: a /reload does)
+    assert "type /reload" in C.done_words(tmp_path)
+    api.close_done()
+    assert api.state()["done"] == ""
+    _setup_at(tmp_path, now - 4 * 86400, fresh=False)                       # (days on: not any more)
+    assert C.done_words(tmp_path) == ""
+    _setup_at(tmp_path, now - 300, fresh=False)
+    _ran(tmp_path, now - 60, ok=False)                                      # (a failed run: not done)
+    assert C.done_words(tmp_path) == ""
+
+
+def test_setup_knows_when_the_addon_is_new_to_the_game(api, tmp_path, monkeypatch):
+    wow = _wow(tmp_path)
+    api._tray.start_loop = lambda: None
+    monkeypatch.setattr(api, "install_addon", lambda: {"ok": True, "msg": ""})
+    assert api.finish_setup({"wow": str(wow), "install": True, "startup": False})["ok"]
+    assert json.loads((tmp_path / "data" / "companion.json").read_text())["fresh_addon"] is True
+    (wow / "_forever_" / "Interface" / "AddOns" / "Goldfang").mkdir()
+    assert api.finish_setup({"wow": str(wow), "install": True, "startup": False})["ok"]
+    assert json.loads((tmp_path / "data" / "companion.json").read_text())["fresh_addon"] is False
+
+
+def test_a_newer_addon_whose_data_still_goes_in_is_a_note_not_a_problem(api, tmp_path):
+    (tmp_path / "work").mkdir(exist_ok=True)
+    m = {"addon": "0.29.95", "companion": "0.29.94", "mismatch": "addon newer", "write": ["data", "prices"],
+         "kept": {"quests": "newer", "guide": "newer"}}
+    (tmp_path / "work" / "addon-match.json").write_text(json.dumps(m), encoding="utf-8")
+    from wowgold.addon import MATCH_FILE
+    (tmp_path / "work" / MATCH_FILE).write_text(json.dumps(m), encoding="utf-8")
+    note, serious = C.match_note(tmp_path)
+    assert not serious and "Prices and plans still reach the game" in note and note.endswith("Get beta builds to match it.")
+    s = api.state()
+    assert s["note"] == note and s["problem"] != note
+    # its data refused too (a format it can't read): a problem, as before
+    (tmp_path / "work" / MATCH_FILE).write_text(json.dumps({**m, "write": []}), encoding="utf-8")
+    assert C.match_note(tmp_path)[1] is True
+    # an older addon: a problem the player can fix
+    (tmp_path / "work" / MATCH_FILE).write_text(json.dumps({**m, "mismatch": "addon older"}), encoding="utf-8")
+    assert C.match_note(tmp_path)[1] is True
+
+
+def test_the_half_hour_note_only_when_the_route_is_planned_here(tmp_path, monkeypatch):
+    log = tmp_path / "work" / "pipeline.log"
+    log.parent.mkdir(parents=True)
+    log.write_text("\n===== 2026-12-15 01:35:00 (companion) =====\nreport: C:/x/weekly.html\n", encoding="utf-8")
+    monkeypatch.setattr(C, "_route_ships", lambda: True)
+    assert C.stage_words(tmp_path) == "Building your guide and leveling route"
+
+
+def test_the_window_says_which_account_is_read(api, tmp_path, monkeypatch):
+    wow = _wow(tmp_path)
+    for name, age in (("111#1", 100), ("222#1", 10)):
+        sv = wow / "_forever_" / "WTF" / "Account" / name / "SavedVariables"
+        sv.mkdir(parents=True)
+        import os
+        import time
+        os.utime(sv, (time.time() - age, time.time() - age))
+    C.write_settings(tmp_path, {"install_dir": str(wow)})
+    assert api.state()["account"] == {"name": "222#1", "count": 2, "fixed": False}
+
+
+def test_the_game_is_found_from_battlenets_record_and_on_any_drive(tmp_path, monkeypatch):
+    from wowgold import paths as P
+    db = tmp_path / "product.db"
+    db.write_bytes(b"\x0a\x12wow\x1a\x2bE:\\Spiele\\World of Warcraft\x00\x10stuff E:/Spiele/World of Warcraft")
+    assert P._battlenet_dirs(db) == [Path(r"E:\Spiele\World of Warcraft")]
+    wow = _wow(tmp_path)
+    monkeypatch.setattr(P, "_registry_install_dirs", lambda: [])
+    monkeypatch.setattr(P, "_battlenet_dirs", lambda path=None: [])
+    monkeypatch.setattr(P, "_COMMON", [])
+    monkeypatch.setattr(P, "_drives", lambda: [str(tmp_path) + "\\"])
+    monkeypatch.setattr(P, "_UNDER_DRIVE", ("World of Warcraft",))
+    assert P.find_forever_client(None) == wow / "_forever_"
+
+
+def test_the_last_setup_page_and_the_installer_ask_once(tmp_path):
+    html = (ROOT / "wowgold" / "ui" / "app.html").read_text(encoding="utf-8")
+    assert "log in to the game once" not in html and 'id="donecard"' in html and 'id="matchget"' in html
+    iss = (ROOT / "tools" / "companion.iss").read_text(encoding="utf-8")
+    assert "DisableWelcomePage=yes" in iss and "\n[Tasks]" not in iss and "Tasks: startup" not in iss

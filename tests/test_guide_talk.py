@@ -155,7 +155,7 @@ def _ask(ns):
     return a and (a.kind, a.title, [(x.text, x.hint) for x in a.answers.values()])
 
 
-def test_a_new_character_is_asked_the_route_then_mount_money_then_dungeons_then_group_quests():
+def test_a_new_character_is_asked_the_route_then_mount_money_and_dungeons_and_groups_as_they_come():
     L, ns = _boot(_ALL)
     kind, title, answers = _ask(ns)
     # (the names the player sees, 2026-12-07, the owner; the keys "levelling" and "all" as they were)
@@ -170,11 +170,10 @@ def test_a_new_character_is_asked_the_route_then_mount_money_then_dungeons_then_
     assert (kind, title) == ("money", "Help with mount money?")
     assert [a for a, _ in answers] == ["Yes", "No"] and "behind for your mounts" in answers[0][1]
     assert ns.GuideFirstAnswer("yes") and ns.MountMoney()
-    assert _ask(ns)[:2] == ("dungeons", "Dungeon quests?")
-    assert ns.GuideFirstAnswer("yes") and L.eval("GoldfangDB.settings.dungeonQuests") is True
-    assert _ask(ns)[:2] == ("group", "Group quests?")
-    assert ns.GuideFirstAnswer("no") and L.eval("GoldfangDB.settings.groupQuests") is False
+    # (dungeon and group quests: not asked here since 2026-12-15, the engagement review; the box asks when the first
+    # dungeon quest comes up, and each group quest as you come to it)
     assert ns.GuideFirstAsk() is None
+    assert L.eval("GoldfangDB.settings.dungeonQuests") is None and L.eval("GoldfangDB.settings.groupQuests") is None
     # asked once: not again, whatever changes after
     L.execute("GoldfangDB.settings.dungeonQuests = nil")
     assert ns.GuideFirstAsk() is None
@@ -185,7 +184,7 @@ def test_completionist_and_no_mount_money():
     assert ns.GuideFirstAnswer("completionist") and ns.GuidePath() == "all"
     assert _ask(ns)[0] == "money"
     assert ns.GuideFirstAnswer("no") and not ns.MountMoney()
-    assert _ask(ns)[0] == "dungeons"
+    assert ns.GuideFirstAsk() is None
 
 
 def test_the_question_says_so_in_chat_once():
@@ -238,7 +237,8 @@ def test_the_next_box_and_today_ask_it_first_with_its_answers_as_buttons():
     assert q.title == "Help with mount money?" and [a.text for a in q.answers.values()] == ["Yes", "No"]
     q.answers[1].onClick()
     assert ns.MountMoney()
-    assert ns.NextQuestion().title == "Dungeon quests?"
+    q = ns.NextQuestion()
+    assert q is None or q.title != "Dungeon quests?"
 
 
 def test_the_guide_off_asks_nothing():

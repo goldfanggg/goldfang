@@ -273,3 +273,16 @@ C_MerchantFrame.GetItemInfo = C_MerchantFrame.GetItemInfo or function(i)
 	return { price = price, stackCount = stack, numAvailable = available }
 end
 C_Spell.GetSpellName = C_Spell.GetSpellName or function(id) if GetSpellInfo then return (GetSpellInfo(id)) end end
+
+-- a tooltip's lines as plain text, one a line, as the addon's UI.TipText (sections, label and value, notes, the click)
+function TIPTEXT(tip)
+	local out = {}
+	for _, l in ipairs(tip or {}) do
+		if type(l) == "string" then out[#out + 1] = l
+		elseif type(l) == "table" then
+			out[#out + 1] = l.head and (l.head .. (l.right and ("  " .. l.right) or ""))
+				or l.l and (l.l .. ": " .. (l.r or "")) or l.note or l.click or ""
+		end
+	end
+	return table.concat(out, "\n")
+end

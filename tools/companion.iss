@@ -25,7 +25,7 @@ DefaultDirName={autopf}\Goldfang Companion
 DisableDirPage=yes
 DisableProgramGroupPage=yes
 DisableReadyPage=yes
-DisableWelcomePage=no
+DisableWelcomePage=yes
 OutputDir={#Out}
 OutputBaseFilename=GoldfangCompanionSetup-{#Version}
 SetupIconFile={#Icon}
@@ -62,8 +62,8 @@ WelcomeLabel2=The companion keeps Goldfang's data fresh: your auction house's pr
 FinishedHeadingLabel=Goldfang Companion is installed
 FinishedLabel=It will open its setup the first time: pick your World of Warcraft folder, and it does the rest.
 
-[Tasks]
-Name: "startup"; Description: "Start with Windows (recommended: it keeps your data fresh)"; GroupDescription: "Options:"
+; (no Tasks page: "Start with Windows" is asked once, in the companion's own setup, which makes the shortcut. 2026-12-15,
+; the companion review: it was asked here and again in setup, and the Welcome page was one more click before anything)
 
 [InstallDelete]
 ; (the program's own files from the last version out first: a file it no longer has stayed, and the companion copied
@@ -77,7 +77,6 @@ Source: "{#Src}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs create
 
 [Icons]
 Name: "{autoprograms}\Goldfang Companion"; Filename: "{app}\GoldfangCompanion.exe"; Comment: "Goldfang's companion for World of Warcraft Forever"; AppUserModelID: "Goldfang.Companion"
-Name: "{userstartup}\Goldfang Companion"; Filename: "{app}\GoldfangCompanion.exe"; Parameters: "--tray"; Tasks: startup; AppUserModelID: "Goldfang.Companion"
 
 [Run]
 Filename: "{app}\GoldfangCompanion.exe"; Description: "Open Goldfang Companion now"; Flags: postinstall nowait skipifsilent

@@ -142,7 +142,10 @@ def test_mount_progress_counts_what_the_quests_still_pay():
     assert int(m.short) == 1000000 - 300000 - int(m.toCome)
     ns.SetMountMoney(True)
     text, tip, _figures = ns.MountLine()   # (and its figures, for the Next box's spine)
-    assert text == "30g/100g" and tip[1] == "Mount money: 30g of 100g by level 40"
+    # (a section with its figures side by side: 2026-12-15, the owner, "structure these tooltips better")
+    lines = L.eval("TIPTEXT")(tip).split("\n")
+    assert text == "30g/100g" and lines[0] == "Mount money: Riding at 40  30%"
+    assert "Your gold: 30g" in lines and "Needed by level 40: 100g" in lines
 
 
 # ------------------------------------------------------------------------------------------------ posting
@@ -269,7 +272,7 @@ def test_the_welcome_says_which_gathering_pays_for_a_character_without_two_profe
     L.execute("local ns = ...; ns.db.welcomeDone = nil; ns.db.guideSetup = nil", ns)
     ns.WelcomeOpen()
     assert L.eval("GoldfangWelcomeFrame.profs:GetText()") == text
-    assert L.eval("GoldfangWelcomeFrame:GetHeight()") == 592
+    assert L.eval("GoldfangWelcomeFrame:GetHeight()") == 472   # (400 and the pick's 72: no dungeon or group questions)
     # (2026-12-14: in the order they paid gathered along the route, and what that was)
     assert "Mining (~" in text and "Gathered along your route, it paid about 100g by 60" in text and text.endswith("Learn it early, so your skill keeps up.")
 
@@ -385,7 +388,7 @@ def test_riding_at_40_says_post_your_loot_and_suggests_a_bank_alt():
     assert tip and tip.title == "Save the trips to the auction house" and tip.sub.endswith(".")
     ns.SetMountMoney(True)
     text, lines, _ = ns.MountLine()
-    assert any("Save the trips to the auction house" in str(l) for l in lines.values())
+    assert "Save the trips to the auction house: make one of your characters your bank alt" in L.eval("TIPTEXT")(lines)
     rows = list(ns.GoldItems().values())
     row = next(r for r in rows if str(r.title or "") == "Save the trips to the auction house")
     assert str(row.click) == "Click: Details > Settings > Bank and alts"
@@ -444,8 +447,10 @@ def test_mount_money_shows_your_gold_with_the_items_to_sell_beside_it():
     ns.SetMountMoney(True)
     text, tip, _ = ns.MountLine()
     assert text == "9g/140g"
-    assert tip[1] == "Mount money: 10g gold + 34g in items to sell of 141g by level 40"   # (rounded; the bar shows whole gold)
-    assert "Not counted: ~6g of materials your profession climbs will use" in list(tip.values())
+    lines = L.eval("TIPTEXT")(tip).split("\n")
+    assert "Your gold: 10g" in lines and "Items to sell, all characters: 34g" in lines   # (rounded; the bar shows whole gold)
+    assert "Needed by level 40: 141g" in lines and "Still short: ~53g" in lines
+    assert "Not counted: ~6g of materials your profession climbs will use." in lines
     assert ns.SpendWords(20000).startswith("Mount money 9g -> 7g of 140g")
 
 

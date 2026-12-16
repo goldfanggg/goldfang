@@ -72,7 +72,7 @@ def test_the_nearest_trainer_is_the_nearest_on_foot():
 def test_the_nearest_service_is_searched_again_only_once_you_have_moved_on():
     # 2026-12-12, the owner's Goldfang Perf in Hillsbrad: "Walking routes" ~120 slices of searching after every fight. The
     # answer was kept by the 100-yard square you were in and for 30 seconds: a step over a square's edge in a fight, or
-    # the next fight half a minute on, searched again. Now: within 100 yards of where it was worked out (or 15% of the
+    # the next fight half a minute on, searched again. Now: within 250 yards of where it was worked out (or 25% of the
     # walk), 5 minutes
     from tests.test_addon_lua import load_addon
     from tests.test_opportunities import DATA, SETUP as OPP_SETUP
@@ -102,13 +102,17 @@ def test_the_nearest_service_is_searched_again_only_once_you_have_moved_on():
     L.execute(f"MOCK.mx = {math.floor(ME[0] / 100) * 100 - 1}; MOCK.t = 140")
     best, yards = ns.NearestService("ClassWarrior")
     assert best.who == "Tarshaw Jaggedscar" and L.eval("MOCK.searches") == 1
-    # 400 yards on (past 15% of the ~2,000-yard walk): searched again
+    # 400 yards on, under 25% of the ~2,000-yard walk: still the same (2026-12-15: 250 yards or 25%, was 100 or 15%)
     L.execute(f"MOCK.mx = {ME[0] - 400}")
+    ns.NearestService("ClassWarrior")
+    assert L.eval("MOCK.searches") == 1
+    # 600 yards on (past 25% of it): searched again
+    L.execute(f"MOCK.mx = {ME[0] - 600}")
     ns.NearestService("ClassWarrior")
     assert L.eval("MOCK.searches") == 2
     # back where it was worked out, 5 minutes on: again
     ns.WalkPump(math.inf)
-    L.execute(f"MOCK.mx = {ME[0] - 400}; MOCK.t = 140 + 301")
+    L.execute(f"MOCK.mx = {ME[0] - 600}; MOCK.t = 140 + 301")
     ns.NearestService("ClassWarrior")
     assert L.eval("MOCK.searches") == 3
 

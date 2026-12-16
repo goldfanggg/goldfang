@@ -154,23 +154,33 @@ local lines, marks, shades, unders = {}, {}, {}, {}
 -- Tarren Mill in Hillsbrad, off the Silverpine map: the line from you ran to the first step on it, one at the Sepulcher
 -- for after, while the guide and the arrow walked you to Krusk: "the map doesn't align with what the guide is telling me")
 local OFF_MAP = 1
+-- (the way stops where you leave this map: at the first step it can't place on it, and after a flight, a boat, a
+-- teleport or your hearth, where you leave the ground. 2026-12-15 in game, the owner with class quests first: the guide
+-- said Fly to Orgrimmar for The Windwatcher in Alterac, and the map's line ran from the flight master to the route's
+-- Thousand Needles stop for after it, the steps in the Eastern Kingdoms between left out: "Create the route, all guides
+-- and maps follow that guide")
+local LEAVES = { fly = true, boat = true, teleport = true, hearth = true }
 function ns.GuideMapPoints(mapID)
 	local out = {}
 	if not (ns.GuideStepsCached and ns.GuideOn and ns.GuideOn()) then return out end
 	for i, s in ipairs(ns.GuideStepsCached(ROUTE_STEPS)) do   -- (never a pass of its own: 2026-12-04, the stutter)
 		local w = s.where
+		local k = s.st and s.st.k
 		if w then
+			local x, y, off = nil, nil, nil
 			if (w.map or uiMap(w.area)) == mapID then
-				out[#out + 1] = { n = i, x = w.x, y = w.y, title = s.title, inside = w.inside, where = w }
+				x, y = w.x, w.y
 			elseif ns.WorldPos and ns.MapPosOfWorld then
 				local c, wn, ww = ns.WorldPos(w)
-				local x, y = nil, nil
 				if c then x, y = ns.MapPosOfWorld(mapID, c, wn, ww, i == 1 and OFF_MAP or nil) end
-				if x then
-					out[#out + 1] = { n = i, x = x, y = y, title = s.title, where = w,
-						off = x < 0 or x > 100 or y < 0 or y > 100 or nil }
-				end
+				off = x and (x < 0 or x > 100 or y < 0 or y > 100) or nil
 			end
+			if not x then break end   -- (it's somewhere else first: the steps after it come after that)
+			out[#out + 1] = { n = i, x = x, y = y, title = s.title, inside = (w.map or uiMap(w.area)) == mapID and w.inside or nil,
+				where = w, off = off }
+			if off or LEAVES[k] then break end
+		elseif LEAVES[k] then
+			break
 		end
 	end
 	return out
@@ -335,7 +345,27 @@ end
 
 -- the way on this map: its legs ({ {x, y}, ... }, map percent), the one from you first when you're on it (way.fromYou),
 -- and the steps (way.pts). The world map and the minimap both draw this
-function ns.GuideWay(mapID)
+-- (first: the leg from you alone, the minimap's: it draws only that, and asked for the later legs' searches too; the
+-- pathing review, 2026-12-15)
+-- how far you are (yards) from a line on the map (percent points), and the piece of it nearest you
+local WAY_ON = 25   -- yards: within this of the leg from you, you're on it and it's kept, not worked out again
+local WAY_TARGET = 20   -- yards: the step's spot moved less than this is the same target
+local function offLine(line, yx, yy, size)
+	local best, bk
+	for k = 1, #line - 1 do
+		local ax, ay = line[k].x / 100 * size.w, line[k].y / 100 * size.h
+		local bx, by = line[k + 1].x / 100 * size.w, line[k + 1].y / 100 * size.h
+		local px, py = yx / 100 * size.w, yy / 100 * size.h
+		local dx, dy = bx - ax, by - ay
+		local len2 = dx * dx + dy * dy
+		local t = len2 > 0 and ((px - ax) * dx + (py - ay) * dy) / len2 or 0
+		if t < 0 then t = 0 elseif t > 1 then t = 1 end
+		local d = (ax + dx * t - px) ^ 2 + (ay + dy * t - py) ^ 2
+		if not best or d < best then best, bk = d, k end
+	end
+	return best and math.sqrt(best) or math.huge, bk
+end
+function ns.GuideWay(mapID, onlyFirst)
 	local pts = ns.GuideMapPoints(mapID)
 	local way = { pts = pts }
 	local yx, yy = youAt(mapID)
@@ -345,12 +375,32 @@ function ns.GuideWay(mapID)
 		local first = string.format("%.2f:%.2f", pts[1].x, pts[1].y)
 		local old, size = yourLeg[mapID], ns.MapYards and ns.MapYards(mapID)
 		local now = GetTime and GetTime() or 0
-		local moved = old and old.first == first and size
-			and math.sqrt(((yx - old.yx) / 100 * size.w) ^ 2 + ((yy - old.yy) / 100 * size.h) ^ 2)
+		-- (the same step's spot moved a few yards, a camp's nearest spawn as you walk round it, is the same target: its
+		-- line's end moved to it. Matched to the hundredth of a percent, each small move worked the leg out again)
+		local same = old and size and (old.first == first or (old.tx and old.n == pts[1].n
+			and math.sqrt(((pts[1].x - old.tx) / 100 * size.w) ^ 2 + ((pts[1].y - old.ty) / 100 * size.h) ^ 2) <= WAY_TARGET))
+		if same and old.first ~= first and old.line and #old.line >= 2 then
+			local e = old.line[#old.line]
+			e.x, e.y = pts[1].x, pts[1].y
+		end
+		local moved = same and math.sqrt(((yx - old.yx) / 100 * size.w) ^ 2 + ((yy - old.yy) / 100 * size.h) ^ 2)
 		local line
-		if moved and moved < WAY_MOVE and not (old.pending and (old.found ~= found or now - old.at >= WAY_WAIT)) then
+		local waiting = old and old.pending and (old.found ~= found or now - old.at >= WAY_WAIT)
+		-- (still on it, however far you've come along it: kept, from where you are, the part behind you dropped. It was
+		-- worked out again every WAY_MOVE yards, a learned-route search from each square you walked through, while you
+		-- were on the line it had drawn: 2026-12-15, the owner on the speed check, "wouldn't that fix reduce the amount of
+		-- things happening if they all read from the same source rather than calculating multiple times?")
+		local off, bk = math.huge, nil
+		if moved and moved >= WAY_MOVE and not waiting and old.line and #old.line >= 2 then
+			off, bk = offLine(old.line, yx, yy, size)
+		end
+		if moved and moved < WAY_MOVE and not waiting then
 			line = old.line
 			line[1].x, line[1].y = yx, yy   -- (from where you are now)
+		elseif off <= WAY_ON then
+			line = { { x = yx, y = yy } }
+			for k = bk + 1, #old.line do line[#line + 1] = old.line[k] end
+			old.line, old.yx, old.yy = line, yx, yy
 		else
 			local was = found
 			local pending
@@ -360,12 +410,15 @@ function ns.GuideWay(mapID)
 				for _ in pairs(yourLeg) do n = n + 1 end
 				if n >= 2 then for m in pairs(yourLeg) do if m ~= mapID then yourLeg[m] = nil end end end
 			end
-			yourLeg[mapID] = { line = line, yx = yx, yy = yy, first = first, at = now, pending = pending, found = was }
+			yourLeg[mapID] = { line = line, yx = yx, yy = yy, first = first, at = now, pending = pending, found = was,
+				tx = pts[1].x, ty = pts[1].y, n = pts[1].n }
 		end
 		way.fromYou = line
 		way[1] = line
 	end
-	for i = 2, #pts do way[#way + 1] = keptLeg(mapID, pts[i - 1], pts[i]) end
+	if not onlyFirst then
+		for i = 2, #pts do way[#way + 1] = keptLeg(mapID, pts[i - 1], pts[i]) end
+	end
 	return way
 end
 function ns.GuideWayReset() legKeep, legN, yourLeg = {}, 0, {} end   -- (tests)
@@ -620,7 +673,7 @@ local function drawMiniRoute(M, mapID, px, py, size, radius, half, rotate, s, c)
 		-- only the leg from you to the step you're on, and a dot at the step after it (2026-12-06 in game, the owner: the
 		-- later legs cut by the minimap's edge looked like stray lines, "do we need to show them?"; the world map keeps
 		-- the whole way)
-		local way = ns.GuideWay(mapID)
+		local way = ns.GuideWay(mapID, true)
 		for _, line in ipairs(way.fromYou and { way.fromYou } or {}) do
 			local bx, by
 			for i = 2, #line do

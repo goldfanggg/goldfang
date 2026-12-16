@@ -53,7 +53,10 @@ character addons if you use them) into a database in `%LOCALAPPDATA%\Goldfang`. 
 server. They're worked out by Goldfang's author from Blizzard's World of Warcraft API, which Blizzard's terms allow
 only for Goldfang's own users, so the server asks for a token first. To get one, the companion sends a random install id
 (the one in `share.json`) and nothing else, whether sharing is on or off. The feed is never older than 30 days, and the
-companion deletes a copy older than that.
+companion deletes a copy older than that. The server counts how many installs fetch the feed each day, and how
+many of those shared in the last two days. To count each install once, it keeps a scrambled mark of each one that
+fetched today, made with a secret key only the server has, and deletes those marks the next day. After that only
+the day's two numbers are left.
 
 **Battle.net API** (only if you add your own API keys, under Advanced in the setup): it downloads your realm's auction
 house every hour itself, instead of the price feed.
@@ -77,7 +80,7 @@ Reports are never published. Without the companion, nothing is sent: you get the
 ## Sharing (off unless you turn it on)
 
 With "Share my game data" on, the companion sends what's new to the Goldfang shared database every hour. **What to
-share** (in the companion's setup, or the tray menu) has a setting for each kind, so you can share some and not others:
+share** (in the companion's setup, or Companion window > Settings > Sharing) has a setting for each kind, so you can share some and not others:
 your leveling data but not how you make gold, for example. Each is on until you turn it off, and nothing is sent with
 "Share my game data" off. A kind you turn on later starts from then: nothing it recorded while it was off is sent.
 Every upload, whatever's ticked, also says which region it's from (US or EU), your auction house's id and your faction
@@ -128,7 +131,7 @@ Sharing can also be chosen in game, in the welcome window or What's new: the ans
 and the companion applies it on its next update. Whichever choice is newest, in game or in the companion, is the one
 that counts. Nothing is ticked for you.
 
-You can see exactly what would be sent first: **Preview** in the companion's setup. Turn sharing, or any one kind of it, off any time from the tray menu. To have your uploads removed from the server, ask on the Goldfang
+You can see exactly what would be sent first: **See what would be sent** under Companion window > Settings > Sharing. Turn sharing, or any one kind of it, off there any time. To have your uploads removed from the server, ask on the Goldfang
 Discord (https://discord.gg/FWYU4E5hZf) or GitHub with your install id (in `%LOCALAPPDATA%\Goldfang\data\share.json`).
 
 ## Leaderboards (off unless you turn them on)

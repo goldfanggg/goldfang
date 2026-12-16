@@ -15,6 +15,27 @@ function ns.ProfIcon(prof)
 	return "Interface\\Icons\\" .. (PROF_ICONS[prof] or "INV_Misc_Note_01")
 end
 
+-- What the companion's plan saves you (2026-12-15): the same climb the usual way, every material bought and what you
+-- make sold to a vendor (profplan's `usual`), against the plan's cost. Shown when it saves 1g and a tenth or more.
+local SAVE_MIN = 10000
+function ns.ProfSaving(pl)
+	local usual, net, to = pl and pl.usual, pl and pl.net, pl and pl.to
+	if type(usual) ~= "number" or type(net) ~= "number" or not to then return nil end
+	local saved = usual - net
+	if saved < SAVE_MIN or saved < 0.1 * math.abs(usual) then return nil end
+	local function short(c) return c >= 10000 and (math.floor(c / 10000 + 0.5) .. "g") or ns.UI.PlainShort(c) end
+	local mine = net > 0 and string.format("To %d, this plan costs about %s.", to, short(net))
+		or string.format("To %d, this plan pays for itself and leaves you about %s ahead.", to, short(-net))
+	local theirs = usual > 0 and string.format("Buying every material and vendoring what you make would cost about %s.", short(usual))
+		or string.format("Buying every material and vendoring what you make would leave you only about %s ahead.", short(-usual))
+	return { saved = saved, sub = mine .. " " .. theirs,
+		tip = table.concat({ "What this plan saves you",
+			"It's worked out from your realm's auction prices, which the companion updates every hour.",
+			"It sells what you make only as fast as the auction house buys it, and vendors the rest.",
+			"It uses what you and your alts already hold, and keeps the drops you'll pick up on your way.",
+			string.format("Both figures run from your skill now to %d, with the same trainer fees.", to) }, "\n") }
+end
+
 -- "What do I do now?": the next milestone as crafts in skill order and a shopping list (what you have, what to buy,
 -- where), from your skill in the game right now so it keeps up as you level. Crafts' counts are estimates: a craft
 -- doesn't always give a point.
@@ -871,6 +892,11 @@ local function smithingItems(me)
 				tip = string.format("~%s of mats bought as you go; %s once the products sell.", ns.UI.Plain(ns.Money(m.capital)),
 					m.net <= 0 and ("+" .. ns.UI.Plain(ns.Money(-m.net)) .. " overall") or ("~" .. ns.UI.Plain(ns.Money(m.net)) .. " net cost")),
 				icon = ns.ProfIcon(prof) }
+		end
+		local sv = ns.ProfSaving and ns.ProfSaving(pl)
+		if sv then
+			items[#items + 1] = { title = "What this plan saves you", sub = sv.sub, value = ns.UI.Coin(sv.saved, true),
+				pill = "saves", pillStyle = "good", tip = sv.tip, icon = "Interface\\Icons\\INV_Misc_Coin_02" }
 		end
 		local learn, learnCost = 0, 0
 		for _, t in ipairs(pl.training or {}) do

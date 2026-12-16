@@ -134,8 +134,8 @@ def test_the_welcome_window_and_the_tour_in_german():
 _BUILT = ["Kill {1}", "Find {1}", "Use {1}", "Loot {1}", "Collect {1}", "accept quest", "hand in quest", "accept {1} quests",
           "hand in {1} quests", "Accept", "Loop", "Hand in", "Town", "Grind", "Fly", "Boat", "Hearth", "Travel",
           "downstairs", "upstairs", "inside", "Inside the dungeon: the arrow goes to its entrance", "Next", "Done",
-          "The guide box", "Details", "At the auction house", "Help", "The Goldfang companion",
-          "Your route", "Mount money", "Dungeon quests", "Group and elite quests", "Help make Goldfang better?",
+          "The guide box", "Details", "Help", "The Goldfang companion",
+          "Your route", "Mount money", "Dungeon quests", "Help make Goldfang better?",
           "Your next step is always in the guide box. Everything else is in Details. Spot a problem? Click Report at the top of Details."]
 
 

@@ -360,3 +360,15 @@ def test_the_recipes_you_follow_stay_unless_another_is_clearly_cheaper(monkeypat
     moved = P.plan(None, None, chars, "Tarn Ember", "Blacksmithing", level=28, target=150, prev={104})
     assert moved["milestones"][0]["steps"][0]["spell"] == 101
     assert moved["changed"]["from"] == "Shield" and moved["changed"]["to"] == "Sword" and moved["changed"]["pct"] > 20
+
+
+def test_usual_way_says_what_the_plan_saves(monkeypatch):
+    # 2026-12-15, the companion's saving figure: the same climb with every mat bought and every product vendored
+    _setup(monkeypatch)
+    pl = P.plan(None, None, _chars(100, 110), "Tarn Ember", "Blacksmithing", level=28, target=110)
+    # 10 swords: 2s of bars each, 50c back from a vendor = 15s; the plan resells 7 at the market's pace
+    assert pl["usual"] == 1500 and pl["net"] < pl["usual"]
+    # a market that takes none: the plan is the usual way, nothing saved
+    _setup(monkeypatch, sword_spd=0.5)
+    pl = P.plan(None, None, _chars(100, 110), "Tarn Ember", "Blacksmithing", level=28, target=110)
+    assert pl["usual"] == pl["net"] == 1500

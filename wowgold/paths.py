@@ -42,8 +42,56 @@ def _registry_install_dirs() -> list[Path]:
     return out
 
 
+# the usual World of Warcraft folders under each drive (2026-12-15, the companion review: only C: and D: were looked at, so
+# a game on E: or under Games\Battle.net meant picking the folder by hand)
+_UNDER_DRIVE = ("World of Warcraft", r"Games\World of Warcraft", r"Games\Battle.net\World of Warcraft",
+                r"Battle.net\World of Warcraft", r"Program Files (x86)\World of Warcraft", r"Program Files\World of Warcraft",
+                r"Blizzard\World of Warcraft", r"Blizzard Games\World of Warcraft")
+
+
+def _drives() -> list[str]:
+    """the fixed drives' letters ("C:\\"), C first; [] off Windows"""
+    if os.name != "nt":
+        return []
+    try:
+        import ctypes
+        mask = ctypes.windll.kernel32.GetLogicalDrives()
+        kinds = ctypes.windll.kernel32.GetDriveTypeW
+    except Exception:  # noqa: BLE001
+        return []
+    out = []
+    for i in range(26):
+        if mask & (1 << i):
+            d = f"{chr(65 + i)}:\\"
+            if kinds(d) == 3:   # (DRIVE_FIXED: not a CD, a network or a removable drive, which could hang or prompt)
+                out.append(d)
+    return sorted(out, key=lambda d: (d != "C:\\", d))
+
+
+def _battlenet_dirs(path: Path | None = None) -> list[Path]:
+    """the World of Warcraft folders Battle.net's own install record names (%ProgramData%\\Battle.net\\Agent\\product.db:
+    a binary file with each game's folder in it as text)"""
+    import re
+    p = path or Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData")) / "Battle.net" / "Agent" / "product.db"
+    try:
+        data = p.read_bytes()[:4_000_000]
+    except OSError:
+        return []
+    out = []
+    for m in re.finditer(rb"[A-Za-z]:[/\\][\x20-\x7e]{0,200}?World of Warcraft", data):
+        d = Path(m.group().decode("ascii", errors="replace").replace("/", "\\"))
+        if d not in out:
+            out.append(d)
+    return out
+
+
+def _candidates() -> list[Path]:
+    return (_registry_install_dirs() + _battlenet_dirs() + [Path(p) for p in _COMMON]
+            + [Path(d) / sub for d in _drives() for sub in _UNDER_DRIVE])
+
+
 def find_forever_client(install_dir: str | Path | None = None) -> Path:
-    candidates = [Path(install_dir)] if install_dir else _registry_install_dirs() + [Path(p) for p in _COMMON]
+    candidates = [Path(install_dir)] if install_dir else _candidates()
     seen = set()
     for base in candidates:
         if base in seen or not base.is_dir():

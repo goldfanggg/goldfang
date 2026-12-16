@@ -126,6 +126,11 @@ local ROUND_OVER, ROUND_MIN, ROUND_LOOK, ROUND_CELL, ROUND_EVERY = 1.25, 120, 15
 local ROUND_MAX, ROUND_NONE = 6000, 30
 local ROUND_NEAR = 15   -- yards: closer, straight at it whatever (ARRIVED is 10)
 local ROUND_STALE = 20   -- seconds: a target's way older than this isn't followed while its new one's searched (2026-12-05)
+-- yards: within this of a target's way you're on it, and it's followed as it is, not searched again (2026-12-15, the
+-- owner on the speed check: "wouldn't that fix reduce the amount of things happening if they all read from the same
+-- source rather than calculating multiple times?": a new search for each 50-yard square you crossed, every 2 seconds
+-- in a camp, for the way you were already on)
+local ROUND_ON = 25
 local roundCache, roundN, ROUND_KEEP = {}, 0, 16
 -- the walk from you to a target, round what's in the way: the one search for it (2026-12-04, the owner: "why arent the
 -- minimap, main map, arrow, and route all not using the same path?"): the arrow points along it and the map and minimap
@@ -150,7 +155,8 @@ function ns.WayTerrain(t)
 	local cell = math.floor(pn / ROUND_CELL) .. ":" .. math.floor(pw / ROUND_CELL)
 	-- (each target's way, the last ROUND_KEEP of them: back to one a moment later, its way's still there)
 	local c = roundCache[key]
-	local fresh = c and (c.cell == cell or now - c.at < ROUND_EVERY or (not c.path and now - c.at < ROUND_NONE))
+	local fresh = c and (c.cell == cell or now - c.at < ROUND_EVERY or (not c.path and now - c.at < ROUND_NONE)
+		or (c.path and ns.WalkOffPath and ns.WalkOffPath(c.path, pn, pw) <= ROUND_ON))
 	if c and not fresh and now - c.at > ROUND_STALE then c = nil end   -- (searched from somewhere else: straight meanwhile)
 	if not fresh then
 		local function keep(path, len)
@@ -165,7 +171,8 @@ function ns.WayTerrain(t)
 		if ns.WalkLater then
 			-- (a frame at a time, Walk.lua, 2026-12-02, the stutter; one at a time, so never more than one search
 			-- running however often the target changes: this target's last way meanwhile, else straight at it)
-			ns.WalkLater("arrow", function() return ns.WalkPath(tc, pn, pw, tn, tw, true) end, keep)
+			-- (first in the queue: the way you're following, before the lines and the map's later legs)
+			ns.WalkLater("arrow", function() return ns.WalkPath(tc, pn, pw, tn, tw, true) end, keep, true)
 			if not c then return nil, true end
 		else
 			c = keep(ns.WalkPath(tc, pn, pw, tn, tw, true))
@@ -185,17 +192,32 @@ local function terrainVia(t)
 	local bk = ns.WalkNearestPiece and ns.WalkNearestPiece(c.path, pn, pw)
 	if not bk or bk >= #c.path then return nil end   -- (at its end: straight at it, not at yourself)
 	local left, x, y = ROUND_LOOK, pn, pw
+	local aimX, aimY
+	-- (and what's left of the walk from you along it: the distance shrinks as you go, where c.len was the length from
+	-- where the search began, which stood still for 50 yards at a time; the pathing review, 2026-12-15)
+	local rest, rx, ry = 0, pn, pw
 	for k = bk + 1, #c.path do
 		local p = c.path[k]
 		local d = math.sqrt((p[1] - x) ^ 2 + (p[2] - y) ^ 2)
-		if d >= left then
-			x, y = x + (p[1] - x) * left / d, y + (p[2] - y) * left / d
-			left = 0
-			break
+		if not aimX then
+			if d >= left then
+				aimX, aimY = x + (p[1] - x) * left / d, y + (p[2] - y) * left / d
+			else
+				x, y, left = p[1], p[2], left - d
+			end
 		end
-		x, y, left = p[1], p[2], left - d
+		rest = rest + math.sqrt((p[1] - rx) ^ 2 + (p[2] - ry) ^ 2)
+		rx, ry = p[1], p[2]
 	end
-	return { world = { tc, x, y }, kind = "terrain", total = c.len }
+	-- (as a share of the search's own length, which the travel times are worked out in: the drawn line is the smoothed
+	-- way, a little shorter)
+	if not c.geom then
+		local g = 0
+		for k = 2, #c.path do g = g + math.sqrt((c.path[k][1] - c.path[k - 1][1]) ^ 2 + (c.path[k][2] - c.path[k - 1][2]) ^ 2) end
+		c.geom = g
+	end
+	local total = (c.len and c.geom > 0) and math.min(c.len, c.len * rest / c.geom) or rest
+	return { world = { tc, aimX or x, aimY or y }, kind = "terrain", total = total }
 end
 ns.ArrowTerrainVia = terrainVia   -- (tests)
 

@@ -152,12 +152,20 @@ NOT_SOLD_BY_VENDORS = {
 }
 
 
-def vendor_prices(addons: str | None) -> tuple[dict[int, int], dict[int, int]]:
-    """(vendor BUY prices for reagents, vendor SELL prices) from SkillUpForever."""
+# what merchants in the game charge now where it differs from the recipe data (wowgold.vendorcheck, set each run from
+# your saved data): {item: copper a unit, no discount}. Blizzard changes vendor prices without notes (2026-12-07)
+VENDOR_SEEN: dict[int, int] = {}
+
+
+def vendor_prices(addons: str | None, seen_prices: bool = True) -> tuple[dict[int, int], dict[int, int]]:
+    """(vendor BUY prices for reagents, vendor SELL prices) from SkillUpForever, with what you saw merchants charge in
+    their place where it's changed (VENDOR_SEEN; seen_prices=False: the data's alone)."""
     if not addons:
         return {}, {}
     T, _ = _skillup(addons)
     buy = {int(k): int(v) for k, v in (T.get("VendorPrices") or {}).items() if int(k) not in NOT_SOLD_BY_VENDORS}
+    if seen_prices and VENDOR_SEEN:
+        buy.update({i: p for i, p in VENDOR_SEEN.items() if i in buy})
     sell = {int(k): int(v) for k, v in (T.get("ItemSellPrices") or {}).items()}
     return buy, sell
 
@@ -183,6 +191,8 @@ FEED_REGION: dict = {}   # item -> [sold a day, sale price, sale rate] over ever
 FEED_HIST: dict = {}
 # the house's sales by hour of the day from the feed (pricefeed.hours_for: 24 shares, UTC), for one without snapshots
 FEED_HOURS: list | None = None
+# the region's raid lockout price pattern from the feed (pricefeed.lockout_of: {resetDay, weeks, items}), or {}
+FEED_LOCKOUT: dict = {}
 
 
 def feed_frame() -> pd.DataFrame:

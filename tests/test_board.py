@@ -408,3 +408,20 @@ def test_a_name_from_before_owners_goes_to_the_oldest_install_showing_it(tmp_pat
     st = Store(tmp_path / "s.sqlite")
     assert st.con.execute("SELECT owner FROM names WHERE name='Vzi'").fetchone()[0] == "inst1"
     assert _post(st, "inst2", t2, [_row("fedcba9876543210", name="VZI")])[1]["names"] == {"VZI": "taken"}
+
+
+def test_one_network_s_installs_hold_the_places_of_one_on_the_boards(tmp_path):
+    """2026-12-15, the security review: one PC making many installs couldn't fill the boards, the Hoard or ranked; like
+    the published files, only the oldest install of a family counts there"""
+    st = Store(tmp_path / "s.sqlite")
+    for k in range(4):
+        inst = f"same{k}"
+        tok = _reg(st, inst)
+        st.con.execute("UPDATE installs SET family='same0', first = first + ? WHERE install=?", (k, inst))
+        st.con.commit()
+        _post(st, inst, tok, [_row(f"{k:016x}", name=f"Tusk{k}", earned=200_000 + k)])
+    other = _reg(st, "other")
+    _post(st, "other", other, [_row("f" * 16, name="Other", earned=100_000)])
+    _age(st)
+    got = st.boards("us")["boards"]["earned"]["all"]
+    assert [r["value"] for r in got] == [200_000, 100_000]          # (same0, the family's oldest, and the other one)

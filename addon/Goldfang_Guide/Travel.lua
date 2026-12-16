@@ -35,6 +35,7 @@ local RUN, FLY = 7, 30      -- yards a second on foot, on a flight
 local HEARTH_SECS = 30      -- the hearthstone's cast and the load
 local SWITCH_SECS = 60      -- seconds: how much quicker another way must be before a step's travel choice changes
 local BOAT_SECS = 240       -- a zeppelin or boat: the wait and the crossing
+local LAND_NEAR = 600       -- yards: a route step this close to where a crossing lands is on its way (the inn's BIND_NEAR)
 -- the inn as a way to travel (2026-12-04, the owner: "if I'm questing in an area and the handins are at the inn there
 -- lets set the hearth and use the stone when it would reasonably save me time and I have no expected use for it within
 -- the next hour"): the hearth when it saves HEARTH_SAVES or more (TravelTune saves = n) and, with TravelTune ahead =
@@ -360,7 +361,13 @@ local function walksFrom(p, points, cap)
 	local targets, idx, parts = {}, {}, { pc }
 	for k, q in ipairs(points) do
 		local qc, qx, qy = ns.WorldPos(q)
-		if qc == pc and out[k] then
+		-- (one whose straight line is past the cap is past it on foot too: what the search would have said, without the
+		-- search spreading out to the cap for it. 2026-12-15, the speed check's camp: the flight masters across the
+		-- continent searched for on each look; the owner: "this should be more efficient and less laggy")
+		if cap and out[k] and out[k] > cap then
+			out[k] = math.max(out[k] * UNWALKED, cap)
+			parts[#parts + 1] = "-"
+		elseif qc == pc and out[k] then
 			targets[#targets + 1] = { qx, qy }; idx[#targets] = k
 			parts[#parts + 1] = math.floor(qx / 25) .. "," .. math.floor(qy / 25)
 		else
@@ -849,6 +856,44 @@ function ns.TravelSteps(target, here, log)
 		for _, tp in ipairs(teleports()) do
 			local b = between(tp.pt, target)
 			if b and (not tBy or b < tBy) then tBest, tBy = tp, b end
+		end
+		-- your hearth, when your inn is on that continent: weighed as a teleport is, its cast and the load, then on from the
+		-- inn (2026-12-15 in game, the owner: a flight to Undercity and its zeppelin, then "Hearth to Freewind Post" as soon
+		-- as Orgrimmar loaded: "why not just tell me to hearth? The stone works across continents". Only the crossings and
+		-- the teleports were weighed here, the hearth only on one continent). Ready now, as on one continent; a teleport
+		-- that's as quick keeps the hearth for later, as there
+		local T = ns.TravelTune or {}
+		local saves = T.saves or HEARTH_SAVES
+		local home = store().home
+		local boatT = by and (BOAT_SECS + by / spd0)
+		local teleT = tBest and (TELE_SECS + tBy / spd0)
+		local hearthT
+		if home and ((C_Item and C_Item.GetItemCount and C_Item.GetItemCount(HEARTHSTONE)) or 0) > 0 and hearthLeft() == 0
+				and ns.WorldPos(home) == tc then
+			local hb = between(home, target)
+			if hb then hearthT = HEARTH_SECS + hb / spd0 end
+		end
+		-- (not when the crossing lands by the route's own steps within the hour: it's on the way, and the hearth would
+		-- skip them for a trip back later; nor when the route has a better use for the stone before it's back, as on
+		-- one continent. Played to 60 on 2026-12-15: a Human in Darkshore hearthed to Goldshire past Menethil Harbor's
+		-- steps, 0.8 h slower, where the boat landed by them)
+		local landsBy = false
+		if hearthT and best and ns.GuideUpcoming then
+			local to = pt(best.to)
+			for _, u in ipairs(ns.GuideUpcoming(HEARTH_CD)) do
+				local d = between(to, u.w)
+				if d and d <= LAND_NEAR then landsBy = true; break end
+			end
+		end
+		if hearthT and not landsBy and boatT and ns.HearthBetterLater
+				and ns.HearthBetterLater(home, knownMasters(), boatT - hearthT) then
+			hearthT = nil
+		end
+		if hearthT and not landsBy and (not boatT or hearthT + saves < boatT) and not (teleT and teleT + saves <= hearthT) then
+			local s = special("hearth", "hearth", "Hearth to " .. (home.name or "your inn"), nil,
+				whyLine("hearth", { hearth = hearthT, boat = boatT, boatWhat = best and best.what, teleport = teleT,
+					teleTo = tBest and tBest.name }), HEARTHSTONE)
+			if s then out[#out + 1] = s; return out end
 		end
 		if tBest and (not by or TELE_SECS + tBy / spd0 + SWITCH_SECS < BOAT_SECS + by / spd0) then
 			local s = teleStep(tBest, whyLine("teleport", { teleport = TELE_SECS + tBy / spd0, teleTo = tBest.name,

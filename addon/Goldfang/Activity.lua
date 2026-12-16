@@ -342,6 +342,7 @@ end
 function ns.OnFieldMoney(delta)   -- called by Core for money that isn't AH, mail, bank, trade or vendor
 	bucket.money = bucket.money + delta
 	if ns.LevelCoin then ns.LevelCoin(delta) end   -- (this level's coin: Fun.lua)
+	if ns.HourCoin then ns.HourCoin(delta) end     -- (a timed gold plan's: Gold.lua)
 end
 
 local function Tick()

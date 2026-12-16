@@ -185,3 +185,20 @@ def test_a_test_copy_in_the_temp_folder_never_registers_with_the_live_server(tmp
     with pytest.raises(OSError):
         share.credentials(tmp_path, "http://127.0.0.1:9")
     assert len(called) == 1
+
+
+def test_the_server_counts_companions_in_use_a_day_at_a_time_and_keeps_no_ids(tmp_path):
+    """2026-12-15, the owner: "add the count": how many installs fetched the feed each day, and of them how many shared
+    in the two days before. An install counts once a day; only today's keyed hashes are kept, never the install id"""
+    st = Store(tmp_path / "s.sqlite", ip_secret="k" * 40)
+    day0 = 20800 * 86400 + 3600
+    st.con.execute("INSERT INTO uploads VALUES ('sharer', ?, 10, 'us', NULL)", (day0 - 3600,))
+    st.con.execute("INSERT INTO uploads VALUES ('quiet', ?, 10, NULL, 'board')", (day0 - 3600,))   # (a leaderboard post isn't sharing)
+    for who in ("sharer", "quiet", "sharer", "quiet"):         # (hourly fetches: still one each)
+        st.feed_fetched(who, now=day0)
+    st.feed_fetched("quiet", now=day0 + 86400)                 # (the next day: yesterday's hashes go)
+    assert st.feed_days() == [("2026-12-14", 1, 0), ("2026-12-13", 2, 1)]
+    rows = st.con.execute("SELECT day, h FROM feed_seen").fetchall()
+    assert [d for d, _ in rows] == [20801] and all("quiet" not in h for _, h in rows)
+    text = "\n".join(str(r) for t in ("feed_days", "feed_seen") for r in st.con.execute(f"SELECT * FROM {t}"))
+    assert "sharer" not in text and "quiet" not in text

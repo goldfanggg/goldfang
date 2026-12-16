@@ -902,6 +902,7 @@ local function otherRacesStart(q)
 	if not (g and next(g.spawns or {})) then mask = (g and g.zone and starts[g.zone]) or (q.zone and starts[q.zone]) end
 	return mask ~= nil and not ns.RaceIn(mask)
 end
+ns.OtherRacesStart = otherRacesStart   -- (the class quests' list too: Guide.lua's ns.GuideClassQuests)
 
 -- quests you could pick up: {here = in this zone, other = elsewhere around your level}, by level. The ones here are
 -- cached (it looks at every quest; the map pins ask often): until a quest is accepted, turned in or abandoned, or you
@@ -1168,7 +1169,7 @@ local function detailItems(items, id, level, back)
 	local fin = giverText(q.finish)
 	if fin then items[#items + 1] = { title = "Hand in to " .. fin, icon = "Interface\\GossipFrame\\ActiveQuestIcon" } end
 	if q.money or q.xp then
-		items[#items + 1] = { title = "Pays", sub = (q.xp and (q.xp .. " XP") or "") .. " (Classic data; your own turn-ins replace it once the companion has seen them)",
+		items[#items + 1] = { title = "Pays", sub = (q.xp and (q.xp .. " XP") or "") .. ((ns.HasCompanion and ns.HasCompanion()) and " (Classic data; your own turn-ins replace it once the companion has seen them)" or " (Classic data)"),
 			value = q.money and ns.UI.Coin(q.money, true) or nil, icon = "Interface\\Icons\\INV_Misc_Coin_01" }
 	end
 	if q.nxt and ns.Quest(q.nxt) then

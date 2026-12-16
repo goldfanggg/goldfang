@@ -73,6 +73,72 @@ function ns.FunToast(title, text, icon, kind)
 	sound(kind)
 end
 
+-- ---------------------------------------------------------------- the card that stays
+-- for what's worth a screenshot (2026-12-15, the engagement review: a 1 in 5,000 Hoard find's toast was gone in four
+-- seconds): a rare find, how a timed gold plan went. It stays until you close it (Close, x or Esc), and Copy line opens
+-- a line to paste. `always`: shown with Settings > Display > Trophies and jackpots off too (a result, not a cheer)
+local CARD_W, CARD_PAD = 340, 12
+local card
+local function cardFrame()
+	if card then return card end
+	local UI = ns.UI
+	local f = CreateFrame("Frame", "GoldfangCard", UIParent, "BackdropTemplate")
+	if UISpecialFrames then table.insert(UISpecialFrames, "GoldfangCard") end
+	f:SetSize(CARD_W, 140)
+	f:SetPoint("TOP", UIParent, "TOP", 0, -210)
+	f:SetFrameStrata("DIALOG")
+	f:SetMovable(true)
+	f:SetClampedToScreen(true)
+	f:EnableMouse(true)
+	UI.Flat(f)
+	f.bar = UI.TitleBar(f, "Goldfang", nil, true)
+	local x = UI.TextButton(f, "x", function() f:Hide() end)
+	x:SetPoint("TOPRIGHT", -2, -3)
+	f.icon = f:CreateTexture(nil, "ARTWORK")
+	f.icon:SetSize(40, 40)
+	f.icon:SetPoint("TOPLEFT", CARD_PAD, -(UI.TITLE_H + CARD_PAD))
+	f.title = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+	f.title:SetPoint("TOPLEFT", f.icon, "TOPRIGHT", 10, -2)
+	f.title:SetWidth(CARD_W - 40 - CARD_PAD * 2 - 10)
+	f.title:SetJustifyH("LEFT")
+	f.title:SetWordWrap(true)
+	f.text = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	f.text:SetPoint("TOPLEFT", f.title, "BOTTOMLEFT", 0, -6)
+	f.text:SetWidth(CARD_W - 40 - CARD_PAD * 2 - 10)
+	f.text:SetJustifyH("LEFT")
+	f.text:SetWordWrap(true)
+	f.close = UI.TextButton(f, "Close", function() f:Hide() end, "GameFontNormal")
+	f.close:SetPoint("BOTTOMRIGHT", -8, 6)
+	f.copy = UI.TextButton(f, "Copy line", function()
+		if f.line and ns.CopyWindow then
+			ns.CopyWindow("Copy line", "Press Ctrl+C to copy it, then paste it wherever you like (the Goldfang Discord " ..
+				"has a channel for it). Print Screen saves the card as a picture.", f.line)
+		end
+	end, "GameFontNormal")
+	f.copy:SetPoint("RIGHT", f.close, "LEFT", -6, 0)
+	f:Hide()
+	card = f
+	return f
+end
+local function height(fs)
+	local ok, h = pcall(fs.GetStringHeight, fs)
+	return (ok and type(h) == "number") and h or 14
+end
+function ns.FunCard(title, lines, icon, line, always)
+	if not (always or setting("fun")) then return nil end
+	local f = cardFrame()
+	f.icon:SetTexture(ns.UI.Icon(icon))
+	f.title:SetText(GOLD .. (title or "") .. "|r")
+	f.text:SetText(WHITE .. table.concat(lines or {}, "\n") .. "|r")
+	f.line, f.lines = line, lines
+	f.copy:SetShown(line ~= nil)
+	f:SetHeight(math.max(110, ns.UI.TITLE_H + CARD_PAD + height(f.title) + 6 + height(f.text) + 34))
+	f:Show()
+	sound("coin")
+	return f
+end
+function ns.FunCardShown() return card ~= nil and card:IsShown() and card or nil end   -- (tests)
+
 -- ---------------------------------------------------------------- the jackpot
 -- a coin shower when you loot something worth JACKPOT_MIN or JACKPOT_LEVEL a level, whichever's more, on the AH or at a
 -- vendor (Gold.lua's ns.OnLooted calls it)
@@ -289,6 +355,14 @@ function ns.TrophyItems()
 	-- (0.29.59: the week's line by a click, not only /gf brag; UI, not commands)
 	items[#items + 1] = { title = "Share my week", sub = "Your week in one line: gold earned, sales, trophies and your streak",
 		icon = "Interface\\Icons\\INV_Letter_15", click = "Click: copy it", onClick = function() ns.Brag() end }
+	-- (the weekly card again, 2026-12-15: it shows once, at the first login after the reset. Whether last week had
+	-- anything is what the login's look found, GoldfangDB.weekCard.had: the week's sums are counted on the click, not
+	-- each time this page is drawn, which took the page from 0.3 to 7.6 ms)
+	local wc = ns.db and ns.db.weekCard
+	if wc and wc.had and wc.had == wc.shown then
+		items[#items + 1] = { title = "Last week's card", sub = "Your last week on one card, made for a screenshot",
+			icon = "Interface\\Icons\\INV_Misc_Coin_17", click = "Click: show it", onClick = function() ns.WeekShow() end }
+	end
 	local tiles = ns.BestTiles()
 	if #tiles > 0 then
 		items[#items + 1] = { header = "Personal bests", note = "on all your characters" }
@@ -433,23 +507,59 @@ function ns.LevelUp(newLevel)
 	local l = levelLog()
 	was = was or l.level
 	ns.db.levelLog[me()] = { level = was + 1, start = now(), coin = 0, deaths = 0, whole = true }
+	-- (each level up's time, for the weekly card's levels: GoldfangDB.levelsUp = { {t, c, l}, ... }, the newest LEVELS_KEPT)
+	ns.db.levelsUp = ns.db.levelsUp or {}
+	table.insert(ns.db.levelsUp, { t = now(), c = me(), l = was + 1 })
+	while #ns.db.levelsUp > 120 do table.remove(ns.db.levelsUp, 1) end
 	if l.level ~= was then return nil end
 	l.stop = now()
 	return l
+end
+-- against your own usual (2026-12-15, the engagement review: players judge a guide on wasted time, and nobody has
+-- measured ordinary players, so you're compared only with yourself): your other whole levels in the same ten, each
+-- scaled by the XP its level takes (Pace.lua's ns.LevelUsual). Within USUAL_NEAR of it is "about your usual"; quicker
+-- than any of them for its XP is your quickest pace there yet, with a card
+local USUAL_NEAR = 0.1
+local function usualWords(lvl, took)
+	local usual, from, to, best = nil, nil, nil, nil
+	if ns.LevelUsual then usual, from, to, best = ns.LevelUsual(lvl) end
+	if not (usual and took and ns.HoursMinutes) then return "", nil end
+	local band = string.format("at levels %d to %d", from, to)
+	local words
+	if took < usual * (1 - USUAL_NEAR) then
+		words = string.format(", faster than your usual %s %s", ns.HoursMinutes(usual), band)
+	elseif took > usual * (1 + USUAL_NEAR) then
+		words = string.format(" (your usual %s is %s)", band, ns.HoursMinutes(usual))
+	else
+		words = string.format(", about your usual %s", band)
+	end
+	local need = ns.XP_TO_NEXT and ns.XP_TO_NEXT[lvl]
+	local quickest = best and need and took / need < best and band or nil
+	return words, quickest
 end
 function ns.LevelSay(l)
 	if not (l and ns.db) then return end
 	local loot = ns.LootEarned and ns.LootEarned(me(), l.start, l.stop) or 0
 	local earned = (l.coin or 0) + (loot or 0)
-	local took = ns.LevelTime and ns.LevelTime(l.level)
+	local took, whole = nil, nil
+	if ns.LevelTime then took, whole = ns.LevelTime(l.level) end
 	local deaths = l.deaths or 0
+	local quickest = nil
 	if l.whole and ns.Print then
-		ns.Print(string.format("level %d done%s: %s out in the world, %s.", l.level,
-			took and ns.HoursMinutes and (" in " .. ns.HoursMinutes(took)) or "", plain(earned),
-			deaths == 0 and "no deaths" or deaths == 1 and "1 death" or (deaths .. " deaths")))
+		local vs = ""
+		if whole then vs, quickest = usualWords(l.level, took) end
+		ns.Print(string.format("level %d done%s%s: %s out in the world, %s.%s", l.level,
+			took and ns.HoursMinutes and (" in " .. ns.HoursMinutes(took)) or "", vs, plain(earned),
+			deaths == 0 and "no deaths" or deaths == 1 and "1 death" or (deaths .. " deaths"),
+			quickest and (" Your quickest pace " .. quickest .. " yet.") or ""))
+		if quickest then
+			ns.FunToast("Personal best!", string.format("Quickest pace %s: level %d in %s", quickest, l.level,
+				ns.HoursMinutes(took)), "Interface\\Icons\\Ability_Rogue_Sprint", "coin")
+		end
 	end
 	if ns.TrophyCheck then
-		ns.TrophyCheck({ cleanLevel = l.whole and deaths == 0 and l.level >= 20, levelEarned = l.whole and earned or 0 })
+		ns.TrophyCheck({ cleanLevel = l.whole and deaths == 0 and l.level >= 20, levelEarned = l.whole and earned or 0,
+			best = quickest ~= nil or nil })
 	end
 end
 
@@ -512,6 +622,13 @@ function ns.RankedRow()
 			tip = "Each day you play half an hour or more out in the world is a match: your gold an hour against your level band's. The top half wins Fang Points; 100 is a division." }
 	end
 	local b = ns.Board and ns.Board()
+	-- (on, but no companion to send the matches: said so, with where to get it, not "coming" forever. 2026-12-15, the
+	-- addon-only review)
+	if b and b.on and not (ns.HasCompanion and ns.HasCompanion()) and ns.CompanionLink then
+		return { title = "Ranked: your matches need the Goldfang companion", icon = RANK_ICON, dim = true,
+			sub = "The companion sends each day's play to the ladder. Without it no match is played.",
+			click = "Click: where to get the companion", onClick = ns.CompanionLink }
+	end
 	if b and b.on then
 		return { title = "Ranked: your first match is coming", icon = RANK_ICON, dim = true,
 			sub = "Play half an hour or more out in the world; the companion sends it, and the day's match shows the day after",
@@ -593,8 +710,23 @@ local KINDS = {
 			end
 			return n
 		end },
+	-- (2026-12-15, the engagement review: a bounty any character can finish that ties to "Did the hour pay?", Gold.lua's
+	-- timed plan. Only where the plan has something that pays by the hour)
+	hour = { fits = function()
+			local ok, p = pcall(ns.HourPlan, 60)
+			for _, s in ipairs(ok and p and p.steps or {}) do if s.gph then return true end end
+			return false
+		end, target = function() return 1 end,
+		words = function() return "Finish a timed gold plan from the Gold page" end,
+		progress = function()
+			local n, from = 0, dayStart()
+			for _, x in ipairs(ns.db.hourRuns or {}) do
+				if type(x) == "table" and x.c == me() and (x.t or 0) + (x.secs or 0) >= from then n = n + 1 end
+			end
+			return n
+		end },
 }
-local ORDER = { "post", "sell", "gather", "earn" }
+local ORDER = { "post", "sell", "gather", "earn", "hour" }
 
 local function hash(s)
 	local h = 0
@@ -646,6 +778,26 @@ function ns.BountyText()
 	return string.format("Today's bounty: %s (%s)%s", KINDS[b.kind].words(b.target), shown, streak)
 end
 
+-- the bounty as a row in the guide box (2026-12-15, the engagement review: a streak said only in a login chat line breaks
+-- without you noticing): the Gold tab always, Leveling while it isn't done and there's room (Tracker.lua). Worked out
+-- every BOUNTY_KEEP seconds: the box redraws every few
+local BOUNTY_KEEP, bountyAt, bountyKept = 10, -1000, nil
+function ns.BountyRow()
+	local t = GetTime and GetTime() or 0
+	if t - bountyAt < BOUNTY_KEEP then return bountyKept end
+	bountyAt, bountyKept = t, nil
+	local b = ns.Bounty()
+	local text = b and ns.BountyText()
+	if text then
+		bountyKept = { text = text, done = b.done == true, tip = { "Today's bounty",
+			"A small gold challenge each day that fits what this character does. Finishing it on days in a row builds a streak.",
+			"You can turn it off in " .. (ns.SettingPath and ns.SettingPath("fun", "Daily bounty") or "Settings") .. "." },
+			onClick = b.kind == "hour" and function() if ns.ShowDetails then ns.ShowDetails("gold") end end or nil }
+	end
+	return bountyKept
+end
+function ns.BountyRowReset() bountyAt = -1000 end   -- (tests)
+
 function ns.BountyCheck()
 	local b, n = ns.BountyProgress()
 	if not b or b.done or n < b.target then return end
@@ -657,6 +809,7 @@ function ns.BountyCheck()
 		ns.Print(string.format("bounty done: %s.%s", KINDS[b.kind].words(b.target),
 			b.streak > 1 and string.format(" Streak: %d days.", b.streak) or ""))
 	end
+	bountyAt = -1000   -- (the row says so now)
 	ns.FunToast("Bounty done!", KINDS[b.kind].words(b.target) .. (b.streak > 1 and string.format(" · %d days running", b.streak) or ""),
 		"Interface\\Icons\\INV_Misc_Note_01")
 	ns.TrophyCheck({ bounty = b.streak })
@@ -753,7 +906,7 @@ for _, e in ipairs({ "PLAYER_ENTERING_WORLD", "PLAYER_MONEY", "CHAT_MSG_ADDON", 
 	"BAG_UPDATE_DELAYED", "PLAYER_LEVEL_UP", "PLAYER_DEAD" }) do
 	pcall(f.RegisterEvent, f, e)
 end
-local checkDue, rosterDue, titleDue = nil, nil, nil
+local checkDue, rosterDue, titleDue, weekDue = nil, nil, nil, nil
 f:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
 	if not ns.db then return end
 	if event == "CHAT_MSG_ADDON" then
@@ -775,6 +928,7 @@ f:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
 		return
 	end
 	if event == "PLAYER_ENTERING_WORLD" then
+		if a1 or a2 then weekDue = (GetTime and GetTime() or 0) + 12 end   -- (the weekly card, after the login's lines)
 		if (a1 or a2) and C_Timer and C_Timer.After then
 			C_Timer.After(10, function()
 				pcall(ns.RankedNews)
@@ -789,7 +943,12 @@ f:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
 end)
 f:SetScript("OnUpdate", function()
 	local t = GetTime and GetTime() or 0
+	if ns.db and ns.db.hourRun and ns.HourTick then ns.HourTick() end   -- (a timed gold plan's time up: Gold.lua)
 	if ns.db and (not ns.db.career or ns.db.career.lootAt) and ns.CareerIdle() then pcall(ns.CareerStep) end
+	if weekDue and t >= weekDue then
+		local ok, r = pcall(ns.WeekCheck)
+		weekDue = (ok and r == false) and t + 15 or nil   -- (the welcome or What's new is up, or combat: a moment later)
+	end
 	if titleDue and t >= titleDue then
 		titleDue = nil
 		pcall(ns.TitleSend, true)
@@ -1052,29 +1211,277 @@ function ns.Brag()
 	end
 end
 
+-- ---------------------------------------------------------------- the weekly card
+-- your last week on one framed card, made for a screenshot (2026-12-15, the engagement review: "the brag is one line in
+-- a copy box, behind Trophies"; real in-game windows carried the best posts). On the first login after the weekly
+-- reset: what your characters earned out in the world, auction house sales, your best session, levels, timed gold
+-- plans, Hoard finds and trophies, with a line to copy and no name on it. Your characters on this ruleset; only when
+-- the week had something in it. Details > Trophies shows it again. GoldfangDB.weekCard = { shown = the reset it was
+-- shown for }
+local WEEK_W, WEEK_PAD, WEEK_ROW = 380, 14, 18
+-- the weekly reset the game says (C_DateAndTime), else Tuesday 15:00 UTC in the Americas and Wednesday 04:00 UTC in
+-- Europe (Blizzard's usual times; the game's own answer is used whenever it gives one)
+function ns.LastWeeklyReset()
+	local t = now()
+	local get = C_DateAndTime and C_DateAndTime.GetSecondsUntilWeeklyReset
+	local ok, s = false, nil
+	if get then ok, s = pcall(get) end
+	if ok and type(s) == "number" and s > 0 and s <= WEEK then return t + math.floor(s) - WEEK end
+	local eu = GetCurrentRegion and GetCurrentRegion() == 3
+	local wday, hour = eu and 4 or 3, eu and 4 or 15
+	local u = date("!*t", t)
+	local reset = t - (u.hour * 3600 + u.min * 60 + u.sec) - ((u.wday - wday) % 7) * 86400 + hour * 3600
+	if reset > t then reset = reset - WEEK end
+	return reset
+end
+
+local function ourChar(c)
+	if type(c) ~= "string" then return false end
+	return not ns.SameRuleset or ns.SameRuleset((c:gsub(" %- .*$", "")))
+end
+-- the week from `from` to `to`: { coin, loot, sold, sales, best = {earned, secs}, levels, plans, paid, finds = {...},
+-- trophies = {...}, chars } (copper; the Hoard's finds rarest first; the trophies' titles)
+local weekKept, weekKey, weekAt = nil, nil, -1000
+function ns.WeekSummary(from, to)
+	local db = ns.db
+	if not db then return nil end
+	-- (kept a minute for the same week and logs: Details > Trophies asks each time it's drawn)
+	local key = table.concat({ from, to, #(db.sessions or {}), #(db.loot or {}), #(db.outcomes or {}), #(db.hourRuns or {}),
+		#(db.levelsUp or {}) }, ":")
+	local t = GetTime and GetTime() or 0
+	if weekKept and key == weekKey and t - weekAt < 60 then return weekKept end
+	weekKept, weekKey, weekAt = ns.WeekSummaryNow(from, to), key, t
+	return weekKept
+end
+function ns.WeekSummaryNow(from, to)
+	local db = ns.db
+	local x = { from = from, to = to, coin = 0, loot = 0, sold = 0, sales = 0, levels = 0, plans = 0, paid = 0,
+		finds = {}, trophies = {}, chars = 0 }
+	local seen = {}
+	for _, s in ipairs(db.sessions or {}) do
+		local st = type(s) == "table" and s.start or 0
+		if st >= from and st < to and ourChar(s.char) then
+			local coin = math.max(0, s.fieldMoney or 0)
+			local loot = ns.LootEarned(s.char, st, math.min(s.stop or to, to))
+			x.coin, x.loot = x.coin + coin, x.loot + loot
+			local secs = math.max(0, math.min(s.stop or to, to) - st)
+			if coin + loot > 0 and (not x.best or coin + loot > x.best.earned) then x.best = { earned = coin + loot, secs = secs } end
+			if not seen[s.char] then seen[s.char], x.chars = true, x.chars + 1 end
+		end
+	end
+	for _, o in ipairs(db.outcomes or {}) do
+		if type(o) == "table" and o.r == "sold" and (o.t or 0) >= from and (o.t or 0) < to and (not o.c or ourChar(o.c)) then
+			x.sold, x.sales = x.sold + (o.m or 0), x.sales + 1
+		end
+	end
+	for _, l in ipairs(db.levelsUp or {}) do
+		if (l.t or 0) >= from and (l.t or 0) < to and ourChar(l.c) then x.levels = x.levels + 1 end
+	end
+	for _, r in ipairs(db.hourRuns or {}) do
+		if (r.t or 0) >= from and (r.t or 0) < to and ourChar(r.c) then
+			x.plans = x.plans + 1
+			if r.paid then x.paid = x.paid + 1 end
+		end
+	end
+	for id, h in pairs(type(db.hoard) == "table" and db.hoard or {}) do
+		if type(h) == "table" and (h.t or 0) >= from and (h.t or 0) < to and ns.HoardLookup then
+			local _, e = ns.HoardLookup(id)
+			if e then x.finds[#x.finds + 1] = { id = e[1], name = e[2], odds = e[3] or 0 } end
+		end
+	end
+	table.sort(x.finds, function(a, b) if a.odds ~= b.odds then return a.odds > b.odds end return a.id < b.id end)
+	local byId = {}
+	for _, t in ipairs(ns.TROPHIES or {}) do byId[t.id] = t end
+	for id, h in pairs(db.trophies or {}) do
+		local t = byId[id]
+		if t and type(h) == "table" and (h.t or 0) >= from and (h.t or 0) < to then x.trophies[#x.trophies + 1] = t.title end
+	end
+	table.sort(x.trophies)
+	x.earned = x.coin + x.loot
+	x.any = x.earned > 0 or x.sales > 0 or x.levels > 0 or x.plans > 0 or #x.finds > 0 or #x.trophies > 0
+	return x
+end
+
+local function span(secs)
+	local m = math.floor((secs or 0) / 60 + 0.5)
+	if m < 60 then return string.format("%d min", m) end
+	return m % 60 == 0 and string.format("%d h", m / 60) or string.format("%d h %d min", math.floor(m / 60), m % 60)
+end
+local function oneIn(n)
+	local s = tostring(math.floor(n)):reverse():gsub("(%d%d%d)", "%1,"):reverse()
+	return "1 in " .. s:gsub("^,", "")
+end
+-- whole gold from 1g up, with commas ("1,240g"); under it silver and copper
+local function wgold(c)
+	c = c or 0
+	if c < 10000 then return plain(c) end
+	local s = tostring(math.floor(c / 10000 + 0.5)):reverse():gsub("(%d%d%d)", "%1,"):reverse()
+	return (s:gsub("^,", "")) .. "g"
+end
+-- the card's rows { label, value } and its line to copy
+function ns.WeekRows(x)
+	local rows, bits = {}, {}
+	if x.earned > 0 then
+		rows[#rows + 1] = { "Earned out in the world", wgold(x.earned) }
+		rows[#rows + 1] = { "   in coin and in loot", wgold(x.coin) .. " and " .. wgold(x.loot), dim = true }
+		bits[#bits + 1] = "earned " .. wgold(x.earned) .. " out in the world"
+	end
+	if x.sales > 0 then
+		rows[#rows + 1] = { "Auction house sales", string.format("%d for %s", x.sales, wgold(x.sold)) }
+		bits[#bits + 1] = string.format("sold %d auction%s for %s", x.sales, x.sales == 1 and "" or "s", wgold(x.sold))
+	end
+	if x.best then
+		rows[#rows + 1] = { "Best session", wgold(x.best.earned) .. " in " .. span(x.best.secs) }
+		bits[#bits + 1] = "best session " .. wgold(x.best.earned)
+	end
+	if x.levels > 0 then
+		rows[#rows + 1] = { "Levels gained", tostring(x.levels) }
+		bits[#bits + 1] = string.format("%d level%s", x.levels, x.levels == 1 and "" or "s")
+	end
+	if x.plans > 0 then
+		rows[#rows + 1] = { "Timed gold plans that paid", string.format("%d of %d", x.paid, x.plans) }
+		bits[#bits + 1] = string.format("%d of %d gold plans paid", x.paid, x.plans)
+	end
+	local f = x.finds[1]
+	if f then
+		rows[#rows + 1] = { #x.finds == 1 and "Hoard find" or string.format("Hoard finds: %d, the rarest", #x.finds),
+			string.format("%s (%s)", f.name, oneIn(f.odds)) }
+		bits[#bits + 1] = string.format("found %s (%s)", f.name, oneIn(f.odds))
+	end
+	if #x.trophies > 0 then
+		rows[#rows + 1] = { #x.trophies == 1 and "Trophy" or "Trophies", #x.trophies <= 2 and table.concat(x.trophies, ", ")
+			or tostring(#x.trophies) }
+		bits[#bits + 1] = string.format("%d troph%s", #x.trophies, #x.trophies == 1 and "y" or "ies")
+	end
+	local line = #bits > 0 and ("My week with Goldfang: " .. table.concat(bits, ", ") .. ". goldfang.gg") or nil
+	return rows, line
+end
+
+local week
+local function weekFrame()
+	if week then return week end
+	local UI = ns.UI
+	local f = CreateFrame("Frame", "GoldfangWeekCard", UIParent, "BackdropTemplate")
+	if UISpecialFrames then table.insert(UISpecialFrames, "GoldfangWeekCard") end
+	f:SetSize(WEEK_W, 200)
+	f:SetPoint("TOP", UIParent, "TOP", 0, -160)
+	f:SetFrameStrata("DIALOG")
+	f:SetMovable(true)
+	f:SetClampedToScreen(true)
+	f:EnableMouse(true)
+	UI.Flat(f)
+	f.bar = UI.TitleBar(f, "Goldfang", nil, true)
+	local x = UI.TextButton(f, "x", function() f:Hide() end)
+	x:SetPoint("TOPRIGHT", -2, -3)
+	f.icon = f:CreateTexture(nil, "ARTWORK")
+	f.icon:SetSize(40, 40)
+	f.icon:SetPoint("TOPLEFT", WEEK_PAD, -(UI.TITLE_H + WEEK_PAD))
+	f.icon:SetTexture(UI.Icon("Interface\\Icons\\INV_Misc_Coin_17"))
+	f.title = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+	f.title:SetPoint("TOPLEFT", f.icon, "TOPRIGHT", 10, -2)
+	f.title:SetJustifyH("LEFT")
+	f.dates = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	f.dates:SetPoint("TOPLEFT", f.title, "BOTTOMLEFT", 0, -4)
+	f.dates:SetJustifyH("LEFT")
+	f.rows = {}
+	f.foot = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	f.foot:SetJustifyH("LEFT")
+	f.close = UI.TextButton(f, "Close", function() f:Hide() end, "GameFontNormal")
+	f.close:SetPoint("BOTTOMRIGHT", -8, 6)
+	f.copy = UI.TextButton(f, "Copy line", function()
+		if f.line and ns.CopyWindow then
+			ns.CopyWindow("Copy line", "Press Ctrl+C to copy it, then paste it wherever you like (the Goldfang Discord " ..
+				"has a channel for it). Print Screen saves the card as a picture.", f.line)
+		end
+	end, "GameFontNormal")
+	f.copy:SetPoint("RIGHT", f.close, "LEFT", -6, 0)
+	f:Hide()
+	week = f
+	return f
+end
+
+-- show the week that ended at the last weekly reset (or `x`, a WeekSummary); nil when it had nothing in it
+function ns.WeekShow(x)
+	if not x then
+		local reset = ns.LastWeeklyReset()
+		x = ns.WeekSummary(reset - WEEK, reset)
+	end
+	if not (x and x.any) then return nil end
+	local f = weekFrame()
+	local rows, line = ns.WeekRows(x)
+	f.title:SetText(GOLD .. "Your week with Goldfang|r")
+	f.dates:SetText(GREY .. date("%b %d", x.from) .. " to " .. date("%b %d", x.to - 1) ..
+		(x.chars > 1 and string.format(", %d characters", x.chars) or "") .. "|r")
+	local y = -(ns.UI.TITLE_H + WEEK_PAD + 40 + 12)
+	for i, r in ipairs(rows) do
+		local fr = f.rows[i]
+		if not fr then
+			fr = { l = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight"), v = f:CreateFontString(nil, "OVERLAY", "GameFontNormal") }
+			fr.l:SetJustifyH("LEFT")
+			fr.v:SetJustifyH("RIGHT")
+			f.rows[i] = fr
+		end
+		fr.l:ClearAllPoints()
+		fr.l:SetPoint("TOPLEFT", WEEK_PAD, y)
+		fr.v:ClearAllPoints()
+		fr.v:SetPoint("TOPRIGHT", -WEEK_PAD, y)
+		fr.l:SetText((r.dim and GREY or WHITE) .. r[1] .. "|r")
+		fr.v:SetText((r.dim and GREY or GOLD) .. r[2] .. "|r")
+		fr.l:Show(); fr.v:Show()
+		y = y - WEEK_ROW
+	end
+	for i = #rows + 1, #f.rows do f.rows[i].l:Hide(); f.rows[i].v:Hide() end
+	f.foot:ClearAllPoints()
+	f.foot:SetPoint("TOPLEFT", WEEK_PAD, y - 8)
+	f.foot:SetWidth(WEEK_W - WEEK_PAD * 2)
+	f.foot:SetText(GREY .. "goldfang.gg  ·  Print Screen saves this card as a picture.|r")
+	f.line, f.lines, f.rowsShown = line, rows, rows
+	f.copy:SetShown(line ~= nil)
+	f:SetHeight(-y + 8 + 14 + 34)
+	f:Show()
+	sound("coin")
+	return f
+end
+function ns.WeekShown() return week ~= nil and week:IsShown() and week or nil end   -- (tests)
+
+-- at login: the week just ended, once (not over the welcome, What's new, the tour or another card, nor in combat:
+-- tried again a moment later)
+function ns.WeekCheck()
+	if not ns.db then return nil end
+	local reset = ns.LastWeeklyReset()
+	ns.db.weekCard = ns.db.weekCard or {}
+	if (ns.db.weekCard.shown or 0) >= reset then return nil end
+	local busy = (InCombatLockdown and InCombatLockdown())
+	for _, name in ipairs({ "GoldfangWelcomeFrame", "GoldfangWhatsNewFrame", "GoldfangTour", "GoldfangCard" }) do
+		local w = _G[name]
+		if w and w.IsShown and w:IsShown() then busy = true end
+	end
+	if busy then return false end
+	ns.db.weekCard.shown = reset
+	local x = ns.WeekSummary(reset - WEEK, reset)
+	ns.db.weekCard.had = (x and x.any) and reset or nil
+	if not ns.db.weekCard.had or (ns.db.settings or {}).weekCard == false then return nil end   -- (nil, not false: false is "try again")
+	return ns.WeekShow(x) and true or nil
+end
+
 -- ---------------------------------------------------------------- the first-time tour
--- four cards for a new player, after the welcome (2026-11-30): the Next box, Details, the AH panel and where to
--- get help. Once an account (GoldfangDB.tourDone); /gf tour shows it again. Whole sentences that say what each thing is
--- for (2026-12-10, the owner: "sometimes it's too short and snappy and it's not getting the point across"); the card
--- grows to fit its text.
+-- two cards for a new player, after the welcome (2026-11-30; four till 2026-12-15, the engagement review: "the tour
+-- drops to two cards"): the guide box, then Details, the AH panel and where to report a problem (and the companion,
+-- without it). Then the first look (Gold.lua's ns.FirstLook). Once an account (GoldfangDB.tourDone); /gf tour shows it
+-- again. Whole sentences that say what each thing is for (2026-12-10, the owner: "sometimes it's too short and snappy
+-- and it's not getting the point across"); the card grows to fit its text.
 local TOUR = {
 	{ title = "The guide box", text = "This box shows your next step while you play. Hover over any line to see more about it. The Details button opens the rest of Goldfang, and the gear button opens Settings.",
 		at = function() return GoldfangTracker end },
-	-- (alone: the card's words for a player without the companion, so it names only what they have; 2026-12-13, the
-	-- addon-only review: the tour promised a plan, a weekly review and AH flips that need the companion)
-	{ title = "Details", text = "Details is where everything else lives: your plan, the Gold page (a gold plan for the time you have, your mount money and what to sell), the leveling guide's pages and your weekly review.",
-		alone = "Details is where everything else lives: your goal, the Gold page (a gold plan for the time you have, your mount money and what to sell), the leveling guide's pages, quest search and your trophies." },
-	{ title = "At the auction house", text = "When you open the auction house, Goldfang's panel opens beside it so you can post, buy, flip and snipe at today's prices. Each click does one thing, and nothing happens unless you click.",
-		alone = "When you open the auction house, Goldfang's panel opens beside it so you can post at today's prices and scan the auction house for your realm's own prices. Each click does one thing, and nothing happens unless you click." },
-	{ title = "Help", text = "If something looks wrong, click Report at the top of Details and tell us what happened. Details > Settings > Help has more help, and you can take this tour again from there." },
-	-- (2026-12-12: for a player without the companion, where to get it; Details > Today has the link)
-	{ title = "The Goldfang companion", text = "Goldfang works on its own. The Goldfang companion, a small Windows app from goldfang.gg, adds your auction house's prices every hour, a plan for your goal and a weekly review. Details > Today has a link to it.",
-		only = function() return not (ns.HasCompanion and ns.HasCompanion()) end },
+	-- (alone: the card's words for a player without the companion, so it names only what they have, and where the
+	-- companion is; 2026-12-13, the addon-only review)
+	{ title = "Details", text = "Details holds everything else: your plan, the Gold page and the leveling guide's pages. At the auction house, Goldfang's panel opens beside it, and nothing happens unless you click. If something looks wrong, click Report at the top of Details.",
+		alone = "Details holds everything else: your goal, the Gold page and the leveling guide's pages. At the auction house, Goldfang's panel opens beside it, and nothing happens unless you click. The Goldfang companion, a small Windows app linked on Details > Today, adds your auction house's prices every hour. If something looks wrong, click Report at the top of Details." },
 }
 local tour
 local cards = TOUR
 local function tourShow(i)
-	if i == 1 then   -- (the cards this player sees: the companion's only without it)
+	if i == 1 then   -- (the cards this player sees: any with only= that says no are left out)
 		cards = {}
 		for _, c in ipairs(TOUR) do if not c.only or c.only() then cards[#cards + 1] = c end end
 	end
@@ -1082,6 +1489,7 @@ local function tourShow(i)
 	if not step then
 		if tour then tour:Hide() end
 		ns.db.tourDone = true
+		if ns.FirstLook then ns.FirstLook() end   -- (the setup ends on your numbers; once a character)
 		return
 	end
 	local UI = ns.UI
@@ -1123,9 +1531,14 @@ local function tourShow(i)
 	tour:Show()
 end
 function ns.Tour() tourShow(1) end
--- (after the welcome window, once an account)
+-- (after the welcome window: the tour once an account, then the first look once a character)
 function ns.TourDue()
-	if ns.db and not ns.db.tourDone and C_Timer and C_Timer.After then C_Timer.After(1, function() tourShow(1) end) end
+	if not (ns.db and C_Timer and C_Timer.After) then return end
+	if not ns.db.tourDone then
+		C_Timer.After(1, function() tourShow(1) end)
+	elseif ns.FirstLook then
+		C_Timer.After(1, function() ns.FirstLook() end)
+	end
 end
 
 -- ---------------------------------------------------------------- the leaderboard (opt in) and how you compare

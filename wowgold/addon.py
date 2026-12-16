@@ -1000,6 +1000,7 @@ def build_data(con: sqlite3.Connection, addons: str, chars: dict, share: float =
     return {"generated": int(time.time()), "version": 1, "copied": _copied(con),
             "plan": {"raidDays": (A.RAID_UNLOCK - dt.date.today()).days, "crafts": crafts, "flags": flags, "alts": alts,
                      "gathering": gathering, "advice": advice, "altPlans": alt_plans, "raid": raid, "review": review, "scorecard": scorecard,
+                     "lockout": lockout_plan(),
                      "deposit": {"rate": round(dep_rate, 3), "min": dep_min, "source": dep_source, "duration": tsm_post_duration(con)},
                      "gold": gold_by_char,
                      "classTraining": {c: v for c, v in class_training_by_level(con, addons).items() if keep is None or keep(c)},
@@ -1642,6 +1643,16 @@ class priced_for:
         return False
 
 
+def lockout_plan() -> dict | None:
+    """the raid lockout's price pattern for the addon (pricefeed.lockout: measured across the region's houses), from
+    the feed: {resetDay, weeks, items = {item: {best, lift, weeks}}}, or None when no item has one yet"""
+    lo = getattr(A, "FEED_LOCKOUT", None) or {}
+    if not lo.get("items"):
+        return None
+    return {"resetDay": lo["resetDay"], "weeks": lo["weeks"],
+            "items": {int(i): {"best": b, "lift": round(l, 3), "weeks": w} for i, (b, l, w) in sorted(lo["items"].items())}}
+
+
 def export(root: Path, cfg: dict, con=None) -> Path | None:
     """con: the pipeline's (2026-12-08: a second connection of its own read the database while the pipeline held one);
     else one opened here, with the schema migrations, as the pipeline opens it"""
@@ -1664,6 +1675,13 @@ def _export(root: Path, cfg: dict, con, dst: Path) -> Path:
     from . import rulesets as RS
     rulesets = [RS.NORMAL] + sorted(set(RS.by_character(con).values()) - {RS.NORMAL})
     feed = _feed_for_export(con, cfg, root) if len(rulesets) > 1 else {}
+    # what merchants charge now where the recipe data's price is out of date (wowgold.vendorcheck, 2026-12-15): every
+    # vendor price below uses it, and the Flips page lists the changes
+    from . import vendorcheck
+    try:
+        A.VENDOR_SEEN, vchanged = vendorcheck.from_save(_save_file(con), str(dst.parent))
+    except Exception:  # noqa: BLE001  (the check only adds)
+        A.VENDOR_SEEN, vchanged = {}, []
     sets, price_sets = {}, {}
     for rs in rulesets:
         with priced_for(rs, feed):
@@ -1671,6 +1689,8 @@ def _export(root: Path, cfg: dict, con, dst: Path) -> Path:
             sets[rs] = build_data(con, str(dst.parent), chars, float(cfg.get("plan_market_share", 0.05)), goals["Normal"], goals,
                                   ruleset=rs if len(rulesets) > 1 else None)
             price_sets[rs] = prices_body(con, as_set=len(rulesets) > 1)
+            if vchanged and isinstance(sets[rs].get("plan"), dict):
+                sets[rs]["plan"]["vendorChanged"] = vendorcheck.shown(vchanged)
     # only what the addon there can read, and never an older route over a newer addon's (2026-12-07: the addon also
     # comes from CurseForge, so it can be newer or older than this companion; wowgold.dataformat). What isn't written
     # stays as it is: the addon falls back to the quest data it shipped with. Status.lua says so (write_status)

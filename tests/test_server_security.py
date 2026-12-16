@@ -318,3 +318,27 @@ def test_a_family_is_never_inherited_so_a_busy_network_does_not_chain(tmp_path):
     st.accept("c", "", _bundle(), ip="203.0.113.7")                     # (a is past a day, b only joined it: its own)
     fam = dict(st.con.execute("SELECT install, family FROM installs"))
     assert fam == {"a": "a", "b": "a", "c": "c"}
+
+
+# ------------------------------------------------------------------ the 2026-12-15 review
+def test_an_upload_that_expands_too_far_is_refused_before_it_is_parsed(tmp_path):
+    """a small gzip that unpacks past MAX_INFLATED (8 MB) is a 400; it never reaches json.loads"""
+    st = Store(tmp_path / "s.sqlite")
+    bomb = gzip.compress(b"[" + b"1.5," * (A.MAX_INFLATED // 4 + 10) + b"1]")
+    assert len(bomb) < 100_000
+    status, ans = st.accept("bomb1", "", bomb)
+    assert status == 400 and "ValueError" in ans["error"]
+
+
+def test_only_parse_slots_uploads_are_unpacked_at_once_and_the_rest_get_503(tmp_path, monkeypatch):
+    st = Store(tmp_path / "s.sqlite")
+    monkeypatch.setattr(A, "SLOT_WAIT", 0.1)
+    assert A.PARSE_SLOTS == 2
+    for _ in range(A.PARSE_SLOTS):                       # (two big uploads being read)
+        assert st._parsing.acquire(timeout=1)
+    status, ans = st.accept("wait1", "", _bundle())
+    assert status == 503 and "busy" in ans["error"]
+    for _ in range(A.PARSE_SLOTS):
+        st._parsing.release()
+    token = st.con.execute("SELECT 1 FROM installs WHERE install='wait1'").fetchone()
+    assert token is not None                              # (registered on the first try, as any upload)

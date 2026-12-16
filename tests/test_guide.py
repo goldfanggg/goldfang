@@ -2937,3 +2937,101 @@ def test_a_hand_in_in_town_comes_first_when_the_next_step_is_a_trip_you_cant_wal
     ns.YardsBetween = L.eval("function() return nil end")                  # the next step over the sea: no walk there
     ns.GuideInvalidate()
     assert ns.GuideSteps(1)[1].title == "Hand in Lost But Not Forgotten"   # done before you leave
+
+
+def test_a_class_quest_in_another_races_starting_zone_is_that_races(monkeypatch):
+    # 2026-12-15, the owner, a Tauren warrior's Class quests listing The Warrior's Path on Zephras Isle: "I assume that's
+    # a mistake, I'm a tauren". Forever's Skyborne class quests have no race in the data; their starting zone says whose
+    _one_leg(monkeypatch)
+    sky = 1 << 33
+    quests = {**DB["quests"], 620: _cq("The Warrior's Path", 2, 70),
+              621: _cq("Tauren Only", 10, 10, races=32)}        # (one with its own race: its zone doesn't decide)
+    npcs = {**DB["npcs"], 70: {"name": "Rorian the Dayseeker", "f": "AH", "min": 20, "max": 20, "zone": 16593, "spawns": {16593: [(42.0, 23.5)]}}}
+    zones = {**DB["zones"], 16593: "Zephras Isle"}
+    steps = G.build_steps(dict(DB, quests=quests, npcs=npcs, zones=zones), ("H",))["H"]
+    assert f"z16593 r{sky} k1 a620 t620" in steps
+    assert "r32 k1 a621" not in steps and "k1 a621 t621" in steps
+    # the game: the Class quests list (and the route) leave it out for a Tauren, keep it for a Skyborne
+    db = dict(DB, quests=quests, npcs=npcs, zones=zones, maps={400: 1441, 17: 1413, 16593: 2200}, steps={"H": steps})
+
+    def listed(race):
+        L, ns = load_addon(DATA, setup=OPP_SETUP + SETUP.replace("'Orc', 'Orc', 2", race))
+        L.eval("loadstring")(QD.render(db, 0), "@Quests.lua")("Goldfang", ns)
+        L.execute("MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')")
+        return [str(x.name) for x in ns.GuideClassQuests().values()]
+    assert "The Warrior's Path" not in listed("'Tauren', 'Tauren', 6")
+    assert "The Warrior's Path" in listed("'Skyborne', 'Skyborne', 37")
+
+
+def test_the_class_list_leaves_out_a_raceless_quest_from_another_races_start():
+    # (the addon on its own, for route data built before the race was on the leg: a quest with no race in the data whose
+    # giver stands in another race's starting zone isn't yours)
+    quests = {**DB["quests"], 620: _cq("The Warrior's Path", 2, 70)}
+    npcs = {**DB["npcs"], 70: {"name": "Rorian the Dayseeker", "f": "AH", "min": 20, "max": 20, "zone": 16593, "spawns": {16593: [(42.0, 23.5)]}}}
+    zones = {**DB["zones"], 16593: "Zephras Isle"}
+    db = dict(DB, quests=quests, npcs=npcs, zones=zones, maps={400: 1441, 17: 1413, 16593: 2200},
+              steps={"H": "z400 a100 c100 t100 z16593 k1 a620 t620"})
+    L, ns = load_addon(DATA, setup=OPP_SETUP + SETUP.replace("'Orc', 'Orc', 2", "'Tauren', 'Tauren', 6"))
+    L.eval("loadstring")(QD.render(db, 0), "@Quests.lua")("Goldfang", ns)
+    L.execute("MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')")
+    assert "The Warrior's Path" not in [str(x.name) for x in ns.GuideClassQuests().values()]
+
+
+def test_a_class_quest_the_route_leaves_to_a_dungeon_is_on_the_class_list_with_it():
+    # 2026-12-15, the owner with Brutal Armor in the log (its Vial of Phlogiston only inside Razorfen Kraul): "i dont see
+    # this brutal armor quest in the warrior quests?". It's the dungeon run's; Class quests lists it in its place
+    quests = {**DB["quests"], 682: _cq("Speak with Thun'grim", 20, 11),
+              683: _cq("Brutal Armor", 30, 11, obj={"n": [20]}, pre=[682]), 684: _cq("Brutal Hauberk", 30, 11, pre=[683]),
+              690: _cq("Mage Thing", 30, 11, cls=128, obj={"n": [20]}), 685: _cq("The Windwatcher", 30, 11)}
+    db = dict(DB, quests=quests, maps={400: 1441, 17: 1413},
+              steps={"H": "z400 a100 c100 t100 z400 k1 a682 t682 a685 t685"},
+              dungeons={"H": {491: {"name": "Razorfen Kraul", "lo": 30, "hi": 33, "best": 31, "n": 3, "xp": 9000, "gold": 900,
+                                    "entrances": [(17, 46.0, 36.5)],
+                                    "steps": ["a683", "a690", "c683", "c690", "t683", "a684", "t684"]}}})
+    L, ns = load_addon(DATA, setup=OPP_SETUP + SETUP)
+    L.eval("loadstring")(QD.render(db, 0), "@Quests.lua")("Goldfang", ns)
+    L.execute("MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN'); MOCK.lvl = 30; MOCK.done[682] = true")
+    L.execute("MOCK.log = { { id = 683, title = 'Brutal Armor', objs = {} } }")
+    names = [str(x.name) for x in ns.GuideClassQuests().values()]
+    assert names == ["Speak with Thun'grim", "Brutal Armor", "Brutal Hauberk", "The Windwatcher"]   # (not the mage's)
+    items = {str(i.title): i for i in ns.ClassQuestItems().values() if i.title}
+    armor, hauberk = items["Brutal Armor"], items["Brutal Hauberk"]
+    assert armor.pill == "in log" and "part of it is inside Razorfen Kraul" in armor.sub
+    assert hauberk.pill == "dungeon" and hauberk.click == "Click: Details > Dungeons"
+    hauberk.onClick()
+    assert L.execute("return GoldfangDB.settings.details.section") == "dungeons"
+
+
+def test_a_step_on_another_continent_is_a_hearth_away_when_your_inn_is_over_there():
+    # 2026-12-15 in game, the owner: a flight to Undercity and its zeppelin, then "Hearth to Freewind Post" as soon as
+    # Orgrimmar loaded: "why not just tell me to hearth? The stone works across continents". The hearth is weighed as a
+    # teleport is when the step is over the sea
+    quests = {**DB["quests"], 150: _q("Over the Sea", 26, 11, zone=33)}
+    L, ns = _travel_boot("z17 a150 t150", quests, {}, far_barrens=False, other_continent=[1413, 1434, 1420])
+    me = list(L.eval("GoldfangDB.travel").keys())[0]
+    L.execute(f"""GoldfangDB.travel['{me}'].home = {{ area = 17, x = 51, y = 31, name = 'Crossroads' }}
+      GoldfangDB.travel['{me}'].hearthAt = nil
+      MOCK.counts[6948] = 1""")
+    # (nothing of the route's by where the zeppelin lands within the hour: the test's maps all share one square, so the
+    # look ahead is set here)
+    real = ns.GuideUpcoming
+    ns.GuideUpcoming = L.eval("function() return {} end")
+    ns.GuideInvalidate()
+    first = ns.GuideSteps(3)[1]
+    assert first.title == "Hearth to Crossroads" and first.special.item == 6948
+    assert first.why.startswith("Hearth ~") and "zeppelin ~" in first.why        # (and what it beat)
+    # the route's steps by where the crossing lands within the hour: the crossing, it's on the way (played to 60: a Human
+    # hearthed from Darkshore past Menethil Harbor's steps, 0.8 h slower)
+    ns.GuideUpcoming = real
+    ns.GuideInvalidate()
+    assert ns.GuideSteps(3)[1].title.startswith("Take the zeppelin to")
+    ns.GuideUpcoming = L.eval("function() return {} end")
+    # the stone on its cooldown: the crossing, as before
+    L.execute(f"GoldfangDB.travel['{me}'].hearthAt = time()")
+    ns.GuideInvalidate()
+    assert ns.GuideSteps(3)[1].title.startswith("Take the zeppelin to")
+    # your inn on this side: the crossing
+    L.execute(f"""GoldfangDB.travel['{me}'].hearthAt = nil
+      GoldfangDB.travel['{me}'].home = {{ area = 14, x = 52, y = 42, name = 'Razor Hill' }}""")
+    ns.GuideInvalidate()
+    assert ns.GuideSteps(3)[1].title.startswith("Take the zeppelin to")

@@ -74,16 +74,32 @@ def rows_of(feed: dict) -> dict[int, str]:
     return out
 
 
+def lockout_lua(feed: dict) -> str | None:
+    """the region's raid lockout pattern (pricefeed.lockout) as Lua: { r = reset weekday, w = lockouts, i = { [item] =
+    { best day, lift, lockouts } } }, or None when no item has one"""
+    lo = PF.lockout_of(feed)
+    if not lo.get("items"):
+        return None
+    items = ", ".join(f"[{i}] = {{ {b}, {l:.3f}, {w} }}" for i, (b, l, w) in sorted(lo["items"].items()))
+    return f"{{ r = {lo['resetDay']}, w = {lo['weeks']}, i = {{ {items} }} }}"
+
+
 def render(feeds: dict[str, dict]) -> str:
-    parts, at = [], 0
+    parts, at, lockouts = [], 0, []
     for region in REGIONS:
         feed = feeds.get(region) or {}
         rows = rows_of(feed) if feed else {}
         if rows:
             at = max(at, int(feed.get("at") or 0))
             parts.append(f"\t{region} = function() return {packed(rows)} end,\n")
+            lo = lockout_lua(feed)
+            if lo:
+                lockouts.append(f"{region} = {lo}")
     if not parts:
         return HEADER + "local _, ns = ...\n"
+    # (the raid lockout's price pattern, 2026-12-15: Gold.lua's ns.Lockout, for a player without the companion)
+    if lockouts:
+        parts.append("\tlockout = { " + ", ".join(lockouts) + " },\n")
     return (HEADER + "local _, ns = ...\n" + f"ns.pricesShipped = {{\n\tat = {at or int(time.time())},\n" + "".join(parts) + "}\n")
 
 

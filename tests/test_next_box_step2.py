@@ -354,12 +354,12 @@ def test_the_spine_shows_this_levels_xp_and_what_the_hand_ins_add():
     ghost = round(q.xp / 10000 * 100)
     assert status == f"L26 · 64% +{ghost}% · 1/20"
     assert box.spine._shown and box.spine.fill.gfW == round(216 * 0.64) or box.spine.fill.gfW > 0
-    tip = "\n".join(box.spine.tip.values())
+    tip = L.execute("return TIPTEXT(GoldfangTracker.spine.tip)")
     assert "Level 26 · 64% of the way to 27" in tip and "finished quest" in tip
     # enough to level: "that's level 27"
     L.execute("MOCK.xp = 9990")
     ns.RefreshTracker()
-    assert "Hand in your 1 finished quest: that's level 27" in "\n".join(box.spine.tip.values())
+    assert "Hand in your 1 finished quest: that's level 27." in L.execute("return TIPTEXT(GoldfangTracker.spine.tip)")
     # gray quests count for less (the game's rule)
     L.execute(f"MOCK.lvl = {q.lvl + 10}")                                        # (10 levels over it: a tenth)
     low = ns.NextSpine(L.eval("{ { id = 100, complete = true } }"))
@@ -376,7 +376,7 @@ def test_mount_money_is_on_the_spine_with_its_figure():
     s = L.eval("GoldfangTracker.spine")
     assert s.mount and plain(s.mtext._text) == "29g/144g" and s.coin._shown and s.mghost._shown
     assert "mount" not in plain(L.eval("GoldfangTracker.status.title._text")).lower()
-    assert "Mount money: 29g of 144g by level 40" in "\n".join(s.tip.values())
+    assert "Mount money: 29g of 144g by level 40" in L.execute("return TIPTEXT(GoldfangTracker.spine.tip)")
     assert not s.mgoods._shown                                     # (no items to sell: two parts, as before)
     # gold, then the items to sell, then what's to come (2026-12-09: "why is this saying I have 40g", 10g of it gold)
     ns.MountLine = L.eval("""function() return '9g/140g', { 'Mount money' },

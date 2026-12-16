@@ -759,11 +759,27 @@ end
 -- answers) when it's finished. One search per key at a time (false: one's already running). The callers keep using
 -- their last answer, or the straight line, meanwhile
 local jobs, queue = {}, {}
-function ns.WalkLater(key, run, done)
+-- first: ahead of the rest (the arrow's way, which you're following, before the map's lines; 2026-12-15, the pathing
+-- review: one first-come queue, and the arrow waited behind the minimap's searches for legs it never drew)
+function ns.WalkLater(key, run, done, first)
 	if jobs[key] then return false end
 	jobs[key] = { co = coroutine.create(run), done = done }
-	queue[#queue + 1] = key
+	if first then table.insert(queue, 1, key) else queue[#queue + 1] = key end
 	return true
+end
+-- how far (yards) you are from a way ({ {n, w}, ... }): to its nearest piece
+function ns.WalkOffPath(path, pn, pw)
+	local best
+	for k = 1, #path - 1 do
+		local a, b = path[k], path[k + 1]
+		local dn, dw = b[1] - a[1], b[2] - a[2]
+		local len2 = dn * dn + dw * dw
+		local t = len2 > 0 and ((pn - a[1]) * dn + (pw - a[2]) * dw) / len2 or 0
+		if t < 0 then t = 0 elseif t > 1 then t = 1 end
+		local d = (a[1] + dn * t - pn) ^ 2 + (a[2] + dw * t - pw) ^ 2
+		if not best or d < best then best = d end
+	end
+	return best and math.sqrt(best) or math.huge
 end
 function ns.WalkBusy(key) return jobs[key] ~= nil end
 -- run the searches waiting for ms milliseconds (BUDGET_MS; tests: math.huge, all of them to the end)

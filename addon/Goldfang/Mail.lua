@@ -308,6 +308,8 @@ end
 -- mailbox closes, or you click again.
 local run
 local RUN_MAX = 100
+local inboxSeq = 0   -- (MAIL_INBOX_UPDATEs seen: a take is judged only once the inbox has come back after it)
+local RUN_WAIT = 3   -- (seconds: no inbox update after a take, judged anyway)
 local function finishRun(why)
 	if not run then return end
 	local r = run
@@ -320,24 +322,56 @@ local function finishRun(why)
 	ns.RefreshMail()
 end
 
-local function nextTake()
+local nextTake
+-- (no inbox update a few seconds after a take: judged as it is, and on to the next)
+local function waitInbox()
+	local r, seq = run, inboxSeq
+	if not (C_Timer and C_Timer.After) then return end
+	C_Timer.After(RUN_WAIT, function()
+		if run == r and r.atSeq == seq and inboxSeq == seq then
+			inboxSeq = inboxSeq + 1
+			nextTake()
+		end
+	end)
+end
+
+nextTake = function()
 	if not run then return end
 	if not mailOpen then run = nil; return end
 	if pending() then return end   -- the mailbox's next event brings us back here
 	if run.taken >= RUN_MAX then return finishRun("stopped after " .. RUN_MAX) end
+	if run.atSeq and run.atSeq == inboxSeq then return end   -- (the money or the bags first: the inbox's update brings us back)
+	-- a mail that won't come out is passed over after two tries; mails alike (sender, subject and amount) are told
+	-- apart by how many there are: a try that left as many of them as before failed, one that left fewer worked.
+	-- (2026-12-15 in game, the owner: "Take all gold doesn't take all gold": five "Auction successful: Golden Rod" at
+	-- 26s 64c were one mail to it, tried twice, and the other three left)
+	local n, heads = {}, {}
 	for i = 1, GetInboxNumItems() or 0 do
 		local _, _, sender, subject, cash, cod, _, hasItem = GetInboxHeaderInfo(i)
 		local key = tostring(sender) .. "|" .. tostring(subject) .. "|" .. tostring(cash)
-		if not secret(cod) and not secret(cash) and (cod or 0) == 0 and (run.tries[key] or 0) < 2 then
+		heads[i] = { key = key, cash = cash, cod = cod, hasItem = hasItem }
+		n[key] = (n[key] or 0) + 1
+	end
+	for k, before in pairs(run.left) do
+		if (n[k] or 0) >= before then run.fails[k] = (run.fails[k] or 0) + 1 else run.fails[k] = 0 end
+		run.left[k] = nil
+	end
+	for i, h in ipairs(heads) do
+		local cash, cod, key = h.cash, h.cod, h.key
+		if not secret(cod) and not secret(cash) and (cod or 0) == 0 and (run.fails[key] or 0) < 2 then
 			if (cash or 0) > 0 then
-				run.tries[key] = (run.tries[key] or 0) + 1
+				run.left[key] = n[key]
 				run.taken, run.money = run.taken + 1, run.money + cash
+				run.atSeq = inboxSeq
 				TakeInboxMoney(i)
+				waitInbox()
 				return
-			elseif run.mode == "all" and hasItem then
-				run.tries[key] = (run.tries[key] or 0) + 1
+			elseif run.mode == "all" and h.hasItem then
+				run.left[key] = n[key]
 				run.taken = run.taken + 1
+				run.atSeq = inboxSeq
 				if AutoLootMailItem then AutoLootMailItem(i) else TakeInboxItem(i, 1) end
+				waitInbox()
 				return
 			end
 		end
@@ -348,7 +382,7 @@ end
 function ns.MailTakeAll(mode)
 	if run then return finishRun("stopped") end
 	if not mailOpen or sending then return end
-	run = { mode = mode, taken = 0, money = 0, tries = {} }
+	run = { mode = mode, taken = 0, money = 0, left = {}, fails = {} }
 	if panel then panel.noteText = mode == "gold" and "Taking the gold..." or "Taking everything..." end
 	nextTake()
 	ns.RefreshMail()
@@ -477,6 +511,7 @@ f:SetScript("OnEvent", function(_, event, a1, a2)
 		end
 		return
 	end
+	if event == "MAIL_INBOX_UPDATE" then inboxSeq = inboxSeq + 1 end
 	if event == "MAIL_INBOX_UPDATE" and mailOpen then pcall(snapMailbox) end
 	if run then
 		if event == "UI_ERROR_MESSAGE" and type(a2) == "string" and (a2 == ERR_INV_FULL or a2 == ERR_BAG_FULL) then

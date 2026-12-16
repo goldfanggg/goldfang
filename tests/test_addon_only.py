@@ -34,7 +34,7 @@ def test_today_has_setup_and_what_works_without_the_companion():
 def test_details_say_what_needs_the_companion_and_settings_work():
     L, ns = _boot()
     market = [line(d) for d in tab(L, "market")]
-    assert market[0] == "Needs the Goldfang companion" and "before raids" in market[1]
+    assert market[0] == "Market: only with the companion" and any("before raid week" in m for m in market)
     assert any(d.get("header") == "Goal" for d in tab(L, "settings"))
 
 
@@ -52,13 +52,13 @@ def test_the_package_check_finds_your_names(tmp_path):
     assert R.leaks(tmp_path, {"Nobody"}) == []
 
 
-def test_a_new_player_is_welcomed_and_sees_the_window_once():
+def test_a_new_player_is_welcomed_once_and_details_waits_to_be_opened():
+    # (2026-12-15: Details no longer opens by itself on a first login: the welcome, the tour and the first look are the
+    # setup, the engagement review's one-screen setup)
     L, ns = _boot()
-    assert L.execute("return GoldfangDetailsFrame ~= nil and GoldfangDetailsFrame:IsShown()")   # (Details at Today)
-    assert L.execute("return GoldfangDB.settings.details.section") == "today"
+    assert L.execute("return GoldfangDetailsFrame == nil or not GoldfangDetailsFrame:IsShown()")
     chat = list(L.execute("return MOCK.chat").values())
-    assert any("welcome!" in m for m in chat)
+    assert any("welcome!" in m for m in chat) and not any("setup is on Today" in m for m in chat)
     n = len(chat)
-    L.execute("GoldfangDetailsFrame.closeButton:GetScript('OnClick')(); ns_ = nil")
     L.execute("MOCK.fire('PLAYER_LOGIN')")                                    # the next login: no welcome again
     assert not any("welcome!" in m for m in list(L.execute("return MOCK.chat").values())[n:])

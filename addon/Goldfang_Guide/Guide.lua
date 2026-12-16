@@ -849,9 +849,13 @@ function ns.GuideClassQuests()
 		local Q
 		if GS.legClass[leg] and not (ns.ClassIn and not ns.ClassIn(GS.legClass[leg])) and not seen[q]
 			and not (GS.legRace[leg] and ns.RaceIn and not ns.RaceIn(GS.legRace[leg])) then
+			-- (nor one from another race's starting zone: Forever's Skyborne class quests on Zephras Isle have no race in
+			-- the data, and a Tauren warrior's list had The Warrior's Path there, 2026-12-15 the owner: "I assume that's
+			-- a mistake, I'm a tauren")
 			local function fits(a)
 				local A = not Q and ns.Quest(a)
-				if A and not (A.races and A.races > 0 and ns.RaceIn and not ns.RaceIn(A.races)) then q, Q = a, A end
+				if A and not (A.races and A.races > 0 and ns.RaceIn and not ns.RaceIn(A.races))
+						and not ((A.races or 0) <= 0 and ns.OtherRacesStart and ns.OtherRacesStart(A)) then q, Q = a, A end
 			end
 			fits(q)
 			for _, a in ipairs(S.alts[i] or {}) do fits(a) end
@@ -874,6 +878,43 @@ function ns.GuideClassQuests()
 			out[#out + 1] = { q = q, name = Q and Q.name or ("Quest " .. q), lvl = lvl, from = from, done = done,
 				inLog = inLog, now = isNow }
 		end
+	end
+	-- and the class quests the route leaves to a dungeon's run (an objective only inside it): yours too, in their place
+	-- in the chain, with the dungeon (2026-12-15, the owner with Brutal Armor in the log, its Vial of Phlogiston from
+	-- inside Razorfen Kraul: "i dont see this brutal armor quest in the warrior quests?")
+	local function oneBit(m) while m > 1 and m % 2 == 0 do m = m / 2 end return m == 1 end
+	local extra = {}
+	local side = (ns.Side and ns.Side()) or "H"
+	for id, raw in pairs(ns.qdb and ns.qdb.dsteps and ns.qdb.dsteps[side] or {}) do
+		for _, one in raw:gmatch("(%a)(%d+)") do
+			local dq = tonumber(one)
+			local Q = not seen[dq] and ns.Quest(dq)
+			if Q and Q.cls and Q.cls > 0 and oneBit(Q.cls) and not (ns.ClassIn and not ns.ClassIn(Q.cls))
+					and not (Q.races and Q.races > 0 and ns.RaceIn and not ns.RaceIn(Q.races))
+					and not (Q.name or ""):find("^<") then
+				seen[dq] = true
+				local D = ns.Dungeon and ns.Dungeon(id)
+				local lvl = ns.QuestLevelOf(dq) or 0
+				extra[#extra + 1] = { q = dq, name = Q.name or ("Quest " .. dq), lvl = lvl, from = math.max(lvl, Q.req or 1),
+					done = ns.QuestDone(dq) and true or false, inLog = log[dq] or false, now = false,
+					dungeon = D and D.name or "a dungeon", dungeonId = id, pre = Q.pre, pre1 = Q.pre1 }
+			end
+		end
+	end
+	table.sort(extra, function(a, b) if a.lvl ~= b.lvl then return a.lvl < b.lvl end return a.q < b.q end)
+	for _, x in ipairs(extra) do
+		-- (after the quest it follows when that's listed, else before the first one of a higher level)
+		local at
+		for i, y in ipairs(out) do
+			for _, p in ipairs(x.pre or {}) do if p == y.q then at = i + 1 end end
+			for _, p in ipairs(x.pre1 or {}) do if p == y.q then at = i + 1 end end
+		end
+		if not at then
+			at = #out + 1
+			for i, y in ipairs(out) do if (y.lvl or 0) > x.lvl then at = i; break end end
+		end
+		x.pre, x.pre1 = nil, nil
+		table.insert(out, at, x)
 	end
 	return out
 end
