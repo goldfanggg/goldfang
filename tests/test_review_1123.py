@@ -506,9 +506,3 @@ def test_an_escort_says_so_and_is_never_taken_for_later():
     quests = {**DB["quests"], 100: dict(DB["quests"][100], escort=True)}
     L, ns = boot_with_steps("z400 a100 c100 t100", quests)
     assert ns.GuideText(L.eval("{ k = 'a', q = 100 }"))[0] == "Accept Pacify the Centaur (escort)"
-    from tests.test_guide import _q
-    from wowgold import guide as G
-    q2 = {**DB["quests"], 300: _q("Escort to Thork", 26, 10, finish=11, xp=500, escort=True)}
-    out = G.refine_legs([{"zone": 400, "quests": [100]}, {"zone": 17, "quests": [103]}], q2, DB["npcs"], DB["objects"],
-                        DB["items"])
-    assert 300 not in out[0]["pickups"]

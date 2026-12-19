@@ -56,6 +56,9 @@ SHARE_SIZE = (1200, 630)
 BOARD_INVITE_UNDER = 5
 # the opt-in leaderboards (2026-11-30): a page that reads the share server's /v1/board in the browser
 LEADERBOARD = True
+# ...in the nav and the companion's list of what it does (2026-12-18, the owner: "hide social features" until there's a
+# crowd, the improvement plan's decision 1: a board of two says nobody uses Goldfang). The page is still built, by its link
+LEADERBOARD_LINKED = False
 BOARD_API = "https://share.goldfang.gg"
 # ranked seasons (2026-12-09, server/ranked.py): the leaderboard page's Ranked part, once the share server has /v1/ranked
 RANKED = False
@@ -69,7 +72,8 @@ HOARD_DATA = ROOT / "addon" / "Goldfang" / "HoardData.lua"
 DASHBOARD = os.environ.get("GF_DASHBOARD", "1") != "0"
 DASHBOARD_LINKED = True   # (2026-12-10, the owner: "do the others", after launch: in the nav; still not indexed, a login page)
 SITE = "https://goldfang.gg"   # (link previews need absolute URLs; 2026-11-30)
-NAV = ([("index.html", "Home"), ("guide.html", "Guide")] + ([("leaderboard.html", "Leaderboard")] if LEADERBOARD else [])
+NAV = ([("index.html", "Home"), ("guide.html", "Guide")]
+       + ([("leaderboard.html", "Leaderboard")] if LEADERBOARD and LEADERBOARD_LINKED else [])
        + ([("me.html", "Dashboard")] if DASHBOARD and DASHBOARD_LINKED else [])
        + [("download.html", "Download"), ("privacy.html", "Privacy")])
 
@@ -371,8 +375,10 @@ def home() -> str:
                                       "each character's errands and the weekly review, all refreshed every hour."),
         ("Your dashboard", "Your gold, leveling and auctions over time on goldfang.gg, with a map of where you've been, "
                            "beside everyone else's. One click on My dashboard opens it, with nothing to sign up for."),
+    ] + ([
         ("The leaderboards", "Put a character on this week's goldfang.gg leaderboards under a name you pick: gold earned, "
                              "gold per hour and bounty streaks."),
+    ] if LEADERBOARD_LINKED else []) + [
         ("Always up to date", "It installs the addon for you and keeps both up to date. Tick Get beta builds to get each "
                               "new version first."),
         ("Makes Goldfang better", "With sharing on, your quest times, kill pace and prices go into everyone's routes and "
@@ -1039,6 +1045,10 @@ def whats_new() -> dict:
     body = re.sub(r"(?m)^\s*--.*$", "", m.group(1)) if m else ""   # (its comments: whole lines only)
     for v, block in re.findall(r'\["([\d.]+)"\]\s*=\s*\{(.*?)\}', body, re.S):
         out[v] = [re.sub(r"\\(.)", r"\1", s) for s in re.findall(r'"((?:[^"\\]|\\.)*)"', block)]
+        f = re.search(r"\bfixes\s*=\s*(\d+)", block)   # (a version's fixes, a count: 2026-12-18)
+        if f:
+            n = int(f.group(1))
+            out[v].append(f"{'And ' if out[v] else ''}{n} fix{'es' if n != 1 else ''}")
     return out
 
 

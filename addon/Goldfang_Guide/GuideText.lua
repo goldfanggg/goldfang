@@ -6,8 +6,25 @@ local GS = ns.GuideShared
 local trigOf, parse, ownDrop, haveItem, startItemStep = GS.trigOf, GS.parse, GS.ownDrop, GS.haveItem, GS.startItemStep
 local state, nearest, myArea, giver = GS.state, GS.nearest, GS.myArea, GS.giver
 local nearestWithin = GS.nearestWithin
+-- where a step's spot is picked from: where you stand for the step you're on, where the step before it is for each one
+-- after (2026-12-17, the owner: "I noticed map lines moving yesterday, it was on the big map". Every step's spot, a
+-- camp's group, the nearest of a giver's spawns, was picked from where you stood, so the big map's later lines moved
+-- as you walked). Set by the steps' list a step at a time (ns.GuideFrom) and cleared straight after: anything else that
+-- asks where a quest is, the arrow, the target row, asks from you
+local from
+local function stepFrom()
+	if from then return from.area, from.x, from.y end
+	return myArea()
+end
+function ns.GuideFrom(w)
+	from = (type(w) == "table" and w.area and w.x and w.y) and w or nil
+end
 local logMobs   -- (below: your log's mobs on a map, and the quests that need each)
 local DROP_OVER = 2     -- levels: an item's droppers this far over you at most are where you're sent (GuideRoute's OWN_OVER)
+local WALK_PICK_MAX, WALK_PICK_MIN = 2000, 600   -- yards: the walk looked along for the nearest of an objective's places on foot
+local PICK_AGAIN = 2   -- map percent: moved this far, the nearest on foot is asked again
+local pickKept, pickN = {}, 0   -- (the nearest on foot, kept: quest, map and your 25-yard square -> its place, or false)
+function ns.GuidePickReset() pickKept, pickN = {}, 0 end   -- (tests)
 local SHARE_FAR = 1.5   -- (an item's spot where another quest's mobs drop it too: this many times as far as the nearest at most)
 
 -- a camp's deepest target (GuideWhere): a quest's objective with this many spots or fewer (a named mob, a few objects)
@@ -94,7 +111,7 @@ end
 function ns.GuideWhere(st, entry)
 	local Q = ns.Quest(st.q)
 	if not Q then return nil end
-	local area, px, py = myArea()
+	local area, px, py = stepFrom()
 	local who, pt, npc
 	-- (a quest an item starts, the item not in your bags yet: where it comes from, startItemStep)
 	local si = startItemStep(st, entry)
@@ -209,7 +226,8 @@ function ns.GuideWhere(st, entry)
 				-- so the arrow moves on from one it isn't at; ns.SpawnSpot)
 				local spot = isNpc[i] and c.id and area and ns.SpawnSpot and ns.SpawnSpot(pts, px, py, area)
 				if spot then
-					p = { area = area, x = spot.x, y = spot.y, group = true, spot = true, ids = { [c.id] = true } }
+					p = { area = area, x = spot.x, y = spot.y, group = true, spot = true, ids = { [c.id] = true },
+						spots = math.floor(#pts / 2) }   -- (how many places it spawns at: the Next box says, Tracker.lua)
 				else
 					p = nearest(c, area, px, py)
 				end
@@ -220,6 +238,90 @@ function ns.GuideWhere(st, entry)
 				-- (l: where players found it, not the data's: Learn.lua's spawns, or a record of only those)
 				local l = (pts ~= nil and pts ~= (c.spawns or {})[area]) or c.learned == true
 				seen[#seen + 1] = { p = p, c = c, d = d, npc = isNpc[i], n = math.floor(#(pts or {}) / 2), g = goal[i], nm = gname[i], i = i, l = l }
+			end
+		end
+		-- the nearest by the walk, where the straight line to the nearest can't be walked (2026-12-18 in game, the owner
+		-- under Darkcloud Pinnacle: Grimtotem Spying's three Document Chests, the nearest 184 yards off on the mesa's top,
+		-- 1,598 by the way up; another 397 off was 562 on foot). Only then: the walking map's search from you, kept
+		-- (Walk.lua's WalkFrom), is 2-12 ms the first time. Asked from you only (the step you're on, the arrow), not the
+		-- later steps' chained places, and kept for the quest and your 25-yard square (2026-12-18's speed check: every
+		-- step's place each pass, from another spot each, 58-80 ms frames)
+		-- (fixed places only, an object's, an NPC's one spot: a camp of mobs is where its group is, and every kill
+		-- quest's groups were searched as you ran about, 2026-12-18's speed check)
+		local fixed = 0
+		for _, x in ipairs(seen) do if (not x.p.group or x.p.spot) and x.p.area == area then fixed = fixed + 1 end end
+		local pickKey = GS.pickNow and not from and who and fixed > 1 and area and px and pt and pt.area == area and (not pt.group or pt.spot)
+			and (st.q .. ":" .. area) or nil
+		local kept = pickKey and pickKept[pickKey]
+		-- (kept while you're within PICK_AGAIN map percent of where it was asked: 25-yard squares searched again as you ran
+		-- about, 2026-12-18's speed check)
+		if kept and (px - kept.fx) ^ 2 + (py - kept.fy) ^ 2 > PICK_AGAIN * PICK_AGAIN then pickKept[pickKey] = nil; kept = nil end
+		if kept then kept = kept.p end
+		if kept ~= nil then
+			for _, x in ipairs(seen) do
+				if kept and x.p.area == area and math.abs(x.p.x - kept[1]) < 0.01 and math.abs(x.p.y - kept[2]) < 0.01 then
+					pt, who, bd, npc = x.p, x.c, x.d, x.npc
+					pt.buy, pt.goal, pt.summons = buy[x.i], x.g, summon[x.i]
+					break
+				end
+			end
+		elseif pickKey and ns.WalkFrom and ns.WorldOf and ns.WalkLineOpen then
+			if pickN >= 64 then pickKept, pickN = {}, 0 end
+			pickKept[pickKey], pickN = { p = false, fx = px, fy = py }, pickN + 1
+			local m = ns.qdb and ns.qdb.maps and ns.qdb.maps[area]
+			local pc, pn, pw, tc, tn, tw
+			if m then   -- (not "m and ns.WorldOf(...)": that keeps only its first value)
+				pc, pn, pw = ns.WorldOf(m, px / 100, py / 100)
+				tc, tn, tw = ns.WorldOf(m, pt.x / 100, pt.y / 100)
+			end
+			if pc and pn and tn and tc == pc and ns.WalkLineOpen(pc, pn, pw, tn, tw) == false then
+				local pts, of = {}, {}
+				local straight0 = math.sqrt((tn - pn) ^ 2 + (tw - pw) ^ 2)
+				for _, x in ipairs(seen) do
+					if x.p.area == area and (not x.p.group or x.p.spot) then
+						local c, n, w = ns.WorldOf(m, x.p.x / 100, x.p.y / 100)
+						-- (within 3 times the line to the nearest: one farther can't be nearer on foot by enough to matter)
+						if c == pc and math.sqrt((n - pn) ^ 2 + (w - pw) ^ 2) <= 3 * straight0 + 1 then
+							pts[#pts + 1] = { n, w }; of[#pts] = x
+						end
+					end
+				end
+				-- (a frame at a time, as the arrow's searches, Walk.lua's WalkLater: one search in the open Barrens to 4,000
+				-- yards was 50-80 ms in a frame, 2026-12-18's speed check. The nearest in a line meanwhile; the guide's next
+				-- pass takes the answer. As far as three times the line to it, at least WALK_PICK_MIN: a place much farther
+				-- on foot than that isn't the one to go for)
+				local straight = math.sqrt((tn - pn) ^ 2 + (tw - pw) ^ 2)
+				local cap = math.min(WALK_PICK_MAX, math.max(WALK_PICK_MIN, 3 * straight))
+				local key, here = pickKey, pt
+				local function settle(yd)
+					local best, by
+					for k = 1, #pts do
+						local y = yd and yd[k]
+						if y and (not by or y < by) then best, by = of[k], y end
+					end
+					if best and best.p ~= here and pickKept[key] then
+						pickKept[key].p = { best.p.x, best.p.y }   -- (the guide's next pass takes it: no pass of its own)
+					end
+				end
+				if #pts > 1 then
+					if ns.WalkLater then
+						if not ns.WalkLater("pick", function() return ns.WalkFrom(pc, pn, pw, pts, cap) end, settle) then
+							pickKept[key], pickN = nil, pickN - 1   -- (one already running: asked again at the next pass)
+						end
+					else
+						settle(ns.WalkFrom(pc, pn, pw, pts, cap))
+						local k2 = pickKept[key] and pickKept[key].p
+						if k2 then
+							for _, x in ipairs(seen) do
+								if math.abs(x.p.x - k2[1]) < 0.01 and math.abs(x.p.y - k2[2]) < 0.01 then
+									pt, who, bd, npc = x.p, x.c, x.d, x.npc
+									pt.buy, pt.goal, pt.summons = buy[x.i], x.g, summon[x.i]
+									break
+								end
+							end
+						end
+					end
+				end
 			end
 		end
 		-- an item many mobs drop, some of them mobs another quest of yours needs too (its kills, or its own drop): where
@@ -778,7 +880,7 @@ end
 
 -- one step for objectives in one spot: each quest's next objective, where the nearest of them is
 function ns.GuideGroupText(group, log)
-	local area, px, py = myArea()
+	local area, px, py = stepFrom()
 	-- (each quest's objective as an instruction with its count, "Kill Lieutenant Benedict, Loot Canvas Scraps · 0/8",
 	-- the quests' names under it: 2026-11-25 review, it was the log's "Lieutenant Benedict slain: 0/1 · Canvas Scraps: 0/8")
 	local parts, each, names, best, bd = {}, {}, {}, nil, nil   -- (each: a quest's objectives, a list, for the lines)
@@ -1108,7 +1210,7 @@ function ns.GuideAsYouGo()
 	if not (ns.GuideOn and ns.GuideOn()) then return nil end
 	local area, px, py = myArea()
 	if not (area and px) then return nil end
-	local cur = ns.GuideSteps(1)[1]
+	local cur = ns.GuidePlan().steps[1]   -- (the plan as it is, never a pass of its own: 2026-12-18's Details > Speed, a whole pass in one frame)
 	local skip, skipKey = {}, {}
 	if cur and cur.st then for _, q in ipairs(cur.quests or { cur.st.q }) do skip[q] = true; skipKey[#skipKey + 1] = q end end
 	skipKey = table.concat(skipKey, ",")

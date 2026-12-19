@@ -125,7 +125,7 @@ end
 function ns.PlanEvent(id)
 	ns.db.eventPlan = ns.db.eventPlan or {}
 	ns.db.eventPlan[me()] = id
-	if ns.GuideInvalidate then ns.GuideInvalidate() end
+	if ns.GuideDecided then ns.GuideDecided() end
 	if ns.GuideChanged then ns.GuideChanged() end
 end
 
@@ -171,19 +171,26 @@ function ns.EventItems()
 		pick = nil
 	end
 	local planned = ns.EventPlanned()
+	-- (following, but behind a dungeon run or with none of its quests open: the plan says so, Guide.lua's GuidePlan)
+	local waitWhy
+	for _, md in ipairs(ns.GuidePlan and ns.GuidePlan().modes or {}) do
+		if md.kind == "event" and md.state ~= "leading" then waitWhy = md.why or "waiting" end
+	end
 	local items = { { header = "Events", note = "each world event's quests: they open only while it's on, so the Quests lists leave them out" } }
 	for _, e in ipairs(ns.EventList()) do
 		local done, n, reps = progress(e)
 		local now = ns.EventNow(e)
 		local on = planned and planned.id == e.id
+		local waiting = on and waitWhy
 		items[#items + 1] = {
 			title = e.name,
 			-- (2026-11-22 in game: the fishing contest read "0 quests · 6 repeatable turn-ins")
 			sub = "usually " .. e.when .. (n > 0 and string.format(" · %d %s%s", n, n == 1 and "quest" or "quests",
 				done > 0 and string.format(" (%d done)", done) or "") or "")
 				.. (reps > 0 and string.format(" · %d repeatable turn-in%s", reps, reps == 1 and "" or "s") or ""),
-			pill = on and "following" or (now == "on" and "on now") or (now == "around" and "around now") or nil,
+			pill = on and (waiting and "waiting" or "following") or (now == "on" and "on now") or (now == "around" and "around now") or nil,
 			pillStyle = on and "warn" or (now == "on" and "good") or "mute",
+			tip = waiting and ("Following, and waiting: " .. waitWhy .. ".") or nil,
 			click = open == e.id and "Click: hide its quests." or "Click: its quests, and follow its guide.",
 			onClick = function() open = (open ~= e.id) and e.id or nil; refresh() end,
 		}

@@ -56,9 +56,28 @@ end
 local MEMO_FOR = 120   -- seconds: a whole pass at least this often whatever happens
 -- (keepStep: the walking pass's own, GuideRefreshLater; anything else, a skip, a setting, a plan, is a decision of yours
 -- and the step you're walking to is decided again: GuideStepHold)
+-- What a pass changes beyond its steps (a plan ended, class quests first turned off, a message in the chat) happens
+-- once the pass is kept, not as it runs: one dropped part way through, its frames replaced by a newer one, changed them
+-- for nothing (the guide review's stage 6, 2026-12-16). GS.Later(fn) inside a pass: queued till it's kept; outside: now
+function GS.Later(fn)
+	if GS.afterQ then GS.afterQ[#GS.afterQ + 1] = fn else fn() end
+end
+local function keptPass()
+	local q = GS.afterQ
+	GS.afterQ = nil
+	for _, fn in ipairs(q or {}) do fn() end
+end
 function ns.GuideInvalidate(keepStep)
-	cache, showing, pass, GS.memo, holdAgain = nil, nil, nil, nil, false
+	cache, showing, pass, GS.memo, holdAgain, GS.classNext = nil, nil, nil, nil, false, nil
 	if not keepStep then GS.heldStep = nil end
+end
+-- a choice you made (a click, a setting, a plan, a skip): what the guide holds on to between passes so the step
+-- doesn't flip as you walk (a town visit, a step a near-you rule put first, the town step the hearth was kept for)
+-- is worked out afresh too, so your choice is first at once. Each module adds its own (ns.guideForgets). 2026-12-15,
+-- the owner: class quests first clicked in town waited behind the visit's stops (the guide review's stage 2)
+function ns.GuideDecided()
+	for _, fn in ipairs(ns.guideForgets or {}) do fn() end
+	ns.GuideInvalidate()
 end
 ns.GuideMemo = function() return GS.memo end   -- (the play-through's check)
 -- what you hold that decides steps beyond your log and level: the route's quest-starting items in your bags and your
@@ -81,6 +100,41 @@ function ns.GuideHeldSig(S)   -- (through ns: GuideSteps was at Lua 5.1's 60 upv
 end
 ns.GuideParse = function() return parse() end   -- (the play-through's check)
 
+-- where a step in the list ends, for the next step's spot (ns.GuideFrom): a flight, a boat, a hearth or a teleport where
+-- it lands, else its place on the map
+local function stepEnd(s)
+	local to = s.special and s.special.to
+	if type(to) == "table" and to.area and to.x then return to end
+	return s.mapWhere or s.where
+end
+-- a step's words made again from your quest log (s.words: how the pass made them): ok, title, sub, where, lines
+local function wordsOf(s, log)
+	local w = s.words
+	if w.kind == "talk" then return pcall(ns.GuideTalkText, w.group, log) end
+	if w.kind == "group" then return pcall(ns.GuideGroupText, w.group, log) end
+	return pcall(ns.GuideText, s.st, log[s.st.q])
+end
+-- whether a step's spot on the map and its words are chained from the step before it (chainSpots)
+local function chained(s, k) return k > 1 and s.words and not s.special and not s.words.where end
+-- each step after the first placed and worded from where the one before it ends, not from you (2026-12-17, the owner: "I
+-- noticed map lines moving yesterday, it was on the big map": every step's spot, a camp's group, the nearest of a
+-- giver's spawns, was picked from where you stood, so a later step's camp swapped as you walked, and its line and mark
+-- on the big map with it). s.mapWhere: the big map's (Pins.lua) and the words'. The steps' order and every rule that
+-- weighs a later step by how far it is from you (an objective beside you first, ns.GuideNearFirst) keep s.where, from
+-- you: with the chained spots there, the play-through to 60 went from 4.9 h slower (Undead) to 3.3 h quicker (Tauren)
+local function chainSpots(list, log)
+	for k, s in ipairs(list) do
+		s.mapWhere = nil
+		if chained(s, k) then
+			ns.GuideFrom(stepEnd(list[k - 1]))
+			local ok, title, sub, wh, lines = wordsOf(s, log)
+			ns.GuideFrom(nil)
+			if ok and title then s.title, s.sub, s.lines = title, sub, lines end
+			if ok and type(wh) == "table" then s.mapWhere = wh end
+		end
+	end
+end
+
 local function fromCache(c, n)
 	if #c.list <= n then return c.list end
 	local out = {}   -- (the map asks for more than the Next box shows)
@@ -101,6 +155,7 @@ function ns.GuideSteps(n)
 	-- Goldfang Guide spikes of 100-230 ms. Callers still get what they asked for)
 	local want = n
 	n = math.max(n, 8)
+	if not holdAgain then GS.afterQ = {} end
 	local log = {}
 	for _, e in ipairs(ns.QuestLogEntries and ns.QuestLogEntries() or {}) do log[e.id] = e end
 	local level, skipped = UnitLevel and UnitLevel("player") or 1, skips()
@@ -393,6 +448,8 @@ function ns.GuideSteps(n)
 		-- goes with the runs over below, so the Next box can offer the next dungeon. 2026-12-07, the play-through:
 		-- Zul'Farrak's chain hand-ins far off kept its plan from 47 to 60, no dungeon offered after it)
 		if not insideLeft then
+			-- (at once, not once the pass is kept: the runs over, below, are read straight after; and it's worked out from
+			-- what's left inside, so a pass dropped part way would have it the same)
 			ns.DungeonRunOver(run.id)
 			run = nil
 		end
@@ -414,7 +471,9 @@ function ns.GuideSteps(n)
 				runTodo[#runTodo + 1] = t
 			end
 		end
-		if run and #runTodo == 0 then ns.db.dungeonPlan[ns.PlayerName and ns.PlayerName() or "?"] = nil end   -- done
+		if run and #runTodo == 0 then   -- done
+			GS.Later(function() ns.db.dungeonPlan[ns.PlayerName and ns.PlayerName() or "?"] = nil end)
+		end
 	end
 	-- the runs that are over (ns.DungeonRunOver): what's left of them, their quests in your log (hand-ins, objectives
 	-- outside), goes where the route passes it, as a class quest's steps do (else when it's in their zone, else after the
@@ -454,7 +513,7 @@ function ns.GuideSteps(n)
 			if any == false and ns.QuestDone then
 				local all = true
 				for _, s in ipairs(ns.DungeonSteps(d.id)) do if not ns.QuestDone(s.q) then all = false; break end end
-				if all then ns.DungeonLeftDone(d.id) end
+				if all then local id = d.id; GS.Later(function() ns.DungeonLeftDone(id) end) end
 			end
 		end
 	end
@@ -480,8 +539,17 @@ function ns.GuideSteps(n)
 			if ss == "todo" or ss == "low" then runTodo[#runTodo + 1] = { st = st, i = 0, key = "rep" } end
 		end
 	end
+	-- each plan you turned on and what it's doing (GS.Modes, below: the Next box's plan row, the Events and Reputation
+	-- pages)
+	local nEvent, nRep = 0, 0
+	for _, t in ipairs(runTodo) do
+		if t.key == "event" then nEvent = nEvent + 1 elseif t.key == "rep" then nRep = nRep + 1 end
+	end
+	local modes = GS.Modes(run, running, nEvent, nRep, level)
 	if #todo == 0 and #runTodo == 0 and #clsHere + #clsAway + #clsLater == 0 then
-		cache = { n = n, list = {}, held = held }
+		cache = { n = n, list = {}, held = held, modes = modes }
+		GS.planId = (GS.planId or 0) + 1
+		keptPass()
 		return {}
 	end
 	ns.GuideSlice("class training")
@@ -511,11 +579,11 @@ function ns.GuideSteps(n)
 	-- without Defensive Stance yet, "wanted to tank so I did my warrior quests first"): every one you can do now ahead of
 	-- the route and of a planned run, the ones right here first, then the rest in the route's order (each chain's), a
 	-- trainer right here before them; off on its own once there's none left for your level
-	local clsFirst = ns.ClassFirst and ns.ClassFirst()
+	local clsFirst = ns.ClassFirsting()
 	if clsFirst then
 		local front, near, mine, rest = {}, {}, {}, {}
 		for _, t in ipairs(order) do
-			if t.key == "class" then
+			if t.key == "class" and ns.ClassKeyNow(t.st.q, level) then   -- (the key ones: the rest keep the route's order)
 				if t.near then near[#near + 1] = t else mine[#mine + 1] = t end
 			elseif t.train and t.beforeTravel then front[#front + 1] = t
 			else rest[#rest + 1] = t end
@@ -523,16 +591,42 @@ function ns.GuideSteps(n)
 		-- (class quests held for a camp well over you aren't in the order but are still to come: 2026-12-05, the review,
 		-- it went off with them pending)
 		local heldCls = false
-		for _, h in ipairs(held) do if h.st and h.st.cls then heldCls = true; break end end
+		for _, h in ipairs(held) do if h.st and h.st.cls and ns.ClassKeyNow(h.st.q, level) then heldCls = true; break end end
+		-- none open now: the route meanwhile, the mode still on and waiting for the next (its level: ns.ClassNext), off on
+		-- its own only once you've none left at all (2026-12-16, the guide review's stage 2: it went off for good at a
+		-- level with none open, and a player who chose class quests first had it for one batch)
 		if #near + #mine == 0 and not heldCls then
 			clsFirst = false
-			if ns.SetClassFirst then ns.SetClassFirst(false, true) end
-			if ns.Print then ns.Print("Class quests first: none left for your level now, back to the route.") end
+			local nxt = ns.ClassNext and ns.ClassNext(level)
+			-- (on by default since 2026-12-16: its notes in the chat only for a player who turned it on)
+			local said = ns.ClassFirstChosen and ns.ClassFirstChosen()
+			if not nxt then
+				-- (off only when you'd turned it on: the default stays as it is, nothing to do for a class with no key
+				-- quests, a mage's, or none left, and on for the next character's data that has some)
+				if said then
+					GS.Later(function()
+						if ns.SetClassFirst then ns.SetClassFirst(false, true) end
+						if ns.Print then ns.Print("Class quests first: you've done all your class quests on the route, back to the route.") end
+					end)
+				end
+			elseif said and ns.classWaitSaid ~= level then
+				GS.Later(function()
+					if ns.classWaitSaid == level then return end
+					ns.classWaitSaid = level
+					if ns.Print then ns.Print("Class quests first: none open now, the next at level " .. nxt .. ". The route till then.") end
+				end)
+			end
 		else
 			table.sort(mine, function(a, b) return a.i < b.i end)
 			local out = front
 			for _, l in ipairs({ near, mine, rest }) do for _, t in ipairs(l) do out[#out + 1] = t end end
 			order = out
+		end
+		for _, md in ipairs(modes) do
+			if md.kind == "class" and not clsFirst then
+				md.state, md.why = "waiting", md.next and ("none open now, the next at level " .. md.next) or nil
+				md.quiet = not md.chosen   -- (the default's, not yours: no waiting row in the Next box)
+			end
 		end
 	end
 	ns.GuideSlice("the zone's order")
@@ -661,6 +755,36 @@ function ns.GuideSteps(n)
 	if ns.GuideHoldApply then ns.GuideHoldApply(order, log) end
 	if ns.GuideStepHold then ns.GuideStepHold(order, log, level, here) end
 	order = ns.GuideClockFirst(order, log)   -- (a timed quest running first; a failed one to take again: through ns)
+	-- travel for a timed quest put first (the guide review's stage 5, 2026-12-16): the travel above was worked out for
+	-- the route's next step; a timed quest's objectives can come ahead of it (GuideClockFirst), and when they're a long
+	-- trip away (ns.HEARTH_FAR) and ahead of the travel, the travel's worked out for them instead
+	-- (the box showed "Fly to X" second, for a step that was no longer next)
+	if ns.TravelSteps and leaveNext and leaveTr then
+		local old = {}   -- (the travel worked out for the route's next step: replaced, not the inn's step beside it)
+		for _, t in ipairs(leaveTr) do old[t] = true end
+		local firstNow, firstAt, travelAt
+		for k, t in ipairs(order) do
+			if old[t] then travelAt = travelAt or k
+			elseif not firstNow and t.key ~= "use" and t.key ~= "travel" and not t.beforeTravel then firstNow, firstAt = t, k end
+		end
+		-- (only a timed quest's: its clock runs, and the walk can lose it. For a step held first or kept for you the
+		-- play-through to 60 was slower for three races of four, 2026-12-16: the route's own travel stands)
+		local FQ = firstNow and firstNow.st and log[firstNow.st.q] and not firstNow.special and ns.Quest(firstNow.st.q)
+		if firstNow and firstNow ~= leaveNext and FQ and FQ.timer and (not travelAt or firstAt < travelAt) then
+			local w = firstNow.special and firstNow.special.where
+			if not w and firstNow.st and firstNow.st.q then
+				local _, _, gw = ns.GuideText(firstNow.st, log[firstNow.st.q])
+				w = firstNow.where or gw
+			end
+			local far = w and ns.ArrowBearing and ns.ArrowBearing(w)
+			if far and far >= (ns.HEARTH_FAR or 1500) then
+				local tr2 = ns.TravelSteps(w, here, log)
+				for k = #order, 1, -1 do if old[order[k]] then table.remove(order, k) end end
+				for k, t in ipairs(order) do if t == firstNow then firstAt = k break end end
+				for k = #tr2, 1, -1 do table.insert(order, firstAt, tr2[k]) end
+			end
+		end
+	end
 	local nlog = 0
 	for _ in pairs(log) do nlog = nlog + 1 end
 	local full = nlog >= ns.QuestLogMax()
@@ -683,6 +807,7 @@ function ns.GuideSteps(n)
 		end
 		local title, sub, where, lines   -- (lines: several objectives, one a line on the Next box; else nil)
 		local words   -- (how they were made: ns.GuideRetitle makes them again from your log, the plan as it is)
+		GS.pickNow = #list == 0   -- (the first step's place: the nearest on foot, GuideText.lua; no other's)
 		if t.special then
 			title, sub, where = t.special.title, t.special.sub, t.special.where
 		elseif talk then
@@ -719,6 +844,8 @@ function ns.GuideSteps(n)
 			w = (#list == 0 or list[#list].cls) and why or (t.key == chosen.key and ("then, in " .. name(chosen))
 				or (best and t.key == best.key) and ("then " .. name(best) .. ", the best for your level") or "after that, on your route")
 			if t.replanned and #list == 0 then w = (w and (w .. " · ") or "") .. "the shortest way round from where you are" end
+			if t.placed == "handinHere" and #list == 0 then w = "ready to hand in, right here" end
+			if t.placed == "handinWay" and #list == 0 then w = "ready to hand in, on your way" end
 			if t.takeNear and #list == 0 then w = "right here: take it before you head out" end
 			if t.campTake and #list == 0 then w = "take it first: its mobs are the ones you're about to fight" end
 			if t.held and t.heldWhy and #list == 0 then w = t.heldWhy end   -- (held first: why it was put first)
@@ -760,7 +887,9 @@ function ns.GuideSteps(n)
 		elseif t.key == "class" and clsFirst then
 			plan = { kind = "class", name = "Class quests first", stop = "turn off class quests first" }
 		end
-		list[#list + 1] = { st = t.st, i = t.i, title = title, lines = lines, sub = sub, where = where, why = w, quests = qs,
+		GS.pickNow = false
+		local rule = GS.RuleOf(t, clsFirst)   -- (which rule placed it, and its tier: GuideOrder.lua)
+		list[#list + 1] = { st = t.st, i = t.i, title = title, lines = lines, sub = sub, where = where, why = w, quests = qs, rule = rule, tier = GS.TIER[rule] or 5,
 			cls = t.key == "class" or nil, special = t.special, does = does, spread = t.spread,
 			pull = t.pullThr, held = t.held, visit = t.visit, plan = plan, words = words }
 	end
@@ -784,8 +913,12 @@ function ns.GuideSteps(n)
 	-- while you're here (release plan 8c): a later step right beside you, an objective of a quest you carry (within
 	-- NEAR_OBJ yards) or a giver the route has you visit later (NEAR_GIVER), so you don't walk back for it
 	local nearby = ns.GuideNearbyStep(list, order, log, here)
+	chainSpots(list, log)   -- (the later steps' spots on the map and their words, the order settled)
 	cache = { n = n, list = list, nearby = nearby, todo = todo, legs = legs, chosen = chosen, best = best,
-		cls = { clsHere, clsAway, clsLater }, visit = order.visit, held = held }
+		cls = { clsHere, clsAway, clsLater }, visit = order.visit, held = held, modes = modes }
+	GS.planId = (GS.planId or 0) + 1
+	GS.Past60Now(list, level)   -- (where you'll be 60: the next pass leaves out what's handed in after it)
+	keptPass()
 	sayHeld(held, chosen)
 	return fromCache(cache, want)
 end
@@ -798,19 +931,17 @@ function ns.GuideRetitle()
 	local log = {}
 	for _, e in ipairs(ns.QuestLogEntries and ns.QuestLogEntries() or {}) do log[e.id] = e end
 	for _, c in ipairs({ cache, showing }) do
-		for _, s in ipairs(c and c.list or {}) do
-			local w = s.words
-			if w then
-				local ok, title, sub, wh, lines
-				if w.kind == "talk" then ok, title, sub, wh, lines = pcall(ns.GuideTalkText, w.group, log)
-				elseif w.kind == "group" then ok, title, sub, wh, lines = pcall(ns.GuideGroupText, w.group, log)
-				else ok, title, sub, wh, lines = pcall(ns.GuideText, s.st, log[s.st.q]) end
+		for k, s in ipairs(c and c.list or {}) do
+			-- (the later steps from the step before them: chainSpots, below)
+			if s.words and not chained(s, k) then
+				local ok, title, sub, wh, lines = wordsOf(s, log)
 				if ok and title then s.title, s.sub, s.lines = title, sub, lines end
 				-- (the same NPC named as the game names it now, on a client not in English: Locale.lua, 2026-12-13)
 				local sw = s.where
 				if ok and type(wh) == "table" and type(sw) == "table" and sw.whoId and wh.whoId == sw.whoId then sw.who = wh.who end
 			end
 		end
+		if c then chainSpots(c.list or {}, log) end
 	end
 end
 
@@ -827,7 +958,148 @@ end
 -- (cache or showing: while a pass runs a frame at a time, the steps on show; 2026-12-05, the review: with cache alone,
 -- mid-pass the bags stopped keeping route quests' items and the cleanup could offer a quest the guide sends you to)
 function ns.GuideTodo() local c = cache or showing; return c and c.todo end
+-- The plan as the last pass made it, the one thing every surface reads (the guide review's stage 4, 2026-12-16): id
+-- (new with each pass kept), steps (GuideSteps' list), modes (each plan you turned on: { kind, name, state = "leading",
+-- "waiting" or "none now", why, stop }). Never starts a pass
+function ns.GuidePlan()
+	local c = cache or showing
+	return { id = GS.planId or 0, steps = c and c.list or {}, modes = c and c.modes or {} }
+end
+-- whether the plan has you take a quest now: an accept step of it among the steps you're doing now, your class quests
+-- or the steps held for a camp (true), or nil when the plan doesn't say (auto-accept then looks along the route as
+-- before: GuideRoute.lua's GuideTakesNow). The guide review's stage 4, 2026-12-16: auto-accept worked its answer out
+-- again, step by step along the whole route, each time a giver offered a quest
+-- Only the steps on show (2026-12-17, the owner's log at 30: 37 quests, auto-accept had taken every quest of the route a
+-- giver you talked to had, Cyclonian 2,700 steps early, while "we should establish the loops and take what's needed"):
+-- an accept among the plan's steps (a stop's accepts with it), your class quests; not one held for a camp over you, any other
+-- quest of the route waits for the guide to list it (false). GS.planStrict false: the whole of what's yours to do now,
+-- as before (the play-through's experiments)
+GS.planStrict = true
+function ns.GuidePlanTakes(q)
+	local c = cache or showing
+	if not (c and q) then return nil end
+	local function one(st)
+		if st and st.k == "a" then
+			if st.q == q then return true end
+			for _, a in ipairs(st.alts or {}) do if a == q then return true end end
+		end
+		return false
+	end
+	local function has(list)
+		for _, t in ipairs(list or {}) do
+			if one(t.st) then return true end
+			for _, d in ipairs(t.does or {}) do if one(d) then return true end end
+		end
+		return false
+	end
+	if has(GS.planStrict and c.list or c.todo) or (not GS.planStrict and has(c.held)) then return true end   -- (held: waits, strict)
+	for _, l in ipairs(c.cls or {}) do if has(l) then return true end end
+	if GS.planStrict and c.list and #c.list > 0 then return false end
+	return nil
+end
+-- the plans you turned on, what each is doing now (the pass: GuideSteps). running: a run with steps to do now
+function GS.Modes(run, running, nEvent, nRep, level)
+	local m = {}
+	if run then
+		m[#m + 1] = { kind = "dungeon", name = run.name .. " run", stop = "end your " .. run.name .. " run",
+			state = running and "leading" or "waiting", why = not running and "only hand-ins left, where the route passes them" or nil }
+	end
+	local ev = ns.EventPlanned and ns.EventPlanned()
+	if ev then
+		m[#m + 1] = { kind = "event", name = ev.name .. " guide", stop = "stop following " .. ev.name,
+			state = running and "waiting" or nEvent > 0 and "leading" or "none now",
+			why = running and ("after your " .. run.name .. " run") or nEvent == 0 and "none of its quests is open to you now" or nil }
+	end
+	local rp = ns.RepPlanned and ns.RepPlanned()
+	if rp then
+		m[#m + 1] = { kind = "rep", name = rp.name .. " reputation plan", stop = "end your " .. rp.name .. " plan",
+			state = running and "waiting" or nRep > 0 and "leading" or "none now",
+			why = running and ("after your " .. run.name .. " run") or nRep == 0 and "none of its quests is open to you now" or nil }
+	end
+	if ns.ClassFirsting() then
+		local nxt = ns.ClassNext and ns.ClassNext(level)
+		m[#m + 1] = { kind = "class", name = "Class quests first", stop = "turn off class quests first", state = "leading", next = nxt,
+			chosen = ns.ClassFirstChosen and ns.ClassFirstChosen() or false }
+	end
+	return m
+end
 
+-- the level your next class quest opens at (above level: none to do now), or nil: none left on the route. Worked out
+-- once a level (class quests first, waiting: GuideSteps; the Class quests page)
+-- a key class quest (Class quests first: the ones that teach a skill, a pet, a totem, a demon, a form, poisons or a
+-- stance, or give a weapon, and the quests before them in their chains: the data's classKey, wowgold.killtime's
+-- key_quests. 2026-12-16, the play-through: every class quest first was 2 to 7 h slower to 60 for warlocks, paladins and
+-- Alliance warriors, their armor and side quests across the world; a shaman's totems early, 2.5 to 3 h quicker). Data
+-- without the list (older than this addon): every class quest if you turned it on, none as the default
+-- class quests first in force: on, and either the data has its key quests or you turned it on yourself (data older
+-- than this addon with the default: nothing to put first, nothing worked out)
+function ns.ClassFirsting()
+	if not (ns.ClassFirst and ns.ClassFirst()) then return false end
+	return (ns.qdb and ns.qdb.classKey) ~= nil or (ns.ClassFirstChosen ~= nil and ns.ClassFirstChosen())
+end
+
+function ns.ClassKey(q)
+	local k = ns.qdb and ns.qdb.classKey
+	if not k then return ns.ClassFirstChosen ~= nil and ns.ClassFirstChosen() end
+	return q ~= nil and k[q] ~= nil
+end
+
+-- a key class quest that's for your levelling now: not grey for you and you're under 60 (2026-12-16: on by default,
+-- it sent the speed check's level 60 and a level 23 back for a level 10 stance quest; class quests first is for the
+-- levelling, and a quest gone grey is the route's to place)
+function ns.ClassKeyNow(q, level)
+	if not ns.ClassKey(q) then return false end
+	level = level or (UnitLevel and UnitLevel("player")) or 1
+	if level >= 60 then return false end
+	local lvl = ns.QuestLevelOf(q)
+	return not (lvl and grey(lvl, level))
+end
+
+function ns.ClassNext(level)
+	local key = (level or 0) .. ":" .. (GS.doneGen or 0)
+	local classNext = GS.classNext or {}
+	GS.classNext = classNext
+	if classNext.key == key then return classNext.v end
+	local best
+	local K = ns.qdb and ns.qdb.classKey
+	if K then
+		-- (the key quests only, a few dozen, not the whole route: on by default since 2026-12-16 this runs in most passes,
+		-- and the route-wide list behind Details > Class quests made a skip 2 to 6 times the work in the speed check)
+		-- (yours and the level each opens at, worked out once a route parse: the quests' rows read once, not each pass)
+		parse()
+		local list = GS.classKeyList
+		if not (list and list.steps == GS.steps and list.K == K) then
+			list = { steps = GS.steps, K = K }
+			for q in pairs(K) do
+				if GS.InGuide(q) then
+					local Q = ns.Quest(q)
+					if Q and not (Q.races and Q.races > 0 and ns.RaceIn and not ns.RaceIn(Q.races))
+							and not (Q.cls and Q.cls > 0 and ns.ClassIn and not ns.ClassIn(Q.cls))
+							and not (ns.NotYourStart and ns.NotYourStart(Q)) then
+						local lvl, req = ns.QuestLevelOf(q) or 0, Q.req or 1
+						local from = lvl
+						for l = 1, 60 do
+							if l >= req and lvl <= l + (l < CLASS_LOW_UNDER and CLASS_AHEAD_LOW or CLASS_AHEAD) then from = l; break end
+						end
+						list[#list + 1] = q * 64 + from   -- (one number each)
+					end
+				end
+			end
+			GS.classKeyList = list
+		end
+		for _, v in ipairs(list) do
+			local q, from = math.floor(v / 64), v % 64
+			if from > (level or 0) and (not best or from < best) and not ns.QuestDone(q)
+					and not (ns.QuestInLog and ns.QuestInLog(q)) then best = from end
+		end
+	else
+		for _, x in ipairs(ns.GuideClassQuests and ns.GuideClassQuests() or {}) do
+			if x.key and not x.done and not x.inLog and x.from and x.from > (level or 0) and (not best or x.from < best) then best = x.from end
+		end
+	end
+	classNext.key, classNext.v = key, best
+	return best
+end
 -- your class's quests on the route, in its order (Details > Class quests, Classes.lua): { {q, name, lvl, from, done,
 -- inLog, now}, ... }. from: the level the guide offers it at (state(): CLASS_AHEAD); now: a step of it is yours to do
 -- now, as the last pass had it
@@ -840,14 +1112,23 @@ function ns.GuideClassQuests()
 	end
 	local log = {}
 	for _, e in ipairs(ns.QuestLogEntries and ns.QuestLogEntries() or {}) do log[e.id] = true end
+	local function oneBit(m) while m > 1 and m % 2 == 0 do m = m / 2 end return m == 1 end
 	for i = 1, S.n do
 		local leg = math.floor(S.kq[i] % 8192 / 4)
 		local q = math.floor(S.kq[i] / 8192)
+		-- (a class quest of yours the route has among its other steps, not on a class leg: a Tauren shaman's Call of
+		-- Earth in Mulgore, a Night Elf priest's Elune's Grace. 2026-12-16, every race and class on the shipped data: the
+		-- list read only the class legs)
+		local ownCls = not GS.legClass[leg] and not seen[q] and ns.QuestClassRaces
+		if ownCls then
+			local c = ns.QuestClassRaces(q)
+			ownCls = c and c > 0 and oneBit(c) and ns.ClassIn and ns.ClassIn(c)
+		end
 		-- (and your race's: 2026-12-13, the addon-only review, a new Human warrior's list had the dwarf's, the gnome's and
 		-- the night elf's class quests, an Orc's the tauren's and the undead's; the race is on the quest or on its leg. Of a
 		-- step's alternatives, the first that's your race's is the one listed)
 		local Q
-		if GS.legClass[leg] and not (ns.ClassIn and not ns.ClassIn(GS.legClass[leg])) and not seen[q]
+		if (ownCls or (GS.legClass[leg] and not (ns.ClassIn and not ns.ClassIn(GS.legClass[leg])))) and not seen[q]
 			and not (GS.legRace[leg] and ns.RaceIn and not ns.RaceIn(GS.legRace[leg])) then
 			-- (nor one from another race's starting zone: Forever's Skyborne class quests on Zephras Isle have no race in
 			-- the data, and a Tauren warrior's list had The Warrior's Path there, 2026-12-15 the owner: "I assume that's
@@ -855,7 +1136,7 @@ function ns.GuideClassQuests()
 			local function fits(a)
 				local A = not Q and ns.Quest(a)
 				if A and not (A.races and A.races > 0 and ns.RaceIn and not ns.RaceIn(A.races))
-						and not ((A.races or 0) <= 0 and ns.OtherRacesStart and ns.OtherRacesStart(A)) then q, Q = a, A end
+						and not (ns.NotYourStart and ns.NotYourStart(A)) then q, Q = a, A end
 			end
 			fits(q)
 			for _, a in ipairs(S.alts[i] or {}) do fits(a) end
@@ -869,20 +1150,20 @@ function ns.GuideClassQuests()
 			for l = 1, 60 do
 				if l >= req and lvl <= l + (l < CLASS_LOW_UNDER and CLASS_AHEAD_LOW or CLASS_AHEAD) then from = l; break end
 			end
-			local done, inLog, isNow = false, false, false
+			local done, inLog, isNow, key = false, false, false, false
 			for _, a in ipairs(S.alts[i] or { q }) do
+				if ns.ClassKey(a) then key = true end
 				if ns.QuestDone(a) then done = true end
 				if log[a] then inLog = true end
 				if now[a] then isNow = true end
 			end
 			out[#out + 1] = { q = q, name = Q and Q.name or ("Quest " .. q), lvl = lvl, from = from, done = done,
-				inLog = inLog, now = isNow }
+				inLog = inLog, now = isNow, key = key }
 		end
 	end
 	-- and the class quests the route leaves to a dungeon's run (an objective only inside it): yours too, in their place
 	-- in the chain, with the dungeon (2026-12-15, the owner with Brutal Armor in the log, its Vial of Phlogiston from
 	-- inside Razorfen Kraul: "i dont see this brutal armor quest in the warrior quests?")
-	local function oneBit(m) while m > 1 and m % 2 == 0 do m = m / 2 end return m == 1 end
 	local extra = {}
 	local side = (ns.Side and ns.Side()) or "H"
 	for id, raw in pairs(ns.qdb and ns.qdb.dsteps and ns.qdb.dsteps[side] or {}) do
@@ -1614,7 +1895,8 @@ function ns.GuideTick(now)
 	moveAt = now + MOVE_CHECK
 	if not (ns.PlayerWorld and ns.GuideOn and ns.GuideOn()) then return end
 	-- the step's group of mobs worked out (nothing left to kill there for a minute): the next group (Paths.lua)
-	local cur = ns.SpawnWatch and ns.GuideSteps(1)[1]
+	local cur = ns.SpawnWatch and ns.GuidePlan().steps[1]   -- (the plan as it is, no pass of its own: 2026-12-18, a
+	-- whole pass 2 s after login, 173 ms, the first one still on its way)
 	local w = cur and cur.where
 	if w and w.group and w.ids then
 		local area, px, py = myArea()

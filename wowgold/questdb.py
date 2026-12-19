@@ -1072,7 +1072,6 @@ def build(con, addons: str | None, drop_items: set | None = None, value_quest=No
     _classic_places(con, npcs, objects, {nid: srow(f"X-Npc-{nid}-S").get(1) for nid in npcs},
                     {oid: srow(f"X-Object-{oid}-S").get(1) for oid in objects}, hostile)
     _inside_dungeons(row, quests, npcs, objects, hostile, addons)
-    fpq = _fp_quests(svc.get("flight", ""), quests, npcs)
     used_zones ={q["zone"] for q in quests.values() if isinstance(q["zone"], int) and q["zone"] > 0} | svc_zones
     used_zones |= {q["trig"][0] for q in quests.values() if q.get("trig")}
     for x in list(npcs.values()) + list(objects.values()):
@@ -1081,11 +1080,9 @@ def build(con, addons: str | None, drop_items: set | None = None, value_quest=No
             used_zones.add(x["zone"])
     zn = Q._zones(addons)
     ui = _ui_maps(addons)
-    try:   # Goldfang's own route (guide_order removed 2026-11-22, unused)
-        guide = route_order(quests, npcs, factions)
-    except Exception:  # noqa: BLE001  (the order only sorts and marks)
-        guide = {}
-    db = {"guide": guide, "quests": quests, "npcs": npcs, "objects": objects, "items": items, "drops": drops, "flights": fl,
+    # (Goldfang's older route order, route_order, went 2026-12-16: the addon reads each quest's place on the route it
+    # follows, Goldfang_Guide's GuideRouteAt; the guide review found 707 of its quests on neither levelling route)
+    db = {"quests": quests, "npcs": npcs, "objects": objects, "items": items, "drops": drops, "flights": fl,
           "zones": {z: zn[z] for z in sorted(used_zones) if z in zn},   # (the guide drops dungeon quests by zone name)
           "notes": db_notes}
     _home_class_quests(db)
@@ -1110,6 +1107,10 @@ def build(con, addons: str | None, drop_items: set | None = None, value_quest=No
     db["yards"] = {zn[z]: measured[m] for z, m in ui.items() if z in zn and m in measured}
     from .guide import set_zones
     set_zones(db)
+    # (after set_zones: its reach goes by each zone's size. 2026-12-18: worked out before it, a release built in a fresh
+    # process measured every zone at the default size and the route check, a build in it before, at the real ones, so the
+    # check judged routes on another fpq than players got: a Horde warrior 3 h slower to 60 on the shipped one)
+    fpq = _fp_quests(svc.get("flight", ""), quests, npcs)
     try:   # done as you go: spread over the zone and thin on the ground (wowgold.camps.mark_sparse)
         from . import camps as CM
         CM.mark_sparse(db, addons)
@@ -1206,7 +1207,7 @@ def build(con, addons: str | None, drop_items: set | None = None, value_quest=No
         events = {f: event_guides(db, f) for f in factions}
     except Exception:  # noqa: BLE001  (only adds)
         events = {}
-    return {"guide": guide, "steps": steps, "quests": quests, "npcs": npcs, "objects": objects, "items": items, "drops": drops,
+    return {"steps": steps, "quests": quests, "npcs": npcs, "objects": objects, "items": items, "drops": drops,
             "svc": svc, "fpq": fpq, "dungeons": dungeons, "drun": drun, "reps": reps, "nodes": nodes, "events": events, "farms": db.get("farms") or {},
             "camps": db.get("camps") or {},   # (2026-11-25: left out here, the installed data had none and the arrow went straight)
             "notes": db.get("notes") or {},   # (2026-12-01: likewise, the release had "ns.qdb.notes = {}")
@@ -1436,6 +1437,27 @@ def written_by(text: str) -> str | None:
     return None
 
 
+def class_key(quests: dict) -> set:
+    """killtime.key_quests that the data has, and every quest before one in its chain (its pre, pre1 and the quests
+    whose next it is), so the chain that leads to a key quest comes first with it"""
+    from .killtime import key_quests
+    before: dict = {}
+    for q, x in quests.items():
+        n = x.get("next")
+        if n:
+            before.setdefault(n, []).append(q)
+    out, todo = set(), [q for q in key_quests() if q in quests]
+    while todo:
+        q = todo.pop()
+        if q in out or q not in quests:
+            continue
+        out.add(q)
+        x = quests[q]
+        todo += [p for p in (x.get("pre") or []) + (x.get("pre1") or []) if isinstance(p, int) and p > 0]
+        todo += before.get(q, [])
+    return out
+
+
 def render_parts(db: dict, at: int) -> tuple[str, str]:
     """(Goldfang's Quests.lua, Goldfang Guide's GuideData.lua): split_text of render's"""
     return split_text(render(db, at))
@@ -1516,10 +1538,12 @@ def render(db: dict, at: int) -> str:
                 starts[zone_id[name]] = starts.get(zone_id[name], 0) | bits
     L.append("-- starting zones: S[area id] = the races that start there (bit 2^(race id - 1)); their quests up to startMax")
     L.append("ns.qdb.starts = {" + ",".join(f"[{z}]={b}" for z, b in sorted(starts.items())) + f"}}; ns.qdb.startMax = {STARTER_MAX}")
-    L.append("-- G[quest] = its place in Goldfang's route (quest IDs only, in route order)")
-    L.append("local G = {}; ns.qdb.guide = G")
-    for q, n in sorted(db.get("guide", {}).items()):
-        L.append(f"G[{int(q)}]={int(n)}")
+    # the class quests that teach a skill, a pet, a totem, a demon, a form, poisons or a stance, or give a weapon
+    # (killtime.key_quests), and the quests before them in their chains: Class quests first puts these ahead of the
+    # route, the rest of a class's quests stay in the route's order (2026-12-16: every class quest first was 2 to 7 h
+    # slower to 60 for warlocks, paladins and Alliance warriors; the shamans' totems early, 2.5 to 3 h quicker)
+    L.append("-- the key class quests (Class quests first): classKey[quest] = 1")
+    L.append("ns.qdb.classKey = {" + ",".join(f"[{q}]=1" for q in sorted(class_key(db.get("quests") or {}))) + "}")
     L.append("-- the levelling guide, per faction: a<quest> accept, c<quest> do its objectives, t<quest> hand it in")
     L.append("ns.qdb.steps = {" + ",".join(f"[{_lua_str(f)}]={_lua_str(v)}" for f, v in sorted((db.get("steps") or {}).items())) + "}")
     L.append("-- services by what they do: \"id@friendly to@name@spawns#...\" (the guide's death helper, /gf near)")

@@ -198,8 +198,9 @@ function ns.GuideButtonItem(cur, on)
 		local id = ns.GuideItemFor(q)
 		if id then return id, usedOn(q, id) end
 	end
-	local steps = on and ns.GuideSteps(3) or {}
+	local steps = on and ns.GuidePlan and ns.GuidePlan().steps or {}   -- (the plan as it is, no pass: UpdateGuideButtons)
 	for i, st in ipairs(steps) do
+		if i > 3 then break end
 		if not (st.special and st.special.item) then
 			for _, q in ipairs(st.quests or { st.st and st.st.q }) do
 				local id, who = from(q)
@@ -252,7 +253,11 @@ function ns.UpdateGuideButtons()
 	end
 	local enabled = ns.db.settings.guideButtons ~= false
 	local on = enabled and ns.GuideOn and ns.GuideOn()
-	local cur = on and ns.GuideSteps(1)[1] or nil
+	-- (the plan as it stands, never a pass of its own: 2026-12-18, the owner's Details > Speed, "Quest item button" 215 ms
+	-- at login, the bags' first update asking for the steps before the first pass had finished, so one ran whole in that
+	-- frame. The pass's end updates the buttons: Guide.lua's changed)
+	local plan = on and ns.GuidePlan and ns.GuidePlan()
+	local cur = plan and plan.steps and plan.steps[1] or nil
 	local id, onWho, mine
 	if enabled then id, onWho, mine = ns.GuideButtonItem(cur, on) end
 	item.forStep = (id and on and mine) and true or nil
@@ -376,7 +381,8 @@ function ns.UpdateTargetRow()
 	local s = ns.db.settings
 	local box = _G.GoldfangTracker
 	local on = s.guideTargetRow ~= false and s.guideButtons ~= false and ns.GuideOn and ns.GuideOn() and box and box:IsShown()
-	local row = on and ns.GuideTargetRow and ns.GuideTargetRow(ns.GuideSteps(1)[1]) or {}
+	local first = on and ns.GuidePlan and ns.GuidePlan().steps[1]   -- (the plan as it is, no pass of its own)
+	local row = first and ns.GuideTargetRow and ns.GuideTargetRow(first) or {}
 	local left, bottom
 	if #row > 0 and box.GetLeft and box:GetLeft() then
 		local k = (box:GetEffectiveScale() or 1) / ((UIParent.GetEffectiveScale and UIParent:GetEffectiveScale()) or 1)

@@ -905,6 +905,31 @@ ns.NextStopPending = stopPending   -- (tests)
 
 local function planRows(ctx, g)
 	local p = g and g.plan
+	-- (a plan you turned on that isn't leading now: waiting for a run, none of its quests open, the next class quest a
+	-- few levels on. 2026-12-16, the guide review's stage 4: the row said only the run, and an event or reputation plan
+	-- behind it looked forgotten)
+	if not p and ns.GuidePlan then
+		for _, md in ipairs(ns.GuidePlan().modes or {}) do
+			if md.state ~= "leading" and not md.quiet then
+				local asked = stopPending(md.kind)
+				local kind = md.kind
+				ctx[#ctx + 1] = {
+					text = asked and (RED .. "Click again|r " .. WHITE .. "to " .. (md.stop or ("stop " .. md.name)) .. "|r")
+						or (GREY .. "Waiting: |r" .. WHITE .. md.name .. "|r" .. GREY .. (md.why and (" · " .. md.why) or "") .. "|r"),
+					icon = kind == "class" and ICONS.train or ICONS.map,
+					tip = { md.name, "You turned this on. " .. (md.why and (md.why:gsub("^%l", string.upper) .. ", so") or "For now")
+						.. " the route comes first, and it leads again when it can.",
+						asked and "Click again to stop it; leave it to keep it." or "Click, then click again: stop it." },
+					onClick = function()
+						if stopPending(kind) then stopAsk = nil; stopPlan(kind)
+						else stopAsk = { kind = kind, at = time and time() or 0 } end
+						if ns.RefreshTracker then ns.RefreshTracker() end
+					end,
+					plain = "Waiting: " .. md.name }
+				break
+			end
+		end
+	end
 	if p then
 		local asked = stopPending(p.kind)
 		ctx[#ctx + 1] = {
@@ -1669,6 +1694,15 @@ local function contextRows(me, g, log, note, full)
 	local er = entriesRow()
 	if er then ctx[#ctx + 1] = er end
 	if g and g.warming then return ctx end
+	-- a named mob at one of a few places: how many, and what the guide does (2026-12-18, the owner at Rok'Alim's spot:
+	-- "didn't realize there's more than one spawn location ... there's nothing to suggest it")
+	local sw = g and g.where
+	if sw and sw.spot and (sw.spots or 0) >= 2 then
+		local words = string.format("%s spawns at %d places, all marked on your map. Not here? Stay out of combat for a " ..
+			"few seconds and the guide sends you to the next one.", sw.who or "It", sw.spots)
+		ctx[#ctx + 1] = { key = "spots", text = WHITE .. "Spawn points: |r" .. GREY .. words .. "|r", icon = ICONS.note,
+			wrap = true, tip = { "Spawn points", words }, plain = "Spawn points: " .. words }
+	end
 	if note then   -- (the step's quest note: it's how the step gets done)
 		ctx[#ctx + 1] = { key = "note", text = WHITE .. "Note: |r" .. GREY .. note .. "|r", icon = ICONS.note, wrap = true,
 			tip = { "Note", note, "From the Classic server's own data: Forever may differ." }, plain = "Note: " .. note }

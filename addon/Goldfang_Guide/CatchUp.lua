@@ -196,7 +196,7 @@ end
 -- else a frame at a time (a part passed by while the box is drawn: Guide.lua's GuideRedo)
 local function routeChanged(clicked)
 	if clicked then
-		if ns.GuideInvalidate then ns.GuideInvalidate() end
+		if ns.GuideDecided then ns.GuideDecided() end
 		if ns.GuideChanged then ns.GuideChanged() end
 	elseif ns.GuideRedo then
 		ns.GuideRedo()

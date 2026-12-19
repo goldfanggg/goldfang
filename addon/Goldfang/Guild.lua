@@ -135,7 +135,9 @@ end
 function ns.GuildRow()
 	if not setting("guildGoals") then return nil end
 	local p = ns.GuildProgress()
-	if not p then return nil end
+	-- (only with another member on Goldfang: a guild goal of one, "needs a second member", said nobody else uses it.
+	-- 2026-12-18, the owner: "hide social features"; or with them asked for, Settings > Fun and friends)
+	if not p or (p.members < 2 and not ns.db.settings.socialAlways) then return nil end
 	local fmt = function(v) return p.kind == "earn" and plain(v) or tostring(v) end
 	local sub
 	if p.members < 2 then

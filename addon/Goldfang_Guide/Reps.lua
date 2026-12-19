@@ -57,7 +57,7 @@ end
 function ns.PlanRep(id)
 	ns.db.repPlan = ns.db.repPlan or {}
 	ns.db.repPlan[me()] = id
-	if ns.GuideInvalidate then ns.GuideInvalidate() end
+	if ns.GuideDecided then ns.GuideDecided() end
 	if ns.GuideChanged then ns.GuideChanged() end
 end
 
@@ -91,6 +91,11 @@ function ns.RepItems()
 	table.sort(rows, function(a, b) return a.amount > b.amount end)
 	local items = { { header = "Reputation", note = "the quests that give each, still to do; plan one and the guide does them first" } }
 	local refresh = function() if ns.RefreshDetails then ns.RefreshDetails() end end
+	-- (following, but behind a dungeon run or with none of its quests open: the plan says so, Guide.lua's GuidePlan)
+	local waitWhy
+	for _, md in ipairs(ns.GuidePlan and ns.GuidePlan().modes or {}) do
+		if md.kind == "rep" and md.state ~= "leading" then waitWhy = md.why or "waiting" end
+	end
 	for _, r in ipairs(rows) do
 		local name, label, into, size = ns.RepStanding(r.id)
 		local on = planned and planned.id == r.id
@@ -98,7 +103,8 @@ function ns.RepItems()
 			title = name,
 			sub = string.format("%s%s left · %d reputation%s", label and (label .. (into and size and string.format(" %d/%d", into, size) or "") .. " · ") or "",
 				plural(r.n, "quest"), r.amount, r.repeats > 0 and (" · " .. plural(r.repeats, "repeatable turn-in")) or ""),
-			pill = on and "planned" or nil, pillStyle = "warn",
+			pill = on and (waitWhy and "waiting" or "planned") or nil, pillStyle = "warn",
+			tip = on and waitWhy and ("Planned, and waiting: " .. waitWhy .. ".") or nil,
 			click = on and "Click: stop the plan." or "Click: plan it (the guide does its quests first while your level fits).",
 			onClick = function() ns.PlanRep(not on and r.id or nil); refresh() end,
 		}

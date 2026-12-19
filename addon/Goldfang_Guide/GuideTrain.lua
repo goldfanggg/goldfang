@@ -39,7 +39,7 @@ function ns.TrainedNow()   -- /gf skip on the train step: not until a level with
 	ns.db.trainAway = ns.db.trainAway or {}
 	ns.db.trainAway[me] = nil   -- (back near a trainer only once you've been away from one: TRAIN_BACK)
 	if ns.db.trainNoBack then ns.db.trainNoBack[me] = nil end   -- (your Skip: it does come back)
-	ns.GuideInvalidate()
+	ns.GuideDecided()
 	if ns.GuideChanged then ns.GuideChanged() end
 end
 

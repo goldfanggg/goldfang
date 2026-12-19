@@ -231,11 +231,28 @@ def test_walked_graphs_are_kept_for_the_two_maps_used_last():
     # 2026-11-22, measuring the learned data's cost: a long session held every map's graph (7 MB over 20 maps)
     L, ns = boot()
     for m in (1441, 1411, 1413):
+        L.execute(f"MOCK.map = {m}")                                    # (you stand on each in turn)
         for x in range(40):
             ns.PathSample(m, 0.40 + x * 0.005, 0.50, False)
         assert ns.PathRoute(m, 40.0, 50.0, 59.0, 50.0) is not None
     assert list(ns.PathGraphsKept().values()) == [1411, 1413]            # the first map's graph and routes went
+    L.execute("MOCK.map = 1441")
     assert ns.PathRoute(1441, 40.0, 50.0, 59.0, 50.0) is not None        # dropped and built again when asked for
+
+
+def test_a_map_you_are_not_on_builds_no_walked_graph():
+    # 2026-12-16, the speed check's stress session: the world map open on where a flight lands built that map's graph
+    # for the legs after it (~0.9 MB for a well-walked map) while you were elsewhere; one already built is still used
+    L, ns = boot()
+    for x in range(40):
+        ns.PathSample(1441, 0.40 + x * 0.005, 0.50, False)
+    L.execute("MOCK.map = 1413")
+    assert ns.PathRoute(1441, 40.0, 50.0, 59.0, 50.0) is None
+    assert list(ns.PathGraphsKept().values()) == []
+    L.execute("MOCK.map = 1441")
+    assert ns.PathRoute(1441, 40.0, 50.0, 59.0, 50.0) is not None
+    L.execute("MOCK.map = 1413")
+    assert ns.PathRoute(1441, 40.0, 50.0, 59.0, 50.0) is not None        # (built while you were there: kept and used)
 
 
 def test_one_party_member_adds_no_more_than_goldfang_sends():

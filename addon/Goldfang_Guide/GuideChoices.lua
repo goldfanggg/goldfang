@@ -56,7 +56,7 @@ function ns.GuideCraftChoice(yes, q)
 	if not ask then return false end
 	ns.db.craftChoice = ns.db.craftChoice or {}
 	ns.db.craftChoice[ask.q] = yes and "do" or "skip"
-	ns.GuideInvalidate()
+	ns.GuideDecided()
 	if ns.GuideChanged then ns.GuideChanged() end
 	return true
 end
@@ -81,7 +81,7 @@ end
 function ns.GuideDungeonChoice(yes)
 	if not ns.db then return false end
 	ns.db.settings.dungeonQuests = yes and true or false
-	ns.GuideInvalidate()
+	ns.GuideDecided()
 	if ns.GuideChanged then ns.GuideChanged() end
 	return true
 end
@@ -183,7 +183,7 @@ function ns.GuideGroupChoice(yes, q)
 	if not ask then return false end
 	ns.db.groupChoice = ns.db.groupChoice or {}
 	ns.db.groupChoice[ask.q] = yes and "do" or "skip"
-	ns.GuideInvalidate()
+	ns.GuideDecided()
 	if ns.GuideChanged then ns.GuideChanged() end
 	return true
 end
@@ -250,7 +250,7 @@ function ns.GuideLeaveOut(yes, q)
 		end
 		if ns.Print then ns.Print("Guide: keeping " .. name .. ".") end
 	end
-	ns.GuideInvalidate()
+	ns.GuideDecided()
 	if ns.GuideChanged then ns.GuideChanged() end
 	return true
 end
@@ -292,7 +292,7 @@ function ns.GuideUnskip(q)
 		if L.ask == k then L.ask = nil end
 		if L.out[k] then out[#out + 1] = k end
 	end
-	ns.GuideInvalidate()
+	ns.GuideDecided()
 	if ns.GuideChanged then ns.GuideChanged() end
 	if #out == #back then
 		if ns.Print then
@@ -314,7 +314,7 @@ end
 function ns.GuideFocus(area)
 	local t, me = stays()
 	t[me] = area
-	ns.GuideInvalidate()
+	ns.GuideDecided()
 	if ns.GuideChanged then ns.GuideChanged() end
 end
 
@@ -327,7 +327,7 @@ function ns.SetGuidePath(p)
 	-- ns.GuideFirstAsk)
 	ns.db.guidePath[me] = p
 	GS.steps = nil   -- parse the route's steps
-	ns.GuideInvalidate()
+	ns.GuideDecided()
 	if ns.GuideChanged then ns.GuideChanged() end
 	return true
 end
@@ -375,7 +375,7 @@ function ns.GuideSkip()
 			maybeAsk(q)
 		end
 	end
-	ns.GuideInvalidate()
+	ns.GuideDecided()
 	if ns.Print then ns.Print("Guide: skipped " .. (cur.title or "") .. ".") end
 	if ns.GuideChanged then ns.GuideChanged() end
 end
@@ -383,6 +383,6 @@ end
 function ns.GuideResetSkips()
 	local me = ns.PlayerName and ns.PlayerName() or "?"
 	if ns.db and ns.db.guideSkip then ns.db.guideSkip[me] = nil end
-	ns.GuideInvalidate()
+	ns.GuideDecided()
 	if ns.GuideChanged then ns.GuideChanged() end
 end

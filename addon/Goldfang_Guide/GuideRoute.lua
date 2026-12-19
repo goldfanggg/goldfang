@@ -166,19 +166,34 @@ local function parse()
 	-- (itemStart: the route's quests an item starts, quest -> the item, read once here from each quest's row: the guide
 	-- asks of every quest on the route each pass; 2026-12-07 memory pass, startItem)
 	GS.steps = { n = 0, kq = {}, grp = {}, alts = {}, later = {}, doneIn = {}, spare = {}, acceptAt = {}, firstK = {},
-		itemStart = {} }
+		itemStart = {}, firstAt = {} }
 	local seenK = {}   -- (quests with a step so far, this parse only)
 	-- another race's starting zone and another class's quests: no steps kept (2026-12-03 memory pass, the owner: "yes go
 	-- ahead"; a quarter of the route, every pass skipped them). What the guide knows of their quests stays as it was:
 	-- GS.InGuide, inClass, firstK, the chains, and acceptAt false where the first accept was one of them (not yours)
 	local drop = false
+	-- (a leg in another race's starting zone: its quests that aren't yours there go too, QuestDB.lua's NotYourStart; a
+	-- leg with no race in the data, Zephras Isle's class quests for a Tauren, 2026-12-16)
+	local starts, foreign = ns.qdb and ns.qdb.starts or {}, false
+	local function notMine(q)
+		local Q = ns.Quest(q)
+		return Q ~= nil and ns.NotYourStart ~= nil and ns.NotYourStart(Q)
+	end
 	local hasC = {}   -- (quests with an objectives step so far: a place objective's own goes before its hand-in, trigOf)
 	local function add(k, q, leg, grp, alts)
 		if not KIND[k] then return end   -- (a kind this version doesn't know: newer quest data)
 		if k == "c" then for _, one in ipairs(alts or { q }) do hasC[one] = true end end
 		if k == "t" and not alts and not hasC[q] and trigOf(q) then add("c", q, leg, nil, nil) end
 		local i = false
-		if not drop then
+		-- (of a step's alternatives, any that's yours keeps it: Durotar's Call of Earth step is the Orc's, the Tauren's
+		-- and the Skyborne's, 2026-12-16)
+		-- (and every class leg's: a class chain's leg begins where its first giver is, Undercity for Brill's Agamand
+		-- Heirlooms, the Undead warrior's)
+		local mine = drop or not (foreign or GS.legClass[leg])   -- (a leg already dropped: nothing to ask)
+		if not mine then
+			for _, one in ipairs(alts or { q }) do if not notMine(one) then mine = true; break end end
+		end
+		if not drop and mine then
 			i = GS.steps.n + 1
 			GS.steps.n, GS.steps.kq[i], GS.steps.grp[i], GS.steps.alts[i] = i, q * 8192 + leg * 4 + KIND[k], grp, alts
 		end
@@ -189,7 +204,7 @@ local function parse()
 			-- says the rest, 2026-12-03 memory pass, ~2,000 quests)
 			if not seenK[one] then
 				seenK[one] = true
-				if k ~= "a" then GS.steps.firstK[one] = k end
+				if k ~= "a" then GS.steps.firstK[one] = k; GS.steps.firstAt[one] = i or nil end   -- (GuideRouteAt)
 				local si = ns.QuestStartItem(one)
 				if si then GS.steps.itemStart[one] = si end   -- (only when there is one: a key set to nil takes a slot)
 			end
@@ -224,6 +239,7 @@ local function parse()
 			leg = #GS.legArea + 1
 			GS.legArea[leg] = tonumber(q)
 			drop = false
+			foreign = starts[GS.legArea[leg]] ~= nil and ns.RaceIn ~= nil and not ns.RaceIn(starts[GS.legArea[leg]])
 		elseif k == "r" then
 			GS.legRace[leg] = tonumber(q)
 			drop = drop or (ns.RaceIn and not ns.RaceIn(GS.legRace[leg])) or false
@@ -254,6 +270,21 @@ end
 local function areaOf(mapID) return ns.AreaOfMap(mapID) end
 -- the route's maps, leg by leg (Common.lua, Gold.lua's farms: the zones you're going through)
 function ns.GuideLegAreas() parse(); return GS.legArea end
+-- a quest's place on the route you follow (its first step's number), or nil: the guide doesn't take it, or it's another
+-- race's or class's. The Quests tab's "on it" and its guide sort, the quest log's order and the full log's drop pick
+-- read it (2026-12-16, the guide review: they read an older route order shipped beside the route, 707 of its quests on
+-- neither levelling route, 1,761 of the route's missing)
+local routeAtS, routeAtT   -- (parse()'s answer this frame: GuideRouteAt below)
+function ns.GuideRouteAt(q)
+	-- (the guide off, a new character before its first questions: no route read for this, ~340 KB. 2026-12-16's speed check)
+	if not q or not (GS.steps or (ns.GuideOn and ns.GuideOn())) then return nil end
+	-- (which route you're on worked out once a frame, not once a quest: the Quests list sorted by it asked for each
+	-- comparison, and the guide box's draw did 9% more work than 0.29.97's; 2026-12-16, the speed check)
+	local now = GetTime and GetTime() or 0
+	local S = routeAtS
+	if not (S and routeAtT == now and S == GS.steps) then S = parse(); routeAtS, routeAtT = S, now end
+	return S and (S.acceptAt[q] or S.firstAt[q]) or nil
+end
 
 local function stays()
 	local me = ns.PlayerName and ns.PlayerName() or "?"
@@ -273,7 +304,7 @@ function ns.GuideStay()
 		t[me] = area
 		if ns.Print then ns.Print("Guide: staying in " .. (area and ns.ZoneName(area) or "this zone") .. " (/gf stay again to follow the route).") end
 	end
-	ns.GuideInvalidate()
+	ns.GuideDecided()
 	if ns.GuideChanged then ns.GuideChanged() end
 end
 
@@ -373,6 +404,9 @@ function ns.GuideTakesNow(q)
 	if (GS.loopWait and GS.loopWait[q]) or (GS.dungeonWaits and GS.dungeonWaits(q, UnitLevel and UnitLevel("player") or 1)) then
 		return false
 	end
+	-- (the plan's own answer first: an accept of it among the steps on show, else not now. With no plan, along the route)
+	local p2 = ns.GuidePlanTakes and ns.GuidePlanTakes(q)
+	if p2 ~= nil then return p2 end
 	local anyA = false
 	for _, s in ipairs(ns.GuideStepStates(q)) do
 		local k, st = s:match("^(%a):(%a+)")
@@ -511,7 +545,7 @@ local CHAIN_ON = 3
 -- the zero difference; gray, none)
 local function zeroDiff(l)
 	return (l < 8 and 5) or (l < 10 and 6) or (l < 12 and 7) or (l < 16 and 8) or (l < 20 and 9) or (l < 30 and 11)
-		or (l < 40 and 12) or (l < 45 and 13) or (l < 50 and 14) or (l < 55 and 15) or 16
+		or (l < 40 and 12) or (l < 45 and 13) or (l < 50 and 14) or (l < 55 and 15) or (l < 60 and 16) or 17   -- (17 at 60: the game's)
 end
 local function killXP(level, mob)
 	if mob <= ns.GreyLevel(level) then return 0 end
@@ -999,6 +1033,62 @@ end
 ns.GuideHoldReset = function() holdCache, holdFor = {}, nil; if ns.db then ns.db.holdKept = nil end end   -- (tests: the camps changed)
 ns.GuideCampOf = holdOf   -- (Leave.lua: objectives in a camp well over you aren't offered before you leave)
 
+-- Past 60 (2026-12-17, the owner: "whats the benefit in picking up or doing a quest that we dont hand in", and "take
+-- what's needed"): a route quest whose hand-in comes after where you'll be 60 isn't taken. Where that is: from the
+-- steps you're on (front, the route's step), the hand-ins still to do in the route's order, each quest's XP, times
+-- GS.p60mult for the kills along the way, till they cover the XP you still need to 60. The play-through: quests are
+-- 68-71% of the XP to 60, and ~10% of the route's hand-ins aren't made, so a little over 1. Worked out once a level
+-- (and when the route changes); never at 60 (Mount money's quests after it), nor on the completionist's path. A quest
+-- in your log is kept, as are class quests and a dungeon run's
+GS.p60mult, GS.p60margin = 1.0, 300
+GS.past60, GS.p60key = nil, nil
+function GS.Past60(front, level)
+	local S = GS.steps
+	GS.p60key = (S and S.n or 0) .. ":" .. level
+	GS.past60 = nil
+	if not (S and front and ns.XP_TO_NEXT and ns.QuestXPOf) or level >= 60 or GS.completionist or not GS.p60mult then return end
+	local need = -((UnitXP and UnitXP("player")) or 0)
+	for l = level, 59 do need = need + (ns.XP_TO_NEXT[l] or 0) end
+	local kq, got, F = S.kq, 0, nil
+	local before = {}   -- (quests handed in by F: not past it, whatever comes after)
+	for i = front, S.n do
+		local v = kq[i]
+		if v % 4 == 2 then
+			local q = (v - v % 8192) / 8192
+			if not F then
+				before[q] = true
+				if not ns.QuestDone(q) then
+					got = got + ns.QuestXPOf(q) * GS.p60mult
+					if got >= need then F = i end
+				end
+			end
+		end
+	end
+	if not F then return end
+	local out, any = {}, false
+	for i = F + 1, S.n do
+		local v = kq[i]
+		if v % 4 == 2 then
+			local q = (v - v % 8192) / 8192
+			if i <= F + GS.p60margin then before[q] = true   -- (near it: the guide's order isn't the route's, it may come first)
+			elseif not before[q] and S.acceptAt[q] then out[q] = true; any = true end
+		end
+	end
+	GS.past60 = any and out or nil
+end
+-- (after a pass: the steps on show give where you are on the route; again at a new level or route)
+function GS.Past60Now(list, level)
+	local S = GS.steps
+	if not S or GS.p60key == (S.n .. ":" .. level) then return end
+	local front
+	for k = 1, math.min(#list, 3) do
+		local t = list[k]
+		if t.i and t.i > 0 and not t.special and not t.cls then front = math.min(front or t.i, t.i) end
+	end
+	if front then GS.Past60(front, level) end
+end
+ns.GuidePast60 = function(q) return GS.past60 ~= nil and GS.past60[q] == true end   -- (tests, the play-through)
+
 -- is this step done, or not for you now? (log: your quest log by id)
 local function state(st, log, level, skipped)
 	local q = st.q
@@ -1023,6 +1113,8 @@ local function state(st, log, level, skipped)
 	end
 	if st.k == "a" then
 		if e then return "done" end
+		-- (handed in after where you'll be 60: GS.Past60, above)
+		if GS.past60 and GS.past60[q] and not st.cls and not st.dungeon then return "skip" end
 		local Q = ns.Quest(q)
 		-- you're past it: the next in its chain is done or in your log (a breadcrumb to a quest you went straight to)
 		if Q and Q.nxt and Q.nxt ~= q and (log[Q.nxt] or ns.QuestDone(Q.nxt)) then return "done" end

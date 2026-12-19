@@ -208,31 +208,41 @@ def test_the_next_box_shows_the_visit_and_its_stops():
 
 
 _LATER = "z400 a900 a901 c903 c900 c901 t900 t901 t903 z17 a103 t103 z400 a906 a902 c906 c902 t906 t902"
+# (Epsilon this round: taken from Gorn after the round's objectives, before its hand-ins at Bartholomew)
+_ROUND = "z400 a900 a901 c903 c900 c901 a906 t900 t901 t903 c906 t906"
 
 
-def test_a_later_rounds_accept_at_a_stop_is_picked_up_and_its_objectives_keep_their_place():
-    # Gorn's Epsilon is on the route's second round in Thousand Needles (after The Barrens); you're at Gorn anyway, so
-    # it's taken on this visit (2026-11-27, the owner: "picking a quest up that you're next to doesn't cost too much")
-    L, ns = _boot(_LATER)
+def test_this_rounds_later_accept_at_a_stop_is_picked_up():
+    # Gorn's Epsilon comes later in this round in Thousand Needles; you're at Gorn anyway, so it's taken on this visit
+    # (2026-11-27, the owner: "picking a quest up that you're next to doesn't cost too much")
+    L, ns = _boot(_ROUND)
     _log(L, (903, False))
     _at(L, ns, 49, 51)
     assert sorted(_stops(ns)) == ["Accept 2 quests at Gorn", "Accept quest at Bartholomew"]
     g = ns.GuideSteps(3)[1]
-    assert g.title == "Accept 2 quests at Gorn" and "Epsilon (for later)" in g.sub
-    # ...but not Mara's for the same round: she isn't a stop, a walk of her own (measured slower, Visit.lua)
-    assert not any("Mara" in x for x in _stops(ns))
-    # taken: its scouts wait for the route's second round here; the first round's come first
-    _log(L, (903, False), (900, False), (901, False), (906, False))
-    ks = [(s.st.k, int(s.st.q)) for s in _at(L, ns, 40, 45).values()]
-    assert ("c", 906) not in ks and ("c", 903) in ks
-    L.execute("MOCK.done[903], MOCK.done[900], MOCK.done[901] = true, true, true")
-    _log(L, (906, False))
-    ks = [(s.st.k, int(s.st.q)) for s in _at(L, ns, 40, 45).values()]
-    assert ("c", 906) in ks                                # (the first round done: its turn)
+    assert g.title == "Accept 2 quests at Gorn" and "Epsilon" in g.sub
+
+
+def test_a_later_rounds_accept_waits_for_its_round():
+    # Epsilon on the route's second round in Thousand Needles (after The Barrens) is a later loop's (2026-12-17, the
+    # owner: "we should establish the loops and take what's needed"): not taken now, though you're at Gorn
+    L, ns = _boot(_LATER)
+    _log(L, (903, False))
+    _at(L, ns, 49, 51)
+    assert sorted(_stops(ns)) == ["Accept quest at Bartholomew", "Accept quest at Gorn"]
+    assert not any("Epsilon" in (s.sub or "") for s in ns.GuideSteps(3).values())
+    # (as before it, the play-through's experiments: ns.VisitTune.loop)
+    ns.VisitTune.loop = False
+    ns.VisitReset()
+    _at(L, ns, 49, 51)
+    assert "Accept 2 quests at Gorn" in _stops(ns)
+    ns.VisitTune.loop = True
 
 
 def test_no_later_round_pickups_without_room_in_the_log():
+    # (the room rule on its own: a later round's taken here, as ns.VisitTune.loop off has it)
     L, ns = _boot(_LATER)
+    ns.VisitTune.loop = False
     # 903 and 11 others in the log: 20 - 12 - the visit's own 2 = 6 free, Epsilon leaves 5: taken; one more in it: not
     filler = [(9000 + i, False) for i in range(11)]
     _log(L, (903, False), *filler)
@@ -242,6 +252,7 @@ def test_no_later_round_pickups_without_room_in_the_log():
     _log(L, (903, False), *filler, (9100, False))
     _at(L, ns, 49, 51)
     assert "Accept quest at Gorn" in _stops(ns)
+    ns.VisitTune.loop = True
 
 
 def test_later_round_pickups_only_for_quests_on_the_route():
@@ -271,6 +282,19 @@ def test_a_step_a_near_rule_put_first_stays_first_until_you_are_well_away():
     assert _at(L, ns, 23, 50)[1].title != "Hand in Delta"          # 330: let go
     ns.GuideHoldReset()
     assert _at(L, ns, 38, 50)[1].title != "Hand in Delta"          # (and at 180 from afar: not pulled)
+
+
+def test_a_step_names_the_rule_that_put_it_first_and_its_tier():
+    # 2026-12-16, the guide review's stage 6: a hand-in moved first said the zone's reason, as the route's next step
+    # does; now its own, and each step carries the rule that placed it and its tier (1 urgent .. 5 the route)
+    L, ns = _boot("z400 a900 c900 t900 t903", svc={})
+    _log(L, (900, False), (903, True))
+    first = _at(L, ns, 42, 50)[1]
+    assert first.title == "Hand in Delta" and first.rule == "handinHere" and first.tier == 2
+    assert first.why == "ready to hand in, right here"
+    ns.GuideHoldReset()
+    rest = _at(L, ns, 23, 50)[1]
+    assert rest.rule == "route" and rest.tier == 5
 
 
 # ------------------------------------------------------------------------------------------------ least worth
@@ -467,3 +491,36 @@ def test_one_bags_row_grays_first_then_the_cheapest_stack_with_the_slots_left():
     assert ns.RestockLine() is None                                  # (no second row)
     L.execute("MOCK.free = 0")
     assert plain(ns.BagsRow()[0]).startswith("Bags full: Linen Cloth x1")
+
+
+def test_class_quests_first_clicked_in_town_goes_to_them_at_once():
+    # 2026-12-15, the owner: "If I click class quests first it needs to switch to route me to them, like the arrow and
+    # guide do". A town visit kept its stops first, and a step a near-you rule put first stayed there, until you walked
+    # well away (the guide review's stage 2, 2026-12-16: a choice you make is worked out afresh, GuideDecided)
+    from tests.test_guide import _cq
+    quests = {**_QUESTS, 680: _cq("Far Class Quest", 26, 33)}
+    db = dict(DB, maps={400: 1441, 17: 1413}, steps={"H": _TOWN + " z400 k1 a680 t680"}, quests=quests, npcs=_NPCS, svc=_SVC)
+    L, ns = load_addon(DATA, setup=OPP_SETUP + SETUP + _BAGS)
+    L.eval("loadstring")(QD.render(db, 0), "@Quests.lua")("Goldfang", ns)
+    L.execute("MOCK.fire('ADDON_LOADED', 'Goldfang')")
+    asked(L, ns)
+    L.execute("MOCK.fire('PLAYER_LOGIN'); MOCK.lvl = 26")
+    ns.qdb.classKey = None   # (every class quest a key one, as the data had it before 2026-12-16: ns.ClassKey)
+    ns.SetClassFirst(False, True)   # (class quests first off: the route's own order. On by default since 2026-12-16)
+    first = _at(L, ns, 49, 51)[1]
+    assert ns.VisitInfo() and first.title == "Accept Alpha"          # (the visit: Gorn's quest first)
+    ns.ClassCommand("")                                                # (Details > Class quests > first)
+    # no more visit: the class quest, after the accepts within reach on your way out (GuideTakeNear: a quest within 300
+    # yards of you first when the step is 600 or more off, measured quicker to 60; the one it put first held while you
+    # walk, GuideHoldApply), never the town's whole round
+    def class_next():
+        steps = list(ns.GuideSteps(3).values())
+        assert any(x.st.q == 680 for x in steps), [(x.st.q, x.why) for x in steps]
+        return not ns.VisitInfo()
+    assert class_next()
+    for x, y in ((50, 57), (55, 51)):                                  # (walking round town: still)
+        _at(L, ns, x, y)
+        assert class_next()
+    # off again: the town's stops come back
+    ns.ClassCommand("stop")
+    assert ns.GuideSteps(3)[1].title == "Accept Alpha" and ns.VisitInfo()

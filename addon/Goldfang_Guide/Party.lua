@@ -41,7 +41,7 @@ local MAX_MSG = 250   -- bytes: the game takes 255 a message
 -- (2026-11-29, the security pass: with Forever's 40-quest log the message grew past 255 and the game dropped it
 -- silently, so the party stopped hearing from you past ~28 quests)
 local function message()
-	local cur = ns.GuideSteps and ns.GuideSteps(1)[1]
+	local cur = ns.GuidePlan and ns.GuidePlan().steps[1]   -- (the plan as it is, never a pass of its own: 2026-12-18's Details > Speed, a whole pass in one frame)
 	local title = clean(cur and cur.title)
 	local head = string.format("G1|%s|%d|%d|", cur and cur.st.k or "", cur and cur.st.q or 0, UnitLevel and UnitLevel("player") or 0)
 	local open, done = {}, {}
@@ -66,6 +66,11 @@ function ns.PartySend(now)
 	if not (on() and grouped()) then return end
 	if now then
 		due = nil
+		-- (no plan yet, the guide's pass still on its way: a moment on, not "no step" to your party)
+		if ns.GuideOn and ns.GuideOn() and ns.GuidePlan and not ns.GuidePlan().steps[1] then
+			due = (GetTime and GetTime() or 0) + SEND_GAP
+			return
+		end
 		local send = C_ChatInfo and C_ChatInfo.SendAddonMessage
 		if send then pcall(send, PREFIX, message(), "PARTY") end
 	else

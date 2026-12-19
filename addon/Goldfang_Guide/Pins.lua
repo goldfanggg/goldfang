@@ -145,6 +145,7 @@ end
 local ROUTE_STEPS = 8
 local MAX_SEGMENTS = 300   -- line pieces on the map, at most (a walked leg is a few to a few dozen)
 local SHADE = "Interface\\CHARACTERFRAME\\TempPortraitAlphaMask"   -- a soft white disc
+local SPOTS_PLAIN = 6   -- a step's objective places this few or fewer (a named mob's, a few chests): marked plainly
 local lines, marks, shades, unders = {}, {}, {}, {}
 
 -- the next steps on this map: its own, and (2026-12-03, the owner: "sometimes its just pieces or not at all") any on
@@ -160,12 +161,28 @@ local OFF_MAP = 1
 -- Thousand Needles stop for after it, the steps in the Eastern Kingdoms between left out: "Create the route, all guides
 -- and maps follow that guide")
 local LEAVES = { fly = true, boat = true, teleport = true, hearth = true }
+-- (2026-12-16, the guide review's stage 5, flights on the map: the map showed the line stopping at the flight master,
+-- the rest of the journey left out. Now a flight or a boat goes on as a dashed line from where you board to where it
+-- lands (Travel.lua's special.to), a hearth or a teleport goes on from where it lands with no line across, and the steps
+-- after are drawn on from there while they're on this map. A landing off this map: a flight's or a boat's dashed line
+-- heads out over the edge to it, OFF_MAP as the step you're on, and the way stops there, as it does where the game
+-- can't place it or it's on another continent)
+local RIDES = { fly = true, boat = true }
+local function landingOn(mapID, to, margin)
+	if (to.map or uiMap(to.area)) == mapID then return to.x, to.y end
+	if ns.WorldPos and ns.MapPosOfWorld then
+		local c, wn, ww = ns.WorldPos(to)
+		if c then return ns.MapPosOfWorld(mapID, c, wn, ww, margin) end
+	end
+	return nil
+end
 function ns.GuideMapPoints(mapID)
 	local out = {}
 	if not (ns.GuideStepsCached and ns.GuideOn and ns.GuideOn()) then return out end
 	for i, s in ipairs(ns.GuideStepsCached(ROUTE_STEPS)) do   -- (never a pass of its own: 2026-12-04, the stutter)
-		local w = s.where
+		local w = s.mapWhere or s.where   -- (a later step's from the step before it: Guide.lua's chainSpots)
 		local k = s.st and s.st.k
+		local to = LEAVES[k] and s.special and s.special.to or nil
 		if w then
 			local x, y, off = nil, nil, nil
 			if (w.map or uiMap(w.area)) == mapID then
@@ -178,9 +195,17 @@ function ns.GuideMapPoints(mapID)
 			if not x then break end   -- (it's somewhere else first: the steps after it come after that)
 			out[#out + 1] = { n = i, x = x, y = y, title = s.title, inside = (w.map or uiMap(w.area)) == mapID and w.inside or nil,
 				where = w, off = off }
-			if off or LEAVES[k] then break end
-		elseif LEAVES[k] then
-			break
+			if off then break end
+		end
+		if LEAVES[k] then
+			-- (where it lands: land = no step mark there; ride = the dashed line to it from where you board)
+			local ride = RIDES[k] and w and true or nil
+			local lx, ly = nil, nil
+			if to and to.x then lx, ly = landingOn(mapID, to, ride and OFF_MAP or nil) end
+			if not lx then break end
+			local loff = (lx < 0 or lx > 100 or ly < 0 or ly > 100) or nil
+			out[#out + 1] = { n = i, x = lx, y = ly, title = s.title, where = to, land = true, ride = ride, off = loff }
+			if loff then break end
 		end
 	end
 	return out
@@ -327,7 +352,61 @@ local function terrainLine(mapID, c, you, p)
 	out[#out + 1] = { x = p.x, y = p.y }
 	return out
 end
+-- a point of any map (the arrow's are on the map you're on) on this one, percent, or nil
+local function onThisMap(mapID, pt)
+	if pt.map == mapID or (not pt.map and pt.area and uiMap(pt.area) == mapID) then return pt.x, pt.y end
+	if pt.world and ns.MapPosOfWorld then return ns.MapPosOfWorld(mapID, pt.world[1], pt.world[2], pt.world[3], 0.5) end
+	if ns.WorldPos and ns.MapPosOfWorld then
+		local c, n, w = ns.WorldPos(pt)
+		if c then return ns.MapPosOfWorld(mapID, c, n, w, 0.5) end
+	end
+	return nil
+end
+-- the leg from you: the arrow's own way (Arrow.lua's ns.WayFromYou), drawn (2026-12-16, the guide review's stage 3,
+-- the owner: "start the shared path builder"). The map worked out its own: doors and learned routes by rules of its
+-- own (indoors, the learning setting, a door farther than the step), camps on a straight line only, then the terrain;
+-- so it drew a straight line while the arrow went the way around, and a learned route through a camp the arrow went
+-- round. Now: the arrow's door, learned route, camp or way around, and on from there to the step by the later legs'
+-- rules (keptLeg); straight where the arrow goes straight
+local function arrowLeg(mapID, yx, yy, p)
+	local you = { x = yx, y = yy }
+	local via, aimAt = ns.WayFromYou(p.where)
+	local kind = via and via.kind
+	if kind == "terrain" then
+		local c = ns.WayTerrain and ns.WayTerrain(aimAt)
+		if c then return terrainLine(mapID, c, you, p), false end
+	elseif kind == "route" and ns.PathLine and (via.map == mapID) then
+		local line, _, searching = ns.PathLine(mapID, yx, yy, p.x, p.y, ns.WayFound)
+		return line, searching == true
+	elseif kind then   -- (a door out or in, a camp gone round, or a learned route on another map: to it, then on)
+		local vx, vy = onThisMap(mapID, via)
+		if vx then
+			local v = { x = vx, y = vy, inside = (kind == "door" and via.into) and true or nil }
+			local rest, pending = keptLeg(mapID, v, p)
+			local out = { you }
+			for i = 1, #rest do out[#out + 1] = rest[i] end
+			return out, pending
+		end
+	end
+	-- straight, as the arrow: by a walked route's point when it aims at one; and while the arrow's way round is still
+	-- being searched, drawn again once it's found
+	-- (one who walks a route: to the point of it the arrow aims at, their route drawn on its own)
+	if aimAt and aimAt ~= p.where then
+		local ax, ay = onThisMap(mapID, aimAt)
+		if ax then return { you, { x = ax, y = ay } }, false end
+	end
+	local out = { you, { x = p.x, y = p.y } }
+	local pending = false
+	if ns.WayTerrain and aimAt then
+		local c, wait = ns.WayTerrain(aimAt)
+		-- (found since the arrow looked, a moment ago: its way, as the arrow's next look will have it)
+		if c and aimAt == p.where then return terrainLine(mapID, c, you, p), false end
+		pending = wait == true
+	end
+	return out, pending
+end
 local function fromYou(mapID, yx, yy, p)
+	if ns.WayFromYou and p.where then return arrowLeg(mapID, yx, yy, p) end
 	local you = { x = yx, y = yy }
 	local ain = IsIndoors and IsIndoors() or false
 	local line, searching
@@ -365,13 +444,25 @@ local function offLine(line, yx, yy, size)
 	end
 	return best and math.sqrt(best) or math.huge, bk
 end
+-- the leg into a point: a flight's or a boat's straight and dashed (way.dashed), none into where a hearth or a teleport
+-- lands (an empty line: way[k] stays in step with the points), else on foot as keptLeg works it out
+-- (2026-12-16, the guide review's stage 5: the map's line stopped at the flight master)
+local NO_LEG = {}
+local function legTo(mapID, a, b)
+	if b.land then
+		if b.ride then return { { x = a.x, y = a.y }, { x = b.x, y = b.y }, dashed = true } end
+		return NO_LEG
+	end
+	return keptLeg(mapID, a, b)
+end
 function ns.GuideWay(mapID, onlyFirst)
 	local pts = ns.GuideMapPoints(mapID)
 	local way = { pts = pts }
 	local yx, yy = youAt(mapID)
 	-- (from you only to the step you're on: never past it to a later one that happens to be on this map, as if it were
 	-- next; the step you're on too far off it, the later steps' legs alone)
-	if yx and pts[1] and pts[1].n == 1 then
+	-- (nor to where your hearth or teleport lands when that's the step you're on: you cast it where you are)
+	if yx and pts[1] and pts[1].n == 1 and not pts[1].land then
 		local first = string.format("%.2f:%.2f", pts[1].x, pts[1].y)
 		local old, size = yourLeg[mapID], ns.MapYards and ns.MapYards(mapID)
 		local now = GetTime and GetTime() or 0
@@ -417,7 +508,7 @@ function ns.GuideWay(mapID, onlyFirst)
 		way[1] = line
 	end
 	if not onlyFirst then
-		for i = 2, #pts do way[#way + 1] = keptLeg(mapID, pts[i - 1], pts[i]) end
+		for i = 2, #pts do way[#way + 1] = legTo(mapID, pts[i - 1], pts[i]) end
 	end
 	return way
 end
@@ -447,14 +538,19 @@ local function lineHost(canvas)
 end
 ns.GuideLineHost = lineHost   -- (tests)
 
+local DASH_PX, DASH_ON, DASH_MAX = 16, 0.55, 40
 local function drawGuide(canvas, mapID, w, h, scale)
 	local nl, nm, ns_ = 0, 0, 0
+	local segAt
 	local host = lineHost(canvas)
 	if ns.db.settings.routeLines ~= false and mapID then
 		-- the way (ns.GuideWay, as the minimap and the arrow): from you, if you're on this map (or in a city on it)
 		local way = ns.GuideWay(mapID)
 		local pts = way.pts
 		local function seg(a, b, alpha, walk)
+			return segAt(a.x, a.y, b.x, b.y, alpha, walk)
+		end
+		segAt = function(ax, ay, bx, by, alpha, walk)
 			if nl >= MAX_SEGMENTS then return end
 			nl = nl + 1
 			local ln, un = lines[nl], unders[nl]
@@ -474,9 +570,25 @@ local function drawGuide(canvas, mapID, w, h, scale)
 				-- (anchored to the lines' own frame, their parent, which covers the canvas: anchored to the canvas, a
 				-- line of another frame's, the big map showed none; 2026-12-07 in game, 0.29.44: "lines dont show on
 				-- big map", the minimap's, anchored to their parent, fine)
-				l:SetStartPoint("TOPLEFT", host, a.x / 100 * w, -a.y / 100 * h)
-				l:SetEndPoint("TOPLEFT", host, b.x / 100 * w, -b.y / 100 * h)
+				l:SetStartPoint("TOPLEFT", host, ax / 100 * w, -ay / 100 * h)
+				l:SetEndPoint("TOPLEFT", host, bx / 100 * w, -by / 100 * h)
 				l:Show()
+			end
+		end
+		-- a flight's or a boat's leg, dashed (2026-12-16, the guide review's stage 5, flights on the map): dashes about
+		-- DASH_PX apart, DASH_ON of each lit, the first at where you board and the last at where it lands; DASH_MAX at
+		-- most however long the flight, from the same line pool as the rest (MAX_SEGMENTS), so a long one costs no more
+		-- than a walked leg
+		local function dashes(a, b, alpha)
+			local dx, dy = (b.x - a.x) / 100 * w, (b.y - a.y) / 100 * h
+			local len = math.sqrt(dx * dx + dy * dy)
+			local n = math.floor(len / (DASH_PX * scale) + 0.5)
+			if n > DASH_MAX then n = DASH_MAX end
+			if n < 2 then return seg(a, b, alpha) end
+			local step = 1 / (n - 1 + DASH_ON)
+			for k = 0, n - 1 do
+				local t0, t1 = k * step, (k + DASH_ON) * step
+				segAt(a.x + (b.x - a.x) * t0, a.y + (b.y - a.y) * t0, a.x + (b.x - a.x) * t1, a.y + (b.y - a.y) * t1, alpha)
 			end
 		end
 		-- (each leg as ns.GuideWay works it out: the learned way, the ways in and out of buildings, round camps well over
@@ -486,9 +598,15 @@ local function drawGuide(canvas, mapID, w, h, scale)
 			local line = fromYou and way[leg] or (leg > 1 and way[leg - 1]) or nil
 			if line and host then
 				local alpha = leg == 1 and 0.9 or 0.55
-				for i = 2, #line do seg(line[i - 1], line[i], alpha) end
+				if line.dashed then
+					dashes(line[1], line[2], alpha)
+				else
+					for i = 2, #line do seg(line[i - 1], line[i], alpha) end
+				end
 			end
-			if not p.off then   -- (off the map: its line heads there, no mark out past the edge)
+			-- (off the map: its line heads there, no mark out past the edge; nor where a flight, a boat, a hearth or a
+			-- teleport lands: it's no step of its own)
+			if not p.off and not p.land then
 				nm = nm + 1
 				local m = marks[nm]
 				if not m then
@@ -520,7 +638,11 @@ local function drawGuide(canvas, mapID, w, h, scale)
 		end
 		-- the current step's objective spawns, shaded
 		local first = ns.GuideStepsCached(1)[1]
-		for _, a in ipairs(first and ns.GuideAreas and ns.GuideAreas(first) or {}) do
+		-- (a named mob's few places marked plainly, not a faint wash: 2026-12-18, the owner, "the highlights aren't really
+		-- too visible against the map")
+		local areas = first and ns.GuideAreas and ns.GuideAreas(first) or {}
+		local few = #areas > 0 and #areas <= SPOTS_PLAIN
+		for _, a in ipairs(areas) do
 			if uiMap(a.area) == mapID and ns_ < 120 then
 				ns_ = ns_ + 1
 				local t = shades[ns_]
@@ -529,8 +651,13 @@ local function drawGuide(canvas, mapID, w, h, scale)
 					t:SetTexture(SHADE)
 					shades[ns_] = t
 				end
-				t:SetVertexColor(1, 0.82, 0, 0.22)
-				t:SetSize(34 * scale, 34 * scale)
+				if few then
+					t:SetVertexColor(1, 0.55, 0.1, 0.75)
+					t:SetSize(24 * scale, 24 * scale)
+				else
+					t:SetVertexColor(1, 0.82, 0, 0.22)
+					t:SetSize(34 * scale, 34 * scale)
+				end
 				t:ClearAllPoints()
 				t:SetPoint("CENTER", canvas, "TOPLEFT", a.x / 100 * w, -a.y / 100 * h)
 				t:Show()
@@ -698,8 +825,10 @@ local function drawMiniRoute(M, mapID, px, py, size, radius, half, rotate, s, c)
 				d.dot:ClearAllPoints(); d.dot:SetPoint("CENTER", M, "CENTER", ox, oy); d.dot:Show()
 			end
 		end
+		-- (not where a flight or a hearth lands: the minimap keeps to the leg from you and the step after it; 2026-12-16,
+		-- the guide review's stage 5 drew the world map's journey on past the flight master)
 		local nxt = way.fromYou and way.pts and way.pts[2]
-		if nxt then
+		if nxt and not nxt.land then
 			local bx, by = (nxt.x / 100 - px) * size.w, (nxt.y / 100 - py) * size.h
 			if bx * bx + by * by < r2 then
 				nd = nd + 1
@@ -721,7 +850,7 @@ local function currentStepQuests()
 	local now = GetTime and GetTime() or 0
 	if now - stepQAt < 1 and stepQAt >= 0 then return stepQ end
 	stepQAt, stepQ = now, {}
-	local st = ns.GuideOn and ns.GuideOn() and ns.GuideSteps and ns.GuideSteps(1)[1]
+	local st = ns.GuideOn and ns.GuideOn() and ns.GuidePlan and ns.GuidePlan().steps[1]   -- (the plan as it is, never a pass of its own: 2026-12-18's Details > Speed, a whole pass in one frame)
 	if st then
 		for _, q in ipairs(st.quests or { st.st and st.st.q }) do stepQ[q] = true end
 	end

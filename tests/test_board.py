@@ -383,7 +383,8 @@ def test_the_site_has_the_leaderboard_page(tmp_path):
     from tools import build_site as S
     out = S.build(tmp_path / "site")
     page = (out / "leaderboard.html").read_text(encoding="utf-8")
-    assert 'href="leaderboard.html"' in (out / "index.html").read_text(encoding="utf-8")
+    # (built and kept by its link, out of the nav till there's a crowd: 2026-12-18, the owner, "hide social features")
+    assert ('href="leaderboard.html"' in (out / "index.html").read_text(encoding="utf-8")) == S.LEADERBOARD_LINKED
     js = (out / "leaderboard.js").read_text(encoding="utf-8")   # (its own file: the CSP allows no inline script)
     assert 'src="leaderboard.js' in page
     assert "https://share.goldfang.gg" in js and "/v1/board?region=" in js

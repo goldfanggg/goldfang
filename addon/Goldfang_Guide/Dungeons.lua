@@ -179,7 +179,7 @@ function ns.PlanDungeon(id)
 	-- (planned again: its quests are the run's, not leftovers)
 	if id then ns.DungeonLeftDone(id) end
 	if ns.db.dungeonWait then ns.db.dungeonWait[me()] = nil end   -- (a new plan waits afresh: GuideOrder.lua's GuideRunAfter)
-	if ns.GuideInvalidate then ns.GuideInvalidate() end
+	if ns.GuideDecided then ns.GuideDecided() end
 	if ns.GuideChanged then ns.GuideChanged() end
 end
 
@@ -346,16 +346,23 @@ function ns.DungeonItems()
 	local planned = ns.DungeonPlanned()
 	local items = { { header = "Dungeons", note = "the levels each is worth most at: its quests' XP you can take and that aren't gray" } }
 	local refresh = function() if ns.RefreshDetails then ns.RefreshDetails() end end
+	-- (the planned run's state, the plan's word: leading, or waiting with only hand-ins left where the route passes
+	-- them. 2026-12-17, the guide review's stage 4: the Next box said so and this page only "planned")
+	local runMode
+	for _, m in ipairs(ns.GuidePlan and ns.GuidePlan().modes or {}) do if m.kind == "dungeon" then runMode = m end end
 	for _, d in ipairs(ns.DungeonList()) do
 		local now = level >= d.lo and level <= d.hi
 		local e = d.entrances[1]
-		local mark = (planned and planned.id == d.id) and "planned" or (now and "now") or (level < d.lo and ("at " .. d.lo)) or "past"
+		local mine = planned and planned.id == d.id
+		local waiting = mine and runMode and runMode.state == "waiting"
+		local mark = (waiting and "waiting") or (mine and "planned") or (now and "now") or (level < d.lo and ("at " .. d.lo)) or "past"
 		items[#items + 1] = {
 			title = d.name,
-			sub = string.format("run at %d-%d (best %d) · %d %s · %s XP · %s%s", d.lo, d.hi, d.best, d.n, d.n == 1 and "quest" or "quests",
+			sub = string.format("run at %d-%d (best %d) · %d %s · %s XP · %s%s%s", d.lo, d.hi, d.best, d.n, d.n == 1 and "quest" or "quests",
 				ns.UI and ns.UI.Plain(tostring(d.xp)) or d.xp,
-				money(d.gold), e and string.format(" · %s %.1f, %.1f", ns.ZoneName(e.area) or "", e.x, e.y) or ""),
-			pill = mark, pillStyle = (mark == "planned" and "warn") or (mark == "now" and "good") or "mute",
+				money(d.gold), e and string.format(" · %s %.1f, %.1f", ns.ZoneName(e.area) or "", e.x, e.y) or "",
+				waiting and runMode.why and (" · planned: " .. runMode.why) or ""),
+			pill = mark, pillStyle = ((mark == "planned" or mark == "waiting") and "warn") or (mark == "now" and "good") or "mute",
 			click = (planned and planned.id == d.id) and "Click: stop planning this run." or "Click: plan a run (the guide takes you through it).",
 			onClick = function() ns.PlanDungeon((planned and planned.id == d.id) and nil or d.id); refresh() end,
 		}

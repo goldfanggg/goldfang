@@ -75,20 +75,18 @@ def lua_table_line(text: str, key: str) -> dict:
 
 
 # ------------------------------------------------------------------------------------------------- the route's order
-def test_the_routes_order_packed_as_it_loads_gives_each_quest_its_place(horde):
+def test_each_quests_place_is_on_the_route_the_guide_follows(horde):
+    # (2026-12-16: an older route order, ns.qdb.guide, was shipped beside the route, ~18 KB packed; 707 of its quests on
+    # neither levelling route. Each quest's place is its first step on the route the guide follows for you)
     L, ns = horde
-    want = {int(q): int(p) for q, p in re.findall(r"^G\[(\d+)\]=(\d+)$", QUESTS_LUA, re.M)}
-    assert len(want) > 1000
-    assert L.eval("function(ns) local mt = getmetatable(ns.qdb.guide); return mt ~= nil and mt.packed ~= nil end")(ns)
-    got = L.eval("""function(ns, ids) local out = {} for _, q in ipairs(ids) do out[q] = ns.GuideOrder(q) or false end
-      return out end""")(ns, L.table_from(list(want)))
-    assert {q: got[q] for q in want} == want
-    rows = L.eval("function(ns) local out = {} for q, p in ns.Rows(ns.qdb.guide) do out[q] = tonumber(p) end return out end")(ns)
-    assert dict(rows.items()) == want
-    others = [q for q in packed_rows("quests") if q not in want][:300]
-    assert L.eval("function(ns, ids) for _, q in ipairs(ids) do if ns.GuideOrder(q) ~= nil then return q end end end")(
-        ns, L.table_from(others)) is None
-
+    got = L.eval("""function(ns)
+      local S = ns.GuideShared.steps or ns.GuideParse()
+      local n, bad = 0, nil
+      for q, i in pairs(S.acceptAt) do
+        if i then n = n + 1; if ns.GuideOrder(q) ~= i then bad = q end end
+      end
+      return n, bad end""")(ns)
+    assert got[0] > 500 and got[1] is None
 
 def test_pack_numbers_leaves_any_other_table_as_it_was(horde):
     L, ns = horde

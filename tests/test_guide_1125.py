@@ -160,6 +160,7 @@ def _cls(steps, extra, px, py, log=True):
     L, ns = load_addon(DATA, setup=OPP_SETUP + SETUP)
     L.eval("loadstring")(QD.render(db, 0), "@Quests.lua")("Goldfang", ns)
     L.execute("MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')")
+    ns.SetClassFirst(False, True)   # (class quests first off: the route's own order. On by default since 2026-12-16)
     if log:   # Pacify the Centaur taken: its scouts (33,39 and 34,40), then its hand-in at Longhorn (45.7,50.7)
         L.execute("""MOCK.log = { { id = 100, title = 'Pacify the Centaur', complete = false,
           objs = { { text = 'Galak Scout slain: 0/12', finished = false } } } }""")

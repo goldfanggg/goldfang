@@ -805,6 +805,11 @@ local function teleports()
 	return tpOut
 end
 ns.TravelTeleports = teleports   -- (tests)
+-- where your hearth lands you: your inn's spot (the map's line goes on from there; 2026-12-16, the guide review's stage 5,
+-- flights on the map: a teleport's landing was known, the hearth's not)
+local function homeTo(home)
+	return home and home.x and { map = home.map, area = home.area, x = home.x, y = home.y, who = home.name } or nil
+end
 local function teleStep(tp, why)
 	local s = special("teleport", "tele" .. tp.spell, "Teleport to " .. tp.name, nil, why)
 	if s then
@@ -893,7 +898,7 @@ function ns.TravelSteps(target, here, log)
 			local s = special("hearth", "hearth", "Hearth to " .. (home.name or "your inn"), nil,
 				whyLine("hearth", { hearth = hearthT, boat = boatT, boatWhat = best and best.what, teleport = teleT,
 					teleTo = tBest and tBest.name }), HEARTHSTONE)
-			if s then out[#out + 1] = s; return out end
+			if s then s.special.to = homeTo(home); out[#out + 1] = s; return out end
 		end
 		if tBest and (not by or TELE_SECS + tBy / spd0 + SWITCH_SECS < BOAT_SECS + by / spd0) then
 			local s = teleStep(tBest, whyLine("teleport", { teleport = TELE_SECS + tBy / spd0, teleTo = tBest.name,
@@ -1079,7 +1084,7 @@ function ns.TravelSteps(target, here, log)
 	end
 	if pick == "hearth" then
 		local s = special("hearth", "hearth", "Hearth to " .. (home.name or "your inn"), nil, whyLine("hearth", c), HEARTHSTONE)
-		if s then out[#out + 1] = s end
+		if s then s.special.to = homeTo(home); out[#out + 1] = s end
 		return out
 	end
 	if pick == "fly" then
@@ -1274,7 +1279,7 @@ end
 -- TaxiNodeName). Its own frame over the pin; nothing of the game's is changed
 local flyMark
 local function flyTarget()
-	local st = ns.GuideSteps and ns.GuideSteps(1)[1]
+	local st = ns.GuidePlan and ns.GuidePlan().steps[1]   -- (the plan as it is, never a pass of its own: 2026-12-18's Details > Speed, a whole pass in one frame)
 	local sp = st and st.special
 	return sp and st.st and st.st.k == "fly" and sp.to and sp.to.node or nil
 end

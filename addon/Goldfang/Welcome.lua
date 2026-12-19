@@ -12,12 +12,52 @@
 -- GoldfangDB.shareChoice {choice, t}, and the companion applies it on its next run when it's newer than the last choice
 -- made in the companion itself (wowgold.companion.apply_share_choice).
 --
--- What's new: once per new version (WHATS_NEW below has its lines), a few seconds after logging in, never in combat,
+-- What's new: once per new version with something new for players (WHATS_NEW below has its lines; fixes = how many fixes,
+-- told as a count), a few seconds after logging in, never in combat,
 -- never over the welcome. /gf new brings it back. Until a sharing answer has been given anywhere, it asks once too.
 local addonName, ns = ...
 
 -- the lines for players, newest first; the version's own (Goldfang.toc) shows
 ns.WHATS_NEW = {
+	["0.29.104"] = { fixes = 2 },
+	["0.29.103"] = {
+		"The arrow now says when a cliff is in the way, and how far it is in a straight line",
+		"A rare mob with several spawn points now says how many, and each is marked on your map",
+		"What's new now opens only when there's something new, with fixes shown as a count",
+		"Rankings and the guild goal now wait until enough players use Goldfang",
+		fixes = 2,
+	},
+	["0.29.102"] = {
+		"The arrow and map lines no longer point up a cliff when the way up is round the mesa",
+		"With several places to go, the guide now picks the closest on foot, not in a straight line",
+		"Your daily plan now says when there are no safe flips, and points you to the Snipe tab",
+	},
+	["0.29.101"] = {
+		"Both leveling routes reach level 60 sooner for every race and class, often 2 to 4 hours",
+		"Skyborne characters are now part of every route test",
+		"Auto-accept now takes only the quests the guide lists, not every quest a giver has",
+		"The guide no longer takes a later visit's quests early from the same quest giver",
+		"Near level 60, the guide skips quests you would only hand in after reaching 60",
+	},
+	["0.29.100"] = {
+		"The big map's lines to your later steps no longer move around as you walk",
+		"The Horde leveling route now reaches level 60 about 2 to 3 hours sooner",
+		"Leveling solo as Horde, you now reach level 60 about 5 to 6 hours sooner",
+	},
+	["0.29.99"] = {
+		"The arrow now finds the way up to quests on mesa tops and ledges, over bridges and ramps",
+		"The Alliance leveling route reaches level 60 about an hour sooner",
+		"A hand-in moved to the top of the guide now says why it's there",
+		"Details > Class quests and Details > Dungeons now agree with the guide box",
+	},
+	["0.29.98"] = {
+		"Class quests that teach you a tool, like a pet, a totem or bear form, now come first",
+		"Your hearthstone works across continents, and the guide now says when that is quicker",
+		"The map's line now follows the arrow, with flights drawn dashed to where they land",
+		"The guide can take you down a short drop when it saves a long walk around",
+		"The arrow no longer points back the way you came on a way it found earlier",
+		"Quests from another race's starting zone stay off your route and your class list",
+	},
 	["0.29.97"] = {
 		"Your first login after the weekly reset shows a card with your last week",
 		"Class farms show your own measured rate after half an hour in the dungeon",
@@ -401,7 +441,7 @@ function ns.WelcomeOpen()
 			ns.db.whatsNewSeen = version()   -- (the welcome stands in for this version's What's new)
 			f:Hide()
 			if ns.TourDue then ns.TourDue() end   -- (the first-time tour, Fun.lua)
-			if ns.GuideInvalidate then ns.GuideInvalidate() end
+			if ns.GuideDecided then ns.GuideDecided() end
 			if ns.GuideChanged then ns.GuideChanged() end
 			if ns.Print then
 				ns.Print(T((p.share == "none" or not p.share) and "you're set. Details > Settings changes any of this." or
@@ -482,12 +522,16 @@ function ns.WhatsNewLines(v, seen)
 	table.sort(vs, function(a, b) return vnewer(a, b) end)
 	local out, more = {}, 0
 	local own = not (ns.HasCompanion and ns.HasCompanion())
-	local keep = {}
+	local keep, fixes = {}, 0
 	for _, k in ipairs(vs) do
 		local ls = {}
 		for _, l in ipairs(ns.WHATS_NEW[k]) do
 			if not (own and ns.WHATS_NEW_COMPANION[l]) then ls[#ls + 1] = l end
 		end
+		-- (a version's fixes, a count, not lines: "and N fixes" under what's new, and a version of fixes alone opens
+		-- nothing, its count carried to the next that has something new. 2026-12-18, the owner: "yes do the What's new
+		-- change", the improvement plan's decision 3: a window for every version, most of them fixes)
+		fixes = fixes + (tonumber(ns.WHATS_NEW[k].fixes) or 0)
 		if #ls > 0 then keep[#keep + 1] = { k = k, ls = ls } end
 	end
 	for _, x in ipairs(keep) do
@@ -497,7 +541,12 @@ function ns.WhatsNewLines(v, seen)
 			if #out < NEWS_LINES then out[#out + 1] = "|cffd9aa45-|r " .. l else more = more + 1 end
 		end
 	end
-	if more > 0 then out[#out] = string.format("|cff9d9d9d...and %d more: goldfang.gg/changelog.html|r", more + 1) end
+	if more > 0 then
+		out[#out] = string.format("|cff9d9d9d...and %d more%s: goldfang.gg/changelog.html|r", more + 1,
+			fixes > 0 and string.format(", and %d fix%s", fixes, fixes == 1 and "" or "es") or "")
+	elseif #out > 0 and fixes > 0 then
+		out[#out + 1] = string.format("|cff9d9d9d...and %d fix%s: goldfang.gg/changelog.html|r", fixes, fixes == 1 and "" or "es")
+	end
 	return out
 end
 

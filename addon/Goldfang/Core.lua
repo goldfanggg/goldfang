@@ -1224,7 +1224,7 @@ SlashCmdList.GOLDFANG = function(msg)
 		end
 	elseif msg == "guide" then   -- the levelling guide on or off
 		ns.db.settings.guide = ns.db.settings.guide == false
-		if ns.GuideInvalidate then ns.GuideInvalidate(); ns.GuideChanged() end
+		if ns.GuideDecided then ns.GuideDecided(); ns.GuideChanged() end
 		ns.Print("Leveling guide " .. (ns.db.settings.guide ~= false and "on" or "off"))
 	elseif msg == "guide reset" then   -- the steps you skipped, back
 		if ns.GuideResetSkips then ns.GuideResetSkips() end
@@ -1301,7 +1301,7 @@ SlashCmdList.GOLDFANG = function(msg)
 	elseif msg == "group" then   -- group and elite quests in the guide, or solo
 		ns.db.settings.groupQuests = ns.db.settings.groupQuests == false
 		if ns.db.settings.groupQuests then ns.db.groupChoice = nil end   -- (on again: each asked afresh)
-		if ns.GuideInvalidate then ns.GuideInvalidate(); ns.GuideChanged() end
+		if ns.GuideDecided then ns.GuideDecided(); ns.GuideChanged() end
 		ns.Print("Guide: group quests " .. (ns.db.settings.groupQuests ~= false and "in (asked once each)" or "out (solo)"))
 	elseif msg == "goal60" or msg:match("^goal60 ") then   -- Mount money's target at 60
 		local v = ns.ParseMoney and ns.ParseMoney(msg:match("^goal60%s+(.+)$") or "")
@@ -1312,7 +1312,7 @@ SlashCmdList.GOLDFANG = function(msg)
 		end
 	elseif msg == "dungeons" then   -- dungeon quests in the route, or solo questing only
 		ns.db.settings.dungeonQuests = ns.db.settings.dungeonQuests == false
-		if ns.GuideInvalidate then ns.GuideInvalidate(); ns.GuideChanged() end
+		if ns.GuideDecided then ns.GuideDecided(); ns.GuideChanged() end
 		ns.Print("Guide: dungeon quests " .. (ns.db.settings.dungeonQuests ~= false and "in your route" or "out (solo questing only)"))
 	elseif msg == "cleanup" then   -- the quests in your log the guide won't use
 		if ns.GuideCleanup then ns.GuideCleanup() end

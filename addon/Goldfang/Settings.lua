@@ -319,7 +319,7 @@ local function guideItems()
 	items[#items + 1] = toggleRow("Leveling guide", s.guide ~= false, "Shows your next step at the top of the guide box: " ..
 		"accept the quest, do its objectives and hand it in, following Goldfang's route.", function()
 			s.guide = s.guide == false
-			if ns.GuideInvalidate then ns.GuideInvalidate(); ns.GuideChanged() end
+			if ns.GuideDecided then ns.GuideDecided(); ns.GuideChanged() end
 		end)
 	-- the route and Mount money (2026-11-25, the owner: "collapse the paths as you described": Levelling or
 	-- Completionist, and the gold a toggle on top of either; it was one Path, Fast · Balanced · Gold · Completionist)
@@ -337,20 +337,20 @@ local function guideItems()
 	items[#items + 1] = toggleRow("Travel steps", s.guideTravel ~= false, "The guide tells you when to pick up and use " ..
 		"flight paths, your hearthstone, boats and zeppelins, and which inn to make your home.", function()
 			s.guideTravel = s.guideTravel == false
-			if ns.GuideInvalidate then ns.GuideInvalidate(); ns.GuideChanged() end
+			if ns.GuideDecided then ns.GuideDecided(); ns.GuideChanged() end
 		end)
 	items[#items + 1] = toggleRow("Group quests", s.groupQuests ~= false, "When this is on, the guide asks once about each " ..
 		"elite or group quest whether you'll do it. When it's off, they're left out and your route is planned for solo " ..
 		"play. Turning it off and on again asks you again.", function()
 			s.groupQuests = s.groupQuests == false
 			if s.groupQuests then ns.db.groupChoice = nil end   -- (on again: asked afresh)
-			if ns.GuideInvalidate then ns.GuideInvalidate(); ns.GuideChanged() end
+			if ns.GuideDecided then ns.GuideDecided(); ns.GuideChanged() end
 		end)
 	items[#items + 1] = toggleRow("Dungeon quests", s.dungeonQuests ~= false, "When this is on, quests done inside " ..
 		"dungeons are part of your route, for when you have a group. When it's off, you quest solo. A new character is " ..
 		"asked at first login, or the first time the guide reaches one.", function()
 			s.dungeonQuests = s.dungeonQuests == false
-			if ns.GuideInvalidate then ns.GuideInvalidate(); ns.GuideChanged() end
+			if ns.GuideDecided then ns.GuideDecided(); ns.GuideChanged() end
 		end)
 	-- 2026-11-22 (the owner: "I would like to use GF to gather data to make itself better"): Paths.lua, Learn.lua
 	items[#items + 1] = toggleRow("Learn from your play", s.learn ~= false, "Goldfang learns where you walk, the ways out " ..
@@ -492,6 +492,10 @@ local function funItems()
 	items[#items + 1] = toggleRow("Guild goals", s.guildGoals ~= false, "One shared goal a week for your guild. Your part " ..
 		"(gold earned out in the world, things gathered or auctions sold) goes to guild members with Goldfang, and " ..
 		"theirs comes to you.", function() s.guildGoals = s.guildGoals == false end)
+	-- (ranked, How you compare and the guild goal, shown only once there's a crowd: Fun.lua's SocialCrowd, 2026-12-18)
+	items[#items + 1] = toggleRow("Show rankings before there's a crowd", s.socialAlways == true, "Ranked, How you " ..
+		"compare and the guild goal show once enough players use Goldfang to make them worth reading. Turn this on to " ..
+		"see them now.", function() s.socialAlways = not s.socialAlways end)
 	-- (the leaderboard on goldfang.gg, Fun.lua: opt in, per character, 2026-11-30)
 	local board = ns.Board and ns.Board() or nil
 	items[#items + 1] = toggleRow("Leaderboard on goldfang.gg", board and board.on or false, "Puts this character's week " ..

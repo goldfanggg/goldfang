@@ -58,8 +58,6 @@ def audit(db: dict, f: str, key: str | None = None) -> dict:
     """{"legs": [{map, zone, lo, hi, passed, away, backtrack, left_out, examples}], "totals": {...}} for faction f's
     route (db["steps"][key or f]; built with wowgold.guide.build_steps when the db has none)."""
     quests = G.guide_quests(db, f)
-    # the fast path leaves slow quests out on purpose: judged against its own pool
-    pool = set(G.fast_pool({q: x for q, x in quests.items() if not G.one_class(x)})) if (key or "").endswith(".fast") else None
     allq = db.get("quests") or {}
     npcs, objects, items, zones = db.get("npcs") or {}, db.get("objects") or {}, db.get("items") or {}, db.get("zones") or {}
     steps = (db.get("steps") or {}).get(key or f)
@@ -182,8 +180,6 @@ def audit(db: dict, f: str, key: str | None = None) -> dict:
         left = 0
         for q, x in allq.items():
             if q in in_route or x.get("ev") or x.get("repeat") or (x.get("races") and not x["races"] & mask):
-                continue
-            if pool is not None and q not in pool:
                 continue
             z = x.get("zone")
             if isinstance(z, int) and z < 0 and z not in G.FOREVER_SORTS:   # a profession's or a class's own: by design

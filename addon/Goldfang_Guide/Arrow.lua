@@ -125,12 +125,28 @@ local ROUND_OVER, ROUND_MIN, ROUND_LOOK, ROUND_CELL, ROUND_EVERY = 1.25, 120, 15
 -- the hills. And no way found isn't looked for again for ROUND_NONE seconds)
 local ROUND_MAX, ROUND_NONE = 6000, 30
 local ROUND_NEAR = 15   -- yards: closer, straight at it whatever (ARRIVED is 10)
+local WAY_UP_OVER, WAY_UP_MIN = 3, 40   -- the way round this many times the line or more, the line this long: "a cliff is in the way"
 local ROUND_STALE = 20   -- seconds: a target's way older than this isn't followed while its new one's searched (2026-12-05)
 -- yards: within this of a target's way you're on it, and it's followed as it is, not searched again (2026-12-15, the
 -- owner on the speed check: "wouldn't that fix reduce the amount of things happening if they all read from the same
 -- source rather than calculating multiple times?": a new search for each 50-yard square you crossed, every 2 seconds
 -- in a camp, for the way you were already on)
 local ROUND_ON = 25
+local ROUND_BACK = 30   -- yards: what's left of a way you're on may grow this much (a bend), no more: else it's behind you
+-- yards from where it was searched: kept till then, then searched again from you (the last one shown meanwhile): a
+-- shortcut you took, down a drop, is somewhere the old way doesn't know
+local ROUND_AGAIN = 150
+-- what's left of a way ({ {n, w}, ... }) from you, along it from its piece nearest you
+local function restOf(path, pn, pw)
+	local bk = ns.WalkNearestPiece and ns.WalkNearestPiece(path, pn, pw)
+	if not bk then return nil end
+	local rest, x, y = 0, pn, pw
+	for k = bk + 1, #path do
+		rest = rest + math.sqrt((path[k][1] - x) ^ 2 + (path[k][2] - y) ^ 2)
+		x, y = path[k][1], path[k][2]
+	end
+	return rest
+end
 local roundCache, roundN, ROUND_KEEP = {}, 0, 16
 -- the walk from you to a target, round what's in the way: the one search for it (2026-12-04, the owner: "why arent the
 -- minimap, main map, arrow, and route all not using the same path?"): the arrow points along it and the map and minimap
@@ -155,8 +171,18 @@ function ns.WayTerrain(t)
 	local cell = math.floor(pn / ROUND_CELL) .. ":" .. math.floor(pw / ROUND_CELL)
 	-- (each target's way, the last ROUND_KEEP of them: back to one a moment later, its way's still there)
 	local c = roundCache[key]
-	local fresh = c and (c.cell == cell or now - c.at < ROUND_EVERY or (not c.path and now - c.at < ROUND_NONE)
-		or (c.path and ns.WalkOffPath and ns.WalkOffPath(c.path, pn, pw) <= ROUND_ON))
+	-- (on it: within ROUND_ON of it, followed in the last ROUND_STALE seconds, and what's left of it no more than when
+	-- last looked (ROUND_BACK for a bend): a way you're walking. 2026-12-16 in game, the owner in Thousand Needles, the
+	-- arrow "pointing backwards" at 2,030 yards the way around, the walk from there 791: a way searched from elsewhere
+	-- went past him heading round a mesa, and was kept for being near)
+	local onIt = false
+	if c and c.path and ns.WalkOffPath and now - (c.used or c.at) <= ROUND_STALE and c.fromN
+			and (pn - c.fromN) ^ 2 + (pw - c.fromW) ^ 2 <= ROUND_AGAIN * ROUND_AGAIN and ns.WalkOffPath(c.path, pn, pw) <= ROUND_ON then
+		local rest = restOf(c.path, pn, pw)
+		onIt = rest ~= nil and rest <= (c.rest or c.len or math.huge) + ROUND_BACK
+		if onIt then c.rest = rest end
+	end
+	local fresh = c and (c.cell == cell or now - c.at < ROUND_EVERY or (not c.path and now - c.at < ROUND_NONE) or onIt)
 	if c and not fresh and now - c.at > ROUND_STALE then c = nil end   -- (searched from somewhere else: straight meanwhile)
 	if not fresh then
 		local function keep(path, len)
@@ -164,7 +190,8 @@ function ns.WayTerrain(t)
 			if not roundCache[key] then roundN = roundN + 1 end
 			-- (the straight line crosses a ridge or a cliff: the way round however little longer, Walk.lua's WalkLineOpen)
 			local blocked = path and ns.WalkLineOpen and ns.WalkLineOpen(tc, pn, pw, tn, tw) == false
-			roundCache[key] = { cell = cell, at = GetTime and GetTime() or 0, path = path, len = len, cont = tc, blocked = blocked }
+			roundCache[key] = { cell = cell, at = GetTime and GetTime() or 0, path = path, len = len, cont = tc, blocked = blocked,
+				fromN = pn, fromW = pw }
 			if ns.WayFound then ns.WayFound() end   -- (the map draws it: Pins.lua)
 			return roundCache[key]
 		end
@@ -179,6 +206,7 @@ function ns.WayTerrain(t)
 		end
 	end
 	if not (c.path and c.len and (c.len >= straight * ROUND_OVER or c.blocked)) then return nil end
+	c.used = now
 	return c
 end
 
@@ -434,41 +462,48 @@ function ns.ArrowWalkYards(w)
 	return nil
 end
 
-function ns.ArrowUpdate()
-	if not (frame and frame:IsShown()) then return end
-	walkFor = nil
+-- the way from you to t, by the arrow's rules: the one decision the arrow follows and the map and minimap draw
+-- (2026-12-16, the guide review's stage 3, the owner: "start the shared path builder"; the map's leg from you had rules
+-- of its own for doors, learned routes and camps, and drew a straight line while the arrow went the way around).
+-- Returns via (the next point to head for: { map, x, y, kind = "door" | "route" | "danger" | "terrain", into, camp,
+-- world, total }, or nil: straight), aimAt (t, or a walked route's point), true when a way in was reached now (the
+-- arrow then has done with it for this step), and true when you're on the walked route of one who walks it. Reads,
+-- changes nothing
+function ns.WayFromYou(t)
+	if not t then return nil, t, false end
 	-- on the way (Paths.lua): the way out of where you are, or the next bend of a route you've walked. This runs 20
 	-- times a second: if that fails, straight at the step, and the error is reported once, not a popup every tick
 	-- (2026-11-22, reviewing the learning)
 	local via
 	if ns.PathVia then
-		local ok, v = pcall(ns.PathVia, target)
+		local ok, v = pcall(ns.PathVia, t)
 		if ok then via = v elseif ns.PathReportOnce then ns.PathReportOnce("the arrow's way (Paths.lua)", v) end
 	end
 	-- the way in only while it's on the way and not yet reached (2026-11-25 in game, the owner: "this arrow is pointing
 	-- to the wrong place": Devrak at the Crossroads, out in the open beside the inn you'd been in, sent you 66 yd off to
 	-- a door, and at it, still outside, "2 yd the way in" for good). A door no nearer the step than you are isn't its
 	-- way in; one you've reached is done with for this step (you're in, or the step wasn't indoors after all)
+	local reachedIn = false
 	if via and via.kind == "door" and via.into then
-		if passedIn == target then
+		if passedIn == t then
 			via = nil
 		else
 			local dv = ns.ArrowBearing(via)
-			local dt = ns.ArrowBearing(target)
+			local dt = ns.ArrowBearing(t)
 			local vc, vn, vw = ns.WorldPos(via)
-			local tc, tn, tw = ns.WorldPos(target)
+			local tc, tn, tw = ns.WorldPos(t)
 			local apart = vc and tc and vc == tc and math.sqrt((vn - tn) ^ 2 + (vw - tw) ^ 2) or nil
 			if dv and dv <= ARRIVED then
-				passedIn, via = target, nil
+				reachedIn, via = true, nil
 			elseif apart and dt and apart > dt - ARRIVED then
 				via = nil
 			end
 		end
 	end
 	-- one that walks a route: its nearest point, and along it once you're on it (ns.RouteAim; reported once if it fails)
-	local aimAt, onRoute = target, false
-	if not via and target and target.route then
-		local ok, p, on = pcall(ns.RouteAim, target)
+	local aimAt, onRoute = t, false
+	if not via and t.route then
+		local ok, p, on = pcall(ns.RouteAim, t)
 		if ok and p then aimAt, onRoute = p, on
 		elseif not ok and ns.PathReportOnce then ns.PathReportOnce("the arrow along a walked route", p) end
 	end
@@ -477,6 +512,14 @@ function ns.ArrowUpdate()
 		local ok, v = pcall(terrainVia, aimAt)
 		if ok then via = v elseif ns.PathReportOnce then ns.PathReportOnce("the arrow's way round (Walk.lua)", v) end
 	end
+	return via, aimAt, reachedIn, onRoute
+end
+
+function ns.ArrowUpdate()
+	if not (frame and frame:IsShown()) then return end
+	walkFor = nil
+	local via, aimAt, reachedIn, onRoute = ns.WayFromYou(target)
+	if reachedIn then passedIn = target end
 	local yards, turn, whyNot = ns.ArrowBearing(via or aimAt)
 	if nameFor ~= target or nameLabel ~= label then
 		nameFor, nameLabel, nameNow = target, label, who()
@@ -497,6 +540,17 @@ function ns.ArrowUpdate()
 		local how = via.kind == "door" and (via.into and "to the door" or "out the door")
 			or (via.kind == "danger" and ns.DangerWords and ns.DangerWords(via.camp))
 			or (via.kind == "terrain" and "the way around") or nil
+		-- (the way round much longer than the line: a cliff or a mesa is in between, said so, 2026-12-18 in game, the owner
+		-- 122 yards under Lakota Windsong's cliff, the arrow behind him "870 yd · the way around": "another bad path". It
+		-- was the way up, by a bridge from the north; nothing said why it went back)
+		if via.kind == "terrain" and via.total then
+			local pc, pn, pw = ns.PlayerWorld()
+			local tc, tn, tw = ns.WorldPos(aimAt)
+			local line = pc and tc and pc == tc and pn and tn and math.sqrt((tn - pn) ^ 2 + (tw - pw) ^ 2) or nil
+			if line and line >= WAY_UP_MIN and via.total >= WAY_UP_OVER * line then
+				how = string.format("a cliff is in the way · %s in a line", yardsText(roundYards(line)))
+			end
+		end
 		shown.camp = via.kind == "danger" and via.camp or nil
 		-- (the whole walk: the way round's own length, else to the bend and on from it to the step)
 		local total = via.total
@@ -595,6 +649,8 @@ function ns.ArrowUpdate()
 end
 
 -- point the arrow at a step: { area, x, y } in the quest database's zone and percent coordinates, or nil to hide it
+-- where the arrow points now, and its title (the agreement tests: every surface names the same step)
+function ns.ArrowNow() return target, label end
 function ns.ArrowTarget(t, title, reason)
 	if not ns.db then return end
 	target, label, why = t, title, reason

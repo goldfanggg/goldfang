@@ -35,7 +35,7 @@ from . import guide as G
 from . import routetime as RT
 from .advisor import XP_AT, level_of_xp as level_of   # (2026-12-08: one XP-to-level search for everything, advisor's)
 
-VERSION = 52   # bump when the journey changes (questdb's cache of the built route goes by it; the release refuses a
+VERSION = 54   # bump when the journey changes (questdb's cache of the built route goes by it; the release refuses a
                # route a planner of another version built: 2026-12-01, 0.29.9's solo route, sweep and item steps never
                # reached a game, the cached route of before still matching. 43: no_group, sweep, Quest.objstart;
                # 44: the builder's measure with mobs' levels and the guide's hold, routetime.hours;
@@ -45,6 +45,8 @@ VERSION = 52   # bump when the journey changes (questdb's cache of the built rou
                # time with the quests' gear (killtime.green_share, weapon_dps: whites to 9, greens in by 20);
                # 51: the open world's mobs with their id 0 spawns (classicdb.spawn_entries: killtime's tables);
                # 52: the walking map and walk ratios rebuilt with the id 0 spawns' patrols (Thousand Needles, Feralas)
+               # 53: routetime pays the class trainer before the mount (TRAIN_DUE): riding from 45-49, not 40-42
+               # 54: routetime holds objectives as Guide.lua's holdOf: by a fight level only, never a group quest's
 
 LOG_CAP = G.LOG_CAP
 LEVEL_AHEAD = 3      # a quest up to this many levels over you is taken (orange: guides take them)
@@ -261,22 +263,28 @@ TRIPS = True
 # (Fast to 25 136.4), 900 s and 1200 s (Orc Gold 95.2 and 95.6)
 TRIPS_TO = 40
 VISIT_SEC_EARLY = 600.0
-RUN_PCT = 36000.0 / 100 / 7    # seconds a percent of a continent on foot (a continent ~36,000 yd, 7 yd a second)
-FLY_PCT = 36000.0 / 100 / 30   # ...on a flight (30 yd a second)
-FLY_WAIT = 20.0                # a flight's take-off and landing
-DOCK_SEC = 240.0               # a boat or zeppelin: the wait and the crossing
+# (2026-12-16, the guide review's stage 7: one time model. The continent's span, the speeds on foot and on a flight, a
+# flight's takeoff and landing and a boat's crossing are routetime's, which Travel.lua's copies are held to by
+# tests/test_shared_constants.py; they had been typed in here as the same numbers, 36,000 yd, 7 and 30 yd a second,
+# 20 s and 240 s, so the values and the routes built from them are unchanged)
+RUN_PCT = RT.CONTINENT_YARDS / 100 / RT.RUN_YPS   # seconds a percent of a continent on foot (~36,000 yd, 7 yd a second)
+FLY_PCT = RT.CONTINENT_YARDS / 100 / RT.FLY_YPS   # ...on a flight (30 yd a second)
+FLY_WAIT = RT.FLY_SECS                            # a flight's take-off and landing
+DOCK_SEC = RT.BOAT_SECS                           # a boat or zeppelin: the wait and the crossing
 # the zones with a flight master of your side (the game's, public); a capital's own or the one beside it
 FLIGHTS = {
     "A": {"Stormwind City", "Ironforge", "Teldrassil", "Darnassus", "Westfall", "Loch Modan", "Redridge Mountains",
           "Duskwood", "Wetlands", "Arathi Highlands", "Hillsbrad Foothills", "Darkshore", "Ashenvale",
           "Stonetalon Mountains", "Desolace", "Feralas", "Dustwallow Marsh", "Tanaris", "Stranglethorn Vale",
           "The Barrens", "Searing Gorge", "Burning Steppes", "Blasted Lands", "The Hinterlands", "Western Plaguelands",
-          "Eastern Plaguelands", "Winterspring", "Felwood", "Azshara", "Silithus", "Un'Goro Crater", "Moonglade"},
+          "Eastern Plaguelands", "Winterspring", "Felwood", "Azshara", "Silithus", "Un'Goro Crater", "Moonglade",
+          "Mount Hyjal"},
     "H": {"Orgrimmar", "Thunder Bluff", "Undercity", "The Barrens", "Silverpine Forest", "Hillsbrad Foothills",
           "Stonetalon Mountains", "Ashenvale", "Thousand Needles", "Desolace", "Feralas", "Dustwallow Marsh",
           "Tanaris", "Stranglethorn Vale", "Arathi Highlands", "Badlands", "Swamp of Sorrows", "The Hinterlands",
           "Searing Gorge", "Burning Steppes", "Felwood", "Azshara", "Winterspring", "Moonglade", "Un'Goro Crater",
-          "Silithus", "Eastern Plaguelands"},
+          "Silithus", "Eastern Plaguelands", "Mount Hyjal"},   # (Mount Hyjal, Forever's: both sides' flight master in
+                                                                 # the shipped data, 2026-12-16)
 }
 # the boats and zeppelins between the continents, both ways: the zones their docks are in
 DOCKS = {"A": [("Wetlands", "Darkshore"), ("Wetlands", "Dustwallow Marsh"), ("Stranglethorn Vale", "The Barrens")],

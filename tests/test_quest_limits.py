@@ -129,7 +129,10 @@ DB = {
         504: _q("A Strange Claw", 26, {"n": [], "o": [], "i": [40]}),            # begun by an item
         505: _q("A Present", 26, {"n": [], "o": [60], "i": []}, zone=-22),       # begun at an object (Winter Veil)
         506: _q("Nobody Gives This", 26, {"n": [], "o": [], "i": []}),
-        507: _q("Deathknell Errand", 10, 12, zone=154),                           # another race's starting zone
+        # another race's starting zone: for every Horde race, as the data has Deathknell's (2026-12-16: one with no race
+        # there is Zephras Isle's kind, the new race's only: QuestDB.lua's NotYourStart)
+        507: _q("Deathknell Errand", 10, 12, zone=154, races=2 | 16 | 32 | 128),
+        509: _q("Zephras Errand", 10, 12, zone=154),
         508: _q("Valley Errand", 10, 13, zone=363),                               # your own
     },
     "npcs": {10: {"name": "Cliffwatcher Longhorn", "min": 30, "max": 30, "zone": 400, "f": "H", "spawns": {400: [(45.7, 50.7)]}},
@@ -182,6 +185,7 @@ def test_another_races_starting_quests_stay_out_of_other_zones():
     got = _offered(L, ns, 8, "Durotar")
     assert got.get("Valley Errand") == "Valley of Trials" and "Deathknell Errand" not in got
     assert "Deathknell Errand" in _offered(L, ns, 8, "Deathknell")
+    assert "Zephras Errand" not in _offered(L, ns, 8, "Deathknell")              # (no race of its own: not yours)
 
 
 def test_early_class_quests_are_your_races_own():

@@ -81,3 +81,18 @@ def test_whats_new_title_says_the_version():
     ns.WhatsNewOpen(True)
     assert L.eval("GoldfangWhatsNewFrame.bar.title:GetText()") == "What's new in 9.8.7"
     L.execute("C_AddOns = nil")
+
+
+def test_fixes_are_a_count_and_a_version_of_fixes_alone_opens_nothing():
+    # 2026-12-18, the owner: "yes do the What's new change": a window for every version, most of them fixes. A version's
+    # fixes are a count ("and N fixes"); one with only fixes opens nothing, its count carried to the next that has news
+    L, ns = _boot()
+    L.execute("""local ns = ...
+      ns.WHATS_NEW = { ['9.0.1'] = { 'A new thing', 'Another new thing', fixes = 2 }, ['9.0.2'] = { fixes = 3 },
+        ['9.0.3'] = { 'The third new thing', 'And one more', fixes = 1 } }""", ns)
+    assert len(ns.WhatsNewLines("9.0.2", "9.0.1")) == 0                 # (fixes alone: no window)
+    lines = [str(x) for x in ns.WhatsNewLines("9.0.3", "9.0.1").values()]
+    assert any("The third new thing" in l for l in lines)
+    assert "and 4 fixes" in lines[-1]                                  # (9.0.2's three and 9.0.3's one)
+    one = [str(x) for x in ns.WhatsNewLines("9.0.1", "9.0.0").values()]
+    assert "and 2 fixes" in one[-1]

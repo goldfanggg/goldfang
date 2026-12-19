@@ -192,6 +192,7 @@ function ns.SummaryText(me, money)
 	-- steps worth under SMALL (a craft for pennies, a few small flips) fold into one "Small stuff" step, which keeps
 	-- the place of the first of them (a craft comes before the post that sells it)
 	local SMALL = 1000
+	local IDLE_GOLD = 20000   -- (2g spare: worth saying there's no flip for it)
 	local small, smallSlot = {}, nil
 	local function step(s, meta)
 		-- skipped by you (right-click in the window): left out until it changes or 24 h pass
@@ -430,6 +431,18 @@ function ns.SummaryText(me, money)
 			ns.MoneyShort(x.sell), where and ("; " .. where) or ""),
 			{ title = "Vendor flip: " .. name(x.item), sub = ns.UI.Plain(where or "") .. string.format(" · buy %s", ns.UI.PlainShort(x.buy)),
 				gain = x.profit, item = x.item, action = "vendorflips", key = "vflip:" .. x.item })
+	end
+	-- gold to spare and no flip for it: say why, and where the next one turns up (2026-12-18, the owner with 22g on his
+	-- bank: "it still doesn't suggest any flips, wondering if there's a gap here". The AH had 2-3 listings under what
+	-- they resell for; the plan said nothing at all)
+	if fn == 0 and #vfl == 0 and spare >= IDLE_GOLD then
+		local stale = not ns.FlipsFresh()
+		local sub = stale and "Your AH data is too old to buy from. Log out and back in once the companion has run, " ..
+			"or type /reload." or "Nothing on the AH is cheap enough to resell at a profit right now. The Snipe tab " ..
+			"catches cheap listings as they appear."
+		step(string.format("%sNo safe flips right now|r %s(%s)|r", WHITE, GREY, sub),
+			{ title = "No safe flips right now", sub = sub, action = (not stale) and "snipe" or nil,
+				icon = "Interface\\Icons\\INV_Misc_Coin_02", small = true, key = "noflip" })
 	end
 	if #later > 0 then
 		-- `later` is in best-value-per-deposit order: show the next batch and what it costs, then the rest

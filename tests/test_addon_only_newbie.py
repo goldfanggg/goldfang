@@ -190,8 +190,13 @@ def test_what_works_only_with_the_companion_says_so_where_it_is_offered(newbie):
     """the leaderboard's matches, the Buy tab's price limit and hold flips: each says it needs the companion"""
     _, L, ns = newbie
     _, texts = page(L, ns, "trophies")
+    # (no crowd yet: no ranked row, 2026-12-18, the owner: "hide social features"; asked for, it says what it needs)
+    assert not any(t.startswith("Ranked") for t in texts)
+    L.execute("GoldfangDB.settings.socialAlways = true")
+    _, texts = page(L, ns, "trophies")
     ranked = next(t for t in texts if t.startswith("Ranked seasons"))
     assert "Goldfang companion sends it" in ranked
+    L.execute("GoldfangDB.settings.socialAlways = nil")
     _, texts = page(L, ns, "settings_money")
     for name in ("Max AH price", "Hold flips and gear snipes"):
         assert "It needs the Goldfang companion." in next(t for t in texts if t.startswith(name))

@@ -9,15 +9,6 @@ from wowgold import guide as G
 from wowgold import questdb as QD
 
 
-def test_a_leg_goes_hub_by_hub_accept_objectives_hand_in_then_the_follow_up():
-    steps = G.leg_steps([100, 101, 102], 400, DB["quests"], DB["npcs"], DB["objects"], DB["items"])
-    # accept what the hub offers (101 waits for 100), hand straight back the talk-to quest that ends right there, kill the
-    # scouts, hand in, then the follow-up from the same giver
-    assert steps[:4] == ["a100", "a102", "t102", "c100"]
-    assert steps.index("t100") < steps.index("a101") < steps.index("c101") < steps.index("t101")
-    assert "c102" not in steps                       # a talk-to quest: nothing to do but hand in
-
-
 def _one_leg(monkeypatch):
     """The route as one leg of every quest it's given (the planner needs far more data than this fixture has)."""
     from wowgold import questdb as QDB
@@ -51,20 +42,22 @@ def test_the_other_factions_home_quests_never_reach_you(monkeypatch):
     assert "a300" in steps["A"].split()                                         # the Alliance's guide has it
 
 
+def test_the_flight_masters_quests_are_worked_out_with_the_zones_real_sizes():
+    # 2026-12-18: _fp_quests ran before set_zones, so a release built in a fresh process measured every zone at the
+    # default size, and the route check (a build in the same process before it) at the real ones: the check judged
+    # routes on another fpq than players got
+    import inspect
+    from wowgold import questdb as QDB
+    src = inspect.getsource(QDB.build)
+    assert src.index("set_zones(db)") < src.index("_fp_quests(")
+
+
 def test_the_builder_gives_the_guide_zone_names():
     # the dungeon filter had no zone names on the real path (questdb.build), so it filtered nothing
     import inspect
     from wowgold import questdb as QDB
     src = inspect.getsource(QDB.build)
     assert '"zones": {z: zn[z]' in src.split("build_steps(db")[0]
-
-
-def test_spawns_filed_under_the_zone_map_still_count_for_a_sub_zone_quest():
-    # quests are filed under their sub-zone (Northshire Valley 9), spawns under the map (Elwynn Forest 12)
-    q = {"name": "Wolves", "lvl": 2, "zone": 9, "start": {"n": [1]}, "finish": {"n": [1]}, "obj": {"i": [5]}}
-    npcs = {1: {"name": "Eagan", "spawns": {12: [(48.0, 40.0)]}}, 2: {"name": "Young Wolf", "spawns": {12: [(50.0, 45.0)]}}}
-    steps = G.leg_steps([7], 9, {7: q}, npcs, {}, {5: {"name": "Wolf Meat", "n": [2]}})
-    assert steps == ["a7", "c7", "t7"]
 
 
 SETUP = """
@@ -262,42 +255,6 @@ def _q(name, lvl, giver, obj=None, finish=None, **kw):
                  "finish": {"n": [finish or giver or 10]}, "obj": obj or {}, "pre": None, "pre1": None}, **kw)
 
 
-def test_a_hand_in_on_another_map_waits_for_the_end_of_the_leg():
-    quests = {**DB["quests"], 104: _q("Message to Thork", 25, 10, finish=11)}   # Thork is in the Barrens
-    steps = G.leg_steps([100, 104, 101, 102], 400, quests, DB["npcs"], DB["objects"], DB["items"])
-    assert steps.index("t104") > steps.index("t101")          # not a trip to the Barrens in the middle of the loop
-    assert steps[-1] == "t104"
-
-
-def test_a_quest_that_starts_from_an_item_has_no_accept_step():
-    # it drops: there's nobody to walk to (the arrow had nowhere to point)
-    quests = {**DB["quests"], 105: _q("Wanted Poster Drop", 25, None, obj={"n": [20]})}
-    steps = G.leg_steps([100, 105], 400, quests, DB["npcs"], DB["objects"], DB["items"])
-    assert "a105" not in steps and "c105" in steps and "t105" in steps
-
-
-def test_a_loop_never_has_more_open_than_the_quest_log_holds():
-    # Silithus at 60 had 48 open at once (the log holds 20)
-    quests = {200 + i: _q(f"Bounty {i}", 25, 10, obj={"n": [20]}) for i in range(30)}
-    steps = G.leg_steps(sorted(quests), 400, quests, DB["npcs"], DB["objects"], DB["items"])
-    open_, peak = set(), 0
-    for s in steps:
-        if s[0] == "a":
-            open_.add(s)
-        elif s[0] == "t":
-            open_.discard("a" + s[1:])
-        peak = max(peak, len(open_))
-    assert peak <= G.LOG_CAP and all(f"t{q}" in steps for q in quests)
-
-
-def test_quests_well_over_your_level_wait_for_a_later_round():
-    # Mulgore sent a level 1 into Sharptusk's level 5 cave second
-    quests = {300: _q("The Hunt Begins", 2, 10, obj={"n": [20]}), 301: _q("Break Sharptusk!", 5, 10, obj={"n": [21]}),
-              302: _q("The Hunt Continues", 3, 10, obj={"n": [20]}, pre=[300])}
-    steps = G.leg_steps([300, 301, 302], 400, quests, DB["npcs"], DB["objects"], DB["items"])
-    assert steps.index("a301") > steps.index("t300")          # you've levelled a bit first
-
-
 def test_repeatables_and_quests_you_cant_take_for_ages_stay_out(monkeypatch):
     _one_leg(monkeypatch)
     quests = {**DB["quests"], 400: _q("New Kodo - Teal", 1, 10, req=60), 401: _q("Bounty", 25, 10, repeat=True),
@@ -427,14 +384,6 @@ def test_a_zone_over_the_sea_with_a_quest_or_two_open_waits_for_the_routes_next_
 # ---------------------------------------------------------------- 2026-11-17, the whole route: overlapping objectives
 # merged into one step (the owner asked), camps, givers where you quest, chains
 
-def test_objectives_in_one_spot_are_one_step():
-    # the scouts for one quest and the scouts' drop for another: one step
-    quests = {**DB["quests"], 106: _q("Scout Badges", 25, 10, obj={"i": [31]})}
-    items = {**DB["items"], 31: {"name": "Galak Badge", "n": [20], "o": None}}
-    steps = G.leg_steps([100, 106], 400, quests, DB["npcs"], DB["objects"], items)
-    assert ("c100+106" in steps or "c106+100" in steps) and "c100" not in steps
-
-
 def test_the_game_shows_objectives_in_one_spot_as_one_step():
     quests = {**DB["quests"], 106: _q("Scout Badges", 25, 10, obj={"n": [20]})}
     L, ns = boot_with_steps("z400 a100 a106 c100+106 t100 t106", quests)
@@ -450,62 +399,6 @@ def test_the_game_shows_objectives_in_one_spot_as_one_step():
     L.execute("MOCK.log[1].complete = true; MOCK.log[1].objs[1].finished = true; MOCK.px, MOCK.py = 0.33, 0.39")
     ns.GuideInvalidate()
     assert ns.GuideSteps(3)[1].title == "Galak Badge · 1/8"
-
-
-def _refine(quests, legs, npcs=None, objects=None, items=None):
-    return G.refine_legs(legs, quests, npcs or DB["npcs"], objects or {}, items or DB["items"])
-
-
-def test_a_giver_at_a_camp_you_visit_joins_the_leg_and_leaves_the_later_one():
-    # 107 stands next to Longhorn with scouts to kill nearby, but the route had it in a later visit
-    npcs = {**DB["npcs"], 12: {"name": "Brave Moonhorn", "spawns": {400: [(46.5, 51.0)]}}}
-    quests = {**DB["quests"], 107: _q("Galak Messenger", 27, 12, obj={"n": [20]})}
-    legs = [{"zone": 400, "quests": [100, 101]}, {"zone": 17, "quests": [103]}, {"zone": 400, "quests": [107]}]
-    out = _refine(quests, legs, npcs)
-    assert 107 in out[0]["quests"] and all(107 not in g["quests"] for g in out[1:])
-
-
-def test_a_giver_whose_quest_is_far_off_and_pays_less_stays_out():
-    npcs = {**DB["npcs"], 12: {"name": "Brave Moonhorn", "spawns": {400: [(46.5, 51.0)]}},
-            22: {"name": "Far Off Mob", "spawns": {400: [(90.0, 95.0)]}}}
-    quests = {**DB["quests"], 108: _q("Far Off", 26, 12, obj={"n": [22]}, gv=1, gx=5000, mins=60)}
-    out = _refine(quests, [{"zone": 400, "quests": [100, 101]}], npcs)
-    assert 108 not in out[0]["quests"]
-    # (2026-11-23) far off and paying little, but levelling you as fast as the leg does: it comes along
-    quests[108] = dict(quests[108], gx=50000)
-    out = _refine(quests, [{"zone": 400, "quests": [100, 101]}], npcs)
-    assert 108 in out[0]["quests"]
-
-
-def test_a_chain_goes_on_in_the_same_leg():
-    # the route had only the start of the chain; its follow-up (same giver, scouts nearby) comes along
-    quests = {**DB["quests"], 109: _q("Pacify the Centaur II", 27, 10, obj={"n": [20]}, pre=[100])}
-    out = _refine(quests, [{"zone": 400, "quests": [100]}])
-    assert out[0]["quests"].index(109) > out[0]["quests"].index(100)
-
-
-def test_a_quest_gets_the_prerequisite_the_route_left_out():
-    quests = {**DB["quests"], 110: _q("Second Part", 27, 10, obj={"n": [20]}, pre=[111]),
-              111: _q("First Part", 25, 10, obj={"n": [21]})}
-    out = _refine(quests, [{"zone": 400, "quests": [110]}])
-    assert out[0]["quests"].index(111) < out[0]["quests"].index(110)
-
-
-def test_the_next_part_of_a_chain_waits_for_the_part_before_it():
-    # the data lists no prerequisite for A Humble Task's second part, only "next" on the first
-    quests = {**DB["quests"], 120: _q("A Humble Task", 25, 10, next=121), 121: _q("A Humble Task", 25, 10, obj={"n": [20]})}
-    steps = G.leg_steps([121, 120], 400, quests, DB["npcs"], DB["objects"], DB["items"])
-    assert steps.index("a121") > steps.index("t120")
-    L, ns = boot_with_steps("z400 a120 a121 c121 t120 t121", quests)
-    shown = list(ns.GuideSteps(3).values())
-    assert shown[0].st.q == 120 and all(s.st.q != 121 for s in shown)
-    L.execute("MOCK.done[120] = true")
-    ns.GuideInvalidate()
-    assert ns.GuideSteps(3)[1].st.q == 121
-    # skip the first part: the second is offered anyway (a breadcrumb you don't need)
-    L2, ns2 = boot_with_steps("z400 a120 a121 c121 t120 t121", quests)
-    ns2.GuideSkip()
-    assert ns2.GuideSteps(3)[1].st.q == 121
 
 
 def test_a_quest_far_above_your_level_waits_whatever_it_lets_you_take_it_at():
@@ -569,6 +462,7 @@ def test_two_class_chains_that_rule_each_other_out_start_as_one_step():
 def _cls_boot(steps, extra, lvl=26):
     L, ns = boot_with_steps(steps, {**DB["quests"], **extra})
     L.execute(f"MOCK.lvl = {lvl}")
+    ns.SetClassFirst(False, True)   # (class quests first off: the route's own order. On by default since 2026-12-16)
     ns.GuideInvalidate()
     return L, ns
 
@@ -739,7 +633,9 @@ def test_class_quests_first_go_ahead_of_the_route_and_a_planned_run_then_back_to
     L, ns = load_addon(DATA, setup=OPP_SETUP + SETUP)
     L.eval("loadstring")(QD.render(db, 0), "@Quests.lua")("Goldfang", ns)
     L.execute("MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN'); MOCK.lvl = 26; MOCK.done[682] = true")
+    ns.qdb.classKey = None   # (every class quest a key one, as the data had it before 2026-12-16: ns.ClassKey)
     L.execute("MOCK.px, MOCK.py = 0.90, 0.90")                       # (Thork, in the Barrens: not right here)
+    ns.SetClassFirst(False, True)   # (class quests first off: the route's own order. On by default since 2026-12-16)
     ns.GuideInvalidate()
     assert ns.GuideSteps(1)[1].st.q == 100                          # the route first, as before
     ns.DungeonCommand("wc")
@@ -755,15 +651,88 @@ def test_class_quests_first_go_ahead_of_the_route_and_a_planned_run_then_back_to
     assert list(rows) == ["Old Class Quest", "Far Class Quest", "Later Class Quest"]
     assert rows == {"Old Class Quest": "done", "Far Class Quest": "now", "Later Class Quest": "at 28"}
     assert "1 of 3" not in items[0]["note"] and items[0]["note"].startswith("2 of 3 still to do")
-    # done with it: off on its own, the run first again
+    # done with it: the run first again, the mode still on and waiting for the next (2026-12-16, the guide review's
+    # stage 2: it went off for good at a level with none open)
     L.execute("MOCK.done[680] = true")
     ns.GuideInvalidate()
     assert ns.GuideSteps(1)[1].why.startswith("your Wailing Caverns run")
+    assert ns.ClassFirst()
+    assert any("none open now, the next at level 28" in m for m in L.eval("MOCK.chat").values())
+    items = [dict(i) for i in ns.ClassQuestItems().values()]
+    assert items[1]["title"] == "Class quests first: on, the next at level 28" and items[1]["pill"] == "waiting"
+    # the plan says so, and the Next box's plan row: waiting, not forgotten (the guide review's stage 4)
+    modes = [dict(m) for m in ns.GuidePlan().modes.values()]
+    cls = next(m for m in modes if m["kind"] == "class")
+    assert cls["state"] == "waiting" and cls["why"] == "none open now, the next at level 28"
+    assert next(m for m in modes if m["kind"] == "dungeon")["state"] == "leading"
+    # (the page reads the plan's word, not a rule of its own: the guide review's stage 4, 2026-12-17)
+    L.execute("local ns = ...; ns.realPlan = ns.GuidePlan; ns.GuidePlan = function() return { modes = { { kind = 'class', state = 'leading' } } } end", ns)
+    assert dict(ns.ClassQuestItems()[2])["title"] == "Class quests first: on"
+    L.execute("local ns = ...; ns.GuidePlan = function() return { modes = { { kind = 'class', state = 'waiting', next = 31 } } } end", ns)
+    assert dict(ns.ClassQuestItems()[2])["title"] == "Class quests first: on, the next at level 31"
+    L.execute("local ns = ...; ns.GuidePlan = ns.realPlan", ns)
+    L.execute("MOCK.done[160] = true")                              # (the run done: its plan ends, the class one waits)
+    ns.GuideInvalidate()
+    ns.GuideSteps(1)
+    from tests.test_next_box import rows, plain
+    asked(L, ns)                                                     # (the guide's questions answered: they come first on the box)
+    assert any(plain(r.text or r.title or "").startswith("Waiting: Class quests first · none open now, the next at level 28")
+               for r in rows(L, ns)), [plain(r.text or r.title or "") for r in rows(L, ns)]
+    # none left at all: off on its own
+    L.execute("MOCK.done[681] = true")
+    ns.GuideInvalidate()
+    ns.GuideSteps(1)
     assert not ns.ClassFirst()
-    assert any("none left for your level" in m for m in L.eval("MOCK.chat").values())
+    assert any("done all your class quests" in m for m in L.eval("MOCK.chat").values())
     ns.DungeonCommand("stop")
     ns.ClassCommand("on"); ns.ClassCommand("stop")
     assert not ns.ClassFirst()
+
+
+def test_class_quests_first_is_on_for_a_new_character_and_quiet_until_you_choose_it():
+    # 2026-12-16, the owner: "class quests can be a toggle, but I expect most players will want it on by default"; on
+    # by default, its notes in the chat and its waiting row only for a player who turned it on themselves
+    quests = {**DB["quests"], 680: _cq("Far Class Quest", 26, 11), 681: dict(_cq("Later Class Quest", 30, 11), req=28)}
+    L, ns = boot_with_steps("z400 a100 c100 t100 z400 k1 a680 t680 a681 t681", quests)
+    ns.qdb.classKey = L.eval("{[680] = 1, [681] = 1}")   # (both key ones: the data's classKey)
+    L.execute("MOCK.lvl = 26; MOCK.px, MOCK.py = 0.90, 0.90")
+    ns.GuideInvalidate()
+    assert ns.ClassFirst() and not ns.ClassFirstChosen()
+    first = ns.GuideSteps(1)[1]
+    assert first.st.q == 680 and first.why == "your class quests first"
+    # none open now: the route meanwhile, said nowhere
+    L.execute("MOCK.done[680] = true")
+    ns.GuideInvalidate()
+    assert ns.GuideSteps(1)[1].st.q == 100 and ns.ClassFirst()
+    assert not any("Class quests first" in m for m in L.eval("MOCK.chat").values())
+    from tests.test_next_box import rows, plain
+    asked(L, ns)
+    assert not any(plain(r.text or r.title or "").startswith("Waiting: Class quests") for r in rows(L, ns))
+    # turned off, it stays off; turned on, it's yours
+    ns.SetClassFirst(False, True)
+    assert not ns.ClassFirst()                                      # (kept as false: nil is the default's on)
+    ns.ClassCommand("on")
+    assert ns.ClassFirst() and ns.ClassFirstChosen()
+
+
+def test_class_quests_first_puts_the_key_ones_first_and_leaves_the_rest_to_the_route():
+    # 2026-12-16: the ones that teach you a tool first (the data's classKey); an armor quest across the world in the
+    # route's order (the play-through: every class quest first, 2 to 7 h slower to 60 for some classes)
+    quests = {**DB["quests"], 680: _cq("Far Class Quest", 26, 11), 690: _cq("Armor Errand", 26, 11)}
+    L, ns = boot_with_steps("z400 a100 c100 t100 z400 k1 a690 t690 a680 t680", quests)
+    L.execute("MOCK.lvl = 26; MOCK.px, MOCK.py = 0.90, 0.90; ns_key = {[680] = 1}")
+    ns.qdb.classKey = L.eval("ns_key")
+    ns.GuideInvalidate()
+    assert ns.ClassFirst() and ns.ClassKey(680) and not ns.ClassKey(690)
+    first = ns.GuideSteps(1)[1]
+    assert first.st.q == 680 and first.why == "your class quests first"
+    assert first.rule == "classFirst" and first.tier == 3                 # (your plan's tier: GuideOrder.lua's GS.TIER)
+    # the list says which: the key one counts for "the next at level N", the armor quest doesn't
+    got = {x.q: x.key for x in ns.GuideClassQuests().values()}
+    assert got == {690: False, 680: True}
+    L.execute("MOCK.done[680] = true")
+    ns.GuideInvalidate()
+    assert ns.GuideSteps(1)[1].st.q == 100 and ns.ClassNext(26) is None   # (the route first: the armor quest in its turn)
 
 
 def test_a_breadcrumb_you_went_past_is_done():
@@ -1626,6 +1595,9 @@ def test_party_sync_shares_steps_and_says_who_still_needs_the_quest():
       MOCK.log = { { id = 100, title = 'Pacify the Centaur', complete = false, objs = {} } }""")
     ns.GuideInvalidate()
     ns.PartySend(True)
+    assert not list(L.eval("MOCK.sent").values())               # (no plan yet: not "no step", a moment on)
+    ns.GuideSteps(1)                                             # (the guide's pass)
+    ns.PartySend(True)
     sent = list(L.eval("MOCK.sent").values())
     assert sent[-1].startswith("Goldfang>PARTY>G1|c|100|26|100|")              # objectives of 100, level 26, log: 100
     # the fiancee's Goldfang: on another step, without 100 in her log
@@ -1702,6 +1674,12 @@ def test_a_planned_dungeon_run_comes_first_and_points_inside_at_the_entrance():
     assert first.title == "In Wailing Caverns: Deviate Hide · 2/20" and first.where.area == 17
     items = list(ns.DungeonItems().values())
     assert any(i.pill == "planned" for i in items)
+    # (the run's state is the plan's word, as the Next box has it: the guide review's stage 4, 2026-12-17)
+    L.execute("local ns = ...; ns.realPlan = ns.GuidePlan; ns.GuidePlan = function() return { modes = { { kind = 'dungeon', "
+              "state = 'waiting', why = 'only hand-ins left, where the route passes them' } } } end", ns)
+    wc = next(i for i in ns.DungeonItems().values() if i.title == "Wailing Caverns")
+    assert wc.pill == "waiting" and wc.sub.endswith(" · planned: only hand-ins left, where the route passes them")
+    L.execute("local ns = ...; ns.GuidePlan = ns.realPlan", ns)
     ns.DungeonCommand("stop")
 
 
@@ -1955,32 +1933,6 @@ def test_professions_say_when_a_rank_is_due_and_where_to_gather():
     assert rows and rows[0].sub.startswith("~250 up at once")
     items = list(ns.ProfessionItems().values())
     assert any("beasts up to level 24" in (i.sub or "") for i in items)        # skinning 120
-
-
-def test_the_fast_path_leaves_out_slow_quests_but_not_what_a_kept_one_needs():
-    quick = lambda n, **kw: _q(n, 20, 10, xp=2000, mins=4, **kw)
-    quests = {201: quick("Quick A"), 202: quick("Quick B"), 203: quick("Quick C", pre=[204]),
-              204: _q("Slow but Needed", 20, 10, xp=500, mins=30), 205: _q("Slow", 20, 10, xp=500, mins=30)}
-    pool = G.fast_pool(quests)
-    assert 205 not in pool and {201, 202, 203, 204} <= set(pool)
-
-
-def test_the_completionist_does_a_zone_in_chunks_of_levels_and_carries_on_at_60():
-    quests = {300 + i: _q(f"Q{i}", lvl, 10) for i, lvl in enumerate([10, 12, 15, 16, 30, 31])}
-    legs = G.legs_by_level(quests, DB["npcs"], DB["objects"])
-    assert [len(g["quests"]) for g in legs] == [4, 2] and legs[0]["start"] == 10   # 10-16 together, 30-31 later
-    L, ns = boot()
-    L.execute("MOCK.lvl = 60")
-    assert not ns.GuideOn()                      # Levelling, Mount money off: done at 60
-    ns.SetMountMoney(True)
-    assert ns.GuideOn()                          # Mount money carries on after 60 (2026-11-24, the owner: the epic mount)
-    ns.SetMountMoney(False)
-    assert not ns.GuideOn()
-    guide_check = lambda: next(c.detail for c in ns.SelfCheck().values() if c.what == "Leveling guide")
-    assert guide_check().startswith("off at level 60")
-    ns.SetGuidePath("all")
-    assert ns.GuideOn()
-    assert not guide_check().startswith("off")             # 2026-11-22: /gf check agrees (it said "off at level 60")
 
 
 def test_a_hand_in_ready_near_you_comes_first_on_the_route_or_not():
@@ -3035,3 +2987,135 @@ def test_a_step_on_another_continent_is_a_hearth_away_when_your_inn_is_over_ther
       GoldfangDB.travel['{me}'].home = {{ area = 14, x = 52, y = 42, name = 'Razor Hill' }}""")
     ns.GuideInvalidate()
     assert ns.GuideSteps(3)[1].title.startswith("Take the zeppelin to")
+
+
+def test_a_timed_quest_put_first_gets_the_travel_for_it():
+    # (the guide review's stage 5, 2026-12-16: travel was worked out for the route's next step before a timed quest's
+    # objectives went ahead of it, so the box showed travel for a step that was no longer next. Now the travel's worked
+    # out again for the one that's first, when it's a long trip away)
+    quests = {**DB["quests"], 151: _q("Far Away", 26, 11), 152: _q("Against the Clock", 26, 10, obj={"n": [11]}, counts={11: 1},
+                                                                      timer=1800)}
+    L, ns = _travel_boot("z400 a100 c100 t100 z17 a152 c152 t152 a151 t151", quests, {"flight": [10, 11]})
+    L.execute("GoldfangDB.settings.learn = false")
+    for npc in (10, 11):
+        L.execute(f"UnitGUID = function() return 'Creature-0-1-2-3-{npc}-0000ABCD' end; MOCK.fire('TAXIMAP_OPENED')")
+    L.execute("MOCK.px, MOCK.py = 0.50, 0.20")
+    ns.GuideInvalidate()
+    assert ns.GuideSteps(1)[1].st.q == 100                                    # (the route's next, here)
+    L.execute("MOCK.log = { { id = 152, title = 'Against the Clock', complete = false, "
+              "objs = { { text = 'Far Giver slain: 0/1', finished = false } } } }")
+    ns.GuideInvalidate()
+    steps = list(ns.GuideSteps(3).values())
+    assert steps[0].title.startswith("Fly to The Barrens"), [s.title for s in steps]
+    assert steps[1].st.q == 152
+
+def test_a_later_steps_spot_is_picked_from_the_step_before_it_not_from_you():
+    # 2026-12-17, the owner: "I noticed map lines moving yesterday, it was on the big map". Every step's spot was picked
+    # from where you stood, so a later step's camp swapped as you walked and its line on the map with it
+    quests = {**DB["quests"], 106: _q("Raider Trouble", 26, 10, obj={"n": [22]})}
+    npcs = {**DB["npcs"], 22: {"name": "Grim Raider", "min": 25, "max": 26, "zone": 400, "f": None,
+            "spawns": {400: [(24.0, 34.0), (25.0, 35.0), (26.0, 34.5), (74.0, 74.0), (75.0, 75.0), (76.0, 74.5)]}}}
+    L, ns = boot_with_steps("z400 a100 a106 c100 c106 t100 t106", quests, npcs)
+    L.execute("""MOCK.log = {
+      { id = 100, title = 'Pacify the Centaur', complete = false, objs = { { text = 'Galak Scout slain: 3/12', finished = false } } },
+      { id = 106, title = 'Raider Trouble', complete = false, objs = { { text = 'Grim Raider slain: 0/6', finished = false } } } }""")
+    for px, py in ((0.40, 0.45), (0.52, 0.55), (0.30, 0.38)):
+        L.execute(f"MOCK.px, MOCK.py = {px}, {py}")
+        ns.GuideInvalidate()
+        s = ns.GuideSteps(3)
+        assert s[1].title.startswith("Kill Galak Scout")
+        # (the raiders' camp by the scouts, wherever you stand, on the map and in its words: the far camp is nearer you
+        # at 52, 55. Its spot from you stays for the guide's own rules, an objective beside you first)
+        assert (round(s[2].mapWhere.x), round(s[2].mapWhere.y)) == (25, 34), (px, py)
+        assert s[2].sub.endswith("Thousand Needles 25.0, 34.5")
+        pts = ns.GuideMapPoints(1441)
+        assert (round(pts[2].x), round(pts[2].y)) == (25, 34)
+        ns.GuideRetitle()
+        assert ns.GuideSteps(3)[2].sub.endswith("Thousand Needles 25.0, 34.5")
+        assert s[1].mapWhere is None   # (the step you're on: from you)
+    # (anything else that asks where a quest is asks from you: the far camp from 52, 55)
+    L.execute("MOCK.px, MOCK.py = 0.52, 0.55")
+    w = ns.GuideWhere(L.eval("{ k = 'c', q = 106 }"), L.eval("MOCK.log[2]"))
+    assert (round(w.x), round(w.y)) == (75, 74)
+
+
+def test_auto_accept_takes_only_the_accepts_the_guide_shows():
+    # 2026-12-17, the owner's log at 30: 37 quests, auto-accept had taken every route quest a giver had, Cyclonian
+    # 2,700 steps early ("we should establish the loops and take what's needed"): a quest of the route the guide
+    # doesn't list among its steps isn't taken until it does
+    quests = {**DB["quests"], 600: _q("Later On", 26, 21, obj={"n": [20]})}
+    quests.update({700 + k: _q(f"Before It {k}", 26, 10 if k % 2 else 21, obj={"n": [20]}) for k in range(8)})
+    first = " ".join(f"a{700 + k} c{700 + k} t{700 + k}" for k in range(8))
+    L, ns = boot_with_steps(f"z400 a100 c100 t100 {first} z17 a103 t103 z400 a600 c600 t600", quests=quests)
+    ns.GuideInvalidate()
+    shown = {int(q) for s in ns.GuideSteps(8).values() for q in (s.quests or {}).values()}
+    assert 600 not in shown                               # (the Next box's 8 steps: this round's first)
+    assert ns.AutoWanted(100)                            # on show: taken
+    assert ns.GuideHas(600) and not ns.AutoWanted(600)   # the route's, not listed: not now
+    ns.GuideShared.planStrict = False                     # (as before: anything of the route yours to do now)
+    assert ns.AutoWanted(600)
+
+
+def test_a_quest_handed_in_after_youll_be_60_isnt_taken():
+    # 2026-12-17, the owner: "whats the benefit in picking up or doing a quest that we dont hand in": at 59, the next
+    # hand-in covers the XP to 60; a quest whose hand-in is well past it (GS.p60margin steps) isn't taken
+    quests = {**DB["quests"], 601: _q("The Last One", 58, 10, xp=250000), 602: _q("Too Late", 58, 10, xp=5000)}
+    filler = " ".join(f"a{700 + k} t{700 + k}" for k in range(4))
+    quests.update({700 + k: _q(f"Filler {k}", 58, 10, xp=0) for k in range(4)})
+    L, ns = boot_with_steps(f"z400 a601 t601 {filler} a602 t602", quests=quests)
+    L.execute("MOCK.lvl = 59; UnitXP = function() return 0 end")
+    ns.GuideShared.p60margin = 4                      # (the fixture's route: a few steps, not the real route's 300)
+    ns.GuideInvalidate()
+    ns.GuideSteps(8)
+    assert ns.GuidePast60(602) and not ns.GuidePast60(601)
+    ns.GuideInvalidate()
+    assert not any(int(s.st.q) == 602 for s in ns.GuideSteps(8).values())
+    # (not when the route's quests fall short: then it's every quest you need)
+    L.execute("UnitXP = function() return -100000 end")
+    ns.GuideShared.p60key = None
+    ns.GuideInvalidate()
+    ns.GuideSteps(8)
+    assert not ns.GuidePast60(602)
+
+
+def test_an_objectives_place_is_the_nearest_on_foot_when_the_nearest_is_across_a_cliff():
+    # 2026-12-18 in game, the owner under Darkcloud Pinnacle: of Grimtotem Spying's three Document Chests the guide took
+    # the one 184 yards off on the mesa's top (1,598 by the way up), not one 397 off and 562 on foot. When the straight
+    # line to the nearest can't be walked, the walking map picks: the nearest on foot
+    quests = {**DB["quests"], 600: _q("Two Places", 26, 10, obj={"n": [20, 21]}, counts={20: 1, 21: 1})}
+    npcs = {**DB["npcs"], 20: dict(DB["npcs"][20], spawns={400: [(34.0, 40.0)]}),       # (one place each, as a chest's:
+            21: dict(DB["npcs"][21], spawns={400: [(52.0, 40.0)]})}                     # the scout 78 yards off, the spy 130)
+    L, ns = boot_with_steps("z400 a600 c600 t600", quests=quests, npcs=npcs)
+    L.execute("MOCK.log = { { id = 600, title = 'Two Places', complete = false, objs = { "
+              "{ text = 'Galak Scout slain: 0/1', finished = false }, { text = 'Grimtotem Spy slain: 0/1', finished = false } } } }")
+    ns.GuideInvalidate()
+    w = ns.GuideWhere(L.table_from({"k": "c", "q": 600}), None)
+    assert w.x < 36 and w.x > 30                                       # (the Galak Scouts: nearest in a line)
+    L.eval("""function(ns)
+      ns.WorldOf = function(map, x, y) return 1, x * 1000, y * 1000 end
+      ns.WalkLineOpen = function(c, an, aw, bn, bw) assert(an and aw and bn and bw); return false end   -- (a cliff)
+      ns.WalkFrom = function(c, n, w, pts) assert(n and w); local out = {}
+        for k, p in ipairs(pts) do out[k] = (p[1] < 400) and 3000 or 400 end   -- (the scouts 3,000 on foot, the spy 400)
+        return out end
+    end""")(ns)
+    ns.GuidePickReset()
+    ns.GuideInvalidate()
+    ns.GuideShared.pickNow = True                                      # (the step you're on: the guide's first)
+    w = ns.GuideWhere(L.table_from({"k": "c", "q": 600}), None)
+    assert w.x > 30                                                    # (the search runs a frame at a time: meanwhile in a line)
+    import math
+    ns.WalkPump(math.inf)
+    w = ns.GuideWhere(L.table_from({"k": "c", "q": 600}), None)
+    assert abs(w.x - 52.0) < 0.5 and abs(w.y - 40.0) < 0.5            # (the spy: nearest on foot)
+
+
+def test_the_quest_item_button_never_works_out_the_steps_itself():
+    # 2026-12-18, the owner's Details > Speed: "Quest item button" 215 ms at login, the bags' first update asking for the
+    # steps before the guide's first pass had finished, so a whole pass ran in that frame. It reads the plan as it is
+    L, ns = boot_with_steps("z400 a100 c100 t100")
+    ns.GuideInvalidate()
+    before = ns.GuidePlan().id
+    ns.UpdateGuideButtons()
+    assert ns.GuidePlan().id == before            # (no pass of its own)
+    ns.GuideSteps(1)                              # (the pass, as the guide runs it: the buttons then, Guide.lua's changed)
+    assert ns.GuidePlan().id == before + 1

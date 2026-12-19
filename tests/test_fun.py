@@ -257,6 +257,9 @@ def test_a_level_up_says_its_time_and_gold_and_counts_for_trophies():
 
 def test_ranked_row_and_news_at_login():
     L, ns = boot()
+    # (no crowd yet: no ranked row, 2026-12-18, the owner: "hide social features")
+    assert not any(str(x.title).startswith("Ranked") for x in ns.TrophyItems().values())
+    L.execute("GoldfangDB.settings.socialAlways = true")                 # (asked for: shown as before)
     items = list(ns.TrophyItems().values())
     # (under the tiles, after today's bounty since 2026-12-11)
     ranked = next(x for x in items[1:3] if x.title == "Ranked seasons")
@@ -400,3 +403,15 @@ def test_the_companion_row_can_be_hidden_and_brought_back():
     # another copy window (the brag card) has no such button
     ns.Brag()
     assert not L.execute("return GoldfangCopyWindow.extra:IsShown()")
+
+
+def test_rankings_show_once_there_is_a_crowd():
+    # 2026-12-18, the owner: "hide social features" until there's a crowd: this week's spread with CROWD_MIN players at
+    # your level band, or another Goldfang player in your guild's goal or your party's race
+    L, ns = boot()
+    L.execute("""local ns = ...
+      ns.data.plan = ns.data.plan or {}
+      ns.data.plan.compare = { [ns.PlayerName()] = { gph = 50000, pct = 62, band = '20-29', players = 3 } }""", ns)
+    assert not ns.SocialCrowd() and ns.CompareText() is None          # (three others: not a ranking yet)
+    L.execute("local ns = ...; ns.data.plan.compare[ns.PlayerName()].players = 12", ns)
+    assert ns.SocialCrowd() and "more than 62%" in ns.CompareText()[0]   # (the words, and the row)

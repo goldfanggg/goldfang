@@ -13,8 +13,9 @@ the data's key, so the next export takes it as it does any cached route.
 Without tools/playthrough.py (the packaged companion: it stays on the owner's PC) there's nothing to judge by: the
 route is built at once, as before.
 
-    python -m wowgold.routeguard <pending.pkl>      (started by start(), at most once a day; a log in
-                                                     <route_cache>/guard.log)
+    python -m wowgold.routeguard <pending.pkl> [--no-money]   (started by start(), at most once a day; a log in
+                                                     <route_cache>/guard.log; --no-money: played with Mount money
+                                                     off, as before 2026-12-16)
 """
 from __future__ import annotations
 
@@ -29,18 +30,30 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PLAYTHROUGH = ROOT / "tools" / "playthrough.py"
-# the races played through (each side's two, as the owner's rule for route changes): faction, race
-RACES = (("H", "Orc"), ("H", "Scourge"), ("A", "Human"), ("A", "NightElf"))
+# the races played through: faction, race. Every race (2026-12-17, the owner: "do all races, don't leave it for chance":
+# with each side's two, the Horde solo route of 0.29.99's check was taken with a Tauren an hour later to 25, found only
+# by playing the other races after)
+RACES = (("H", "Orc"), ("H", "Scourge"), ("H", "Tauren"), ("H", "Troll"),
+         ("A", "Human"), ("A", "NightElf"), ("A", "Dwarf"), ("A", "Gnome"),
+         # (and the Skyborne, Forever's new race on both sides: 2026-12-18, the owner, "yes add skyborne and test all
+         # classes"; the play-through's names for it, one a side)
+         ("H", "SkyborneH"), ("A", "SkyborneA"))
 LOCK_HOURS = 2   # a guard still running after this is taken for dead
 # at most one a day (2026-11-27, the owner: "make it run once a day"): your quest times change as you play, so the data's
 # key moved every hour and a ~30-minute build ran in the background each time; the route of before is kept meanwhile
 EVERY_HOURS = 24
-PARALLEL = 4     # play-throughs at once (~1 core and ~90 s each)
+PARALLEL = 8     # play-throughs at once (~1 core and ~90 s each; 8 since every race is played, 2026-12-17)
 # the planner's other ways played too, each faction's (2026-12-03, the owner: "mitigate the risk": the guard played only
 # its pick, and below its pick the planner's order doesn't follow the play-through's, tools/route_explore.py, so a
 # rebuild whose pick is slower could miss a quicker way): up to ALT_PLAY besides its pick, the quickest by its measure
 # of each selection first, each played by its own side's two races (4 ways: 16 play-throughs more, ~6 minutes)
 ALT_PLAY = 4
+# combined routes (2026-12-17, the owner: "yes add the combined routes to the route check"): the kept route to a level,
+# then the new route from where it reaches that level, played as alternatives (alt_H_m50, solo_H_m50) by every race of
+# the side. The Horde solo route's rebuild was behind the kept one at every band to 50 and 6.6 h ahead at 50-60, where
+# the kept one runs out of quests and grinds: the kept route's start and the new route's end. At each of these levels
+SPLICE_LEVELS = (40, 45, 50, 55)
+SPLICE_AHEAD = 30   # hand-ins: a cut is where the median level of the next this many reaches the level
 # the solo route (Group quests off: "H.solo") judged on its own, by its own play (Group quests off), and its planner's
 # other ways played too (ALT_PLAY of them, "solo_H_0"...): it's kept or taken whatever the levelling route's verdict, and
 # the levelling route whatever the solo route's (2026-12-07: the solo route's removal-walk selection was 9-10 h quicker
@@ -49,6 +62,10 @@ ALT_PLAY = 4
 # Each route still replaces the one before only when none of its races reaches 25 or 60 later. False: as before, the
 # faction's routes taken or kept together, the new route's solo route with every levelling alternative
 SOLO_APART = True
+# the races played with Mount money on (2026-12-16, the guide review's stage 1: the game's default is Mount money on,
+# Common.lua's ns.MountMoney since 2026-12-14, and the guard played every route with it off, so it judged a player few
+# are; the same runs as before, so the check takes about as long). False (--no-money): with it off, as before
+MONEY = True
 
 
 def available() -> bool:
@@ -160,6 +177,64 @@ def alt_name(fac: str, i: int) -> str:
     return f"alt_{fac}_{i}"
 
 
+def _ids(tok: str) -> list:
+    return [int(x) for x in tok[1:].replace("|", "+").split("+") if x.isdigit()]
+
+
+def splice_at(steps: str, quests: dict, level: int):
+    """the index of the zone token (z) where a route reaches level: the first after which the median level of the next
+    SPLICE_AHEAD hand-ins is level or more (the route's own order: a hub's hand-ins at about your level); None if
+    never"""
+    toks = steps.split()
+    turn = [(i, (quests.get(q) or {}).get("lvl") or 0) for i, t in enumerate(toks) if t[0] == "t"
+            for q in _ids(t)[:1]]
+    k = 0   # (the first hand-in after the zone token)
+    for i, t in enumerate(toks):
+        while k < len(turn) and turn[k][0] <= i:
+            k += 1
+        if t[0] != "z":
+            continue
+        ahead = sorted(lv for _, lv in turn[k:k + SPLICE_AHEAD])
+        if len(ahead) >= SPLICE_AHEAD // 2 and ahead[(len(ahead) - 1) // 2] >= level:   # (the lower middle)
+            return i
+    return None
+
+
+def splice(old: str, new: str, quests: dict, level: int):
+    """old's steps to where it reaches level, then new's from where it does (splice_at), less what old's part already
+    did (a quest taken, its objectives, its hand-in: each once). A quest old's part took whose hand-in new's part
+    hasn't: old's own steps for it, in old's order with their zones, first. None when either never reaches level or the
+    result is old or new"""
+    i, j = splice_at(old, quests, level), splice_at(new, quests, level)
+    if i is None or j is None:
+        return None
+    a, b, rest = old.split()[:i], new.split()[j:], old.split()[i:]
+    done = {(t[0].replace("p", "a"), q) for t in a if t[0] in "acpt" for q in _ids(t)}
+    taken = {q for k, q in done if k == "a"} - {q for k, q in done if k == "t"}
+
+    def keep(t, have):
+        if t[0] not in "acpt":
+            return t
+        ids = [q for q in _ids(t) if (t[0].replace("p", "a"), q) not in have]
+        if not ids:
+            return None
+        return t if len(ids) == len(_ids(t)) else t[0] + "+".join(map(str, ids))
+    tail = [x for x in (keep(t, done) for t in b) if x]
+    later = {q for t in tail if t[0] == "t" for q in _ids(t)}
+    orphan = taken - later
+    carry, zone = [], None
+    for t in rest:   # (old's steps for what old's part took and new's part never hands in)
+        if t[0] == "z":
+            zone = t
+        elif t[0] in "ct" and any(q in orphan for q in _ids(t)):
+            ids = [q for q in _ids(t) if q in orphan]
+            if zone and (not carry or zone not in carry[-2:]):
+                carry.append(zone)
+            carry.append(t if len(ids) == len(_ids(t)) else t[0] + "+".join(map(str, ids)))
+    out = " ".join(a + carry + tail)
+    return None if out in (old, new) else out
+
+
 def solo_alt_name(fac: str, i: int) -> str:
     return f"solo_{fac}_{i}"
 
@@ -186,6 +261,14 @@ def alternatives(ways: list, chosen) -> list:
     return out
 
 
+def playthrough_argv(race: str, path, money: bool | None = None) -> list:
+    """the play-through's command for one race on one Quests.lua: a warrior to 60 on the levelling path, with Mount
+    money on unless money (default MONEY) is False (2026-12-16, the guide review's stage 1: the default player)"""
+    money = MONEY if money is None else money
+    return ([sys.executable, str(PLAYTHROUGH), race, "warrior", "60", "--steps=9000", "--path=levelling",
+             f"--data={path}", "--camps", "--field"] + (["--money"] if money else []))
+
+
 def play(files: dict, out: Path) -> dict:
     """{(name, race): parse()} for each Quests.lua in files ({name: path}), PARALLEL at a time"""
     jobs = [(name, race, path) for name, path in files.items() for race in races_of(name)]
@@ -195,9 +278,8 @@ def play(files: dict, out: Path) -> dict:
         while jobs and len(live) < PARALLEL:
             name, race, path = jobs.pop(0)
             f = open(out / f"p_{name}_{race}.txt", "w", encoding="utf-8")
-            p = subprocess.Popen([sys.executable, str(PLAYTHROUGH), race, "warrior", "60", "--steps=9000",
-                                  "--path=levelling", f"--data={path}", "--camps", "--field"],
-                                 cwd=str(ROOT), stdout=f, stderr=subprocess.STDOUT, creationflags=flags)
+            p = subprocess.Popen(playthrough_argv(race, path), cwd=str(ROOT), stdout=f, stderr=subprocess.STDOUT,
+                                 creationflags=flags)
             live.append((name, race, p, f))
         time.sleep(2)
         for item in list(live):
@@ -340,7 +422,7 @@ def judge(db: dict, render=None) -> dict:
     finally:
         G.ROUTE_ALTS = None
     mins = {str(q): (x.get("est"), x.get("mins"), x.get("kxp")) for q, x in (inner.get("quests") or {}).items()}
-    verdict = {"key": key, "built_s": round(time.time() - t0)}
+    verdict = {"key": key, "built_s": round(time.time() - t0), "money": MONEY}   # (played with Mount money on or off)
     # (an alternative is the new route with another levelling route; only where the faction has a solo route of its
     # own: without one the solo play is the levelling route, and the solo route would change with it)
     alts, alt_info = {}, {}
@@ -355,6 +437,23 @@ def judge(db: dict, render=None) -> dict:
             for i, w in enumerate(alternatives(ws, new[fac])):
                 alts[alt_name(fac, i)] = dict(new, **{fac: w["steps"]})
                 alt_info[alt_name(fac, i)] = {k: w[k] for k in ("h", "pick", "trim", "tail")}
+    # combined routes: the kept route to SPLICE_LEVELS, the new route after (alt_H_m50, solo_H_m50; the levelling route's
+    # only where the faction has a solo route of its own, as the planner's ways above)
+    qs = inner.get("quests") or {}
+    for fac in sorted(k for k in new if "." not in k):
+        pairs = []
+        if fac + ".solo" in new and fac in old and old[fac] != new[fac]:
+            pairs.append((alt_name, fac, old[fac], new[fac]))
+        if SOLO_APART and solo_of(old, fac) and solo_of(old, fac) != solo_of(new, fac):
+            pairs.append((solo_alt_name, fac + ".solo", solo_of(old, fac), solo_of(new, fac)))
+        for namer, key, o_s, n_s in pairs:
+            seen = set()
+            for lv in SPLICE_LEVELS:
+                s = splice(o_s, n_s, qs, lv)
+                if s and s not in seen:
+                    seen.add(s)
+                    alts[namer(fac, f"m{lv}")] = dict(new, **{key: s})
+                    alt_info[namer(fac, f"m{lv}")] = {"h": None, "pick": None, "trim": None, "tail": None, "splice": lv}
     if new == old and not alts:
         verdict["result"] = "same route"
         chosen = new
@@ -383,7 +482,9 @@ def judge(db: dict, render=None) -> dict:
                              f"new route for {', '.join(took)}; kept the rest: slower for a race" if took else
                              "kept the route: the new one is slower for a race")
         for fac, v in sorted(verdict["factions"].items()):
-            if v.startswith("alt_") or v.startswith("solo_"):
+            if (v.startswith("alt_") or v.startswith("solo_")) and alt_info[v].get("splice"):
+                verdict["result"] += f"; {fac}: the kept route to {alt_info[v]['splice']}, then the new one"
+            elif v.startswith("alt_") or v.startswith("solo_"):
                 w = alt_info[v]
                 verdict["result"] += (f"; {fac}: another of the planner's ways (selection {w['pick']}, trim {w['trim']}, "
                                       f"{'with' if w['tail'] else 'without'} the tail; {w['h']:.1f} h by its measure)")
@@ -396,7 +497,10 @@ def judge(db: dict, render=None) -> dict:
 
 
 def main(argv) -> int:
-    pkl = Path(argv[0])
+    global MONEY
+    if "--no-money" in argv:   # (Mount money off, as the guard played before 2026-12-16)
+        MONEY = False
+    pkl = Path(next(a for a in argv if not a.startswith("--")))
     folder = pkl.parent
     lk = _lock(folder)
     lk.write_text(f"{os.getpid()} {time.time():.0f} judging", encoding="utf-8")

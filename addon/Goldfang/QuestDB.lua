@@ -166,6 +166,26 @@ function ns.QuestChainNext(id)
 	end
 	return N_(rowField(raw, 9))
 end
+-- the XP it gives (ns.Quest(id).gx, Forever's own, else .xp), read from its row, or 0 (the guide's past-60 rule asks of
+-- each hand-in left on the route: GuideRoute.lua's GS.Past60)
+function ns.QuestXPOf(id)
+	local raw = db().quests[id]
+	if type(raw) ~= "string" then
+		local Q = ns.Quest(id)
+		return Q and (Q.gx or Q.xp) or 0
+	end
+	return N_(rowField(raw, 17)) or N_(rowField(raw, 11)) or 0
+end
+-- its class and race masks (ns.Quest(id).cls, .races), read from its row (the class quests' list asks of each of the
+-- route's steps: 2026-12-16)
+function ns.QuestClassRaces(id)
+	local raw = db().quests[id]
+	if type(raw) ~= "string" then
+		local Q = ns.Quest(id)
+		return Q and Q.cls, Q and Q.races
+	end
+	return N_(rowField(raw, 15)), N_(rowField(raw, 18))
+end
 -- the first id in "n,n" (ids' first: the first that's a number), or nil
 local function firstId(part)
 	for v in part:gmatch("[^,]+") do
@@ -771,6 +791,7 @@ local function me()
 	end
 	return myRace, myClass
 end
+ns.MeReset = function() myRace, myClass = nil, nil end   -- (tests: another race or class)
 
 -- the professions quests ask for, by skill line (the quest data's requiredSkill), as the skills list names them
 local SKILL_LINES = { [129] = "First Aid", [164] = "Blacksmithing", [165] = "Leatherworking", [171] = "Alchemy", [182] = "Herbalism",
@@ -798,6 +819,7 @@ function ns.QuestEligible(q, level)
 	if q.cls and q.cls > 0 and class and not has(q.cls, class) then return false end
 	-- the other faction's quests (an account with both has both in Quests.lua): race mask, bit = race id
 	if q.races and q.races > 0 and race and not has(q.races, race) then return false end
+	if ns.NotYourStart and ns.NotYourStart(q) then return false end   -- (below: it loads after)
 	if ns.QuestDone(q.id) or ns.QuestInLog(q.id) then return false end
 	if q.skill and not hasSkill(q.skill, q.skillRank) then return false end
 	for _, p in ipairs(q.pre or {}) do if not ns.QuestDone(p) then return false end end
@@ -903,6 +925,45 @@ local function otherRacesStart(q)
 	return mask ~= nil and not ns.RaceIn(mask)
 end
 ns.OtherRacesStart = otherRacesStart   -- (the class quests' list too: Guide.lua's ns.GuideClassQuests)
+-- ...and one that isn't yours for it: no races of its own, or a class quest (the data has a class chain's later quests
+-- for the whole side, its first for the race whose starting zone it's in: Agamand Heirlooms in Brill, the Undead
+-- warrior's, was on an Orc warrior's list). Where the quest names your race and isn't a class quest, it's yours to take
+-- if you're there. The one rule for "whose quest is it" the class list, the route and QuestEligible read (2026-12-16, the
+-- guide review: Zephras Isle's quests, Skyborne only in the game, had no race and were a Tauren's to take)
+-- (a class quest's races said only when they're the whole side's: one for the Tauren alone, given in Durotar, is the
+-- Tauren's. Call of Fire, 2026-12-16)
+local SIDE_RACES = { H = { 2, 5, 6, 8 }, A = { 1, 3, 4, 7 } }
+local function wholeSide(mask)
+	for _, r in ipairs(SIDE_RACES[ns.Side and ns.Side() or "H"] or {}) do
+		if not has(mask, r) then return false end
+	end
+	return true
+end
+-- the quests before one in its chain, as the guide's route has them (Goldfang_Guide's GS.before, read from the route's
+-- accepts as it's parsed: the quests' rows read again for this were +30 ms at login, 2026-12-16's speed check), or nil
+local function classBefore(q)
+	local GS = ns.GuideShared
+	local b = GS and GS.before and GS.before[q]
+	return type(b) == "number" and { b } or b
+end
+local function notYours(q, depth)
+	if not q then return false end
+	local raceless = not (q.races and q.races > 0)
+	if not raceless and not (q.cls and q.cls > 0 and wholeSide(q.races)) then return false end
+	if otherRacesStart(q) then return true end
+	-- (a class quest for the whole side whose chain begins with another race's: Ironband's Compound, given in Ironforge,
+	-- after Tormus Deepforge, the Dwarf's and Gnome's; a Night Elf warrior's play-through did it. Yours if any quest
+	-- before it is: chains your race's first quest leads into too)
+	if not (q.cls and q.cls > 0) or (depth or 0) > 8 then return false end
+	local before = classBefore(q.id)
+	if not before then return false end
+	for _, p in ipairs(before) do
+		local P = ns.Quest(p)
+		if P and not (P.races and P.races > 0 and not ns.RaceIn(P.races)) and not notYours(P, (depth or 0) + 1) then return false end
+	end
+	return true
+end
+function ns.NotYourStart(q) return notYours(q, 0) end
 
 -- quests you could pick up: {here = in this zone, other = elsewhere around your level}, by level. The ones here are
 -- cached (it looks at every quest; the map pins ask often): until a quest is accepted, turned in or abandoned, or you
@@ -1042,14 +1103,13 @@ local function levelColor(lvl, level)
 	return d >= 5 and RED or d >= 3 and ORANGE or d >= -2 and YELLOW or d >= -8 and GREEN or GREY
 end
 
--- its place in Goldfang's own route (Quests.lua), or nil: the guide skips it. (Packed as the files load, below: the
--- route's ~1,600 quests a table slot each were ~80 KB; 2026-12-07 memory pass)
+-- its place on the route the guide follows for you, or nil: the guide skips it (Goldfang_Guide's GuideRouteAt; nil with
+-- the guide's addon turned off). 2026-12-16: it read an older route order shipped beside the route
 function ns.GuideOrder(id)
-	local g = ns.qdb and ns.qdb.guide
-	local v = g and g[id]
-	return v and tonumber(v) or nil
+	return ns.GuideRouteAt and ns.GuideRouteAt(id) or nil
 end
-if ns.qdb and ns.PackNumbers then ns.qdb.guide = ns.PackNumbers(ns.qdb.guide) end
+-- (an older Quests.lua still has the order the route replaced: let it go, ~80 KB)
+if ns.qdb then ns.qdb.guide = nil end
 
 local function questRow(q, level, sub, rate)
 	local gold = q.gv or q.money

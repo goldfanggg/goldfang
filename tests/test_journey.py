@@ -193,7 +193,9 @@ def test_the_guard_plays_the_planners_other_ways_and_takes_the_quickest_not_slow
             {"h": 11.5, "pick": 0, "trim": 1.0, "tail": True, "steps": "d"},
             {"h": 11.2, "pick": 1, "trim": 0.7, "tail": True, "steps": "b"}]       # (the same steps as another: once)
     assert [w["steps"] for w in RG.alternatives(ways, "chosen")] == ["b", "c", "a", "d"]   # each selection's first
-    assert RG.races_of("alt_H_0") == ["Orc", "Scourge"] and RG.races_of("new") == ["Orc", "Scourge", "Human", "NightElf"]
+    assert RG.races_of("alt_H_0") == ["Orc", "Scourge", "Tauren", "Troll", "SkyborneH"]   # (every race: 2026-12-17, the owner)
+    assert RG.races_of("new") == ["Orc", "Scourge", "Tauren", "Troll", "Human", "NightElf", "Dwarf", "Gnome", "SkyborneH",
+                                  "SkyborneA"]   # (the Skyborne too, 2026-12-18)
     old, new = {"H": "o", "H.solo": "os"}, {"H": "n", "H.solo": "ns"}
     alts = {"alt_H_0": {"H": "x", "H.solo": "ns"}, "alt_H_1": {"H": "y", "H.solo": "ns"}}
 
@@ -230,11 +232,11 @@ def test_the_guard_plays_the_planners_other_ways_and_takes_the_quickest_not_slow
     # route's verdict
     salts = dict(alts, solo_H_0={"H": "n", "H.solo": "s0"}, solo_H_1={"H": "n", "H.solo": "s1"})
     r = res({"old": (100, 100), "new": (101, 101)}, solo_new=101.0)
-    r.update({("solo_H_0", x): {"reached": True, "hours": 99.0, "at25": 18.0} for x in ("Orc", "Scourge")})
-    r.update({("solo_H_1", x): {"reached": True, "hours": 98.0, "at25": 18.5} for x in ("Orc", "Scourge")})
+    r.update({("solo_H_0", x): {"reached": True, "hours": 99.0, "at25": 18.0} for x in RG.races_of("solo_H_0")})
+    r.update({("solo_H_1", x): {"reached": True, "hours": 98.0, "at25": 18.5} for x in RG.races_of("solo_H_1")})
     steps, said = RG.pick(old, new, r, salts)
     assert said == {"H": "old", "H.solo": "solo_H_0"} and steps == {"H": "o", "H.solo": "s0"}
-    assert RG.races_of("solo_H_0") == ["Orc", "Scourge"]
+    assert RG.races_of("solo_H_0") == ["Orc", "Scourge", "Tauren", "Troll", "SkyborneH"]
     # (a solo route the same as the levelling route chosen isn't filed twice: the game takes the levelling route then)
     steps, _ = RG.pick(old, new, r, dict(salts, solo_H_0={"H": "n", "H.solo": "o"}))
     assert steps == {"H": "o"}
@@ -665,6 +667,37 @@ def test_the_route_guard_runs_at_most_once_a_day(tmp_path, monkeypatch):
     assert RG.start(db) and started                                       # a day on: yes
 
 
+def test_the_route_guard_plays_the_default_player_mount_money_on(tmp_path, monkeypatch):
+    # 2026-12-16, the guide review's stage 1: the game's default is Mount money on (Common.lua's ns.MountMoney), and the
+    # guard played every route with it off; now on, the same runs, and --no-money plays it off as before
+    from wowgold import routeguard as RG
+    assert RG.MONEY is True
+    argv = RG.playthrough_argv("Orc", tmp_path / "Quests_new.lua")
+    assert argv[2:5] == ["Orc", "warrior", "60"] and "--path=levelling" in argv and "--money" in argv
+    assert f"--data={tmp_path / 'Quests_new.lua'}" in argv
+    assert "--money" not in RG.playthrough_argv("Orc", "q.lua", money=False)
+    # (play: one run for each race of each file, as before, every one with Mount money on)
+    seen = []
+
+    class Done:
+        def poll(self):
+            return 0
+    monkeypatch.setattr(RG.subprocess, "Popen", lambda a, **k: seen.append(a) or Done())
+    monkeypatch.setattr(RG.time, "sleep", lambda s: None)
+    RG.play({"old": "a.lua", "new": "b.lua", "alt_H_0": "c.lua"}, tmp_path)
+    assert len(seen) == 10 + 10 + 5 and all("--money" in a for a in seen)   # (every race; a side's own for its alternative)
+    # (--no-money on the command line: off, for this run)
+    monkeypatch.setattr(RG, "judge", lambda db, render=None: {"money": RG.MONEY})
+    monkeypatch.setattr(RG, "release_render", lambda: None)
+    import pickle
+    pkl = tmp_path / "pending.pkl"
+    pkl.write_bytes(pickle.dumps({}))
+    monkeypatch.setattr(RG, "MONEY", True)   # (put back after the test, whatever main sets)
+    RG.main([str(pkl), "--no-money"])
+    assert RG.MONEY is False and '"money": false' in (tmp_path / "guard.log").read_text(encoding="utf-8")
+    assert "--money" not in RG.playthrough_argv("Orc", "q.lua")
+
+
 def test_a_factions_own_settings_hold_while_its_route_is_built_and_no_longer(monkeypatch):
     # 2026-11-28, the play-through, the Horde at 25-40: a zeppelin and a flight each way for a quest or two at a time;
     # the Horde's journey counts a one-quest trip as small and crosses the sea only when it's twice as good
@@ -874,3 +907,21 @@ def test_the_route_is_built_with_the_databases_own_zone_sizes_in_any_process(mon
     db = dict(DB, quests={q: dict(x) for q, x in DB["quests"].items()}, yards={"Thousand Needles": (1234.0, 987.0)})
     G.build_steps(db, ("H",))
     assert seen == [(1234.0, 987.0)]
+
+
+def test_the_route_check_plays_the_kept_route_to_a_level_then_the_new_one(monkeypatch):
+    # 2026-12-17, the owner: "yes add the combined routes to the route check": the Horde solo route's rebuild was
+    # behind the kept one at every band to 50 and ahead at 50-60, where the kept one ran out of quests
+    from wowgold import routeguard as RG
+    monkeypatch.setattr(RG, "SPLICE_AHEAD", 2)
+    qs = {q: {"lvl": lv} for q, lv in ((1, 10), (2, 10), (3, 20), (4, 20), (5, 30), (6, 30), (7, 30), (9, 30))}
+    old = "z1 a1 t1 a2 a7 t2 z2 a3 t3 a4 t4 z3 a5 t5 a6 t6 z4 c7 t7"
+    new = "z1 a1 t1 z5 a3 t3 a4 t4 a2 t2 a9 t9 z6 a5 t5"
+    assert RG.splice_at(old, qs, 20) == 6 and RG.splice_at(new, qs, 20) == 3   # (the zone before hand-ins of 20)
+    assert RG.splice_at(old, qs, 40) is None
+    s = RG.splice(old, new, qs, 20)
+    # (old's to 20; then Quest 7, taken there and handed in only on old's way: old's steps for it, with its zone; then
+    # new's from 20, less what old's part did: Quest 2)
+    assert s == "z1 a1 t1 a2 a7 t2 z4 c7 t7 z5 a3 t3 a4 t4 a9 t9 z6 a5 t5", s
+    assert RG.splice(old, old, qs, 20) is None                                  # (the same route: nothing to play)
+    assert RG.races_of("solo_H_m50") == ["Orc", "Scourge", "Tauren", "Troll", "SkyborneH"]   # (its side's races, as the others)

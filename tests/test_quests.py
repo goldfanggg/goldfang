@@ -190,12 +190,12 @@ def test_the_minimap_shows_only_the_current_steps_quest_spots_in_orange():
     mini = ("local t = {} for _, f in ipairs(MOCK.frames) do if f._parent == Minimap and f._shown and f.pin then"
             " t[#t+1] = f end end return t")
     L.execute("local ns = ...; ns.GuideOn = function() return true end;"
-              " ns.GuideSteps = function() return { { quests = { 101 } } } end", ns)
+              " ns.GuidePlan = function() return { steps = { { quests = { 101 } } } } end", ns)   # (the plan it reads)
     ns.MiniStepQuests(); ns.RefreshPins()
     shown = list(L.execute(mini).values())
     assert not any(f.pin.kind == "obj" for f in shown)              # another quest's step: its spots stay off
     assert any(f.pin.kind == "turnin" for f in shown)               # (hand-ins are their own icon: kept)
-    L.execute("local ns = ...; ns.GuideSteps = function() return { { quests = { 100 } } } end", ns)
+    L.execute("local ns = ...; ns.GuidePlan = function() return { steps = { { quests = { 100 } } } } end", ns)
     ns.MiniStepQuests(); ns.RefreshPins()
     objs = [f for f in L.execute(mini).values() if f.pin.kind == "obj"]
     assert objs and all(f.pin.q == 100 for f in objs)
@@ -225,8 +225,10 @@ def test_quests_ranked_by_gold_per_xp_and_the_best_on_today():
 def test_guide_route_marks_quests_and_can_sort_them():
     # 2026-11-15 "guide pick": the guide's route does Elsewhere (103) then Pacify (100); quest IDs only, no guide text.
     # The guide isn't named anywhere in game ("remove any wording of zygor")
-    db = {**DB, "guide": {103: 1, 100: 2}}
-    assert "G[103]=1" in QD.render(db, 0) and "G[100]=2" in QD.render(db, 0)
+    # (2026-12-16: the route the guide follows for you, Goldfang_Guide's GuideRouteAt; an older order shipped beside it,
+    # ns.qdb.guide, went: 707 of its quests on neither levelling route)
+    db = {**DB, "maps": {400: 1441, 17: 1413}, "steps": {"H": "z17 a103 t103 z400 a100 c100 t100"}}
+    assert "ns.qdb.guide" not in QD.render(db, 0)
     L, ns = load_addon(DATA, setup=OPP_SETUP + SETUP)
     L.eval("loadstring")(QD.render(db, 0), "@Quests.lua")("Goldfang", ns)
     L.execute("MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')")

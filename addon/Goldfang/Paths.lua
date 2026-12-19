@@ -358,13 +358,27 @@ local FIRST_AT_ONCE = 2000   -- walked stretches: a map's first graph with more 
 local bigAt = {}             -- map -> { v, big }: whether its first graph waits, by its version
 local partyAt = {}  -- map -> when your party's routes there last changed
 local builds = 0    -- (tests)
+-- A square's neighbours (adj[square]): one is the square itself (a number under CELLS), two are packed in one number
+-- (CELLS * (first + 1) + second), three or more a list. Most walked squares have one or two: a list each was ~2 MB for
+-- a well-walked map (2026-12-16, the speed check's stress session: Thousand Needles' graph, kept as one of the two
+-- maps used last); a square with none isn't in adj, so "adj[c]" still says whether it's been walked
+local CELLS = GRID * GRID
+local function addNb(adj, a, b)
+	local v = adj[a]
+	if v == nil then adj[a] = b
+	elseif type(v) == "number" then
+		if v < CELLS then adj[a] = CELLS * (v + 1) + b
+		else adj[a] = { math.floor(v / CELLS) - 1, v % CELLS, b } end
+	else v[#v + 1] = b end
+end
 -- (pause: a build a frame at a time, ns.WalkPause)
 local function build(m, v, now, pause)
 	local g, n = { at = now, ver = v, adj = {} }, 0
+	local adj = g.adj
 	for k in both(m.e, m.pe) do
 		local a, b = edgeEnds(k)
-		g.adj[a] = g.adj[a] or {}; g.adj[a][#g.adj[a] + 1] = b
-		g.adj[b] = g.adj[b] or {}; g.adj[b][#g.adj[b] + 1] = a
+		addNb(adj, a, b)
+		addNb(adj, b, a)
 		if pause then n = n + 1; pause(n) end
 	end
 	return g
@@ -493,6 +507,7 @@ end
 
 local ROUTE_KEEP = 200
 local ON_ROUTE = 2      -- squares: this close to a route found to the same place, you're on it (its rest is your route)
+local ROUTE_REUSE_FOR = 60   -- seconds: a route found to a place is read along like that this long after it was found
 -- a route's line (below, walkedLine): worked out with its route, a frame at a time as it is, and kept as long as it is
 local walkedLine
 local smoothed = setmetatable({}, { __mode = "k" })   -- route (PathRoute's) -> its line
@@ -555,8 +570,12 @@ local function search(g, s, t, straight)
 			-- (dist() inline: the squares' places worked out once each, the same sums)
 			local adj, gc = g.adj[cur], gs[cur]
 			local cx, cy = floor(cur / GRID), cur % GRID
-			for k = 1, adj and #adj or 0 do
-				local nb = adj[k]
+			local cnt, list = 0, nil   -- (adj: one neighbour, two packed, or a list: addNb)
+			if type(adj) == "number" then cnt = adj < CELLS and 1 or 2 elseif adj then cnt, list = #adj, adj end
+			for k = 1, cnt do
+				local nb
+				if list then nb = list[k] elseif cnt == 1 then nb = adj elseif k == 1 then nb = floor(adj / CELLS) - 1
+				else nb = adj % CELLS end
 				if not closed[nb] then
 					local nx, ny = floor(nb / GRID), nb % GRID
 					local ng = gc + sqrt((cx - nx) ^ 2 + (cy - ny) ^ 2)
@@ -581,7 +600,26 @@ end
 -- later (the map's lines: a function, called once it's found): a route not worked out yet is searched a frame at a time
 -- (ns.WalkLater) and this answers nil, true meanwhile (2026-12-05, the owner's profiler while questing in a camp: the
 -- minimap's legs each searched at once when the steps moved, a kill or a few yards on, ~8 ms a leg in the dry run)
+-- (whether the walking map lets you walk straight from a walked square, its centre, to a place on the map, x and y in
+-- map percent: not when a cliff or a ridge is between them. Where there's no walking map, or the map has no place in
+-- the world, it's taken to)
+local function reachesFrom(map, c, x, y)
+	if not (ns.WalkLineOpen and ns.WorldOf) then return true end
+	local cx, cy = cellPct(c)
+	local ca, an, aw = ns.WorldOf(map, cx / 100, cy / 100)
+	local cb, bn, bw = ns.WorldOf(map, x / 100, y / 100)
+	if not (ca and cb) or ca ~= cb then return true end
+	return ns.WalkLineOpen(ca, an, aw, bn, bw) ~= false
+end
+function ns.PathReachReset() for _, rc in pairs(routes) do rc.reach = nil; rc.r, rc.n, rc.toT = {}, 0, nil end end   -- (tests)
 function ns.PathRoute(map, fx, fy, tx, ty, later)
+	-- (a map you're not on: its graph only if it's already built. The world map open on where a flight lands built
+	-- and kept that map's for the legs after it, ~0.9 MB for a well-walked one, while you were elsewhere; 2026-12-16,
+	-- the speed check's stress session. Its legs are drawn from the walking map instead, Pins.lua's wayLeg)
+	if map and not graphs[map] then
+		local here = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
+		if here and here ~= map then return nil end
+	end
 	local g = map and graph(map)
 	if not g then return nil end
 	local s = cellOf(fx / 100, fy / 100)
@@ -589,10 +627,32 @@ function ns.PathRoute(map, fx, fy, tx, ty, later)
 	if not (s and t) then return nil end
 	local straight = dist(s, t)
 	if straight < MIN_ROUTE then return nil end
+	local t0 = t
 	s, t = snap(g, s, 2), snap(g, t, 3)
 	if not (s and t) or s == t then return nil end
+	-- (a walked square the place snapped to must reach it: not one at a cliff's foot under it. 2026-12-18 in game, the
+	-- owner under Darkcloud Pinnacle, the Document Chest on its top: squares walked at the foot were within the snap,
+	-- the walked route to them taken as the way, and the arrow, the map and the minimap went straight up the cliff,
+	-- where the walking map's way up is 1,600 yards round by the bridges. The walking map's word on the last stretch,
+	-- Walk.lua's WalkLineOpen: false, no walked route)
+	-- (not indoors, where you've walked inside near it: a cave's or a building's way in is the walked route's, the
+	-- walking map's line from outside crossing its walls)
 	local rc = routes[map]
 	if not rc or rc.g ~= g then rc = { g = g, n = 0, r = {} }; routes[map] = rc end
+	-- (once for each square and the place's own square, kept with the map's routes: it was asked every look, the
+	-- arrow's and each of the map's legs, 2026-12-18's speed check)
+	if t ~= t0 then
+		local tx0, ty0 = cellOf(tx / 100, ty / 100)   -- (the place's square: its centre stands for it)
+		local rk = t .. ":" .. t0
+		rc.reach = rc.reach or { n = 0 }
+		local ok = rc.reach[rk]
+		if ok == nil then
+			ok = ns.PathIndoorAt(map, tx, ty) or reachesFrom(map, t, tx, ty)
+			if rc.reach.n >= ROUTE_KEEP then rc.reach = { n = 0 } end
+			rc.reach[rk], rc.reach.n = ok, rc.reach.n + 1
+		end
+		if not ok then return nil end
+	end
 	local key = s .. ":" .. t
 	local hit = rc.r[key]
 	if hit ~= nil then return hit or nil end
@@ -602,6 +662,8 @@ function ns.PathRoute(map, fx, fy, tx, ty, later)
 	-- that fix reduce the amount of things happening if they all read from the same source rather than calculating
 	-- multiple times?")
 	local tail = rc.toT and rc.toT[t]
+	-- (one searched lately: you're walking it. An old one from elsewhere could pass by you heading round, 2026-12-16)
+	if tail and tail.at and (GetTime and GetTime() or 0) - tail.at > ROUTE_REUSE_FOR then tail = nil end
 	if tail and tail.route and #tail.route >= 3 then
 		local r, bi, bd = tail.route, nil, nil
 		for i = 1, #r do
@@ -621,10 +683,15 @@ function ns.PathRoute(map, fx, fy, tx, ty, later)
 	local function found(out)   -- (the newest route to each place: the next squares along it read from it)
 		if not out then return end
 		rc.toT = rc.toT or {}
-		rc.toT[t] = { route = out, sl = {} }
+		rc.toT[t] = { route = out, sl = {}, at = GetTime and GetTime() or 0 }
 	end
 	if later and ns.WalkLater and ns.WalkPause then
-		local job = "path:" .. map .. ":" .. key
+		-- (one search a place, from where you were when it began, and none queued in a fight: the searches wait for the
+		-- fight's end, and the arrow asked from every square you crossed in it, a search each. 2026-12-18, the owner's
+		-- Goldfang Perf: 28 frames of walking searches after every fight's end, ~27 ms each fight, the biggest part of
+		-- Goldfang's there. Straight at it meanwhile, as while any search runs)
+		if ns.InCombat and ns.InCombat() then return nil, true end
+		local job = "path:" .. map .. ":" .. t
 		if not ns.WalkBusy(job) then
 			ns.WalkLater(job, function()
 				local out, n = search(g, s, t, straight)

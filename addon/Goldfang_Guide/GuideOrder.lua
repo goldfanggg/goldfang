@@ -23,9 +23,13 @@ local HUB_NEAR = 150    -- yards: a quest to take this near you comes before obj
 -- (2026-11-25 review, the play-through: 120 left Kharanos's Frostmane Hold and Bitter Rivals at 140-150 yd, and Elwynn's
 -- A Bundle of Trouble at 127, for a step 560 yd off: a town is bigger than 120 yards. 150, not the review's 200: the
 -- play-through to 12 at 200 was ~1 min slower for the Dwarf and 1.5 for the Night Elf than at 150, same for the rest)
+-- (the at-hand limits here and in Leave.lua as a walk's time, farther once you ride, Travel.lua's ns.TravelPace: tried
+-- 2026-12-16, the guide review's stage 6, 14 of 23 race and class pairs slower to 60, a Night Elf druid 1.2 h, a Troll
+-- hunter 0.7, 9 quicker by 0.5 h at most. They stay yards: what they weigh is the route's trip back, not your pace)
 local HANDIN_NEAR = 150   -- yards: a quest ready to hand in this close comes first (you're in town)...
 local HANDIN_DETOUR = 0.3 -- ...or farther, when stopping there on the way to the next step adds this share of that walk
 ns.HANDIN_NEAR = HANDIN_NEAR   -- (the catch-up card's finish part counts its hand-ins as near the same: CatchUp.lua)
+ns.GuideHandinDetour = function(v) HANDIN_DETOUR = v end   -- (the play-through's experiments)
 
 -- (TAKE_NEAR 150 -> 300, 2026-12-03: with RED_GAP 5, 0.1 to 0.4 h quicker to 60 for each of the four races; solo the same)
 local TAKE_FAR, TAKE_NEAR, TAKE_SCAN = 600, 300, 40   -- yards, yards, steps: a quest to take this near first (GuideSteps)
@@ -343,6 +347,8 @@ local function hearthFirst(order, log)
 end
 ns.GuideHearthFirst = hearthFirst   -- (tests)
 ns.GuideHearthFirstSet = function(on) GS.HEARTH_FIRST = on; hfKeep = nil end   -- (tests, the play-through's experiments)
+ns.guideForgets = ns.guideForgets or {}
+table.insert(ns.guideForgets, function() hfKeep = nil end)   -- (a choice you made: Guide.lua's GuideDecided)
 
 -- a held step's words (GuideSteps' held, heldAt): "Seeking Refuge: come back at level 8 (its giver is in the Vile Fin
 -- Muckdweller camp, level 9-10)"; short: "Seeking Refuge at level 8 (Vile Fin Muckdweller camp, level 9-10)"
@@ -480,6 +486,7 @@ function ns.GuideHandinsFirst(order, log, skipped, here, chosen)
 		for _, x in ipairs(first) do
 			moved[x.t] = true; out[#out + 1] = x.t
 			x.t.pullThr = math.max(HANDIN_NEAR, x.y)   -- (held first while you're near it: Visit.lua's hold)
+			x.t.placed = x.y <= HANDIN_NEAR and "handinHere" or "handinWay"   -- (GS.RuleOf)
 			if x.y <= HANDIN_NEAR then handinsHere = handinsHere + 1 end
 		end
 		for _, t in ipairs(order) do if not moved[t] then out[#out + 1] = t end end
@@ -689,7 +696,9 @@ function ns.GuideChooseZone(legs, todo, here, level, name, log)
 		why = (chosen == cur and "staying in " or "you picked ") .. name(chosen)   -- (the Next box's row: follow the route)
 	-- your starting zone first, as a guide starts you (to 12, not 10: 2026-11-25, the play-through against the reference,
 	-- hours to 25: a Troll shaman's Call of Fire ends at the Crossroads at 11 with Durotar unfinished, and "here in The
-	-- Barrens" kept him there, the route's Silverpine passed over: Gold 17.6 to 16.3, Fast 18.4 to 17.5, the rest the same)
+	-- Barrens" kept him there, the route's Silverpine passed over: Gold 17.6 to 16.3, Fast 18.4 to 17.5, the rest the same;
+	-- 2026-12-16: 14, the builder's starting-zone quests' top, played the same to 60 for six races but held a Human at 12
+	-- in Westfall to Elwynn, the speed check's skip 88% more work: 12 stays)
 	elseif start and (start == cur or level < 12) then
 		chosen, why = start, "your starting zone, " .. name(start)
 	elseif JOURNEY then
@@ -881,6 +890,15 @@ function ns.GuideTakeNear(order, handinsHere, log, here)
 		if w1 then d1, _, why1 = ns.ArrowBearing(w1) end
 		local reach = (((d1 and d1 >= TAKE_FAR) or why1 == "on another continent") and TAKE_NEAR)
 			or (d1 and d1 >= TAKE_MID and TAKE_HERE) or nil
+		-- (a plan you chose leading, a dungeon run, an event's or a reputation's quests, or your class quests first: only
+		-- one right beside you, TAKE_HERE. 2026-12-16, the guide review's stage 6: the run's rule has the quests you
+		-- haven't taken here wait till after it, GuideRunAfter, and this one then put a route accept 300 yards off ahead
+		-- of the run, and of class quests first, anyway)
+		local k1 = t1.key
+		if reach and ((k1 == "dungeon" and not t1.leftover) or k1 == "event" or k1 == "rep"
+				or (k1 == "class" and ns.ClassFirsting and ns.ClassFirsting() and ns.ClassKeyNow and ns.ClassKeyNow(t1.st.q))) then
+			reach = math.min(reach, TAKE_HERE)
+		end
 		if reach then
 			local pick, pd
 			for k = first + 1, math.min(#order, first + TAKE_SCAN) do
@@ -950,7 +968,7 @@ function ns.GuideNearFirst(list, log)
 		local f1q = not f1.special and f1.st.k == "c" and ns.Quest(f1.st.q)
 		if pick and not (f1q and (f1q.timer or f1q.escort)) then
 			local l = table.remove(list, pick)
-			l.why = "right here: do it on the way"
+			l.why = "right here: do it on the way"; l.rule, l.tier = "nearObj", GS.TIER.nearObj
 			l.pull = (py <= NEAR_OBJ) and NEAR_OBJ or OBJ_WIDE
 			table.insert(list, 1, l)
 		end
@@ -961,8 +979,12 @@ function ns.GuideNearbyStep(list, order, log, here)
 	local shown = {}   -- (the pass's 8: limited to the Next box's 3, a Human took 1.6 h longer to 60; 2026-12-04)
 	for k = 1, #list do for _, q in ipairs(list[k].quests or {}) do shown[q] = true end end
 	local nearby
+	-- (a giver's quest only in a leg you're on now, the steps on show's: one for a later visit here is a later loop's,
+	-- 2026-12-17, the owner: "establish the loops and take what's needed")
+	local legs = {}
+	for k = 1, #list do if list[k].st and list[k].st.leg and not list[k].special then legs[list[k].st.leg] = true end end
 	for _, t in ipairs(order) do
-		if not shown[t.st.q] and (t.st.k == "c" or (t.st.k == "a" and t.key == (here or "?"))) then
+		if not shown[t.st.q] and (t.st.k == "c" or (t.st.k == "a" and t.key == (here or "?") and legs[t.st.leg])) then
 			local title, sub, w = ns.GuideText(t.st, log[t.st.q])
 			local yards = w and ns.ArrowBearing and ns.ArrowBearing(w)
 			if yards and yards <= (t.st.k == "c" and NEAR_OBJ or NEAR_GIVER) and (not nearby or yards < nearby.yards) then
@@ -1037,7 +1059,7 @@ function ns.GuideClockFirst(order, log)
 		local q = t.st and t.st.q
 		if k <= keep then front[#front + 1] = t
 		elseif q and failed[q] ~= nil and not t.special then   -- (its own steps go: the one below stands for them, or none)
-		elseif q and running[q] and not t.special and t.st.k ~= "a" then table.insert(front, keep + 1 + (#front - keep), t)
+		elseif q and running[q] and not t.special and t.st.k ~= "a" then t.placed = "timed"; table.insert(front, keep + 1 + (#front - keep), t)
 		else rest[#rest + 1] = t end
 	end
 	for q, Q in pairs(failed) do
@@ -1113,6 +1135,44 @@ function ns.ReadyToHandIn(e)
 	-- 2026-12-05 in game, Free From the Hold read "Hand in" while Gilthares was still being walked to Ratchet)
 	if Q and (Q.escort or (ns.GuideTrigOf and ns.GuideTrigOf(e.id))) then return false end
 	return Q ~= nil and not (o and ((o[1] and #o[1] > 0) or (o[2] and #o[2] > 0) or (o[3] and #o[3] > 0)))
+end
+
+-- which rule placed a step where it is, and its tier (the guide review's stage 6, 2026-12-16): the tiers, first to last,
+-- are 1 urgent (a timed quest's clock, a failed one to take again, an item that starts a quest), 2 at hand (right here:
+-- a hand-in, a quest to take, objectives beside you, a step you're held to), 3 your plan (class quests first, a dungeon
+-- run, an event's or a reputation's quests), 4 detours (a hand-in on the way, before you leave, a town visit, the hearth
+-- first, catching up, a camp's quests together, training, class quests where the route passes them), 5 the route. A
+-- step's flags are set by the rule that moved it; the pass runs them in a fixed order, so a later rule's flag says who
+-- moved it last (Guide.lua's GuideSteps, top to bottom): read latest first
+GS.TIER = { timed = 1, redo = 1, startItem = 1,
+	nearObj = 2, handinHere = 2, takeNear = 2, held = 2, trainHere = 2,
+	classFirst = 3, dungeon = 3, event = 3, rep = 3,
+	leaveFirst = 4, visit = 4, catchUp = 4, handinWay = 4, campTake = 4, hearthFirst = 4, release = 4, class = 4,
+	train = 4, travel = 4, leftover = 4, grind = 4, farm = 4,
+	replan = 5, route = 5 }
+function GS.RuleOf(t, clsFirst)
+	if t.placed == "timed" then return "timed" end
+	if t.leaveFirst then return "leaveFirst" end
+	if t.visitHead then return "visit" end
+	if t.key == "use" then return "startItem" end
+	if t.key == "redo" then return "redo" end
+	if t.takeNear then return "takeNear" end
+	if t.catchUp then return "catchUp" end
+	if t.placed == "handinHere" or t.placed == "handinWay" then return t.placed end
+	-- (held: kept first by Visit.lua's hold. One a rule above put first this pass names that rule; the hold only keeps it)
+	if t.held then return "held" end
+	if t.campTake then return "campTake" end
+	if t.hearthFirst then return "hearthFirst" end
+	if t.released then return "release" end
+	if t.train then return t.beforeTravel and "trainHere" or "train" end
+	if t.key == "travel" or (t.st and (t.st.k == "fly" or t.st.k == "boat" or t.st.k == "hearth" or t.st.k == "teleport")) then
+		return "travel"
+	end
+	if t.key == "dungeon" then return t.leftover and "leftover" or "dungeon" end
+	if t.key == "event" or t.key == "rep" or t.key == "grind" or t.key == "farm" then return t.key end
+	if t.key == "class" then return (clsFirst and ns.ClassKeyNow and t.st and ns.ClassKeyNow(t.st.q, UnitLevel and UnitLevel("player") or 1)) and "classFirst" or "class" end
+	if t.replanned then return "replan" end
+	return "route"
 end
 
 -- (for the guide's other files: ns.GuideShared)

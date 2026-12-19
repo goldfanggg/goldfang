@@ -204,6 +204,40 @@ def test_the_mount_is_bought_when_the_money_is_there_not_given_at_40():
     assert abs((riding - RT.MOUNT_TRIP_SECS) - (on_foot - walked + walked / RT.MOUNT_SPEED)) < 1e-6
 
 
+def test_the_trainer_is_paid_before_the_mount():
+    # (2026-12-17, the builder's 40-50: it bought the mount at 40-42 on money the play-through spends at its trainer,
+    # and rode the 40s the play-through walks; the play-through bought it at 45-49)
+    assert RT.TRAIN_DUE[40] > 100_000 and 45 * 10_000 < sum(c for lv, c in RT.TRAIN_DUE.items() if lv <= 40) < 60 * 10_000
+    walk = [("accept", 7, 1, 10.0, 50.0), ("turnin", 7, 1, 10.0, 50.0), ("accept", 8, 1, 30.0, 50.0)]
+    just = {7: {"lvl": 40, "xp": 10, "money": RT.MOUNT_COST}, 8: {"lvl": 40, "xp": 10}}
+    level_up = {7: {"lvl": 41, "xp": _xp_to(42) - _xp_to(41), "money": RT.MOUNT_COST}, 8: {"lvl": 40, "xp": 10}}
+    start = _xp_to(41)
+    # (from 41 with nothing owed: the mount's money buys it, the trip to the riding trainer in the time)
+    riding = RT.hours(_db(just), "H", walk, level=60, start_xp=start)[0] * 3600
+    assert riding > RT.MOUNT_TRIP_SECS
+    # (the same money, the hand-in taking you to 42: 42's spells paid first, so no mount and no trip)
+    walking = RT.hours(_db(level_up), "H", walk, level=60, start_xp=start)[0] * 3600
+    assert walking < RT.MOUNT_TRIP_SECS
+
+
+def test_only_a_quest_with_a_fight_level_and_no_group_is_held_as_the_guide_holds_it():
+    # (2026-12-17, the Orc's 20-40 9.5 h over the play-through: Guide.lua's holdOf holds a quest's objectives only by its
+    # mobs' fight level, never a group quest's; the builder held every quest to its level - OWN_OVER, so it left zones
+    # with deliveries and group quests undone and came back for them: Humbert's Sword, The Tear of the Moons)
+    npcs = {10: {"name": "Ogre", "min": 30, "max": 30, "zone": 1, "f": None, "spawns": {1: [(50.0, 50.0)] * 20}}}
+    quests = {7: {"lvl": 30, "xp": 1000, "obj": {"i": [20]}, "counts": {20: 1}},           # (no fight: an item no mob drops)
+              8: {"lvl": 30, "xp": 1000, "obj": {"n": [10]}, "counts": {10: 1}},           # (its ogres, 5 over you)
+              9: {"lvl": 30, "xp": 1000, "obj": {"n": [10]}, "counts": {10: 1}, "grp": 3}}  # (a group quest)
+    db = _db(quests)
+    db["npcs"], db["items"] = npcs, {20: {}}
+
+    def handed_in(q):
+        walk = [("accept", q, 1, 50.0, 50.0), ("objective", q, 1, 50.0, 50.0), ("turnin", q, 1, 50.0, 50.0)]
+        return RT.hours(db, "H", walk, level=60, start_xp=_xp_to(25))[1] > 0
+    assert handed_in(7) and handed_in(9)
+    assert not handed_in(8)   # (held: its fight more than OWN_OVER over you, and nothing else to do)
+
+
 def test_a_quest_the_data_knows_nothing_of_is_its_levels_usual_quest_in_its_work_too():
     # (2026-12-06: Forever's own quests, no XP and no counts in the data, paid their level's usual XP for a kill or two)
     usual = RT.usual_counts([(50, {"n": [10, 1, 1], "i": [8]}), (51, {"n": [8], "o": [], "i": []}),

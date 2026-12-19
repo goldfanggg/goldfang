@@ -18,8 +18,10 @@ import tarfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-AUTHOR = ("Vzi", "noreply@goldfang.gg")   # the project's own domain, no mailbox (2026-11-22, the owner: ".gg");
-# nobody else can verify it on a GitHub account, so commits stay unlinked to anyone
+# the commits' author: the owner's GitHub account's own no-reply address, so GitHub credits the account and no personal
+# email is public (2026-12-17, the owner: "credit An0vi from the next release"; it showed only Claude as a contributor,
+# the co-author line being the one address GitHub could link). To 0.29.97: noreply@goldfang.gg, on no account
+AUTHOR = ("Vzi", "16352355+An0vi@users.noreply.github.com")
 REMOTE = "https://github.com/goldfanggg/goldfang.git"
 # kept out of the public repository: the rename script holds the real names it replaced; the guide addons' readers
 # and their tests stay on the owner's PC (2026-11-22, the owner: "keep it on my PC only")

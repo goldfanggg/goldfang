@@ -414,6 +414,8 @@ def test_a_plan_leading_the_guide_stops_with_two_clicks_and_a_kept_zone_with_one
     from tests.test_guide import _cq, DB
     L, ns = boot_with_steps("z400 a100 c100 t100 z400 k1 a600 t600", {**DB["quests"], 600: _cq("Far Class Quest", 26, 11)})
     L.execute("MOCK.px, MOCK.py = 0.90, 0.90")
+    ns.qdb.classKey = None   # (every class quest a key one, as the data had it before 2026-12-16: ns.ClassKey)
+    ns.SetClassFirst(False, True)   # (class quests first off: the route's own order. On by default since 2026-12-16)
     ns.GuideInvalidate()
     quiet(L, ns)
     assert not any("click to stop" in t for t in titles(L, ns))
@@ -586,9 +588,11 @@ def test_the_map_line_goes_the_way_on_foot_the_arrow_does():
     assert first == 1                                     # (under 120 yards: straight, as the arrow)
     L.eval("""function(ns) ns.GuideSteps = function() return {
         { title = 'Past the hill', where = { area = 400, x = 60, y = 45 } } } end end""")(ns)   # (200 yards)
-    straight, _, _ = ns.DrawGuideMap(canvas, 1441, 1000, 1000, 1)
+    first, _, _ = ns.DrawGuideMap(canvas, 1441, 1000, 1000, 1)
     walked, _, _ = ns.DrawGuideMap(canvas, 1441, 1000, 1000, 1)
-    assert straight == 1 and walked == 3                  # straight till the walk's found, then round the hill
+    # round the hill, as the arrow: drawn as soon as the walk's found (here at once: the test's search runs in one go;
+    # 2026-12-16, the map draws the arrow's own way, Arrow.lua's ns.WayFromYou)
+    assert first == 3 and walked == 3
     # a walk hardly longer than the straight line: straight (the arrow's 1.25)
     L.eval("function(ns) ns.WalkPath = function(c, an, aw, bn, bw) return { { an, aw }, { an - 5, aw - 100 }, { bn, bw } }, 210 end end")(ns)
     L.eval("""function(ns) ns.GuideSteps = function() return {
@@ -763,8 +767,12 @@ def test_the_maps_way_stops_where_you_leave_it_for_a_flight_or_another_continent
         return 1, { x = (1 - v.y) * 1000, y = (1 - v.x) * 1000 } end
       C_Map.GetBestMapForUnit = function() return 1441 end
       C_Map.GetPlayerMapPosition = function(map) return { GetXY = function() return 0.40, 0.45 end } end""")
+    # (2026-12-16, the guide review's stage 5, flights on the map: a flight now goes on, dashed, to where it lands, and
+    # the steps after are drawn from there while it lands on this map: tests/test_map_travel_lines.py. Where it lands is
+    # given here, on the other continent, so the way still stops at the flight master)
     L.eval("""function(ns) ns.GuideSteps = function() return {
-        { title = 'Fly to Orgrimmar', st = { k = 'fly', q = 0 }, where = { map = 1441, x = 52, y = 30 } },
+        { title = 'Fly to Orgrimmar', st = { k = 'fly', q = 0 }, where = { map = 1441, x = 52, y = 30 },
+          special = { to = { map = 1416, x = 80, y = 60 } } },
         { title = 'Speak with Bathrah', st = { k = 'c', q = 1791 }, where = { map = 1416, x = 80, y = 67 } },
         { title = 'Thousand Needles', st = { k = 'a', q = 5 }, where = { map = 1441, x = 45, y = 90 } } } end end""")(ns)
     assert [(p.n, round(p.x)) for p in ns.GuideMapPoints(1441).values()] == [(1, 52)]   # (the flight master, then gone)
@@ -774,7 +782,8 @@ def test_the_maps_way_stops_where_you_leave_it_for_a_flight_or_another_continent
         { title = 'Speak with Bathrah', st = { k = 'c', q = 1791 }, where = { map = 1416, x = 80, y = 67 } },
         { title = 'Thousand Needles', st = { k = 'a', q = 5 }, where = { map = 1441, x = 45, y = 90 } } } end end""")(ns)
     assert [p.n for p in ns.GuideMapPoints(1441).values()] == [1]
-    # the hearth (no place of its own): the line ends before it
+    # the hearth (no place of its own): the line ends before it (with no inn known; with one on this map, the line goes
+    # on from the inn: 2026-12-16, tests/test_map_travel_lines.py)
     L.eval("""function(ns) ns.GuideSteps = function() return {
         { title = 'Hand in here', st = { k = 't', q = 4 }, where = { map = 1441, x = 50, y = 40 } },
         { title = 'Hearth to the Crossroads', st = { k = 'hearth', q = 0 } },
@@ -940,3 +949,73 @@ def test_shopping_on_the_gold_tab_the_plan_catches_up_in_two_seconds():
     assert waits and max(waits) <= 2                                             # (not PLAN_SOON's 10)
     L.execute("IsResting = function() return false end; MOCK.after = {}; MOCK.money = MOCK.money + 1")
     ns.RefreshTracker()
+
+
+def test_the_arrow_keeps_a_way_only_while_you_follow_it():
+    # 2026-12-16 in game, the owner in Thousand Needles: the arrow "pointing backwards" at 2,030 yards the way around while
+    # the walk from there was 791: a way searched from elsewhere passed by him heading round a mesa, and was kept for
+    # being within 25 yards of it
+    from tests.test_addon_lua import load_addon
+    from tests.test_opportunities import DATA, SETUP as OPP_SETUP
+    L, ns = load_addon(DATA, setup=OPP_SETUP)
+    L.execute("MOCK.t = 100; GetTime = function() return MOCK.t end; MOCK.me = { 0, 1000 }; MOCK.searches = 0")
+    L.eval("""function(ns)
+      ns.PlayerWorld = function() return 1, MOCK.me[1], MOCK.me[2] end
+      ns.WorldPos = function(t) return 1, 0, 0 end
+      ns.WalkLineOpen = function() return false end
+      ns.WalkBusy = function() return false end
+      ns.WalkLater = function(key, run, done) MOCK.searches = MOCK.searches + 1; done(run()); return true end
+      -- (round the far side: east first, then back west to the step at 0, 0)
+      ns.WalkPath = function(c, an, aw) return { { an, aw }, { an, aw + 500 }, { an + 500, aw + 500 }, { an + 500, 0 }, { 0, 0 } }, 3000 end
+    end""")(ns)
+    t = L.eval("{ n = 0 }")
+    ns.WayTerrain(t)
+    assert L.eval("MOCK.searches") == 1
+    # following it, a few seconds on and a little way along it: kept, no search
+    L.execute("MOCK.t = 104; MOCK.me = { 0, 1080 }")
+    assert ns.WayTerrain(t) is not None and L.eval("MOCK.searches") == 1
+    # 200 yards on from where it was searched: searched again from here
+    L.execute("MOCK.t = 108; MOCK.me = { 0, 1200 }")
+    ns.WayTerrain(t)
+    assert L.eval("MOCK.searches") == 2
+    # a way not followed for a while, you near it again: searched afresh, not taken up where you stand
+    L.execute("MOCK.t = 200; MOCK.me = { 0, 1300 }")              # (on it, 100 yards from its start, another square)
+    ns.WayTerrain(t)
+    assert L.eval("MOCK.searches") == 3
+
+
+def test_a_named_mob_at_one_of_a_few_places_says_how_many_and_what_the_guide_does():
+    # 2026-12-18 in game, the owner at one of Rok'Alim the Pounder's spots: "been waiting for a long time for this respawn,
+    # didn't realize there's more than one spawn location ... there's nothing to suggest it"
+    from tests.test_guide import DB, _q
+    quests = {**DB["quests"], 600: _q("The Pounder", 26, 10, obj={"n": [21]}, counts={21: 1})}
+    npcs = {**DB["npcs"], 21: dict(DB["npcs"][21], spawns={400: [(52.0, 40.0), (60.0, 30.0), (20.0, 70.0)]})}
+    L, ns = boot_with_steps("z400 a600 c600 t600", quests=quests, npcs=npcs)
+    L.execute("MOCK.log = { { id = 600, title = 'The Pounder', complete = false, objs = { "
+              "{ text = 'Grimtotem Spy slain: 0/1', finished = false } } } }")
+    ns.GuideInvalidate()
+    w = ns.GuideSteps(1)[1].where
+    assert w.spot and w.spots == 3
+    ns.RefreshTracker()
+    rows = " ".join(plain(r.title) + " " + plain(r.tip) for r in L.execute(ROWS).values())
+    assert "spawns at 3 places" in rows
+
+
+def test_the_arrow_says_a_cliff_is_in_the_way_when_the_way_round_is_much_longer():
+    # 2026-12-18 in game, the owner 122 yards under Lakota Windsong's cliff, the arrow behind him "870 yd · the way
+    # around": "another bad path". It was the way up, by a bridge from the north; the arrow now says why it goes back
+    L, ns = boot_with_steps("z400 a100 c100 t100")
+    L.execute("MOCK.t = 100; GetTime = function() return MOCK.t end")
+    L.eval("""function(ns)
+      ns.PlayerWorld = function() return 1, 0, 1000 end
+      ns.WorldPos = function(t) return 1, 0, 1122 end                        -- (122 yards off in a line)
+      ns.WalkLineOpen = function() return false end
+      ns.WalkLater = function(key, run, done) done(run()); return true end
+      ns.WalkPath = function(c, an, aw, bn, bw) return { { an, aw }, { an + 400, aw }, { bn + 400, bw }, { bn, bw } }, 891 end
+    end""")(ns)
+    ns.GuideInvalidate()
+    step = ns.GuideSteps(1)[1]
+    ns.ArrowTarget(step.where, step.title, "here")
+    ns.ArrowUpdate()
+    words = plain(L.eval("GoldfangArrow.text:GetText()"))
+    assert "a cliff is in the way" in words and "120 yd in a line" in words   # (rounded, as the arrow rounds)

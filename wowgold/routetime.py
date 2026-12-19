@@ -175,6 +175,17 @@ KILL_PACE = ((1, 25.0), (5, 25.0), (10, 33.0), (30, 33.0), (40, 42.0), (50, 55.0
 # to your riding trainer, judgement (a capital's flight master, a walk to the trainer and back; about 5 minutes)
 MOUNT_COST = 1_000_000          # copper
 MOUNT_TRIP_SECS = 300.0
+# Class training paid before the mount (2026-12-17, the builder's 40-50 against the play-through, the owner: "work on the
+# 40-50 piece"): the builder's money was the quests' money and the kills' loot alone, so it bought the mount at 40-42,
+# while the play-through, which pays its trainer, bought it at 45-49; it rode most of 40-50 that's walked, and planned
+# 40-50 2.8-4.1 h quicker than it plays (the walking; elites and kills came out even). The copper each level's new
+# spells cost at the class trainer, all ranks, averaged over the nine classes (the builder's route is every class's;
+# classic_trainer, cmangos's public data, wowgold.classicdb; a warrior's sum to 40 is 52 g, the average 51 g), paid as
+# your money comes in, before the mount
+TRAIN_DUE = {4: 183, 6: 231, 8: 456, 10: 1200, 12: 2347, 14: 3611, 16: 4856, 18: 7333, 20: 16883, 22: 14333,
+             24: 21928, 26: 22011, 28: 32361, 30: 53706, 32: 45950, 34: 48467, 36: 56756, 38: 59344, 40: 123173,
+             42: 88344, 44: 90650, 46: 119228, 48: 112430, 50: 158542, 52: 157533, 54: 150411, 56: 165278,
+             58: 194267, 60: 282581}
 
 
 def run_yps(level=None, mounted=None) -> float:
@@ -185,15 +196,15 @@ def run_yps(level=None, mounted=None) -> float:
     return RUN_YPS * MOUNT_SPEED if mounted else RUN_YPS
 
 
-def kill_time(level=None, pace=None, cls=None, elite=False, group=1) -> float:
+def kill_time(level=None, pace=None, cls=None, elite=False, group=1, kit=None) -> float:
     """a kill's whole time at a level: wowgold.killtime's model for the class (cls None: the average over the classes,
     the builder's, whose route is every class's; measured pace first where it's been published), or along pace's points
     (level, seconds) when given (KILL_PACE, the curve to 2026-12-05; an elite or a group scaled from it as the model
-    scales them); no level, KILL_SECS"""
+    scales them); no level, KILL_SECS. kit: the class quests' tools lacked and weapon (killtime.kill_time's)"""
     if level is None:
         return KILL_SECS
     if not pace:
-        return KT.kill_time(level, cls, elite, group)
+        return KT.kill_time(level, cls, elite, group, kit)
     if level <= pace[0][0]:
         s = pace[0][1]
     else:
@@ -202,8 +213,8 @@ def kill_time(level=None, pace=None, cls=None, elite=False, group=1) -> float:
             if level <= l1:
                 s = s0 + (s1 - s0) * (level - l0) / (l1 - l0)
                 break
-    if elite or group != 1:
-        s *= KT.kill_time(level, cls, elite, group) / KT.kill_time(level, cls)
+    if elite or group != 1 or kit:
+        s *= KT.kill_time(level, cls, elite, group, kit) / KT.kill_time(level, cls)
     return s
 RED_GAP = 5          # (Guide.lua's)
 CONTINENT_YARDS = 36000.0   # (a continent map's span, about: the play-through's)
@@ -550,13 +561,13 @@ GROUP_FIND_SECS = 600.0
 GROUP_KEEP_SECS = 1800.0
 
 
-def elite_party(level, mob=None, cls=None, group: int = 1) -> int:
+def elite_party(level, mob=None, cls=None, group: int = 1, kit=None) -> int:
     """the party you kill an elite of level mob with: your own group (group, when more than 1) if it survives the fight,
     else the smallest that does (killtime.survives), at most 5"""
     lv = float(level)
     m = None if mob is None else float(mob)
     for n in range(max(1, int(group)), 6):
-        if KT.survives(lv, cls, True, n, m):
+        if KT.survives(lv, cls, True, n, m, kit):
             return n
     return 5
 
@@ -767,13 +778,16 @@ def hours(db: dict, f: str, walk: list, level: int = 60, start_xp: float = 0.0, 
     usual = db_usual_counts(quests)
     pug = None   # (a group found for elites: its map and until when it stays)
     money, mounted = 0.0, False   # (copper: the quests' money and the kills' loot; the mount bought: MOUNT_COST)
+    owed = 0.0   # (training due and not paid yet: TRAIN_DUE; none at the start, as no money: a run from partway starts
+    #             square)
 
     def gain(v):
-        nonlocal lv, xp
+        nonlocal lv, xp, owed
         xp += v
         while lv < 60 and xp >= XP_TO_NEXT[lv]:
             xp -= XP_TO_NEXT[lv]
             lv += 1
+            owed += TRAIN_DUE.get(lv, 0)
             if marks is not None:   # (marks: the seconds played when each level's reached, dungeon_worth's pace)
                 marks[lv] = sec
             if where is not None:   # (where: where you are then, (map, x, y): dungeon_worth's way to a dungeon)
@@ -781,8 +795,11 @@ def hours(db: dict, f: str, walk: list, level: int = 60, start_xp: float = 0.0, 
 
     def earn(c):
         """copper earned; the mount bought once you're MOUNT_LEVEL and it's covered"""
-        nonlocal money, mounted, sec
+        nonlocal money, mounted, sec, owed
         money += c
+        paid = min(owed, money)   # (the trainer first: TRAIN_DUE)
+        money -= paid
+        owed -= paid
         if not mounted and lv >= MOUNT_LEVEL and money >= MOUNT_COST:
             money -= MOUNT_COST
             mounted = trip.mounted = True
@@ -817,7 +834,11 @@ def hours(db: dict, f: str, walk: list, level: int = 60, start_xp: float = 0.0, 
         if q not in mob_lv:
             fl = CM.fight_level(quests[q], db.get("npcs") or {}, db.get("items") or {})
             mob_lv[q] = fl[0] if fl else None
-            olvl[q] = max(quests[q].get("lvl") or 1, int(fl[0])) if fl else (quests[q].get("lvl") or 1)
+            # (held only as Guide.lua's holdOf holds: a quest with a fight level, not a group quest. 2026-12-17, the
+            # Orc's 20-40 read 9.5 h over the play-through: every quest with no fight level (a delivery, an item
+            # nothing at its level drops) and every group quest was held to its level - OWN_OVER, so the zone was
+            # left with them and came back to: Humbert's Sword, The Tear of the Moons, Raising Spirits)
+            olvl[q] = max(quests[q].get("lvl") or 1, int(fl[0])) if fl and not quests[q].get("grp") else 0
     taken = {q for k, q, *_ in steps if k == "accept"}
     has_obj = {q for k, q, *_ in steps if k == "objective"}
     on_route = {q for _, q, *_ in steps}

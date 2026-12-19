@@ -429,7 +429,7 @@ end
 function ns.SetGoal60(copper)
 	if not (ns.db and copper and copper > 0) then return false end
 	ns.db.settings.goal60 = math.floor(copper)
-	if ns.GuideInvalidate then ns.GuideInvalidate(); if ns.GuideChanged then ns.GuideChanged() end end
+	if ns.GuideDecided then ns.GuideDecided(); if ns.GuideChanged then ns.GuideChanged() end end
 	if ns.RefreshPlan then ns.RefreshPlan() end
 	return true
 end

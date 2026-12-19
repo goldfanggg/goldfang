@@ -571,6 +571,24 @@ end
 local RANK_ICON = "Interface\\Icons\\INV_Misc_Head_Dragon_01"
 local LADDER_URL = "https://goldfang.gg/leaderboard.html#ranked"
 
+-- a crowd to compare with (2026-12-18, the owner: "hide social features", the improvement plan's decision 1: a ladder,
+-- a ranking or a guild goal of one says nobody uses Goldfang). Shown once there is one: this week's spread has
+-- CROWD_MIN players at a level band of yours, or another Goldfang player is in your guild's goal or your party's race;
+-- or you've asked for them (Settings > Fun and friends). Counting carries on meanwhile, a preseason
+local CROWD_MIN = 10
+function ns.SocialCrowd()
+	local s = ns.db and ns.db.settings
+	if s and s.socialAlways then return true end
+	local c = ns.data and ns.data.plan and ns.data.plan.compare
+	for _, m in pairs(type(c) == "table" and c or {}) do
+		if type(m) == "table" and (tonumber(m.players) or 0) >= CROWD_MIN then return true end
+	end
+	local g = ns.GuildProgress and ns.GuildProgress()
+	if g and (g.members or 0) >= 2 then return true end
+	if ns.RaceStandings and #ns.RaceStandings() >= 2 then return true end
+	return false
+end
+
 function ns.RankedMine()
 	local r = ns.data and ns.data.plan and ns.data.plan.ranked
 	local mine = type(r) == "table" and ns.PlayerName and r[ns.PlayerName()]
@@ -585,7 +603,7 @@ ns.RankWords = rankWords
 
 function ns.RankedNews()
 	local m = ns.RankedMine()
-	if not (m and ns.db) then return end
+	if not (m and ns.db) or not ns.SocialCrowd() then return end
 	ns.db.rankSeen = ns.db.rankSeen or {}
 	local key, last = me(), type(m.last) == "table" and m.last or {}
 	local seen = ns.db.rankSeen[key]
@@ -609,6 +627,7 @@ end
 
 -- Details > Trophies' ranked row: your standing, else how to start
 function ns.RankedRow()
+	if not ns.SocialCrowd() then return nil end   -- (a preseason, till there's a crowd: SocialCrowd)
 	local m = ns.RankedMine()
 	local open = function()
 		if ns.CopyWindow then ns.CopyWindow("Ranked ladder", "Press Ctrl+C to copy the link, then open it in your browser.", LADDER_URL) end
@@ -1628,6 +1647,7 @@ end
 -- how you compare (the companion's plan.compare: your gold an hour out in the world this week against other Goldfang
 -- players' at your level, from the shared data): the words, or nil
 function ns.CompareText()
+	if not ns.SocialCrowd() then return nil end   -- (one or two others to beat isn't a ranking: SocialCrowd)
 	local c = ns.data and ns.data.plan and ns.data.plan.compare
 	local mine = c and ns.PlayerName and c[ns.PlayerName()]
 	if type(mine) ~= "table" or not mine.gph or not mine.pct or not mine.band then return nil end

@@ -30,8 +30,10 @@ def test_parts_are_sent_added_up_and_done_once():
     ns.GuildSend(True)
     sent = [str(m) for m in L.execute("return MOCK.sent").values()]
     assert sent and sent[0].startswith(f"GUILD W1|{int(g.week)}|{g.kind}|")
-    row = ns.GuildRow()
-    assert "second guild member" in str(row.sub)                              # (alone: not a goal yet)
+    assert ns.GuildRow() is None                     # (alone: no goal shown, 2026-12-18, "hide social features")
+    L.execute("GoldfangDB.settings.socialAlways = true")
+    assert "second guild member" in str(ns.GuildRow().sub)                    # (asked for: shown, and why it waits)
+    L.execute("GoldfangDB.settings.socialAlways = nil")
     big = {"earn": 2000000, "gather": 300, "sell": 100}[g.kind]
     ns.GuildReceive("Goldfang", f"W1|{int(g.week)}|{g.kind}|{big}", "GUILD", "Bran-Realm")
     ns.GuildReceive("Goldfang", f"W1|{int(g.week) - 1}|{g.kind}|{big}", "GUILD", "Old")        # (last week's)

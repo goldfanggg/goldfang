@@ -405,3 +405,57 @@ def test_the_shipped_snapshot_reads_back_as_written(tmp_path):
     assert PS.read(f) == {2589: (120, 120, 8.0), 2592: (500, None, 0.5)}
     assert PS.read(f, "eu") == {2589: (90, 90, 6.0)} and PS.read(f, "kr") == {} and PS.read(tmp_path / "no") == {}
     assert KT.shipped_prices(f) == {2589: (120, 8.0)}                            # (a sale price only)
+
+
+# ------------------------------------------------------------------------------------------------ the class quests' kit
+def test_a_tool_no_class_quest_has_taught_you_slows_your_kills():
+    # 2026-12-16, the owner: class quests "increase leveling speed overall due to extra skills or gear. Maybe this isn't
+    # picked up in the simulation": the K of each class is the kit with its class quests done; without them it's less
+    none = lambda cls: (KT.kit_lack(cls, set()), 0.0)
+    assert KT.kill_time(12, "HUNTER", kit=none("HUNTER")) > 1.5 * KT.kill_time(12, "HUNTER")      # (no pet)
+    assert KT.kill_time(12, "WARLOCK", kit=none("WARLOCK")) > KT.kill_time(12, "WARLOCK")         # (the imp only)
+    assert KT.kill_time(25, "SHAMAN", kit=none("SHAMAN")) > KT.kill_time(25, "SHAMAN")            # (no totems)
+    # a tool counts only from the level it's had at: Call of Water at 20, a druid's bear form 10 to 20
+    assert KT.kill_time(15, "SHAMAN", kit=(frozenset({"water"}), 0.0)) == KT.kill_time(15, "SHAMAN")
+    assert KT.kill_time(15, "DRUID", kit=none("DRUID")) > KT.kill_time(15, "DRUID")
+    assert KT.kill_time(25, "DRUID", kit=none("DRUID")) == KT.kill_time(25, "DRUID")              # (Cat Form, trained)
+    # handed in, the tool's yours: the quests that teach it, any one of them
+    assert KT.kit_lack("HUNTER", {6082}) == frozenset() and KT.kit_lack("HUNTER", {6083}) == frozenset({"pet"})
+    assert KT.kit_lack("MAGE", set()) == frozenset()                                              # (none of a mage's)
+    # no kit given: the whole kit, as the route builder has it (the classes' average)
+    assert KT.kill_time(12, "HUNTER", kit=None) == KT.kill_time(12, "HUNTER", kit=(frozenset(), 0.0))
+    assert KT.kill_time(12, None, kit=none("HUNTER")) == KT.kill_time(12)
+
+
+def test_a_class_quest_weapon_counts_till_the_greens_pass_it():
+    assert KT.kit_weapon("PALADIN", {1806}) == 25.6 and KT.kit_weapon("PALADIN", set()) == 0.0
+    assert KT.kit_weapon("WARRIOR", {1806}) == 0.0                                                # (not a warrior's)
+    fist = (frozenset(), KT.kit_weapon("PALADIN", {1806}))
+    assert KT.kill_time(22, "PALADIN", kit=fist) < 0.9 * KT.kill_time(22, "PALADIN")             # (Verigan's Fist)
+    assert KT.kill_time(40, "PALADIN", kit=fist) == KT.kill_time(40, "PALADIN")                  # (a green's better by 40)
+    # and a weapon is a melee class's: a mage's kill isn't its staff's
+    assert KT.kill_time(22, "MAGE", kit=(frozenset(), 40.0)) == KT.kill_time(22, "MAGE")
+
+
+def test_routetime_passes_the_kit_on():
+    lack = (KT.kit_lack("HUNTER", set()), 0.0)
+    assert RT.kill_time(12, None, "HUNTER", kit=lack) == KT.kill_time(12, "HUNTER", kit=lack)
+    assert RT.kill_time(12, RT.KILL_PACE, "HUNTER", kit=lack) > RT.kill_time(12, RT.KILL_PACE, "HUNTER")
+
+
+def test_the_key_class_quests_are_the_tools_worth_the_trip():
+    # 2026-12-16, the play-through: every class quest first was 2 to 7 h slower to 60 for warlocks, paladins and the
+    # Alliance's warriors; the tools that matter first (a pet, the voidwalker, the totems, bear form, poisons), each
+    # class equal or quicker (a shaman 3.4 to 5.2 h), Berserker Stance's 3% and the weapons left to the route's order
+    key = KT.key_quests()
+    assert {6082, 1471, 1518, 1527, 96, 6001, 2480, 1498} <= key            # (pet, voidwalker, totems, bear, poisons, stance)
+    assert 1719 not in key and 1531 not in key                               # (Berserker Stance 3%, Grace of Air 2%)
+    assert not set(KT.CLASS_WEAPONS) & key                                   # (the weapons: the route's order)
+    assert KT.key_tool(dict(k=0.96)) and not KT.key_tool(dict(k=0.97)) and KT.key_tool(dict(expose=0.6))
+
+
+def test_the_key_class_quests_ship_with_the_quests_before_them():
+    from wowgold import questdb as QD
+    quests = {6083: {"next": 6082}, 6082: {"pre1": [6083]}, 6081: {"pre1": [6082]},        # (Taming the Beast's chain)
+              100: {}, 96: {"pre1": [100]}, 5: {"pre": [-3]}}
+    assert QD.class_key(quests) == {6083, 6082, 100, 96}                     # (not after it, nor an unknown quest)

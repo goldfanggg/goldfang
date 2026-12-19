@@ -66,6 +66,29 @@ def test_a_walked_route_round_an_obstacle_is_followed_when_it_is_no_big_detour()
     assert ns.PathRoute(1441, 10.0, 10.0, 11.0, 10.0) is None
 
 
+def test_a_walked_route_to_a_cliffs_foot_isnt_the_way_up_to_what_is_on_top():
+    # 2026-12-18 in game, the owner under Darkcloud Pinnacle, the Document Chest on its top: squares walked at the cliff's
+    # foot were within the target's snap, the walked route to them was taken as the way, and the arrow and both maps went
+    # straight up the cliff. A walked route counts only when the walking map lets you walk on from its end to the place
+    L, ns = boot()
+    walk(L, ns, [(40 + i * 0.5, 50.0) for i in range(31)])                     # east to 55, 50: the cliff's foot
+    chest = (55.6, 50.9)                                                      # on the mesa, within the snap
+    assert ns.PathRoute(1441, 40.0, 50.0, *chest) is not None                 # (no walking map: the walked route)
+    # the walking map says the last stretch crosses a cliff: no walked route (the arrow takes the walking map's way)
+    L.execute("""ns_cliff = true""")
+    L.eval("""function(ns)
+      ns.WorldOf = function(map, x, y) return 1, x * 1000, y * 1000 end
+      ns.WalkLineOpen = function(c, an, aw, bn, bw) return not (ns_cliff and math.abs(bw - 509) < 2) end
+    end""")(ns)
+    L.execute("MOCK.t = (MOCK.t or 0) + 100")
+    ns.PathReachReset()
+    assert ns.PathRoute(1441, 40.0, 50.0, *chest) is None
+    # the same with nothing between: the walked route, as before
+    L.execute("ns_cliff = false")
+    ns.PathReachReset()
+    assert ns.PathRoute(1441, 40.0, 50.0, *chest) is not None
+
+
 def test_the_map_line_follows_the_walked_route_and_goes_by_the_way_out():
     # 2026-11-22, the owner: "yes draw the learned path on the map too"
     L, ns = boot()
@@ -555,3 +578,22 @@ def test_the_walked_line_bends_where_you_walked_not_at_every_square():
     end""")(ns)
     kept, _ = ns.PathLine(1441, *a, *b)
     assert len(list(kept.values())) == len(squares)
+
+
+def test_no_walked_route_searches_pile_up_in_a_fight():
+    # 2026-12-18, the owner's Goldfang Perf: 28 frames of walking searches after every fight's end, the arrow having
+    # asked for the walked route from every square crossed in the fight, a search each. None in a fight, one a place
+    L, ns = boot()
+    walk(L, ns, [(40 + i * 0.5, 50.0) for i in range(41)] + [(60.0, 50 - i * 0.5) for i in range(1, 21)])
+    L.execute("MOCK.jobs = {}")
+    L.eval("function(ns) local real = ns.WalkLater; ns.WalkLater = function(k, run, done, f) "
+           "table.insert(MOCK.jobs, k); return real(k, run, done, f) end end")(ns)
+    L.eval("function(ns) ns.InCombat = function() return MOCK.fight == true end end")(ns)
+    L.execute("MOCK.fight = true")
+    for k in range(5):
+        ns.PathRoute(1441, 40.0 + k, 50.0, 60.0, 40.0, True)
+    assert len(L.eval("MOCK.jobs")) == 0                       # (in a fight: none queued)
+    L.execute("MOCK.fight = false")
+    for k in range(5):
+        ns.PathRoute(1441, 40.0 + k, 50.0, 60.0, 40.0, True)
+    assert len(L.eval("MOCK.jobs")) == 1                       # (out of it: one for the place, not one a square)

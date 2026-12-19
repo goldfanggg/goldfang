@@ -34,6 +34,11 @@ local VISIT_GAIN = 0.9     -- the shortest way round only when it's this share o
 -- does not align with the selected plan (levelling) then don't pick it up"
 local LATER_FREE = 5
 local LATER_ON = true
+-- ...and only this loop's (2026-12-17, the owner: "we should establish the loops and take what's needed"): a later
+-- accept whose route step is in a leg you're on now, the visit's own steps' legs (a later visit to this place is a later
+-- loop: its quests are taken then). ns.VisitTune: the play-through's experiments
+local LATER_LOOP = true
+ns.VisitTune = { later = LATER_ON, loop = LATER_LOOP }
 -- ...and at an NPC of the place that isn't one of its stops (a stop of its own, within VISIT_R of one): off. Measured
 -- 2026-11-27 on the play-through (to 60, --camps --field --bags): 0.1-0.7 h slower for four of the five runs, the
 -- extra pick-ups shifting when you travel (a hearth or zeppelin taken at another time); at the stops' own NPCs, no
@@ -417,7 +422,11 @@ local function visitOrder(order, log, here, px, py, zoneKey)
 	for i = 1, math.min(#order, 3) do   -- (a dungeon run, an event's or a reputation's quests: their own order)
 		local k = order[i].key
 		-- (a run's leftover hand-in isn't the run: 2026-12-05, the review, it called off the visit to its own town)
-		if (k == "dungeon" and not order[i].leftover) or k == "event" or k == "rep" then visit = nil; return nil end
+		-- (class quests first: your choice to go to them, 2026-12-16, the guide review)
+		if (k == "dungeon" and not order[i].leftover) or k == "event" or k == "rep"
+				or (k == "class" and ns.ClassFirsting and ns.ClassFirsting() and ns.ClassKeyNow and ns.ClassKeyNow(order[i].st.q)) then
+			visit = nil; return nil   -- (a key one: class quests first puts only those ahead of the route, Guide.lua)
+		end
 	end
 	local me = { area = here, x = px, y = py }
 	if visit then   -- left the place: the next one is worked out afresh
@@ -516,12 +525,17 @@ local function visitOrder(order, log, here, px, py, zoneKey)
 	-- a later round's accepts at the place: at one of its stops (or, LATER_NEARBY, an NPC within VISIT_R of one), while
 	-- the log keeps LATER_FREE free after the visit's own accepts
 	local nowStops = #firsts
-	if LATER_ON then
+	if ns.VisitTune.later then
 		local pts = {}
 		for _, w in pairs(present) do pts[#pts + 1] = w end
+		local legs = ns.VisitTune.loop and {} or nil   -- (the legs you're on: the visit's own steps', and the route's next)
+		if legs then
+			for _, c in ipairs(cands) do if c.t.st and c.t.st.leg then legs[c.t.st.leg] = true end end
+			for i = 1, math.min(#order, 3) do local st = order[i].st; if st and st.leg and not order[i].special then legs[st.leg] = true end end
+		end
 		for _, c in ipairs(later) do
 			if room - 1 < LATER_FREE then break end
-			local ok = members[c.node] ~= nil
+			local ok = members[c.node] ~= nil and (not legs or legs[c.t.st.leg] == true)
 			if not ok and LATER_NEARBY then
 				c.w = c.w or whereOf(c.t, log)
 				if c.w and c.w.area == here and (not visit or (dist(c.w, visit) or 1e9) <= VISIT_SPAN) then
@@ -887,3 +901,5 @@ function ns.GuideHoldNote(first)
 end
 
 function ns.GuideHoldReset() held = nil end   -- (tests)
+ns.guideForgets = ns.guideForgets or {}
+table.insert(ns.guideForgets, function() visit, info, held = nil, nil, nil end)   -- (a choice you made: Guide.lua's GuideDecided)

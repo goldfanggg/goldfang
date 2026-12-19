@@ -169,6 +169,109 @@ CLASSES = {
                    spells=0.75, heal=0.5),
 }
 
+# The class quests' tools (2026-12-16, the owner: "I expect class quests to increase leveling speed overall due to extra
+# skills or gear. Maybe this isn't picked up in the simulation": it wasn't; each class's K gave you its whole kit at
+# every level, the quests that teach it done or not, so a class quest cost its walk and fights and paid nothing back).
+# Each CLASSES K above is the kit of a player who does their class quests (the model was checked against the owner's
+# play, who does them); a tool a class quest teaches, not yet had, takes its part off from the level the K counts it
+# (at), up to the level something else replaces it (upto). The quests that teach each (any one of them) are the dump's
+# quest_template rows whose RewSpell or RewSpellCast is the tool (Classic 1.12; Forever's own quests keep their ids):
+#   k       its share of the kit's damage: K times k while you lack it
+#   expose  the share of a fight the mob is hitting you while you lack it, in place of the class's
+#   down    the rest after a kill times this while you lack it
+# Judgement, each beside its tool. Left out: a warrior's Defensive Stance and a paladin's Redemption (no kill is quicker
+# for them), a warlock's succubus and felhunter (levellers keep the voidwalker), a priest's racial spells (a few
+# percent, one race each), a druid's Aquatic Form and Cure Poison, the quests' armor (Brutal, Fire Hardened: their
+# armor's cut of the hits is small against the weapons')
+KIT = {
+    # the pet does about as much as the auto shot and holds the mob (K's 2.0 and expose's 0.1 are the pet's): without
+    # one a hunter's damage is the auto shot and its shots, and the mob is on you, Raptor Strike and Wing Clip, most of
+    # the fight. Taming the Beast (Tame Beast, 1579) at 10: a hunter has no pet before it
+    "HUNTER": {"pet": dict(quests=(6082, 6085, 6088, 6102), at=1, k=0.55, expose=0.8)},
+    # the voidwalker holds the mob (expose's 0.25 is its); the imp you start with doesn't: fear and the DoTs keep some
+    # of the fight off you, and the hits you take push your casts back (about a seventh slower). The Binding (Summon
+    # Voidwalker, 697) at 10
+    "WARLOCK": {"voidwalker": dict(quests=(1471, 1504, 1689), at=1, k=0.85, expose=0.6)},
+    "SHAMAN": {
+        # Call of Earth (Stoneskin Totem, 8071) at 4: Strength of Earth's strength and Stoneskin's armor
+        "earth": dict(quests=(1518, 1521), at=4, k=0.96),
+        # Call of Fire (Searing Totem, 3599) at 10: a second source of fire damage for the whole fight
+        "fire": dict(quests=(1527,), at=10, k=0.92),
+        # Call of Water (Healing Stream Totem, 5394) at 20: Healing Stream, then Mana Spring, while you fight and rest
+        "water": dict(quests=(96,), at=20, down=1.15),
+        # Call of Air (Swift Wind, 8385) at 30: Grace of Air's agility (solo; Windfury Totem is the group's)
+        "air": dict(quests=(1531, 1532), at=30, k=0.98),
+    },
+    # Body and Heart (Bear Form, 19179) at 10: a druid levels in bear form till Cat Form, trained at 20; without it
+    # Wrath and a staff in caster form
+    "DRUID": {"bear": dict(quests=(6001, 6002), at=10, upto=20, k=0.75)},
+    # the poisons quest (Poisons, 2842) at 20: Instant Poison on both blades, about an eighth more damage
+    "ROGUE": {"poisons": dict(quests=(2359, 2480), at=20, k=0.88)},
+    "WARRIOR": {
+        # The Affray (Path of the Berserker, 8616) at 30: Berserker Stance's crit, Whirlwind from 36
+        "berserker": dict(quests=(1719,), at=30, k=0.97),
+        # the Defensive Stance quests (Path of Defense, 8121) at 10: no kill is quicker for it, but a warrior who tanks
+        # a dungeon needs it (2026-12-03, the owner: "wanted to tank so I did my warrior quests first")
+        "defensive": dict(quests=(1498, 1665, 1678, 1683, 1819), at=10, key=True),
+    },
+}
+
+# The class quests' weapons: a quest of one class whose reward is a weapon of the kind its K builds on (CLASSES'
+# weapon), with its damage a second (the dump's item_template, (min + max) / 2 / speed): from the hand-in your weapon
+# is the better of it and the model's (weapon_dps), so it counts till the greens of your level pass it. Only the ones
+# better than the model's green at the quest's level are here (a warrior's level 10 one-handers, 7.6-7.8, and a rogue's
+# Blade of Cunning, 6.8, aren't). Forever reworked items: these are Classic's numbers, as the rest of GAME is
+CLASS_WEAPONS = {
+    1806: ("PALADIN", "2h", 25.6),   # The Test of Righteousness: Verigan's Fist (quest level 22; a green 2H at 22: 16.7)
+    1792: ("WARRIOR", "2h", 35.6),   # Whirlwind Weapon: its axe, sword or warhammer (40; a green 2H at 40: 33.7)
+    8418: ("PALADIN", "2h", 44.8),   # Forging the Mightstone: Lightforged Blade (52)
+    8413: ("SHAMAN", "2h", 45.0),    # Da Voodoo: Wildstaff (52)
+}
+
+
+# a tool worth going for as soon as its quest opens: one whose lack costs KEY_GAIN of your damage or more, or that holds
+# the mob or cuts your rest (expose, down), or that's asked for (key: Defensive Stance, for tanking). 2026-12-16, the
+# play-through: Berserker Stance (3%) first sent an Undead warrior from Undercity to the Barrens at 30, 2.4 h slower to 60
+KEY_GAIN = 0.04
+
+
+def key_tool(d: dict) -> bool:
+    return bool(d.get("key")) or "expose" in d or "down" in d or 1 - d.get("k", 1.0) >= KEY_GAIN - 1e-9
+
+
+def key_quests() -> set:
+    """the class quests that teach a tool of KIT or give a weapon of CLASS_WEAPONS: the ones "Class quests first" puts
+    ahead of the route (with the quests before them in their chains: questdb.render's classKey)"""
+    out = {q for tools in KIT.values() for d in tools.values() if key_tool(d) for q in d["quests"]}
+    return out
+
+
+def kit_lack(cls: str | None, done) -> frozenset:
+    """the class's tools (KIT) that none of the quests done (a set of quest ids) taught"""
+    tools = KIT.get(str(cls or "").upper(), {})
+    return frozenset(t for t, d in tools.items() if not any(q in done for q in d["quests"]))
+
+
+def kit_weapon(cls: str | None, done) -> float:
+    """the best class quest weapon handed in (CLASS_WEAPONS, your class's), its damage a second; none: 0"""
+    c = str(cls or "").upper()
+    return max([w[2] for q, w in CLASS_WEAPONS.items() if w[0] == c and q in done] or [0.0])
+
+
+def _kit(cls: str, level: float, lack) -> tuple:
+    """(k, expose or None, down) for the tools lacked at level (KIT)"""
+    k, expose, down = 1.0, None, 1.0
+    for t in lack or ():
+        d = KIT.get(cls, {}).get(t)
+        if not d or level < d["at"] or level >= d.get("upto", 99):
+            continue
+        k *= d.get("k", 1.0)
+        down *= d.get("down", 1.0)
+        if "expose" in d:
+            expose = max(expose or 0.0, d["expose"])
+    return k, expose, down
+
+
 # The game's numbers by level (derive() from the cmangos dump, 2026-12-05; python -m wowgold.killtime prints them):
 #   mob[L]            (health, melee damage a second, armor) of the median open-world normal mob of level L
 #   weapon[kind][L]   a green weapon's damage a second at L ("2h", "1h", "ranged")
@@ -438,12 +541,13 @@ def xp_share(elite: bool = False, group: int = 1) -> float:
 
 
 def parts(level: float, cls: str, game: dict | None = None, elite: bool = False, group: int = 1,
-          mob: float | None = None) -> dict:
+          mob: float | None = None, lack=(), weapon: float = 0.0) -> dict:
     """the kill's pieces at level for a class (CLASSES' key): the mob, your health, damage a second, fight seconds, the
     health lost and the mana spent in it, the downtime, and the kill's whole time. elite: the mob an elite (elite_scale);
     group: in a party of that many like you, the fight and what it costs shared among them (the damage taken lands on
     one, but the party's heals, bandages and turns at holding it spread its rest: judgement); mob: the mob's own level
-    (None: yours)"""
+    (None: yours); lack: the class quests' tools you haven't (KIT); weapon: a class quest's weapon's damage a second
+    (CLASS_WEAPONS), yours when it's better than the model's"""
     g = game or GAME
     c = CLASSES[cls.upper()]
     lv = max(1.0, min(60.0, float(level)))
@@ -462,17 +566,19 @@ def parts(level: float, cls: str, game: dict | None = None, elite: bool = False,
     armor = _between(g["armor"][kind], lv) + 2 * ag
     nuke = _tier(NUKE, lv)
     dpm = nuke[1] / nuke[3]                             # (damage a mana, NUKE's rank)
-    k = c["K"] * (1 + TALENTS * min(1.0, max(0.0, (lv - 10) / 50)))
+    kk, kexpose, kdown = _kit(cls.upper(), lv, lack)
+    expose = c["expose"] if kexpose is None else kexpose
+    k = c["K"] * kk * (1 + TALENTS * min(1.0, max(0.0, (lv - 10) / 50)))
     if c["weapon"]:
         a = c["ap"]
         ap = max(0.0, a[0] * lv + a[1] * st + a[2] * ag - 20)
         # (dual-wielded: the off hand hits for half, its attack power's part too)
-        white = (weapon_dps(c["weapon"], lv, g) + ap / 14) * (1.5 if c["weapon"] == "1h" else 1.0)
+        white = (max(weapon_dps(c["weapon"], lv, g), weapon) + ap / 14) * (1.5 if c["weapon"] == "1h" else 1.0)
         dps = k * white * (1 - armor_cut(arm_mob, lv))
     else:
         dps = k * nuke[1] / nuke[2]
     fight = hp_mob / max(dps * n, 0.1)
-    taken = c["expose"] * fight * dps_mob * (1 - armor_cut(armor, ml))   # (the fight's hits, on whoever holds it)
+    taken = expose * fight * dps_mob * (1 - armor_cut(armor, ml))   # (the fight's hits, on whoever holds it)
     lost = taken / n                                                     # (yours to make up: your share)
     mana = hp_mob / n * c["spells"] / dpm + lost * c["heal"] / (dpm * HEAL_EFF)
     food, water, band = _tier(FOOD, lv), _tier(WATER, lv), _tier(BANDAGE, lv)
@@ -484,7 +590,7 @@ def parts(level: float, cls: str, game: dict | None = None, elite: bool = False,
     eaten = max(0.0, lost * (1 - c["heal"]) - hps * free)
     owed = max(0.0, mana - mps * max(0.0, free - FIVE_SEC))
     eat, drink = eaten / rate, owed / (water[1] / water[2] + mps)
-    down = max(eat, drink)
+    down = max(eat, drink) * kdown
     bandage = 0.0
     if eat > drink:   # (health is what you're waiting on: a bandage first, a kill's share of one a BANDAGE_CD)
         busy = fight + LOOT_SECS + SEARCH_SECS
@@ -492,7 +598,7 @@ def parts(level: float, cls: str, game: dict | None = None, elite: bool = False,
         for _ in range(5):   # (the share depends on the kill's time, which depends on it: it settles in a few rounds)
             healed = min(eaten, band[1] * min(1.0, t / BANDAGE_CD))
             bandage = band[2] * healed / band[1]
-            down = min(max(eat, drink), bandage + max((eaten - healed) / rate, drink))
+            down = min(max(eat, drink), bandage + max((eaten - healed) / rate, drink)) * kdown
             t = busy + down
     return {"mob_hp": hp_mob, "hp": hp, "dps": dps, "fight": fight, "lost": lost, "mana": mana, "eat": eat,
             "drink": drink, "bandage": bandage, "down": down, "kill": fight + down + LOOT_SECS + SEARCH_SECS,
@@ -531,38 +637,52 @@ def _measured(level, cls):
     return MEASURED.get((cls.upper(), int(level) // BAND * BAND))
 
 
-def kill_time(level: float, cls: str | None = None, elite: bool = False, group: int = 1) -> float:
+def kill_time(level: float, cls: str | None = None, elite: bool = False, group: int = 1, kit=None) -> float:
     """a kill's whole time (seconds) at level for a class (None: the average over CLASSES); measured pace first (a
-    normal mob's, solo: an elite's or a group's scaled from it as the model scales them)"""
+    normal mob's, solo: an elite's or a group's scaled from it as the model scales them, and by kit as the model has
+    it). kit: (the tools lacked, a frozenset of KIT's; a class quest weapon's damage a second) for a class; None: the
+    whole kit"""
     c = cls.upper() if cls and cls.upper() in CLASSES else None
+    kit = _norm_kit(c, kit)
     m = _measured(level, cls)
     if m is not None:
-        if elite or group != 1:
-            return m * _model(float(level), c, elite, int(group)) / _model(float(level), c, False, 1)
+        if elite or group != 1 or kit:
+            return m * _model(float(level), c, elite, int(group), kit) / _model(float(level), c, False, 1)
         return m
-    return _model(float(level), c, bool(elite), int(group))
+    return _model(float(level), c, bool(elite), int(group), kit)
+
+
+def _norm_kit(cls, kit):
+    """kit as _model keeps it: None for a class's whole kit (or no class)"""
+    if not cls or not kit:
+        return None
+    lack, weapon = frozenset(kit[0] or ()), float(kit[1] or 0.0)
+    return (lack, weapon) if lack or weapon else None
 
 
 @functools.lru_cache(maxsize=8192)
-def _model(level: float, cls: str | None, elite: bool = False, group: int = 1) -> float:
+def _model(level: float, cls: str | None, elite: bool = False, group: int = 1, kit=None) -> float:
     """the model's kill time (GAME's), kept: the builder asks for the same levels thousands of times. A party's normal
     mobs go n at a time, each of you on your own one or all on one, the finding and the looting too: a kill takes the
     party a nth of yours alone (judgement: with only the fight shared, the party's kills one at a time, the finding
     and looting weren't, and a duo was slower than the kills alone explain); an elite you take on together (parts'
     group)"""
     if group > 1 and not elite:
-        return _model(level, cls, False, 1) / group
+        return _model(level, cls, False, 1, kit) / group
     if cls:
-        return parts(level, cls, elite=elite, group=group)["kill"]
+        lack, weapon = kit or ((), 0.0)
+        return parts(level, cls, elite=elite, group=group, lack=lack, weapon=weapon)["kill"]
     return sum(parts(level, c, elite=elite, group=group)["kill"] for c in CLASSES) / len(CLASSES)
 
 
 @functools.lru_cache(maxsize=8192)
-def survives(level: float, cls: str | None = None, elite: bool = True, group: int = 1, mob: float | None = None) -> bool:
+def survives(level: float, cls: str | None = None, elite: bool = True, group: int = 1, mob: float | None = None,
+             kit=None) -> bool:
     """one fight with a mob (an elite by default; of level mob, else yours) leaves you standing: the hits it takes are
-    under your health (the party's, in a group); cls None: most classes do"""
+    under your health (the party's, in a group); cls None: most classes do; kit as kill_time's"""
     if cls and cls.upper() in CLASSES:
-        return parts(level, cls, elite=elite, group=group, mob=mob)["survives"]
+        lack, weapon = _norm_kit(cls.upper(), kit) or ((), 0.0)
+        return parts(level, cls, elite=elite, group=group, mob=mob, lack=lack, weapon=weapon)["survives"]
     return sum(parts(level, c, elite=elite, group=group, mob=mob)["survives"] for c in CLASSES) * 2 > len(CLASSES)
 
 

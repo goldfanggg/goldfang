@@ -137,16 +137,41 @@ local function grid(cont)
 	end
 	g = { n = d.n, w = d.w, r = d.r, c = d.c, cell = d.cell, s = table.concat(parts), links = {}, link = d.link or 3 }
 	readDiscs(g, d.o or "", idx)
-	-- (a lift's two ends, both ways, "a,b", at the lift's cost; or "a,b,cost": a gap the terrain can't show, tools/terrain.py)
+	-- (a lift's two ends, both ways, "a,b", at the lift's cost; or "a,b,cost": a gap the terrain can't show, tools/terrain.py;
+	-- "a>b,cost": a drop you can walk off from a to b and not climb back, 2026-12-15)
 	for entry in (d.l or ""):gmatch("[^;]+") do
-		local a, b, c = entry:match("^(%d+),(%d+),?([%d%.]*)$")
+		local a, sep, b, c = entry:match("^(%d+)([,>])(%d+),?([%d%.]*)$")
 		a, b = tonumber(a), tonumber(b)
 		if a and b then
 			c = tonumber(c) or g.link
 			g.links[a] = g.links[a] or {}
-			g.links[b] = g.links[b] or {}
 			table.insert(g.links[a], { b, c })
-			table.insert(g.links[b], { a, c })
+			if sep ~= ">" then
+				g.links[b] = g.links[b] or {}
+				table.insert(g.links[b], { a, c })
+			end
+		end
+	end
+	-- (2026-12-16: "a,b:" and its points, the way's line from a's end, each two numbers of three characters: half yards
+	-- south of the map's north edge and west of its west edge. A link found on the quads and the models' floors, a
+	-- mesa's top over its rope bridges: the way drawn follows it; tools/terrain.py fine_ways)
+	g.via = {}
+	for entry in (d.v or ""):gmatch("[^;]+") do
+		local a, b, body = entry:match("^(%d+),(%d+):(.*)$")
+		a, b = tonumber(a), tonumber(b)
+		if a and b then
+			local pts = {}
+			for k = 1, #body - 5, 6 do
+				local y = idx[body:byte(k)] * 4096 + idx[body:byte(k + 1)] * 64 + idx[body:byte(k + 2)]
+				local x = idx[body:byte(k + 3)] * 4096 + idx[body:byte(k + 4)] * 64 + idx[body:byte(k + 5)]
+				pts[#pts + 1] = { g.n - y / 2, g.w - x / 2 }
+			end
+			local back = {}
+			for k = #pts, 1, -1 do back[#back + 1] = pts[k] end
+			g.via[a] = g.via[a] or {}
+			g.via[a][b] = pts
+			g.via[b] = g.via[b] or {}
+			g.via[b][a] = back
 		end
 	end
 	maps[cont] = g
@@ -466,14 +491,20 @@ function ns.WalkPath(cont, wx, wy, tx, ty, smooth)
 	if not found then return nil end
 	local cells, i = {}, dst
 	while i do table.insert(cells, 1, i); i = from[i] end
-	local out = {}
+	local out, fixed = {}, nil
 	for k, c in ipairs(cells) do
 		local r, col = math.floor((c - 1) / C), (c - 1) % C
-		out[k] = { g.n - (r + 0.5) * g.cell, g.w - (col + 0.5) * g.cell }
+		out[#out + 1] = { g.n - (r + 0.5) * g.cell, g.w - (col + 0.5) * g.cell }
+		local nx = cells[k + 1]
+		local v = nx and g.via[c] and g.via[c][nx]
+		if v then   -- (a way up found on the quads and floors: its line, kept as it is)
+			fixed = fixed or {}
+			for _, p in ipairs(v) do out[#out + 1] = p; fixed[#out] = true end
+		end
 	end
 	-- (the ends where you and the target are, not their cells' centres)
 	out[1], out[#out] = { wx, wy }, { tx, ty }
-	if smooth then out = smoothPath(g, out) end
+	if smooth then out = smoothPath(g, out, fixed) end
 	return out, dist[dst] * g.cell
 end
 
@@ -702,7 +733,19 @@ local function clearOfDiscs(g, path)
 	end
 	return out
 end
-smoothPath = function(g, path)
+smoothPath = function(g, path, fixed)
+	if fixed then   -- (a way up's points kept: the stretches between them smoothed each on its own, their ends kept)
+		local out, run = {}, { path[1] }
+		for k = 2, #path do
+			run[#run + 1] = path[k]
+			if fixed[k] or k == #path then
+				local s = #run >= 3 and smoothPath(g, run) or run
+				for m = (#out == 0 and 1 or 2), #s do out[#out + 1] = s[m] end
+				run = { path[k] }
+			end
+		end
+		return out
+	end
 	if g.ds and g.ds ~= "" then path = clearOfDiscs(g, path) end
 	local n, cell = #path, g.cell
 	if n < 3 then return path end

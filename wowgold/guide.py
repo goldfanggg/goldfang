@@ -1,13 +1,14 @@
 """Goldfang's levelling guide (release plan section 8b, the owner's choice on 2026-11-16: an auto-built guide with an
-on-screen arrow, before the public release). Built from Goldfang's own route (wowgold.questdb.route_order: zones by
-gold per level, quests in walking order) and its quest database (givers, objectives, turn-ins, where they stand).
+on-screen arrow, before the public release). The route is one journey (wowgold.journey, since 2026-11-23); this module
+is the guide's quest pool (guide_quests), the time each quest takes (quest_minutes, plan_minutes), the class quest
+chains (class_legs), the dungeon and event guides, and build_steps, which files the journey's route for each side.
 
 The guide is a list of steps per faction, each "a<quest>" (accept), "c<quest>" (do its objectives) or "t<quest>" (hand
 it in), each leg starting with "z<map>" (where it is: the game weighs zones by what's left in them), a starting zone's
-legs then "r<races>" (only those races get them), a class quest chain's "k<class bits>" (class_legs). Per leg of the route (one zone, one level band) it goes hub by hub in
-loops (leg_map_steps): accept what the hub's givers offer, do those quests' objectives nearest first, come back and hand
-them in, and pick up a follow-up as soon as the quest before it is handed in. The game (Guide.lua) works out where you are in it from your quest log, so the order only has to be sensible,
-not followed exactly: anything done, too low or not for you is skipped.
+legs then "r<races>" (only those races get them), a class quest chain's "k<class bits>" (class_legs). The game
+(Guide.lua) works out where you are in it from your quest log, so the order only has to be sensible, not followed
+exactly: anything done, too low or not for you is skipped. (The leg-by-leg builder before the journey, leg_map_steps and
+refine_legs, was removed 2026-12-16 with its tests: the guide review's stage 8.)
 """
 from __future__ import annotations
 
@@ -21,7 +22,6 @@ HUB_DIST = 4.0      # map percent: givers this close together are one hub
 # (2026-11-16 in game: a Tauren was sent to Darnassus for an Alliance quest the data didn't mark with a faction)
 HOME = {"H": {"Durotar", "Mulgore", "Tirisfal Glades", "Orgrimmar", "Thunder Bluff", "Undercity"},
         "A": {"Elwynn Forest", "Dun Morogh", "Teldrassil", "Stormwind City", "Ironforge", "Darnassus"}}
-GREY_GAP = 6        # (the game skips a quest once it is grey: QuestDB.lua ns.GreyLevel, the game's steps)
 CLASS_SORTS = {-61, -81, -82, -141, -161, -162, -261, -262, -263}   # Questie's class quest categories
 LEVEL_AHEAD = 2     # a loop takes quests up to this many levels over where you are by then
 # where you are by then (2026-11-23 in game: Sarkoth, level 5, waited for "a later round" while you killed scorpids
@@ -38,7 +38,6 @@ REFILE_DIST = 8.0
 AWAY_DIST = 6.0
 # a capital's map is a few hundred yards across: all one area (2026-11-23 audit: Stormwind's hand-ins read as trips away)
 CITY_ZONES = {1519, 1537, 1657, 1637, 1638, 1497}   # Stormwind, Ironforge, Darnassus, Orgrimmar, Thunder Bluff, Undercity
-CROSS_LEGS = 12
 # objectives this many levels or more over where you are by then wait for the end of the leg (2026-11-23, the owner:
 # "yes do all 4", from the review of how good guides handle hard quests: a target 2+ levels over you is deferred to
 # the end of the zone, when you've levelled into it)
@@ -48,24 +47,12 @@ HARD_OVER = 2
 # escort ("escort", questdb) likewise never taken early, and done at once
 TIMER_SHARE = 0.6
 TIMER_OTHER_MAP = 8.0   # minutes: a timed quest's hand-in in another zone (a flight or a long run), roughly
-# ...and no more than CROSS_LEVELS over the leg it's picked up in (2026-11-23, the owner asked for a review of how good
-# guides handle this: they carry a quest to a hand-in about 3 zones or 6 levels on, and leave the rest)
-CROSS_LEVELS = 6
 # a giver up to PASS_DIST from where you do a step's objectives, whose quest is done at the same spot (within
 # MERGE_DIST), is talked to first (2026-11-23 in game: Hana'zua stands among the scorpids; Sarkoth came much later)
 PASS_DIST = 8.0
 LOG_CAP = 36        # quests open at once: Forever's log holds 40 (2026-11-23, the owner: "In wow forever you can hold 40
                     # quests at a time"; it was 16 of Classic's 20), room left for ones you pick up yourself
-# a quest given at a camp you're at, done in another zone (2026-11-23, the owner: "cross zone quests can be picked up, if
-# they're worth it for the guide type ... just make sure to wrap them into an optimal path"): taken there, done when the
-# route reaches that zone, within CROSS_LEGS legs and if it fits that leg's levels
 MERGE_DIST, MERGE_MAX = 4.0, 4   # objectives this close together (map percent) are one step, up to this many quests
-# (2026-11-17, the whole route assessed: "if there's a questgiver in an area where we're questing, do we pick that up?")
-# a quest whose giver stands at a camp or in the field a leg already goes to joins the leg when its objectives are
-# within ABSORB_DIST of where the leg goes, or it pays at least the leg's gold per XP (worth the detour); from
-# LEVEL_BELOW under the leg's lowest quest to LEVEL_OVER over its highest
-ABSORB_DIST = 10.0
-LEVEL_BELOW, LEVEL_OVER = 5, 3   # (a quest 5 under you still gives full XP)
 # each race's starting zone (2026-11-17 audit: the route started every Horde race in Durotar, then Tirisfal, with no
 # Mulgore at all): its quests up to STARTER_MAX are a leg of their own, marked "r<races>" so only those races get it.
 # Race bits as Quests.lua's: 2^(race id - 1)
@@ -217,351 +204,6 @@ def _objective_pos(q: dict, zone: int, near, npcs: dict, objects: dict, items: d
         if p and (best is None or _dist(p, near) < _dist(best, near)):
             best = p
     return best
-
-
-def leg_steps(qids: list, zone: int, quests: dict, npcs: dict, objects: dict, items: dict) -> list:
-    """One leg's steps, hub by hub (see the module docstring). qids: the leg's quests in walking order."""
-    return leg_map_steps(qids, zone, quests, npcs, objects, items)[1]
-
-
-class _Traced(list):
-    """A leg's steps that call back on each one (leg_map_steps' trace: wowgold.routeaudit's why)."""
-    def __init__(self, hook):
-        super().__init__()
-        self.hook = hook
-
-    def append(self, x):
-        super().append(x)
-        self.hook(x)
-
-
-def leg_map_steps(qids: list, zone: int, quests: dict, npcs: dict, objects: dict, items: dict, start=None,
-                  trace: list | None = None, state: dict | None = None) -> tuple:
-    """(the map the leg is on, its steps). The loop a guide goes round (2026-11-17 audit against the built route): at a
-    hub, accept what its givers offer (at most LOG_CAP open), hand straight back what ends right there with nothing to do
-    (a breadcrumb to the next NPC), do the objectives nearest first, come back and hand in nearest first, pick up the
-    follow-ups, round again until the hub has nothing left; then the next hub. Hand-ins on another map (a delivery to a
-    capital) wait for the end of the leg, as do quests from givers on another map; a quest that starts from an item has
-    no accept step (you can't walk to it: it drops), only its objectives and hand-in, which the game shows once it's in
-    your log.
-
-    state (2026-11-23, the owner: "I dont think each area needs to be fully segregated, but the flow of the quests needs
-    to be optimal for what we're trying to achieve in the area"): one leg on to the next on the same map. In: "carry",
-    quests done and still to hand in (handed in as the walk passes their NPC, within HUB_DIST), "pos" (where the last
-    leg ended: the walk starts there), "earned" (your XP so far); with "defer", the hand-ins out of this leg's area are
-    left in "carry" for the next leg instead of a trip at its end. Out: "carry", "pos", "earned"."""
-    leg = [q for q in qids if q in quests]
-    leg += [q for q in (state or {}).get("left") or [] if q in quests and q not in leg]   # (left by the last leg)
-    # (state) "pickups": quests to take here and do in a later leg (another zone); "held": ones taken earlier, done here
-    pickups = [q for q in (state or {}).get("pickups") or [] if q in quests and q not in leg]
-    held = {q for q in (state or {}).get("held") or [] if q in quests}
-    leg += pickups + [q for q in held if q not in leg]
-    in_leg = set(leg)
-    # the map the leg is on: quests are filed under their sub-zone (Northshire Valley), spawns under the zone's map
-    # (Elwynn Forest), so it's the map most of the leg's givers stand on
-    from collections import Counter
-    maps = Counter()
-    for q in leg:
-        w = _who(quests[q].get("start") or {}, npcs, objects)
-        for z in (w or {}).get("spawns") or {}:
-            maps[z] += 1
-    zone = maps.most_common(1)[0][0] if maps else zone
-
-    def here(thing, near=None):   # its spawn on this map (nearest to `near`), or None if it isn't on it
-        pts = ((thing or {}).get("spawns") or {}).get(zone)
-        if not pts:
-            return None
-        return tuple(pts[0]) if near is None else tuple(min(pts, key=lambda p: (p[0] - near[0]) ** 2 + (p[1] - near[1]) ** 2))
-
-    starter = {q: _who(quests[q].get("start") or {}, npcs, objects) for q in leg}
-    giver = {q: here(starter[q]) for q in leg}
-    finisher = {q: _who(quests[q].get("finish") or {}, npcs, objects) for q in leg}
-    has_obj = {q: _objective_pos(quests[q], zone, (50.0, 50.0), npcs, objects, items) is not None for q in leg}
-    from_item = {q for q in leg if starter[q] is None}
-    local = [q for q in leg if giver[q] is not None]   # givers on this map: the hubs; the rest at the end
-    # hubs: givers close together, in the walking order of their first quest
-    hubs: list[list] = []
-    for q in local:
-        for h in hubs:
-            if _dist(giver[q], giver[h[0]]) <= HUB_DIST:
-                h.append(q)
-                break
-        else:
-            hubs.append([q])
-    steps, accepted, objdone, handed = [], set(), set(), set()
-    if trace is not None:   # (a debugging aid: why a quest whose giver is beside a step wasn't taken there)
-        def _note(step):
-            for q in local:
-                if q not in accepted and pos is not None and _dist(giver[q], pos) <= HUB_DIST:
-                    trace.append((step, q, ready(q), ready(q, soft=False), fits(q), room(), est, lvl(q)))
-        steps = _Traced(_note)
-    home = None             # the hub this round started from: the walk's loop ends back there
-    open_, later = [], []   # accepted and not handed in; done, handed in on another map at the end of the leg
-    holding = []            # picked up here for a later leg (pickups)
-    hard = []               # objectives over you, left for the end of the leg (HARD_OVER)
-    for q in leg:
-        if q in held:       # taken in an earlier leg: no accept step, its objectives and hand-in here
-            accepted.add(q)
-            open_.append(q)
-    pos = (state or {}).get("pos")
-    carrying = []           # done in an earlier leg, handed in as you pass (state)
-    for q in (state or {}).get("carry") or []:
-        if q in quests and q not in in_leg:
-            finisher[q] = _who(quests[q].get("finish") or {}, npcs, objects)
-            has_obj[q] = False
-            accepted.add(q)
-            carrying.append(q)
-    # about where you are by now (the level of what you've handed in): a quest more than LEVEL_AHEAD over that waits for
-    # a later round (2026-11-17: Mulgore sent you into Sharptusk's level 5 cave as the second thing you do at level 1)
-    lvl = lambda q: quests[q].get("lvl") or 0
-    # (start: the level the route has you arriving at, else the leg's lowest quest; then the XP you've earned: KILL_SHARE)
-    est = max(min((lvl(q) for q in leg), default=0), int(start or 0))
-    from .advisor import XP_AT, level_of_xp as level_of
-    earned = XP_AT[min(max(est, 1), 60)]
-    # (a quest taken here for later: once the game lets you take it)
-    fits = lambda q: lvl(q) <= est + LEVEL_AHEAD or (q in pickups and (quests[q].get("req") or 0) <= est)
-
-    if state and state.get("earned"):
-        earned = max(earned, state["earned"])
-        est = max(est, level_of(earned))
-
-    def away(p):   # out of the leg's area (AWAY_DIST; a capital is one area)
-        return (p is not None and bool(local) and zone not in CITY_ZONES
-                and all(_dist(p, giver[g]) > AWAY_DIST for g in local))
-
-    # the quest before it in its chain ("next" in the data, 76 quests with no prerequisite listed: A Humble Task's second
-    # part was offered beside the first), handed in first while it's in this leg; the end of the leg doesn't wait for it
-    # (some are breadcrumbs you don't need)
-    before = {}
-    for p in leg:
-        n = quests[p].get("next")
-        if n in in_leg and n != p:
-            before.setdefault(n, []).append(p)
-
-    scope = in_leg | set(carrying)   # (a quest carried from the last leg is still to hand in: wait for it too)
-
-    def ready(q, soft=True):   # its prerequisites in this leg are handed in (earlier legs': the game's to check)
-        pre = [p for p in (quests[q].get("pre") or []) if p in scope]
-        any_ = [p for p in (quests[q].get("pre1") or []) if p in scope]
-        return (all(p in handed for p in pre) and (not any_ or any(p in handed for p in any_))
-                and (not soft or all(p in handed for p in before.get(q, []))))
-
-    def accept(q):
-        accepted.add(q)
-        if q in pickups:    # for a later leg: in your log, nothing to do here
-            holding.append(q)
-        else:
-            open_.append(q)
-        if q not in from_item:
-            steps.append(f"{'p' if q in pickups else 'a'}{q}")   # (p: taken here for later, Guide.lua says where)
-
-    def room():   # (the hand-ins waiting for the end of the leg, those carried, and those held for later are too)
-        return (len(open_) + len(later) + len(carrying) + len(holding) + len(hard)
-                + int((state or {}).get("holding") or 0) < LOG_CAP)
-
-    def hand_in_carried(q):
-        nonlocal pos, est, earned
-        earned += (quests[q].get("xp") or quests[q].get("xpe") or 0) + (quests[q].get("kxp") or 0)
-        est = max(est, lvl(q), level_of(earned))
-        handed.add(q)
-        carrying.remove(q)
-        pos = here(finisher[q], pos) or pos
-        steps.append(f"t{q}")
-
-    def hand_in(q):
-        nonlocal pos, est, earned
-        earned += (quests[q].get("xp") or quests[q].get("xpe") or 0) + (quests[q].get("kxp") or 0)
-        est = max(est, lvl(q), level_of(earned))
-        handed.add(q)
-        open_.remove(q)
-        pos = here(finisher[q], pos) or pos
-        steps.append(f"t{q}")   # (last: a trace sees the hand-in done, from where it's done)
-
-    def pick_up_here():   # what's now ready from givers right here, up to the cap
-        for q in local:
-            if q not in accepted and ready(q) and fits(q) and room() and _dist(giver[q], pos) <= HUB_DIST:
-                accept(q)
-
-    def settle():   # hand back at once what ends right here with nothing left to do, and pick up what that unlocks
-        while True:
-            c = next((q for q in carrying if _dist(here(finisher[q], pos), pos) <= HUB_DIST), None)
-            if c is not None:   # one carried from an earlier leg, its NPC here
-                hand_in_carried(c)
-                pick_up_here()
-                continue
-            q = next((q for q in open_ if (q in objdone or not has_obj[q])
-                      and _dist(here(finisher[q], pos), pos) <= HUB_DIST), None)
-            if q is None:
-                return
-            hand_in(q)
-            pick_up_here()
-
-    while True:   # rounds of the hubs: what's for your level each time round, then back for what's grown into it
-        progressed = False
-        for hub in hubs:
-            while True:
-                fresh = [q for q in hub if q not in accepted and ready(q) and fits(q)]
-                if not fresh:
-                    break
-                pos = home = giver[fresh[0]]   # (home: where this round's hand-ins mostly are)
-                if not room():   # the log is full of hand-ins elsewhere: that trip now
-                    for q in later:
-                        steps.append(f"t{q}")
-                        handed.add(q)
-                    later.clear()
-                took = False
-                for q in fresh:
-                    if room():
-                        accept(q)
-                        took = True
-                if not took and not open_:   # the log's full of quests carried for later: nothing more here now
-                    break
-                progressed = True
-                # (2026-11-23 audit: a giver a few yards off, grouped into the next hub, was a trip back of its own)
-                pick_up_here()
-                settle()
-                while open_:
-                    # one walk, nearest first: the objectives still to do, and the hand-ins of what's done (a talk-to
-                    # quest is handed in as you pass its NPC, not after the whole loop)
-                    spots = {q: _objective_pos(quests[q], zone, pos, npcs, objects, items) for q in open_ if q not in objdone}
-                    objdone.update(q for q, p in spots.items() if p is None)   # nothing to do on this map but hand in
-                    for q in [q for q in open_ if q in objdone and away(here(finisher[q], pos))]:
-                        later.append(q)   # handed in out of the area: at the end of the leg
-                        open_.remove(q)
-                    ends = {q: here(finisher[q], pos) for q in open_ if q in objdone}
-                    cands = [(_dist(p, pos), "c", q, p) for q, p in spots.items() if p] + \
-                            [(_dist(p, pos), "t", q, p) for q, p in ends.items() if p]
-                    if cands:   # (a carried hand-in on the way: its NPC nearer than the next thing to do)
-                        cands += [(_dist(p, pos), "t", q, p) for q in carrying for p in [here(finisher[q], pos)]
-                                  if p and _dist(p, pos) <= min(c[0] for c in cands)]
-                    if not cands:   # all that's left is handed in on another map: at the end of the leg
-                        later.extend(open_)
-                        open_.clear()
-                        break
-                    # (objectives HARD_OVER over you: once nothing else is left here, else at the end of the leg)
-                    easy = [c for c in cands if not (c[1] == "c" and lvl(c[2]) >= est + HARD_OVER
-                                                     and not (quests[c[2]].get("timer") or quests[c[2]].get("escort")))]
-                    timed = [c for c in easy if quests[c[2]].get("timer") or quests[c[2]].get("escort")]
-                    if timed:   # (a timed quest's objectives and hand-in before anything else: the clock's running)
-                        easy = timed
-                    if not easy:
-                        for _, _, r, _ in cands:
-                            open_.remove(r)
-                            hard.append(r)
-                        continue
-                    # the first stop of the shortest loop through what's left and back to the hub (_tour_first)
-                    _, k, q, p = _tour_first(easy, pos, home)
-                    if k == "c":
-                        # a giver standing where you're about to do this (Hana'zua among the scorpids, 2026-11-23): take
-                        # what fits from them first, so it's done in the same step. Fits by the level you'll be by the
-                        # end of it: the kills of what's open here
-                        then = max(est, level_of(earned + sum(quests[o].get("kxp") or 0 for o, op in spots.items()
-                                                              if op and _dist(op, p) <= MERGE_DIST)))
-                        for r in local:
-                            if (r in accepted or not (ready(r) and lvl(r) <= then + LEVEL_AHEAD and room())
-                                    or _dist(giver[r], p) > PASS_DIST):
-                                continue
-                            o = _objective_pos(quests[r], zone, p, npcs, objects, items)
-                            if _dist(giver[r], p) <= HUB_DIST or (o is not None and _dist(o, p) <= MERGE_DIST):
-                                accept(r)
-                                spots[r] = _objective_pos(quests[r], zone, p, npcs, objects, items)
-                                if spots[r] is None:
-                                    objdone.add(r)
-                        # objectives in the same spot are one step, as a guide has it ("kill the scouts and collect
-                        # their notes"): every other open quest with something to do within MERGE_DIST of here
-                        near = sorted((_dist(o, p), r) for r in spots if r != q and spots[r]
-                                      for o in [_objective_pos(quests[r], zone, p, npcs, objects, items)]
-                                      if _dist(o, p) <= MERGE_DIST)
-                        group = [q] + [r for _, r in near][:MERGE_MAX - 1]
-                        steps.append("c" + "+".join(str(r) for r in group))
-                        objdone.update(group)
-                        pos = p
-                        continue
-                    if q in carrying:
-                        hand_in_carried(q)
-                    else:
-                        hand_in(q)
-                    pick_up_here()   # its follow-ups (and anything else now unlocked) from givers right here
-                    settle()
-        if not progressed:
-            waiting = [q for q in local if q not in accepted and ready(q)]
-            if not waiting or not room():   # (a full log: they wait for the end of the leg)
-                break
-            est = max(est, min(lvl(q) for q in waiting) - LEVEL_AHEAD)   # you've levelled into the next of them
-    # the end of the leg: what's left in the area (quests whose prerequisite came late, givers on other maps, quests from
-    # items), then the hand-ins out of the area nearest first, each followed by what it opens (2026-11-23 audit: they
-    # went in a fixed order, and a quest a far hand-in opened waited for the end of all of them)
-    objectives_nowhere = [q for q in leg if q in accepted and not has_obj[q] and q not in pickups
-                          and any((quests[q].get("obj") or {}).values())]
-    # the hard ones, by now nearer your level: nearest first, each done and handed in (or with those out of the area)
-    while hard:
-        q = min(hard, key=lambda r: _dist(_objective_pos(quests[r], zone, pos, npcs, objects, items), pos)
-                if pos else 0)
-        hard.remove(q)
-        p = _objective_pos(quests[q], zone, pos, npcs, objects, items)
-        steps.append(f"c{q}")
-        objdone.add(q)
-        pos = p or pos
-        open_.append(q)
-    # what's still open (a quest held from an earlier leg in a leg with no camps of its own, so no walk): its
-    # objectives, then its hand-in here or with the others out of the area
-    for q in list(open_):
-        if q not in objdone and has_obj.get(q):
-            steps.append(f"c{q}")
-            objdone.add(q)
-        if here(finisher[q], pos) and not away(here(finisher[q], pos)):
-            hand_in(q)
-        else:
-            open_.remove(q)
-            later.append(q)
-    pending = list(later)
-    later.clear()
-
-    def hand_in_late(q):
-        nonlocal pos, est, earned
-        earned += (quests[q].get("xp") or quests[q].get("xpe") or 0) + (quests[q].get("kxp") or 0)
-        est = max(est, lvl(q), level_of(earned))
-        handed.add(q)
-        pending.remove(q)
-        pos = here(finisher[q], pos) or pos
-        steps.append(f"t{q}")
-
-    def leftovers():   # what's ready now, a quest at a time (accept, its objectives, hand it in)
-        more = True
-        while more:
-            more = False
-            for q in leg:
-                if q not in accepted and ready(q, soft=False):
-                    accept(q)
-                    if q in pickups:
-                        continue
-                    if has_obj[q]:
-                        steps.append(f"c{q}")
-                    hand_in(q)
-                    more = True
-    leftovers()
-    if state is not None and state.get("defer"):   # the next leg is on this map: they go on with you
-        state["carry"] = pending + carrying
-        # and what's still to take here (the next part of a chain whose hand-in went on): the next leg's
-        state["left"] = [q for q in leg if q not in accepted]
-    else:
-        pending += carrying
-        carrying.clear()
-        while pending:   # the hand-ins out of the area, nearest first, and what each opens
-            q = min(pending, key=lambda q: _dist(here(finisher[q], pos), pos) if here(finisher[q], pos) and pos else 10 ** 9)
-            hand_in_late(q)
-            leftovers()
-        if state is not None:
-            state["carry"] = []
-    if state is not None:
-        state["pos"], state["earned"] = pos, earned
-        state["picked"] = list(holding)
-    # objectives the walk had nowhere to do (another zone, a dungeon): their step at the end of the leg, so the guide
-    # still says to do them (the hand-in waits in the game until they're done)
-    for q in objectives_nowhere:
-        if f"c{q}" not in steps:
-            steps.append(f"c{q}")
-    return zone, steps
 
 
 # quests that aren't levelling, whatever their level or XP (2026-11-27, the owner: skip them): Forever's account rewards
@@ -788,7 +430,10 @@ ROUTE_KEYS = {"levelling": "", "all": ".all", "money": ".money", "solo": ".solo"
 # a quest's time, roughly: talking to its giver and back, each kill, each object, walking out to the objectives and back
 TALK_MIN, KILL_MIN, OBJ_MIN = 1.0, 0.5, 0.4
 MAX_QUEST_MIN = 90.0   # the longest a quest's estimate runs (quest_minutes, kill_xp)
-YD_PER_MIN = 400.0                     # on foot, ~7 yards a second
+# on foot: 400 yards a minute, 6.67 a second, a little under the game's 7 (routetime.RUN_YPS, Travel.lua's RUN) as an
+# allowance for ground that isn't a straight line (2026-12-16: the game's 7 here played 0.5 to 3.1 h slower to 60 for
+# the four races; tests/test_shared_constants.py)
+YD_PER_MIN = 400.0
 MOUNT_LEVEL, MOUNT_YD_PER_MIN = 40, 640.0   # your first mount (Forever: at 40), 60% quicker
 # how big each zone is, yards (width, height): the game's own sizes as Goldfang measures them (GoldfangDB.mapYards, the
 # addon's ns.MapYards, read in by wowgold.ingest), else Classic's (2026-11-24, the owner: "fix hillsbrad too": every
@@ -841,13 +486,7 @@ def walk_min(pct: float, zone, level: int = 1) -> float:
     """minutes to walk pct map percent in a zone, at a level (on your mount from MOUNT_LEVEL)"""
     return pct * yd_per_pct(zone) / (MOUNT_YD_PER_MIN if level >= MOUNT_LEVEL else YD_PER_MIN)
 UNKNOWN_DROP = 0.35                    # an item's drop chance when the data has none
-# (2026-11-21 review of the paths on the real data: Fast was only 5% quicker than Gold, as it kept every slow quest in a
-# zone; always the best quest for your level would be twice as quick) the fast path leaves out a quest paying under
-# FAST_KEEP of the usual XP per minute at its level (within FAST_BAND levels), unless a quest it keeps needs it first
-FAST_KEEP, FAST_BAND = 0.7, 3   # (0.5: 74 h to 60; 0.7: 70 h; 0.9: 67 h but twice the quests taken too early)
-# (same review) the completionist's legs: a zone's quests in chunks of COMPLETE_BAND levels (5-level slices hopped
-# between zones 114 times), and nothing that needs level 60 or a raid (the guide ends at 60)
-COMPLETE_BAND = 7
+# nothing that needs level 60 or a raid (the guide ends at 60)
 RAIDS = {"Molten Core", "Onyxia's Lair", "Blackwing Lair", "Zul'Gurub", "Ruins of Ahn'Qiraj", "Temple of Ahn'Qiraj",
          "Naxxramas"}
 
@@ -993,59 +632,6 @@ def own_minutes(estimate: float, learned: dict | None) -> float:
         m = round(max(mid, LEARNED_FLOOR), 1)
     st = min(middle_minutes(learned.get("stuck")) or 0, STUCK_CAP)
     return round(st, 1) if st > (m or 0) else m
-
-
-def legs_by_level(quests: dict, npcs: dict, objects: dict, band: int = COMPLETE_BAND) -> list:
-    """The completionist's legs: every quest, by the map its giver stands on, each map's quests in chunks of `band`
-    levels from the lowest, chunks in level order ([{zone, quests, start}]: refine_legs carries the chains)."""
-    from .questdb import _walk
-    by = {}
-    for q, x in quests.items():
-        g = _who(x.get("start") or {}, npcs, objects)
-        sp = (g or {}).get("spawns") or {}
-        m = next(iter(sp), None) or (x.get("zone") if isinstance(x.get("zone"), int) and x["zone"] > 0 else None)
-        if m is not None:
-            by.setdefault(int(m), []).append(q)
-    chunks = []
-    for m, qs in by.items():
-        qs.sort(key=lambda q: quests[q].get("lvl") or 0)
-        cur = []
-        for q in qs + [None]:
-            if q is None or (cur and (quests[q].get("lvl") or 0) > (quests[cur[0]].get("lvl") or 0) + band):
-                lo = quests[cur[0]].get("lvl") or 1
-                chunks.append((lo, -len(cur), m, cur))
-                cur = []
-            if q is not None:
-                cur.append(q)
-    return [{"zone": m, "quests": _walk(qs, m, quests, npcs), "start": max(1, lo)} for lo, _, m, qs in sorted(chunks)]
-
-
-def fast_pool(quests: dict) -> dict:
-    """The fast path's quests: the ones paying at least FAST_KEEP of the usual XP per minute at their level, and what
-    they need first; each with the planner's "gold" set to its XP weighted by its XP a minute."""
-    xp = lambda q: quests[q].get("gx") or quests[q].get("xp") or quests[q].get("xpe") or 0
-    rate = {q: xp(q) / max(quests[q].get("mins") or 1, 0.5) for q in quests}
-    by_lvl = {}
-    for q in quests:
-        by_lvl.setdefault(int(quests[q].get("lvl") or 0), []).append(rate[q])
-    usual = {}
-    for lv in by_lvl:
-        near = sorted(r for l2 in range(lv - FAST_BAND, lv + FAST_BAND + 1) for r in by_lvl.get(l2, []))
-        usual[lv] = near[len(near) // 2] if near else 0
-    keep = {q for q in quests if rate[q] >= FAST_KEEP * usual[int(quests[q].get("lvl") or 0)]}
-    before = {}
-    for q, x in quests.items():
-        n = x.get("next")
-        if n in quests:
-            before.setdefault(n, []).append(q)
-    todo = list(keep)
-    while todo:   # what a kept quest needs first comes too
-        q = todo.pop()
-        for p in (quests[q].get("pre") or []) + (quests[q].get("pre1") or [])[:1] + before.get(q, [])[:1]:
-            if p in quests and p not in keep:
-                keep.add(p)
-                todo.append(p)
-    return {q: dict(quests[q], gv=xp(q) ** 2 / max(quests[q].get("mins") or 1, 0.5)) for q in keep}
 
 
 # dungeon guides (release plan 8c, 2026-11-17, the owner: "dungeon quest guides would be good too, I also think advice on
@@ -1362,235 +948,7 @@ def class_legs(quests: dict, npcs: dict, objects: dict, items: dict, zones: dict
     return legs
 
 
-def _leg_map(qids, quests: dict, npcs: dict, objects: dict, default):
-    """The map a leg is on: quests are filed under their sub-zone (Northshire Valley), spawns under the zone's map
-    (Elwynn Forest), so it's the map most of the leg's givers stand on."""
-    from collections import Counter
-    maps = Counter()
-    for q in qids:
-        w = _who(quests[q].get("start") or {}, npcs, objects)
-        for z in (w or {}).get("spawns") or {}:
-            maps[z] += 1
-    return maps.most_common(1)[0][0] if maps else default
-
-
 CITIES = {"Orgrimmar", "Thunder Bluff", "Undercity", "Stormwind City", "Ironforge", "Darnassus"}
-
-
-def refine_legs(legs: list, quests: dict, npcs: dict, objects: dict, items: dict, path: str = "gold",
-                zones: dict | None = None) -> list:
-    """The route's legs ([{zone, quests}], in order) made into what a guide does in each place (2026-11-17, the owner:
-    "if there's a questgiver in an area where we're questing, do we pick that up or would it be fully separate?", and
-    chains that pay little at first and more later):
-    - a quest whose giver stands at one of the leg's camps or where its objectives are, and fits its levels, joins it if
-      it's on the way (objectives within ABSORB_DIST of where the leg goes, or none) or pays the leg's gold per XP; that
-      takes it out of a later leg too (one visit, not two);
-    - a chain goes on: a quest's follow-ups join its leg (their giver anywhere: a capital's next step for this zone)
-      when they fit its levels and are on the way or pay, else the later leg on their giver's map that fits;
-    - a quest whose prerequisite isn't in the route gets it, in the latest earlier leg on its giver's map that fits.
-    Round until nothing changes; then each leg's quests in walking order."""
-    from .questdb import _walk
-    lvl = lambda q: quests[q].get("lvl") or 0
-    gold = lambda q: quests[q].get("gv") or quests[q].get("money") or 0
-    xp = lambda q: quests[q].get("gx") or quests[q].get("xp") or quests[q].get("xpe") or 0
-    mins = lambda q: quests[q].get("mins") or quests[q].get("est") or 5.0
-    L = []
-    for g in legs:
-        qs = [q for q in g["quests"] if q in quests]
-        if qs:
-            lv = [lvl(q) for q in qs]
-            L.append({"map": _leg_map(qs, quests, npcs, objects, g["zone"]), "quests": qs, "lo": min(lv), "hi": max(lv),
-                      "start": g.get("start"),
-                      "rate": sum(gold(q) for q in qs) / max(sum(xp(q) for q in qs), 1),
-                      "xpm": sum(xp(q) for q in qs) / max(sum(mins(q) for q in qs), 1)})
-    where = {}
-    for i, g in enumerate(L):
-        for q in list(g["quests"]):
-            if q in where:
-                g["quests"].remove(q)   # a quest in two legs: its first place
-            else:
-                where[q] = i
-    follow = {}
-    for q, x in quests.items():
-        for p in (x.get("pre") or []) + (x.get("pre1") or []):
-            follow.setdefault(p, []).append(q)
-    pts = lambda thing, m: [tuple(p) for p in ((thing or {}).get("spawns") or {}).get(m) or []]
-    giver = lambda q, m: pts(_who(quests[q].get("start") or {}, npcs, objects), m)
-    by_map = {}
-    for q in quests:
-        for m in ((_who(quests[q].get("start") or {}, npcs, objects) or {}).get("spawns") or {}):
-            by_map.setdefault(m, []).append(q)
-
-    def placed_by(p, i):
-        return p in where and where[p] <= i
-
-    def can_take(q, i):   # its prerequisites are in the route by leg i (ones the guide can't use: the game's to check)
-        x = quests[q]
-        pre = [p for p in x.get("pre") or [] if p in quests]
-        pre1 = [p for p in x.get("pre1") or [] if p in quests]
-        return all(placed_by(p, i) for p in pre) and (not pre1 or any(placed_by(p, i) for p in pre1))
-
-    def fits(q, g):
-        return g["lo"] - LEVEL_BELOW <= lvl(q) <= g["hi"] + LEVEL_OVER
-
-    def done_on(q, m):   # is it done on map m: its objectives there, or (nothing to do) its hand-in there
-        if any((quests[q].get("obj") or {}).values()):
-            return _objective_pos(quests[q], m, (50.0, 50.0), npcs, objects, items) is not None
-        fin = _who(quests[q].get("finish") or {}, npcs, objects)
-        return bool(((fin or {}).get("spawns") or {}).get(m))
-
-    def area(g):   # where the leg goes: its givers and its objectives
-        out = []
-        for q in g["quests"]:
-            gp = giver(q, g["map"])
-            if gp:
-                out.append(gp[0])
-            o = _objective_pos(quests[q], g["map"], gp[0] if gp else (50.0, 50.0), npcs, objects, items)
-            if o:
-                out.append(o)
-        return out
-
-    def on_the_way(q, g, places):
-        if not any((quests[q].get("obj") or {}).values()):
-            return True   # talk-to, delivery: nothing to go out for
-        best = min((_dist(_objective_pos(quests[q], g["map"], a, npcs, objects, items), a) for a in places), default=1e9)
-        if best <= ABSORB_DIST:
-            return True
-        return worth(q, g)
-
-    def worth(q, g):   # worth the time for this path: pays what the leg does or levels you as fast (gold), levels you as
-        # fast (fast), any (the completionist's) (2026-11-23, the left-out quests: a gold route still wants the XP, the
-        # less grinding the better; its minutes include the walk out to it)
-        if path == "all":
-            return True
-        fast = xp(q) > 0 and xp(q) / max(mins(q), 1) >= g["xpm"]
-        if path == "fast":
-            return fast
-        return xp(q) > 0 and (gold(q) / xp(q) >= g["rate"] or fast)
-
-    def move(q, i):
-        j = where.get(q)
-        if j is not None:
-            L[j]["quests"].remove(q)
-        L[i]["quests"].append(q)
-        where[q] = i
-
-    for _ in range(6):
-        changed = False
-        for i, g in enumerate(L):
-            places = area(g)
-            mine = list(g["quests"])
-            # givers at its camps and in its fields
-            for q in by_map.get(g["map"], []):
-                if (where.get(q, 1e9) <= i or not can_take(q, i) or (quests[q].get("req") or 0) > g["hi"] + LEVEL_OVER
-                        or min((_dist(p, a) for p in giver(q, g["map"]) for a in places), default=1e9) > HUB_DIST):
-                    continue
-                if done_on(q, g["map"]):
-                    if fits(q, g) and on_the_way(q, g, places):
-                        move(q, i)
-                        changed = True
-                    continue
-                if q in where or (quests[q].get("timer") or quests[q].get("escort")):   # (a timed quest isn't taken for later)
-                    continue
-                # done in another zone: picked up here, done in the first later leg on its map that fits it (within
-                # CROSS_LEGS) if it's worth it there; with none, from here as before (a trip at the end) if it's worth it
-                k = next((k for k in range(i + 1, min(len(L), i + 1 + CROSS_LEGS))
-                          if done_on(q, L[k]["map"]) and fits(q, L[k]) and L[k]["lo"] <= g["hi"] + CROSS_LEVELS), None)
-                if k is not None:
-                    # (a delivery, nothing to do but hand it in there: always)
-                    if worth(q, L[k]) or not any((quests[q].get("obj") or {}).values()):
-                        move(q, k)
-                        L[k].setdefault("held", []).append(q)
-                        g.setdefault("pickups", []).append(q)
-                        changed = True
-                elif fits(q, g) and on_the_way(q, g, places):
-                    move(q, i)
-                    changed = True
-            # the chains its quests start
-            for p in mine:
-                for q in follow.get(p, []):
-                    if where.get(q, 1e9) <= i or not can_take(q, i):
-                        continue
-                    if fits(q, g) and on_the_way(q, g, places):
-                        # done elsewhere: picked up here, done in the next leg that goes there (else from here, as before)
-                        k = None if done_on(q, g["map"]) or (quests[q].get("timer") or quests[q].get("escort")) else next(
-                            (k for k in range(i + 1, min(len(L), i + 1 + CROSS_LEGS))
-                             if done_on(q, L[k]["map"]) and fits(q, L[k]) and L[k]["lo"] <= g["hi"] + CROSS_LEVELS), None)
-                        if k is not None and q in (L[k].get("held") or []):
-                            continue   # (already: picked up here, done there)
-                        if k is not None:
-                            move(q, k)
-                            L[k].setdefault("held", []).append(q)
-                            g.setdefault("pickups", []).append(q)
-                        else:
-                            move(q, i)
-                        changed = True
-                    elif q not in where:   # later: the next leg on its giver's map that fits
-                        k = next((k for k in range(i + 1, len(L)) if giver(q, L[k]["map"]) and fits(q, L[k])), None)
-                        if k is not None:
-                            move(q, k)
-                            changed = True
-        # prerequisites the route doesn't have
-        for i, g in enumerate(L):
-            for q in list(g["quests"]):
-                x = quests[q]
-                need = [p for p in x.get("pre") or [] if p in quests and not placed_by(p, i)]
-                pre1 = [p for p in x.get("pre1") or [] if p in quests]
-                if pre1 and not any(placed_by(p, i) for p in pre1):
-                    need.append(pre1[0])
-                for p in need:
-                    k = next((k for k in range(i, -1, -1) if giver(p, L[k]["map"]) and fits(p, L[k]) and can_take(p, k)), None)
-                    if k is not None and where.get(p, 1e9) > k:
-                        move(p, k)
-                        changed = True
-        if not changed:
-            break
-    # a breadcrumb (nothing to do but hand it in) to another zone: carried to the next leg there (within CROSS_LEGS and
-    # CROSS_LEVELS), else left out, unless a quest in the route needs it first (2026-11-23, the owner: "yes do all 4":
-    # a breadcrumb only if its destination is on the route)
-    needed = {p for g in L for q in g["quests"] for p in (quests[q].get("pre") or []) + (quests[q].get("pre1") or [])}
-    zones_of = zones or {}
-    for i, g in enumerate(L):
-        for q in list(g["quests"]):
-            if (any((quests[q].get("obj") or {}).values()) or done_on(q, g["map"]) or q in (g.get("held") or [])
-                    or q in needed or (quests[q].get("timer") or quests[q].get("escort"))):   # (one a quest in the route needs first stays where it is: its chain with it)
-                continue
-            # (a breadcrumb costs only a log slot to carry: the next visit to its destination within 2 * CROSS_LEVELS;
-            # one the route reaches only later than that, or a capital's you go to anyway to train: from here as before)
-            later_visits = [k for k in range(i + 1, len(L)) if done_on(q, L[k]["map"])]
-            k = next((k for k in later_visits if L[k]["lo"] <= g["hi"] + 2 * CROSS_LEVELS), None)
-            fin = _who(quests[q].get("finish") or {}, npcs, objects)
-            to_city = any(zones_of.get(m) in CITIES for m in ((fin or {}).get("spawns") or {}))
-            if k is not None:
-                move(q, k)
-                L[k].setdefault("held", []).append(q)
-                g.setdefault("pickups", []).append(q)
-            elif not later_visits and not to_city:   # (the route never goes there: left out)
-                g["quests"].remove(q)
-                where.pop(q, None)
-    # and the other way round: a quest in a leg whose giver isn't on its map (Terror of the Desert Skies: given in
-    # Stranglethorn, done in the Badlands) is picked up in the latest earlier leg that goes past its giver
-    for k, g in enumerate(L):
-        for q in list(g["quests"]):
-            if giver(q, g["map"]) or q in (g.get("held") or []) or (quests[q].get("timer") or quests[q].get("escort")):
-                continue
-            for i in range(k - 1, max(-1, k - 1 - CROSS_LEGS), -1):
-                h = L[i]
-                if g["lo"] > h["hi"] + CROSS_LEVELS:
-                    break
-                if (giver(q, h["map"]) and can_take(q, i) and (quests[q].get("req") or 0) <= h["hi"] + LEVEL_OVER
-                        and min((_dist(p, a) for p in giver(q, h["map"]) for a in area(h)), default=1e9) <= HUB_DIST):
-                    h.setdefault("pickups", []).append(q)
-                    g.setdefault("held", []).append(q)
-                    break
-    for g in L:   # (a quest moved on again since: picked up and held where it is now)
-        g["held"] = [q for q in dict.fromkeys(g.get("held") or []) if q in g["quests"]]
-    held_at = {q for g in L for q in g["held"]}
-    for g in L:
-        g["pickups"] = [q for q in dict.fromkeys(g.get("pickups") or []) if q in held_at and q not in g["quests"]]
-    return [{"zone": g["map"], "quests": _walk(g["quests"], g["map"], quests, npcs), "start": g.get("start"),
-             "pickups": g.get("pickups") or [], "held": g.get("held") or []}
-            for g in L if g["quests"] or g.get("pickups")]
 
 
 def estimate_xp(quests: dict) -> int:
