@@ -603,7 +603,7 @@ function ns.GoldTabRows()
 	end
 	-- what the companion adds, one quiet line (hidden with the link window's "Don't show this again")
 	if ns.CompanionPromptOn and ns.CompanionPromptOn() and ns.CompanionLink then
-		rows[#rows + 1] = { text = "The companion adds your realm's prices every hour, crafting picks and flips.",
+		rows[#rows + 1] = { text = "The companion adds your realm's prices, crafting picks and flips, fresh after each play session.",
 			quiet = true, onClick = ns.CompanionLink, tip = { "The Goldfang companion", "A Windows app. Click for the link." } }
 	end
 	tabAt, tabKept = now, rows
@@ -1550,7 +1550,7 @@ function ns.GoldItems()
 	-- (what the companion adds to this plan, for a player without it: 2026-12-13)
 	if not (ns.HasCompanion and ns.HasCompanion()) then
 		items[#items + 1] = { text = GREY .. "With the Goldfang companion, this plan also has flips, crafts and your realm's " ..
-			"prices every hour.|r" }
+			"prices, fresh after each play session.|r" }
 		if ns.CompanionRow then items[#items + 1] = ns.CompanionRow() end
 	end
 	-- a rogue's pickpocket lap, and this hour's dungeon entries (Pickpocket.lua, Instances.lua)

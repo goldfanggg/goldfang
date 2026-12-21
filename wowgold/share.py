@@ -173,6 +173,7 @@ def _level_at(con):
 
 
 LEARNED_KINDS = ("paths", "doors", "mobs", "places", "questtimes")
+MAX_SHARED_PATHS = 20_000   # walked stretches shared, the most walked (the server's MAX_INSTALL_PATHS)
 
 
 def learned_hash(b: dict) -> str:
@@ -254,7 +255,9 @@ def bundle(con, last: dict | None = None, now: int | None = None, parts=None, se
     # what Goldfang learned from your play: the current state each time (the server keeps the latest per install)
     try:
         half = lambda v: round(v * 2) / 2
-        b["paths"] = [list(r) for r in con.execute("SELECT map, a, b, n FROM learn_paths")]
+        # (the most walked MAX_SHARED_PATHS: the server keeps no more, 2026-12-19)
+        b["paths"] = [list(r) for r in con.execute("SELECT map, a, b, n FROM learn_paths ORDER BY n DESC LIMIT ?",
+                                                    (MAX_SHARED_PATHS,))]
         b["doors"] = [list(r) for r in con.execute("SELECT map, cell, n FROM learn_doors")]
         b["mobs"] = [[n, a, half(x), half(y)] for n, a, x, y in con.execute("SELECT npc, area, x, y FROM learn_mobs")]
         # (inside: 1 when it was found indoors, reached by its way in)
@@ -400,6 +403,149 @@ def dashboard_login(root: Path | None = None, server: str = DEFAULT_SERVER) -> d
     return {"url": DASHBOARD_PAGE + "#c=" + code, "short": short}
 
 
+# ---------------------------------------------------------------------- a new PC (2026-12-19, server/dash.py): signing in
+# with Battle.net, or a move code from the old PC, brings this install into the account it had, dashboard and stats with it
+def _account_call(path: str, root: Path | None, server: str, body: dict | None = None) -> dict:
+    server = _safe_server(server)
+    install, token = credentials(root, server)
+    req = urllib.request.Request(server + path, data=json.dumps(body or {}).encode(), method="POST",
+                                 headers={"Content-Type": "application/json", "X-Install": install, "X-Token": token})
+    with net.urlopen(req, timeout=30) as r:
+        return json.loads(net.read(r, 64_000))
+
+
+def account_status(root: Path | None = None, server: str = DEFAULT_SERVER) -> dict:
+    """{bnet: signed in with Battle.net, pcs: the PCs in this account, id: this PC's, as the dashboard lists it}"""
+    ans = _account_call("/v1/account", root, server)
+    pid = ans.get("id")
+    # (the PCs that joined the account lately, newest first: 2026-12-20, the security review, a join was silent)
+    joins = []
+    for j in ans.get("joins") or []:
+        if isinstance(j, dict) and isinstance(j.get("id"), str) and j["id"].isalnum() and len(j["id"]) <= 16 \
+                and isinstance(j.get("t"), int):
+            joins.append({"id": j["id"], "t": j["t"], "how": j.get("how") if j.get("how") in ("move", "bnet") else ""})
+    return {"bnet": ans.get("bnet") is True, "pcs": int(ans.get("pcs") or 1),
+            "id": pid if isinstance(pid, str) and pid.isalnum() and len(pid) <= 16 else "", "joins": joins[:10]}
+
+
+def bnet_sign_in(root: Path | None = None, server: str = DEFAULT_SERVER, port: int = 0) -> str:
+    """the address that signs this install in with Battle.net, for the browser: the server's own /v1/bnet/go (it goes on
+    to Blizzard's sign-in page). port: where this companion listens for the browser coming back (BnetCatcher). Only an
+    address shaped as the server makes them is given back"""
+    server = _safe_server(server)
+    url = _account_call("/v1/bnet/begin", root, server, {"port": int(port)}).get("url")
+    import urllib.parse
+    u = urllib.parse.urlparse(url if isinstance(url, str) else "")
+    want = urllib.parse.urlparse(server)
+    ok_host = u.hostname == want.hostname or (want.hostname in LOCAL_HOSTS and u.hostname in LOCAL_HOSTS)
+    if not (ok_host and u.scheme in ("https", want.scheme) and u.path == "/v1/bnet/go"
+            and re.fullmatch(r"s=[A-Za-z0-9_-]{20,100}", u.query or "")):
+        raise RuntimeError("no sign-in address from the server")
+    return url
+
+
+def bnet_claim(claim: str, root: Path | None = None, server: str = DEFAULT_SERVER) -> dict:
+    """the claim the browser brought back from Blizzard, handed in by this install: {joined}. Raises HTTPError 403 when
+    the sign-in was started on another PC, 404 when it ran out"""
+    ans = _account_call("/v1/bnet/claim", root, server, {"claim": claim})
+    return {"joined": ans.get("joined") is True}
+
+
+class BnetCatcher:
+    """the browser, back from Blizzard's sign-in, comes here (127.0.0.1 only, a port of the system's choosing) with a
+    one-time claim, and this companion hands it in with its own install's token (2026-12-19, the security review: a
+    sign-in link sent to someone else joined the sender's PC to their account; now their browser comes back to their own
+    PC, where the sender's companion isn't). Answers once, then stops; stops by itself after `secs`"""
+
+    PATH = "/goldfang-bnet"
+
+    def __init__(self, root: Path | None = None, server: str = DEFAULT_SERVER, secs: int = 900, on_done=None):
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        catcher = self
+        self.result: dict | None = None
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):   # (nothing on the console)
+                pass
+
+            def do_GET(self):   # noqa: N802
+                import urllib.parse
+                path, _, query = self.path.partition("?")
+                claim = (urllib.parse.parse_qs(query).get("c") or [""])[0]
+                if path != catcher.PATH or not re.fullmatch(r"[A-Za-z0-9_-]{20,100}", claim) or catcher.result:
+                    self.send_response(404)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                try:
+                    ans = bnet_claim(claim, root, server)
+                    catcher.result = {"ok": True, **ans}
+                    title, text = (("Signed in, stats brought over", "This PC now shares the account you used before, "
+                                    "so your dashboard and stats come with it. You can close this tab.") if ans["joined"]
+                                   else ("Signed in", "On a new PC, sign in with the same Battle.net account and your "
+                                         "dashboard and stats come with you. You can close this tab."))
+                except urllib.error.HTTPError as e:
+                    catcher.result = {"ok": False, "code": e.code}
+                    title, text = (("Not signed in", "This sign-in was started on another PC, so nothing was changed. "
+                                    "If you didn't start it, someone may have sent you their link: ignore it.")
+                                   if e.code == 403 else ("Not signed in", "That sign-in ran out. Start it again from "
+                                                          "the companion's Settings."))
+                except Exception:  # noqa: BLE001
+                    catcher.result = {"ok": False, "code": 0}
+                    title, text = "Not signed in", "Couldn't reach Goldfang just now. Try again in a minute."
+                import html
+                body = (f"<!doctype html><meta charset='utf-8'><title>Goldfang</title><body style='font:16px/1.5 "
+                        f"Segoe UI,Arial,sans-serif;background:#0b0908;color:#e9e1d3;max-width:560px;margin:60px auto'>"
+                        f"<h1 style='color:#d9aa45;font-size:22px'>{html.escape(title)}</h1><p>{html.escape(text)}</p>").encode()
+                self.send_response(200)
+                for k, v in (("Content-Type", "text/html; charset=utf-8"), ("Content-Length", str(len(body))),
+                             ("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'"),
+                             ("Cache-Control", "no-store"), ("Referrer-Policy", "no-referrer")):
+                    self.send_header(k, v)
+                self.end_headers()
+                self.wfile.write(body)
+                if on_done:
+                    with __import__("contextlib").suppress(Exception):
+                        on_done(catcher.result)
+                threading.Thread(target=catcher.stop, daemon=True).start()
+
+        self._srv = HTTPServer(("127.0.0.1", 0), H)
+        self._srv.timeout = 1
+        self.port = self._srv.server_address[1]
+        self._timer = threading.Timer(secs, self.stop)
+        self._timer.daemon = True
+        self._thread = threading.Thread(target=self._srv.serve_forever, daemon=True)
+
+    def start(self) -> "BnetCatcher":
+        self._thread.start()
+        self._timer.start()
+        return self
+
+    def stop(self) -> None:
+        self._timer.cancel()
+        with __import__("contextlib").suppress(Exception):
+            self._srv.shutdown()
+            self._srv.server_close()
+
+
+def move_code(root: Path | None = None, server: str = DEFAULT_SERVER) -> dict:
+    """{code: "ABCD-EFGH", minutes}: typed into the companion on a new PC, once, to bring it into this account"""
+    ans = _account_call("/v1/move/start", root, server)
+    code = ans.get("code")
+    if not (isinstance(code, str) and re.fullmatch(r"[A-Z0-9]{4}-[A-Z0-9]{4}", code)):
+        raise RuntimeError("no move code from the server")
+    return {"code": code, "minutes": int(ans.get("expires") or 1800) // 60}
+
+
+def move_here(code: str, root: Path | None = None, server: str = DEFAULT_SERVER) -> dict:
+    """a move code from the other PC: this install joins its account. {joined}; raises HTTPError 403 for a wrong or old
+    code, 429 after too many wrong ones"""
+    clean = "".join(ch for ch in str(code or "").upper() if ch.isalnum())[:8]
+    ans = _account_call("/v1/move", root, server, {"code": clean})
+    return {"joined": ans.get("joined") is True}
+
+
 def send_reports(con, server: str = DEFAULT_SERVER, root: Path | None = None) -> dict:
     """The reports you wrote in game and ticked "send this with the companion" (Report.lua, 2026-11-28, the owner: each
     report asks, whatever the share settings), each sent once, your characters' names and folders taken out. Returns
@@ -437,6 +583,26 @@ def send_reports(con, server: str = DEFAULT_SERVER, root: Path | None = None) ->
     s["reports_sent"] = sorted(done)[-200:]
     save_state(s, root)
     return {"sent": sent, "left": len(rows) - sent}
+
+
+def problem_report(what: str, version: str, ctx: list, names: list) -> dict:
+    """the companion's Report a problem (2026-12-19, the owner: "yes do the report a problem button"): what the player
+    wrote and the companion's own lines (its version, what the window says, the newest log lines), with character and
+    account names, folder paths, the Windows user name and e-mail addresses taken out (clean_error). Sent only when the
+    player clicks Send, after they can see it all (send_problem); kind "bug", as a report written in game"""
+    return {"id": secrets.token_hex(8), "t": int(time.time()) // 3600 * 3600, "kind": "bug", "version": str(version)[:16],
+            "what": clean_error("Companion: " + (what.strip() or "(no words given)"), names, 2000), "expected": "",
+            "ctx": [clean_error(x, names, 300) for x in ctx if str(x).strip()][:80]}
+
+
+def send_problem(report: dict, root: Path | None = None, server: str = DEFAULT_SERVER) -> dict:
+    """the report to Goldfang's server (/v1/report, as the game's reports): {ok} or raises"""
+    server = _safe_server(server)
+    install, token = credentials(root, server)
+    req = urllib.request.Request(server + "/v1/report", data=json.dumps(report).encode(), method="POST",
+                                 headers={"Content-Type": "application/json", "X-Install": install, "X-Token": token})
+    with net.urlopen(req, timeout=60) as r:
+        return json.loads(net.read(r, 64_000))
 
 
 def _not_a_test_copy(root: Path | None, server: str) -> None:
@@ -478,6 +644,24 @@ def credentials(root: Path | None = None, server: str = DEFAULT_SERVER) -> tuple
         s["token"] = ans["token"]
         save_state(s, root)
     return s["install"], s["token"]
+
+
+def rotate_token(root: Path | None = None, server: str = DEFAULT_SERVER) -> None:
+    """Log out everywhere (2026-12-19, the security review's L3): the server gives this install a new token, the old one
+    stops working, and every dashboard login on any browser or phone ends. The new token is kept as the old was (DPAPI).
+    Raises if the server can't be reached or says no; the token kept is then the old one, unchanged"""
+    server = _safe_server(server)
+    install, token = credentials(root, server)
+    req = urllib.request.Request(server + "/v1/token/rotate", data=b"", method="POST",
+                                 headers={"X-Install": install, "X-Token": token})
+    with net.urlopen(req, timeout=30) as r:
+        ans = json.loads(net.read(r, 64_000))
+    new = ans.get("token")
+    if not (isinstance(new, str) and re.fullmatch(r"[0-9a-f]{32}", new)):
+        raise RuntimeError("no new token from the server")
+    s = state(root)
+    s["token"] = new
+    save_state(s, root)
 
 
 def forget_token(root: Path | None = None) -> None:
@@ -606,16 +790,14 @@ RANKED_DAYS = 8                # ranked (2026-12-09): today and the week before,
 RANKED_MIN_HOURS = 0.05        # a day sent with this much out in the world (the server's match needs half an hour)
 
 
-def day_stats(con, now: int | None = None, price: dict | None = None) -> dict:
-    """{character: [(UTC day number, level, earned, hours)]} for today and the RANKED_DAYS - 1 days before: each day's
-    gold out in the world as week_stats counts it (sessions starting that day), at the highest level played that day"""
-    now = int(now or time.time())
-    price = _loot_prices(con) if price is None else price
-    today, out = now // 86400, {}
-    # each character's loot goes with the day its session started: a session going past midnight UTC keeps what it
-    # looted after (2026-12-10: the test, run at 22:51 UTC, had a session's loot after midnight counted on neither day)
+def days_earned(con, n: int, now: int, price: dict):
+    """(UTC day number, its start, its end, week_stats for the sessions starting that day) for today and the n - 1 days
+    before, oldest first. Each character's loot goes with the day its session started: a session going past midnight
+    UTC keeps what it looted after (2026-12-10: the test, run at 22:51 UTC, had a session's loot after midnight counted on
+    neither day). The ranked days and the companion's Your week chart both count days so"""
+    today = now // 86400
     carry = {}   # character -> the last second a day before has taken
-    for day in range(today - RANKED_DAYS + 1, today + 1):
+    for day in range(today - n + 1, today + 1):
         start, end = day * 86400, min((day + 1) * 86400 - 1, now)
         stops = dict(con.execute("SELECT character, MAX(COALESCE(stop, start)) FROM addon_sessions WHERE start >= ? "
                                  "AND start <= ? GROUP BY character", (start, end)).fetchall())
@@ -625,7 +807,16 @@ def day_stats(con, now: int | None = None, price: dict | None = None) -> dict:
             b = min(now, max(end, int(stops.get(c) or end)))
             loot[c] = (a, b)
             carry[c] = max(carry.get(c, 0), b)
-        st = week_stats(con, end, price, since=start, loot=loot)
+        yield day, start, end, week_stats(con, end, price, since=start, loot=loot)
+
+
+def day_stats(con, now: int | None = None, price: dict | None = None) -> dict:
+    """{character: [(UTC day number, level, earned, hours)]} for today and the RANKED_DAYS - 1 days before: each day's
+    gold out in the world as week_stats counts it (sessions starting that day), at the highest level played that day"""
+    now = int(now or time.time())
+    price = _loot_prices(con) if price is None else price
+    out = {}
+    for day, start, end, st in days_earned(con, RANKED_DAYS, now, price):
         if not st:
             continue
         lv = dict(con.execute("SELECT character, MAX(COALESCE(stop_level, level)) FROM addon_sessions WHERE start >= ? "

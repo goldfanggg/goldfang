@@ -77,6 +77,8 @@ def test_each_milestone_says_what_to_craft_in_order_and_what_mats_to_get(monkeyp
     m = pl["milestones"][0]
     assert m["steps"][0]["item"] == SWORD and m["steps"][0]["from"] == 100
     assert m["steps"][0]["reagents"] == [{"item": BAR, "name": "Bar", "qty": 2}]
+    # (where it turns yellow and gray: the checklist counts what's left by the chance of each point, 2026-12-20)
+    assert m["steps"][0]["yg"] == [110, 140]
     assert [s["to"] for s in m["steps"]] == sorted(s["to"] for s in m["steps"])     # in skill order
     assert sum(s["n"] for s in m["steps"]) >= m["skill"] - 100
     bar = next(x for x in m["mats"] if x["item"] == BAR)
@@ -372,3 +374,90 @@ def test_usual_way_says_what_the_plan_saves(monkeypatch):
     _setup(monkeypatch, sword_spd=0.5)
     pl = P.plan(None, None, _chars(100, 110), "Tarn Ember", "Blacksmithing", level=28, target=110)
     assert pl["usual"] == pl["net"] == 1500
+
+
+def _scroll_setup(monkeypatch, side=None, listed=None):
+    """Blacksmithing to 160 needs the Gauntlets (no trainer teaches them): their plans from a vendor (2s) and, the
+    Helm, on the AH. Before 2026-12-20 the climb stopped where the trainer's recipes ran out"""
+    _setup(monkeypatch)
+    T, R = A._skillup(None)
+    PLANS, HELM_PLANS = 40, 41
+    T["Thresholds"][103] = [140, 150, 160, 180]
+    T["RecipeScrolls"] = {103: [PLANS, 140], 102: [HELM_PLANS, 120]}
+    if side:
+        T["VendorPatternSides"] = {PLANS: side}
+    monkeypatch.setattr(A, "vendor_prices", lambda addons: ({PLANS: 200}, {SWORD: 50, HELM: 80, GAUNTLETS: 100}))
+    prices = A.current_prices(None)
+    prices.loc[len(prices)] = {"item_id": PLANS, "price": 900.0, "DBRegionSaleAvg": 900.0, "DBRegionSoldPerDay": 3.0,
+                               "name": "Plans: Gauntlets"}
+    return PLANS
+
+
+def test_a_recipe_no_trainer_teaches_is_bought_from_a_vendor(monkeypatch):
+    PLANS = _scroll_setup(monkeypatch)
+    pl = P.plan(None, None, _chars(140, 225), "Tarn Ember", "Blacksmithing", level=40, target=180)
+    assert pl["to"] == 180 and not pl["stop"]
+    bought = [t for t in pl["training"] if t.get("buy")]
+    assert bought == [{"recipe": "Gauntlets", "fee": 200, "buy": {"item": PLANS, "where": "vendor", "name": "Plans: Gauntlets"}}]
+    step = next(s for m in pl["milestones"] for s in m["steps"] if s["item"] == GAUNTLETS)
+    assert step["learn"] == 200 and step["buy"]["where"] == "vendor"
+    # the Helm is still the trainer's (its fee, not its plans' price)
+    assert all(not t.get("buy") for t in pl["training"] if t.get("recipe") == "Helm")
+
+
+def test_a_vendor_recipe_for_the_other_faction_isnt_bought(monkeypatch):
+    _scroll_setup(monkeypatch, side="A")
+    T = A._skillup(None)[0]
+    # Horde: the vendor's plans aren't yours; the AH has them (3 sold a day): bought there at 9s
+    pl = P.plan(None, None, _chars(140, 225), "Tarn Ember", "Blacksmithing", level=40, target=180, faction="H")
+    b = next(t for t in pl["training"] if t.get("buy"))
+    assert b["buy"]["where"] == "ah" and b["fee"] == 900
+    # nothing on the AH either: the climb stops as it did
+    T["RecipeScrolls"] = {103: [99, 140]}
+    pl = P.plan(None, None, _chars(140, 225), "Tarn Ember", "Blacksmithing", level=40, target=180, faction="H")
+    assert pl["to"] < 180 and "no recipe" in pl["stop"]
+
+
+def test_a_recipe_on_a_long_cooldown_isnt_a_way_to_climb(monkeypatch):
+    # a transmute or Mooncloth (2 to 4 days) made the climb look like a 1,000g profit: it was crafted ~100 times
+    _scroll_setup(monkeypatch)
+    R = A._skillup(None)[1]
+    R[103]["cooldown"] = 2 * 86400
+    pl = P.plan(None, None, _chars(140, 225), "Tarn Ember", "Blacksmithing", level=40, target=180)
+    assert all(s["item"] != GAUNTLETS for m in pl["milestones"] for s in m["steps"])
+    g = next(e for e in pl["earn"] if e["item"] == GAUNTLETS)   # still an earner at the top: 3.5 a week
+    assert g["cooldown"] == 2 * 86400 and g["per_week"] <= 3.5 and g["source"] == "recipe"
+
+
+def test_compare_plans_every_profession_from_one_and_keeps_it_for_hours(monkeypatch):
+    import sqlite3
+    _setup(monkeypatch)
+    A._skillup(None)[0]["TrainerFees"][101] = [10, 1]   # (the Sword from the trainer at 1: a new character's start)
+    calls = []
+    real = P.plan
+
+    def counted(*a, **k):
+        calls.append(a[4])
+        return real(*a, **k)
+    monkeypatch.setattr(P, "plan", counted)
+    con = sqlite3.connect(":memory:")
+    got = P.compare_cached(con, None, 114, "H", now=1_000_000)
+    rows = got["rows"]
+    assert [r["prof"] for r in rows] == ["Blacksmithing"]   # (the made-up data has only Blacksmithing's recipes)
+    r = rows[0]
+    assert r["to"] == 160 and "no recipe" in r["stop"] and r["capital"] > 0
+    assert r["train"] == 450 + 4500 and r["recipes"] == 10 + 500   # Journeyman and Expert; the Sword's and Helm's fees
+    assert set(r) >= {"net", "capital", "usual", "train", "recipes", "crafts", "steps", "to", "stop", "mats", "earn"}
+    n = len(calls)
+    assert P.compare_cached(con, None, 114, "H", now=1_000_000 + 3600)["rows"] == rows and len(calls) == n   # kept
+    P.compare_cached(con, None, 114, "H", now=1_000_000 + 13 * 3600)
+    assert len(calls) == 2 * n                                                                              # 12 h on
+
+
+@pytest.mark.bundled
+def test_the_companion_carries_recipe_data_for_players_without_the_addon(tmp_path):
+    (tmp_path / "AddOns").mkdir()
+    T = skillup.load(str(tmp_path / "AddOns"))
+    R = skillup.recipes(T)
+    assert len(R) > 2000 and T.get("TrainerRanks") and T.get("VendorPrices") and T.get("RecipeScrolls")
+    assert R[2670]["output"] == (2866, 1)   # (a Blacksmithing recipe, from the real tables)

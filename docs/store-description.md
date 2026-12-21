@@ -6,9 +6,9 @@
 
 Goldfang works on its own with your region's auction prices from when it was released. The Goldfang companion, a small app for Windows, turns it into a planner:
 
-- Your auction house's prices arrive every hour, with no account or API keys needed, so tooltips, posting and flips are always current.
+- Your auction house's prices arrive after each play session, with no account or API keys needed, so tooltips, posting and flips are fresh when you log in.
 - Your plan is built from your own play: the best gold an hour for your level, your mount money, a crafting plan at today's prices, and a weekly review of what actually paid.
-- Flips and market moves (what's rising, what's falling, what to sell before raids) are found for you in the hourly data.
+- Flips and market moves (what's rising, what's falling, what to sell before raids) are found for you in the price data.
 - It keeps Goldfang up to date by itself, and opens your dashboard on goldfang.gg with your gold and leveling over time.
 
 **Download the companion: [https://goldfang.gg/download.html](https://goldfang.gg/download.html)**

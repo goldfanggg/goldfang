@@ -727,6 +727,19 @@ def _map_yards(con) -> dict:
 RANK_BOOKS = (16072, 16084, 16083)   # Expert Cookbook, Expert First Aid - Under Wraps, Expert Fishing - The Bass and You
 
 
+def pre_lists(qid: int, s: dict, row) -> tuple[list[int], list[int]]:
+    """(all of these first, one of these first): preQuestGroup and preQuestSingle, and the quest an item-started quest
+    needs before its item drops or can be used, kept in the summary's field 34 (2026-12-20, the owner killing Silithid
+    Searchers "for ages" for a Cracked Silithid Carapace: Parts of the Swarm needs The Swarm Grows (1147) first, and the
+    route sent you without it. 8 quests have it, all item-started)"""
+    ints = lambda v: [int(x) for x in (v or []) if isinstance(x, int)]   # noqa: E731
+    pre_all, pre_any = ints(row(f"X-Quest-{qid}-12")), ints(row(f"X-Quest-{qid}-13"))
+    drop = s.get(34)
+    if isinstance(drop, int) and drop > 0 and drop not in pre_any:
+        pre_any.append(drop)
+    return pre_all, pre_any
+
+
 def build(con, addons: str | None, drop_items: set | None = None, value_quest=None, factions=("H",),
           own_times: bool = True, own_drops: bool = True, route_cache=None, gather=None, value_steady=None,
           own_trainers: bool = True, route_steps: dict | None = None, not_in_game=None) -> dict:
@@ -824,7 +837,7 @@ def build(con, addons: str | None, drop_items: set | None = None, value_quest=No
         grp = players if players and players > 1 else (2 if qtype == 1 or elite else None)
         counts = {int(a): int(b) for a, b in list(kills) + list(items) if isinstance(a, int) and a > 0}
         ints = lambda v: [int(x) for x in (v or []) if isinstance(x, int)]
-        pre_all, pre_any = ints(row(f"X-Quest-{qid}-12")), ints(row(f"X-Quest-{qid}-13"))   # preQuestGroup, preQuestSingle
+        pre_all, pre_any = pre_lists(qid, s, row)
         excl = ints(row(f"X-Quest-{qid}-16"))   # exclusiveTo: the same quest from another giver (you do one of them)
         rr = row(f"X-Quest-{qid}-26")   # reputationReward: [[faction, amount], ...] (the guide's reputation plans)
         rep_reward = [(int(a), int(b)) for a, b in (rr or []) if isinstance(a, int) and isinstance(b, int) and b > 0]             if isinstance(rr, list) and all(isinstance(x, list) and len(x) == 2 for x in rr) else []

@@ -19,6 +19,26 @@ local open = nil   -- { prof, rank, max } while a profession window is open
 local readable = ns.Readable
 
 -- the window that's open: the newer Professions window, the classic trade skill one, or the craft one (Enchanting)
+-- the gap at least, for tabs that aren't the window's own children (the profession tabs are ~40 wide)
+local SIDE_GAP = 50
+-- how far the window's shown children reach past its right edge (its side tabs), at most 120
+local function sideClear(win)
+	local right, most = win.GetRight and win:GetRight(), 0
+	if not (right and win.GetChildren) then return 0 end
+	local scale = win.GetEffectiveScale and win:GetEffectiveScale() or 1
+	local function look(f, depth)
+		if depth > 2 or not (f and f.IsShown and f:IsShown()) then return end
+		local r = f.GetRight and f:GetRight()
+		if r then
+			local fs = f.GetEffectiveScale and f:GetEffectiveScale() or scale
+			most = math.max(most, r * fs / scale - right)
+		end
+		if f.GetChildren then for _, c in ipairs({ f:GetChildren() }) do look(c, depth + 1) end end
+	end
+	for _, c in ipairs({ win:GetChildren() }) do look(c, 1) end
+	return math.min(math.max(0, most), 120)
+end
+
 local function windowFrame()
 	for _, n in ipairs({ "ProfessionsFrame", "TradeSkillFrame", "CraftFrame" }) do
 		local f = _G[n]
@@ -146,12 +166,15 @@ function ns.ProfCoachAdvice(prof, rank, max)
 		if x then
 			local s = x.step
 			local can, short = craftable(s, x.n)
-			out = { title = string.format("Next: %s x%d (%d -> %d)", ns.ItemName(s.item) or "?", x.n, x.lo or s.from or rank, x.hi or s.to or rank),
-				sub = (can >= x.n) and string.format("mats for all %d", x.n)
+			out = { title = string.format("Next: %s until %d (about %d)", ns.ItemName(s.item) or "?", x.hi or s.to or rank, x.n),
+				sub = (can >= x.n) and string.format(x.made and "mats for the last %d" or "mats for all %d", x.n)
 					or (string.format("mats for %d", can) .. (short and (", need " .. short) or "")),
 				spell = s.spell, item = s.item, recipeName = ns.ItemName(s.item),
 				learn = (s.learn or 0) > 0 and not ns.RecipeKnown(s.spell) }
-			if out.learn then out.sub = "learn it at the trainer first · " .. out.sub end
+			if out.learn then
+				out.sub = (s.buy and string.format("buy %s %s first · ", s.buy.name or "its recipe", s.buy.where == "ah" and "on the AH" or "from a vendor")
+					or "learn it at the trainer first · ") .. out.sub
+			end
 		end
 	end
 	if not out and ns.windowOpen then out = windowPick() end
@@ -329,7 +352,9 @@ function ns.ProfCoachRefresh()
 	panel:ClearAllPoints()
 	local win = windowFrame()
 	if win then
-		panel:SetPoint("TOPLEFT", win, "TOPRIGHT", 4, 0)
+		-- (clear of what sticks out of the window's right side: the profession tabs down its edge. 2026-12-20, the
+		-- owner: "can we make the panel sit further away from the skill tabs?")
+		panel:SetPoint("TOPLEFT", win, "TOPRIGHT", math.max(sideClear(win) + 6, SIDE_GAP), 0)
 	else
 		panel:SetPoint("LEFT", UIParent, "CENTER", 220, 120)
 	end

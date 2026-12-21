@@ -55,6 +55,9 @@ def third_party_licences(out: Path) -> Path:
     parts.append("==== CMaNGOS classic-db (data/cmangos) ====\nThe Classic 1.12 world database by the CMaNGOS project, "
                  "GPLv3 (data/cmangos/LICENSE.md). Source: https://github.com/cmangos/classic-db\nIts COPYRIGHT.md:\n\n"
                  + (cm.read_text(encoding="utf-8") if cm.is_file() else ""))
+    src = ROOT / "data" / "skillup" / "SOURCE.md"
+    parts.append("==== SkillUpForever's recipe data (data/skillup) ====\nGPL-3.0-or-later (data/skillup/LICENSE). "
+                 "Source: https://github.com/cjber/skillup-forever\n" + (src.read_text(encoding="utf-8") if src.is_file() else ""))
     out.write_text("\n\n".join(parts), encoding="utf-8")
     return out
 
@@ -102,6 +105,11 @@ def build(ci: bool = False) -> Path:
             (ROOT / "wowgold" / "events.json", "wowgold"), (ROOT / "LICENSE", "."), (ROOT / "CREDITS.md", "."),
             (ROOT / "docs" / "goldfang-icon.png", "docs"), (ROOT / "wowgold" / "ui", "wowgold/ui")]
     data += [(p, "data/cmangos") for p in (ROOT / "data" / "cmangos").glob("*.sql.gz")]
+    # the recipe tables for players without SkillUpForever (wowgold.skillup.bundled), with their licence and source note
+    skill = sorted((ROOT / "data" / "skillup").glob("*.lua.gz"))
+    if len(skill) < 6 or not (ROOT / "data" / "skillup" / "LICENSE").is_file():
+        raise SystemExit("data/skillup is incomplete: run tools/update_skillup_data.py")
+    data += [(p, "data/skillup") for p in skill + [ROOT / "data" / "skillup" / f for f in ("LICENSE", "SOURCE.md")]]
     # its terms travel with the dump (cmangos classic-db: LICENSE.md, GPLv3, and COPYRIGHT.md)
     for f in ("COPYRIGHT.md", "LICENSE.md"):
         if not (ROOT / "data" / "cmangos" / f).is_file():
@@ -230,9 +238,28 @@ def selftest(app: Path) -> dict:
     return json.loads((out / "selftest.json").read_text(encoding="utf-8"))
 
 
+def locked(ci: bool, argv: list) -> int | None:
+    """build in the locked Python (2026-12-20, the security review's M3): on this PC, run again in .venv-build (made from
+    requirements-build.lock, each file checked by hash; made again when the lock changes) and refuse to build when it
+    holds anything else; on the build server, which installs from the lock itself, the locked versions must be there"""
+    sys.path.insert(0, str(ROOT / "tools"))
+    import build_env
+    if not ci and not build_env.inside():
+        py = build_env.ensure()
+        print(f"building in {build_env.VENV.name} (the locked packages)")
+        return subprocess.run([str(py), str(Path(__file__).resolve()), *argv], cwd=ROOT).returncode
+    bad = build_env.problems(build_env.installed(), build_env.pins(), extras_ok=ci)
+    if bad:
+        raise SystemExit("not the locked build packages (python tools/build_env.py makes them again): " + "; ".join(bad))
+    return None
+
+
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     ci = "--ci" in argv
+    again = locked(ci, argv)
+    if again is not None:
+        return again
     app = build(ci)
     sign_app(app)
     r = selftest(app)
@@ -250,6 +277,8 @@ def main(argv=None) -> int:
     setup = installer(app)
     if setup:
         print(f"installer: {setup.name} ({setup.stat().st_size // 1_000_000} MB)")
+        import build_env
+        build_env.note(DIST / f"build-env-{version()}.json")   # (publish_companion.py checks it)
     if ci:   # (the speed check plays the addon on a game install's data: the owner's PC, before publishing)
         return 0
     # the speed check (2026-12-04): this addon against the last published one; publishing won't take a build that failed

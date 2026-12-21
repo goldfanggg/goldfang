@@ -19,6 +19,72 @@ local addonName, ns = ...
 
 -- the lines for players, newest first; the version's own (Goldfang.toc) shows
 ns.WHATS_NEW = {
+	["0.29.116"] = {
+		"Make steps count to a skill, like until 147 (about 6), and end when you get there",
+		"A crafting stretch keeps its recipes until you're past it, so the plan holds still",
+		"The skill-up panel sits clear of the profession tabs",
+	},
+	["0.29.115"] = {
+		"Crafts you've made come off the batch's mats and Post step, not just its Make step",
+		"The Smelt step counts smelts, so Bronze Bars read as 29 smelts, makes 58",
+		fixes = 2,
+	},
+	["0.29.114"] = {
+		"The guide waits until an item can drop before sending you to farm the quest it starts",
+	},
+	["0.29.113"] = {
+		"The Post tab now names the exact version of the gear in your bags that it will post",
+		"The companion has a new look: a menu on the left and pages that fit without scrolling",
+		"The companion's Your week shows where your gold came from and your best sellers",
+		fixes = 1,
+	},
+	["0.29.112"] = {
+		"Details > Crafting compares every profession: its cost to reach 300 and what it earns",
+		"Profession plans now work without any other addon installed",
+		"Profession plans can buy a recipe from a vendor or the AH when that's the cheaper way up",
+		fixes = 1,
+	},
+	["0.29.111"] = {
+		"Hover the tray icon to see your best gold an hour, flips waiting and your mount's progress",
+		"Settings can give this PC a new key if you think someone copied its Goldfang files",
+		"The companion's first run explains itself, and says why there are no prices yet",
+		fixes = 5,
+	},
+	["0.29.110"] = {
+		"The companion tells you when another PC joins your Goldfang account, so you can remove it",
+		"Move codes from the website now need a fresh login, and the companion makes them any time",
+		fixes = 5,
+	},
+	["0.29.109"] = {
+		"The companion's weekly report is easier to read, and opens from Your week",
+		"The companion downloads auction prices only when they have changed, using less data",
+		fixes = 2,
+	},
+	["0.29.108"] = {
+		"Report a problem from the companion's Settings, and see every line before it's sent",
+		"The companion keeps a week of file copies and 3 backups, freeing gigabytes of space",
+		"Settings shows how much space Goldfang uses, with a button to free up space now",
+		fixes = 2,
+	},
+	["0.29.107"] = {
+		"The companion's main screen now shows Your week: gold earned, hours, quests and a chart",
+		"You can remove a PC from your account on your goldfang.gg dashboard",
+		"The companion's status line now says when your prices are old, not always up to date",
+		"Battle.net sign-in from the companion is safer: the companion on your PC finishes it",
+		fixes = 6,
+	},
+	["0.29.106"] = {
+		"Sign in with Battle.net in the companion's settings so a new PC keeps your stats",
+		"No Battle.net? A move code from your old PC brings your stats to the new one",
+		"Your dashboard on goldfang.gg can now log in with Battle.net on any device",
+	},
+	["0.29.105"] = {
+		"Tooltips and the Post tab now price each version of an item, such as gear of the Bear",
+		"The companion now updates after you log out or reload, so prices are fresh at login",
+		"The companion's window now shows your plan: best gold an hour, flips and your goal",
+		"With group quests off, the route reaches level 60 sooner for every race and class",
+		fixes = 1,
+	},
 	["0.29.104"] = { fixes = 2 },
 	["0.29.103"] = {
 		"The arrow now says when a cliff is in the way, and how far it is in a straight line",

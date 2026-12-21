@@ -426,3 +426,34 @@ def test_one_network_s_installs_hold_the_places_of_one_on_the_boards(tmp_path):
     _age(st)
     got = st.boards("us")["boards"]["earned"]["all"]
     assert [r["value"] for r in got] == [200_000, 100_000]          # (same0, the family's oldest, and the other one)
+
+
+def test_your_week_in_the_companion_counts_this_pc_with_sharing_off_and_compares_only_a_crowd(tmp_path, monkeypatch):
+    """2026-12-19, the owner: "yes build the Your week section": the companion's main screen shows the last 7 days from
+    this PC's own records (so with sharing off too): gold out in the world as week_stats counts it, hours, quests turned
+    in, auction gold, the last 14 days' gold, and where you sit in your level band only with a crowd behind it"""
+    from wowgold import addon as W
+    con = _con(tmp_path)
+    monkeypatch.setattr(share, "_loot_prices", lambda c: PRICE)
+    con.execute("INSERT INTO addon_quests (character, t, quest_id, xp, money) VALUES ('Tarn Ember', ?, 1, 10, 0)", (NOW - 7200,))
+    con.execute("INSERT INTO addon_quests (character, t, quest_id, xp, money) VALUES ('Tarn Ember', ?, 2, 10, 0)", (NOW - 20 * 86400,))
+    con.execute("INSERT INTO addon_outcomes (character, key, t, item_id, qty, result, money) VALUES ('Tarn Ember', 'a', ?, 2589, 1, 'sold', 25000)", (NOW - 3600,))
+    con.execute("INSERT INTO addon_outcomes (character, key, t, item_id, qty, result, money) VALUES ('Tarn Ember', 'b', ?, 2589, 1, 'expired', 0)", (NOW - 3600,))
+    con.commit()
+    wk = share.week_stats(con, NOW, price=PRICE)
+    y = W.your_week(con, {}, now=NOW)
+    assert y["earned"] == int(sum(v["earned"] for v in wk.values())) and y["hours"] == round(2 + 1 / 3, 1)
+    assert y["quests"] == 1 and y["auctions"] == 25000 and y["compare"] is None
+    assert len(y["days"]) == 14 and y["days"][-1]["day"] == NOW // 86400 * 86400
+    assert sum(d["earned"] for d in y["days"][-8:]) >= y["earned"] - 1   # (the week falls within the last 8 calendar days)
+    # where you sit in your band: only with COMPARE_SHOW_PLAYERS+ players in it
+    few = {"plan": {"compare": {"Tarn Ember": {"gph": 50000, "earned": 1, "hours": 2.0, "band": "30-49", "pct": 60, "players": 3}}}}
+    assert W.your_week(con, few, now=NOW)["compare"] is None
+    few["plan"]["compare"]["Tarn Ember"]["players"] = W.COMPARE_SHOW_PLAYERS
+    assert W.your_week(con, few, now=NOW)["compare"] == {"char": "Tarn Ember", "band": "30-49", "pct": 60,
+                                                        "players": W.COMPARE_SHOW_PLAYERS, "gph": 50000}
+    # nothing played yet: no section
+    empty = D.connect(tmp_path / "e.sqlite")
+    assert W.your_week(empty, {}, now=NOW) is None
+    W.write_your_week(tmp_path, con, {})
+    assert '"quests": 1' in (tmp_path / "work" / "your_week.json").read_text(encoding="utf-8")

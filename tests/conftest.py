@@ -10,6 +10,23 @@ def _house(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_bundled_recipes(monkeypatch, request):
+    """a test's made-up AddOns folder without SkillUpForever means no recipe data, as before the companion carried its
+    own copy (skillup.USE_BUNDLED), unless the test asks for it (@pytest.mark.bundled)"""
+    from wowgold import skillup
+
+    def clear():
+        skillup.load.cache_clear()
+        if hasattr(A._skillup, "cache_clear"):
+            A._skillup.cache_clear()
+    clear()
+    if not request.node.get_closest_marker("bundled"):
+        monkeypatch.setattr(skillup, "USE_BUNDLED", False)
+    yield
+    clear()
+
+
+@pytest.fixture(autouse=True)
 def _no_terrain(monkeypatch, request):
     """the tests' made-up zones (400, 17) are real ones in the walk ratios (Thousand Needles, the Barrens): the straight
     line, as before, unless a test asks for the terrain (@pytest.mark.terrain)"""
@@ -33,3 +50,4 @@ def pytest_terminal_summary(terminalreporter):
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "terrain: uses the real walk ratios (wowgold.walkratio)")
+    config.addinivalue_line("markers", "bundled: reads the companion's own recipe data (skillup.USE_BUNDLED)")

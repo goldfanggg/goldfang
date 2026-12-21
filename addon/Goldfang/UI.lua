@@ -264,7 +264,9 @@ local function rowTooltip(self)
 	local d = self.data
 	if not d or not (d.tip or d.link or d.item) then return end
 	GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-	if d.item and d.showItem and GameTooltip.SetItemByID then
+	if d.itemLink and d.showItem and GameTooltip.SetHyperlink then   -- (the very version: a random suffix's own stats)
+		GameTooltip:SetHyperlink(d.itemLink)
+	elseif d.item and d.showItem and GameTooltip.SetItemByID then
 		GameTooltip:SetItemByID(d.item)
 	else
 		GameTooltip:AddLine(d.tipTitle or d.title or "", 1, 1, 1)

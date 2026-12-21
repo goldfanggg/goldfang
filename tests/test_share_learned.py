@@ -65,3 +65,27 @@ def test_the_server_keeps_each_installs_latest_set_and_publishes_only_quest_minu
     # bad rows are refused, nothing kept
     assert st.accept("bad", "", _up(questtimes=[[8, "DROP TABLE", None, None]]))[0] == 400
     assert c.execute("SELECT COUNT(*) FROM learn_quests WHERE install='bad'").fetchone()[0] == 0
+
+
+def test_each_install_keeps_its_most_walked_paths_and_backups_are_compressed(tmp_path, monkeypatch):
+    """2026-12-19, the owner's disk projection ("yes do all three"): an install's walked stretches kept to
+    MAX_INSTALL_PATHS, the most walked (the companion sends no more), and the nightly backup gzip-compressed"""
+    import server.app as S
+    monkeypatch.setattr(S, "MAX_INSTALL_PATHS", 3)
+    st = Store(tmp_path / "s.sqlite")
+    paths = [[1411, a, a + 1, n] for a, n in ((1, 2), (2, 9), (3, 1), (4, 7), (5, 5))]
+    assert st.accept("inst0", "", _up(paths=paths))[0] == 200
+    kept = sorted(r[0] for r in st.con.execute("SELECT n FROM learn_paths WHERE install='inst0'"))
+    assert kept == [5, 7, 9]
+    assert share.MAX_SHARED_PATHS == S.MAX_INSTALL_PATHS == 20_000 or share.MAX_SHARED_PATHS == 20_000
+    st.con.close()
+    out = tmp_path / "backups" / "server-20261219.sqlite.gz"
+    out.parent.mkdir()
+    S.main(["--db", str(tmp_path / "s.sqlite"), "--backup", str(out)])
+    assert sorted(p.name for p in out.parent.iterdir()) == [out.name]
+    raw = gzip.decompress(out.read_bytes())
+    assert raw.startswith(b"SQLite format 3")
+    import sqlite3
+    copy = tmp_path / "restored.sqlite"
+    copy.write_bytes(raw)
+    assert sqlite3.connect(copy).execute("SELECT COUNT(*) FROM learn_paths").fetchone()[0] == 3

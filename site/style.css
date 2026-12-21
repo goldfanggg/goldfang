@@ -184,6 +184,13 @@ footer a:hover { color: var(--gold); }
 .dash-form input { font: 600 18px var(--sans); letter-spacing: 0.15em; text-transform: uppercase; padding: 8px 12px; width: 12em;
   background: rgba(255, 255, 255, 0.04); border: 1px solid var(--line-hi, #4a3a22); color: var(--bone); }
 .dashboard .err { color: #e07a5f; min-height: 1.2em; }
+.dashboard .dash-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  padding: 10px 14px; margin: 4px 0 12px; border: 1px solid var(--line-hi, #4a3a22); background: rgba(255, 255, 255, 0.03); }
+.dashboard .dash-bar #dash-state { color: var(--bone); }
+.dashboard .dash-pc { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  border: 1px solid var(--line); padding: 10px 14px; margin: 8px 0; }
+.dashboard .dash-joins { padding: 10px 14px; margin: 0 0 12px; border: 1px solid #e07a5f; color: var(--bone); }
+.dashboard .dash-acct { margin-top: 28px; padding-top: 14px; border-top: 1px solid var(--line-hi, #4a3a22); }
 @media (max-width: 640px) { .dashboard table.lb.dash { font-size: 14px; } .dashboard table.lb.dash th, .dashboard table.lb.dash td { padding: 6px 4px; } }
 .dashboard .dash-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; margin-top: 12px; }
 .dashboard .dash-scroll table.lb.dash { margin-top: 0; min-width: 34em; }
@@ -393,6 +400,15 @@ details.cmds > summary { border-top: 0; padding-top: 4px; }
 .admin .admin-buttons .btn { padding: 10px 20px; }
 .admin .admin-decided { margin-top: 30px; }
 .admin .admin-decided summary { cursor: pointer; }
+.admin .admin-nav { display: flex; gap: 16px; flex-wrap: wrap; margin: 6px 0 4px; font-size: 14px; }
+.admin h2 { scroll-margin-top: 80px; }
+.admin .admin-report { border: 1px solid var(--line); padding: 12px 16px; margin: 10px 0; }
+.admin .admin-report p { margin: 6px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.admin .admin-report ul { margin: 6px 0 0; padding-left: 18px; color: var(--muted); font-size: 13px; }
+.admin .admin-warn { color: #e07a5f; }
+.admin .admin-ok { color: #8fbf6a; }
+.admin .admin-block input { letter-spacing: normal; text-transform: none; font-size: 15px; width: 16em; }
+.admin table.lb.dash td { overflow-wrap: anywhere; }
 
 /* 2026-12-15, the website review: the hero says what Goldfang is (an h1) beside a real screenshot, with a smaller logo;
    the screenshots are the store's 16:9 pictures; the companion card leads with its reason; the leaderboard invites */

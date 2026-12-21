@@ -40,7 +40,8 @@ FRESH_KB = 7300
 # a normal day's prices, plan and play don't fail the suite.
 # LIVE_KB: the fresh install on the installed files, no saved data: 7,506 KB on 2026-12-05 at 20:40, 7,675 with the
 # guide's soon items; ~210 KB less once the companion writes the price feed's posting rules compactly (0.29.33)
-LIVE_KB = 8500
+# 2026-12-19: 8,522 after login with the feed's version prices (264 KB in each of Normal and PvP's sets): 8,800
+LIVE_KB = 8800
 # REAL_KB: with the owner's saved data (12,000 to 2026-12-05, then met by the saved data's growth alone: 12,153-12,160 KB
 # on your main and at 60, no code change; ~11,950 with the compact posting rules): ~15% over that
 REAL_KB = 14000

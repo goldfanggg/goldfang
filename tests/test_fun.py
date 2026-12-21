@@ -102,6 +102,25 @@ def test_the_gold_race_shows_who_is_ahead_and_who_won():
     assert any("trophy: Gold rush" in c for c in chat(L))
 
 
+def test_a_made_up_race_total_is_held_to_what_could_be_earned():
+    # (2026-12-20, the security review's L5: "R1|999999999|60" from an edited copy won the race)
+    L, ns = boot("""
+      IsInGroup = function() return true end; IsInRaid = function() return false end
+      C_ChatInfo = C_ChatInfo or {}
+      C_ChatInfo.RegisterAddonMessagePrefix = function() end
+      C_ChatInfo.SendAddonMessage = function() end""")
+    L.execute("local ns = ...; ns.SessionEarned = function() return 3000000 end", ns)   # (you: 300g this session)
+    ns.RaceReceive("Goldfang", "R1|999999999|60", "PARTY", "Liar-Realm")
+    top = ns.RaceStandings()[1]
+    assert top.you                                          # (a minute's play: about 200g at most, not 99,999g)
+    liar = next(r for r in ns.RaceStandings().values() if r.who == "Liar")
+    assert liar.earned <= 1000000 + 4000000 * 60 / 3600 + 1000000
+    L.execute("MOCK.now = MOCK.now + 3600")
+    ns.RaceReceive("Goldfang", "R1|999999999|3660", "PARTY", "Liar-Realm")
+    liar = next(r for r in ns.RaceStandings().values() if r.who == "Liar")
+    assert liar.earned <= 7000000                           # (an hour later: about 400g more at most)
+
+
 def test_the_fun_bits_can_be_turned_off():
     L, ns = boot()
     rows = {r.title for r in ns.SettingsItems("fun").values() if r.title}   # (Fun and friends, 2026-12-10)

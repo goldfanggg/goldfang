@@ -1026,8 +1026,11 @@ On("PLAYER_LOGIN", function()
 	-- setup nothing in the game said the companion had worked)
 	if ns.db and not ns.db.companionSeen and ns.data and ns.data.plan and ns.data.generated then
 		ns.db.companionSeen = time()
-		ns.Print(string.format("the companion is connected: your realm's prices and your plan are from %s. They update every " ..
-			"hour, and /reload brings in the newest.", date("%H:%M", ns.data.generated)))
+		-- (2026-12-19, the companion review: they update after you play, not every hour; a US clock, no leading zero)
+		local h, m = tonumber(date("%H", ns.data.generated)), date("%M", ns.data.generated)
+		ns.Print(string.format("the companion is connected: your realm's prices and your plan are from %d:%s %s. They " ..
+			"update after you log out or /reload, and every 2 hours with the game closed.", (h + 11) % 12 + 1, m,
+			h < 12 and "AM" or "PM"))
 	end
 	-- (Speed.lua: the passes timed by name from now on, and named frames as they come)
 	local okW, W = pcall(ns.SpeedPart or error, "wrap")

@@ -75,7 +75,7 @@
   function npcName(id) { return chunked("npcs", id) || ("Mob " + id); }
 
   // ------------------------------------------------------------------ the page's frame
-  function show(which) { ["dash-login", "dash-main", "dash-wait"].forEach(function (id) { $(id).hidden = id !== which; }); }
+  function show(which) { ["dash-login", "dash-main", "dash-wait", "dash-swap"].forEach(function (id) { $(id).hidden = id !== which; }); }
   function section(title, lead) {
     var s = el("section", null, "dash-sec"); s.appendChild(el("h2", title)); if (lead) s.appendChild(el("p", lead, "muted"));
     $("dash-body").appendChild(s); return s;
@@ -619,6 +619,14 @@
     $("dash-who").textContent = "Sharing since " + since + " · last update " + last +
       (d.contributors ? " · beside " + num(d.contributors) + " players in " + String(d.region || "").toUpperCase() : "");
     glance(d); stand(d); overTime(d); zones(d); levelling(d); loot(d); auctions(d); walkedMap(d); board(d);
+    // (a new PC keeps your stats, 2026-12-19: signed in with Battle.net, or a move code typed into its companion)
+    // (at the top, with Log out: the owner, 2026-12-19, "nothing on the page says im signed in or offers to sign out")
+    $("dash-state").textContent = d.bnet ? "You're logged in with Battle.net." : "You're logged in from your companion.";
+    pcs(d.pcs || []);
+    joined(d.joins || []);
+    $("dash-acct-line").textContent = d.bnet
+      ? "Signed in with Battle.net. On a new PC, sign in with it in the companion and this dashboard comes with you."
+      : "Not signed in with Battle.net. In the companion's settings, Sign in with Battle.net lets a new PC keep this dashboard. A move code works too.";
   }
   function fill(d) {
     data = d;
@@ -629,6 +637,62 @@
     clearTimeout(timer);
     timer = setTimeout(function () { var w = $("dash-body").clientWidth; if (data && Math.abs(w - lastW) > 40) { lastW = w; draw(); } }, 250);
   });
+  // a PC that joined lately (2026-12-20, the security review: joins were silent): at the top, with what to do if it
+  // wasn't you
+  function joined(list) {
+    var box = $("dash-joins");
+    var here = list.filter(function (j) { return j.here; });
+    box.hidden = !here.length;
+    if (!here.length) return;
+    var j = here[0];
+    var how = j.how === "bnet" ? " by signing in with Battle.net" : j.how === "move" ? " with a move code" : "";
+    box.textContent = "A PC (" + j.id + ") joined your account on " + new Date(j.t * 1000).toLocaleString() + how +
+      (here.length > 1 ? ", and " + (here.length - 1) + " more lately" : "") +
+      ". If that wasn't you, remove it under Your PCs below.";
+  }
+  // your PCs, one to remove (2026-12-19: a PC sold or lost could still read this dashboard)
+  var removeAsked = "";
+  function pcs(list) {
+    var box = $("dash-pcs");
+    box.textContent = "";
+    list.forEach(function (p) {
+      var row = el("div", null, "dash-pc");
+      var t = el("span", null);
+      t.appendChild(el("strong", p.id));
+      t.appendChild(el("span", ", first seen " + new Date((p.first || 0) * 1000).toLocaleDateString() + ", last seen " +
+                               new Date((p.last || 0) * 1000).toLocaleString() + ".", "muted"));
+      row.appendChild(t);
+      if (list.length > 1) {
+        var b = el("button", "Remove", "btn");
+        b.type = "button";
+        b.addEventListener("click", function () { removePc(p.id, b); });
+        row.appendChild(b);
+      }
+      box.appendChild(row);
+    });
+  }
+  function removePc(id, btn) {
+    var s = session();
+    if (!s) return show("dash-login");
+    if (removeAsked !== id) {   // (asked once: it logs out every other browser too)
+      removeAsked = id;
+      $("dash-pcs-line").textContent = "Remove " + id + " from your account? It keeps working, but it no longer sees this dashboard, and every other browser logged in here is logged out. Click Remove again to go ahead.";
+      return;
+    }
+    removeAsked = "";
+    btn.disabled = true;
+    fetch(API + "/v1/me/pcs", {method: "POST", headers: {"Authorization": "Bearer " + s, "Content-Type": "application/json"},
+                               body: JSON.stringify({pc: id})})
+      .then(function (r) { return r.json().then(function (d) { return [r.status, d]; }); })
+      .then(function (x) {
+        $("dash-pcs-line").textContent = x[0] === 200 ? "Removed " + x[1].removed + ". Every other browser logged in here has been logged out."
+                                                      : (x[1] && x[1].error ? "That didn't work: " + x[1].error + "." : "That didn't work. Try again in a minute.");
+        if (x[0] === 200) return load();
+        btn.disabled = false;
+      })
+      .catch(function () { btn.disabled = false; $("dash-pcs-line").textContent = "Couldn't reach Goldfang just now. Try again in a minute."; });
+  }
+
   function login(body) {
     show("dash-wait");
     return fetch(API + "/v1/login", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)})
@@ -660,11 +724,60 @@
       .then(function (d) { if (d) return fill(d); })
       .catch(function () { $("dash-err").textContent = "Couldn't reach Goldfang just now. Try again in a minute."; show("dash-login"); });
   }
-  // a link from the companion: #c=<code>, swapped for a session and taken off the address
+  // a link with a code (#c=, from the companion or back from Battle.net) while this browser is logged in already
+  // (2026-12-20, the security review's L7: someone's link logged you in to their account, where a move code you made
+  // would join your PC to it): the same account goes straight on; another account is asked first, showing its PCs
+  function mine(s) {
+    return fetch(API + "/v1/me", {headers: {"Authorization": "Bearer " + s}})
+      .then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; });
+  }
+  function bye(s) { fetch(API + "/v1/logout", {method: "POST", headers: {"Authorization": "Bearer " + s}}).catch(function () {}); }
+  function linkLogin(code) {
+    var old = session();
+    if (!old) return login({code: code});
+    show("dash-wait");
+    return fetch(API + "/v1/login", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({code: code})})
+      .then(function (r) { return r.json().then(function (d) { return [r.status, d]; }); })
+      .then(function (x) {
+        if (x[0] !== 200 || !x[1].session) return load();   // (a used or wrong code: stay as you were)
+        var fresh = x[1].session;
+        return Promise.all([mine(old), mine(fresh)]).then(function (a) {
+          var was = (a[0] && a[0].pcs || []).map(function (p) { return p.id; });
+          var now = (a[1] && a[1].pcs || []).map(function (p) { return p.id; });
+          if (!a[0] || !was.length || now.some(function (id) { return was.indexOf(id) >= 0; })) {   // (logged out, no PCs left, or the same account)
+            if (old !== fresh) bye(old);
+            store(fresh);
+            return load();
+          }
+          $("dash-swap-text").textContent = "That link opens a different Goldfang account from the one this browser is logged in to" +
+            (now.length ? " (its PCs: " + now.join(", ") + ")" : "") + ". Only open it if the link came from your own companion. " +
+            "Never make a move code on an account that isn't yours: it would put your PC in someone else's account.";
+          $("dash-swap-stay").onclick = function () { bye(fresh); load(); };
+          $("dash-swap-go").onclick = function () { bye(old); store(fresh); load(); };
+          show("dash-swap");
+        });
+      })
+      .catch(function () { load(); });
+  }
   var m = /[#&]c=([A-Za-z0-9_-]+)/.exec(location.hash || "");
-  if (m) { history.replaceState(null, "", location.pathname + location.search); login({code: m[1]}); }
+  if (m) { history.replaceState(null, "", location.pathname + location.search); linkLogin(m[1]); }
   else load();
   $("dash-form").addEventListener("submit", function (e) { e.preventDefault(); login({short: $("dash-code").value}); });
+  $("dash-bnet").href = API + "/v1/bnet/go?dash=1";   // (Battle.net's sign-in, through Goldfang's server, back here logged in)
+  $("dash-move").addEventListener("click", function () {
+    var s = session();
+    if (!s) return show("dash-login");
+    $("dash-move").disabled = true;
+    fetch(API + "/v1/me/move", {method: "POST", headers: {"Authorization": "Bearer " + s}})
+      .then(function (r) { return r.json().then(function (d) { return [r.status, d]; }); })
+      .then(function (x) {
+        $("dash-move-line").textContent = x[0] === 200 && x[1].code
+          ? "Your move code is " + x[1].code + ". In the companion on your new PC, open Settings and type it under Your account within 30 minutes. It works once."
+          : (x[1] && x[1].error) || "That didn't work. Try again in a minute.";
+      })
+      .catch(function () { $("dash-move-line").textContent = "Couldn't reach Goldfang just now. Try again in a minute."; })
+      .then(function () { $("dash-move").disabled = false; });
+  });
   $("dash-out").addEventListener("click", function () {
     var s = session();
     store(null);

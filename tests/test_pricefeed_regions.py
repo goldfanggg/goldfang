@@ -103,7 +103,7 @@ def test_one_run_pulls_each_region_into_its_own_database_file_and_upload(tmp_pat
     assert {r[0] for r in con.execute("SELECT auction_id FROM ah_last_listings")} == {10114, 10116}
     con.close()
     # the US feed as it was: the same keys, and what build makes of the US database
-    assert list(us) == ["v", "at", "region", "source", "fields", "histFields", "houses", "lockout"]   # (histFields: 2026-11-28; lockout: 2026-12-15)
+    assert list(us) == ["v", "at", "region", "source", "fields", "histFields", "varFields", "houses", "lockout"]   # (histFields: 2026-11-28; lockout: 2026-12-15; varFields: 2026-12-19)
     con = connect(tmp_path / "data" / "pricefeed.sqlite")
     again = PF.build(con, [{"id": 114, "name": "Horde Auction House"}, {"id": 116, "name": "Blackwater Auction House"}], "us",
                      now=us["at"])

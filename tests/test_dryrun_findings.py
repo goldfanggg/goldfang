@@ -47,3 +47,28 @@ def test_newly_profitable_needs_todays_profit_too():
         {"spell": 4, "name": "Golden Rod", "profit": 221, "margin": 0.2, "mine": False, "learnable_by": ""},     # nobody can make it
     ])
     assert [f.split("|r ")[1] for f in W.newly_profitable_flags(cm, {1, 2, 3, 4})] == ["Heavy Weightstone (+1s 07c each)"]
+
+
+def test_a_random_suffix_comes_off_the_borrowed_name_of_an_item_sold_in_versions(tmp_path):
+    """2026-12-20, the owner: the Post tab said "Robust Girdle of the Tiger" for a Robust Girdle of Arcane Protection.
+    Item 15120 is a Robust Girdle: Questie names it after one of its versions. Its suffix comes off when the item is sold
+    in versions (your own snapshots or any house in the price feed); a unique item's "of" stays; put right each run"""
+    toc = tmp_path / questie.TOC
+    toc.parent.mkdir(parents=True)
+    rows = {15120: "Girdle of the Tiger", 862: "Ring of the Eagle", 1447: "Ring of Defense", 1207: "Murphstar of Spirit"}
+    toc.write_text("".join(f"## X-Item-{i}-S: " + base64.b64encode(_cbor_map({1: n})).decode() + "\n"
+                           for i, n in rows.items()), encoding="utf-8")
+    con = sqlite3.connect(":memory:")
+    con.execute("CREATE TABLE items (item_id INTEGER PRIMARY KEY, name TEXT, status INTEGER)")
+    con.execute("CREATE TABLE ah_variant_stats (snapshot_id INTEGER, item_id INTEGER, variant TEXT)")
+    con.executemany("INSERT INTO items VALUES (?,?,?)", [(15120, "Girdle of the Tiger", 404), (862, None, 404),
+                                                         (1447, None, 404), (1207, None, 404)])
+    con.executemany("INSERT INTO ah_variant_stats VALUES (1,?,?)", [(15120, "12719"), (15120, "12720"), (1447, "5")])
+    feed = {"houses": {"1": {"vars": {"862": {"12735": [1], "12747": [2]}}}, "2": {"vars": {"1207": {"9": [1]}}}}}
+    assert questie.versioned_items(con, feed) == {15120, 862}      # (one version alone is no random suffix)
+    assert questie.fill_item_names(con, str(tmp_path), feed) == 4
+    assert dict(con.execute("SELECT item_id, name FROM items")) == {
+        15120: "Girdle", 862: "Ring", 1447: "Ring of Defense", 1207: "Murphstar of Spirit"}
+    assert questie.fill_item_names(con, str(tmp_path), feed) == 0
+    assert questie.base_names({1: "Spiritchaser Staff of Holy Wrath", 2: "Forester's Axe of Frost Protection"},
+                              {1, 2}) == {1: "Spiritchaser Staff", 2: "Forester's Axe"}

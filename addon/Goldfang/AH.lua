@@ -33,8 +33,10 @@ local function duration()
 end
 
 -- Price to post one unit at, given the cheapest listing by someone else (nil = nobody else). nil = hold.
-function ns.AHPostPrice(item, low)
+-- (scale: a version of gear priced apart, its price against the item's: ns.VersionScale)
+function ns.AHPostPrice(item, low, scale)
 	local floor = ns.Floor and ns.Floor(item)
+	if floor and scale then floor = math.floor(floor * scale + 0.5) end
 	local rule = ns.PostRule and ns.PostRule(item)   -- your posting rule: its undercut, normal and max (its min is in the floor)
 	if low then
 		local p = low - ((rule and rule.uc) or 1)
@@ -44,8 +46,8 @@ function ns.AHPostPrice(item, low)
 	end
 	if rule and rule.nm then return math.max(rule.nm, floor or 0) end   -- nobody else selling: your normal price
 	local it = ns.data and ns.data.items and ns.data.items[item]
-	local p = math.max(floor or 0, (it and it.p) or 0)
-	return p > 0 and p or nil
+	local p = math.max(floor or 0, ((it and it.p) or 0) * (scale or 1))
+	return p > 0 and math.floor(p + 0.5) or nil
 end
 
 -- ---------------------------------------------------------------- task lists
@@ -170,7 +172,17 @@ local function buildBuy()
 		if not b.vendor and b.price then add(b.item, b.qty + math.min(reserved[b.item] or 0, have(b.item)), b.price) end
 	end
 	-- Crafting mats you added from the Crafting tab's shopping list ("Add to the AH Buy tab")
-	for _, b in ipairs(ns.CraftBuys and ns.CraftBuys(ns.PlayerName()) or {}) do add(b.item, b.qty, b.price) end
+	local planN, craft = #out, ns.CraftBuys and ns.CraftBuys(ns.PlayerName()) or {}
+	for _, b in ipairs(craft) do add(b.item, b.qty, b.price) end
+	-- (what it found, kept for a look afterwards: 2026-12-20, the owner, the Crafting tab's "on Buy tab" beside a Buy
+	-- tab with "Nothing to buy", not seen in tests)
+	if ns.db then
+		local flags = ns.db.craftBuy and ns.db.craftBuy[ns.CharKey()]
+		local f = {}
+		for prof, skill in pairs(flags or {}) do f[#f + 1] = prof .. "=" .. tostring(skill) end
+		ns.db.buyLook = { t = time(), key = ns.CharKey(), flags = table.concat(f, ","), craft = #craft, plan = planN,
+			planOn = (ns.PlanBuyOn and ns.PlanBuyOn()) and true or false }
+	end
 	return out
 end
 
@@ -428,13 +440,6 @@ end
 
 -- ---------------------------------------------------------------- one action per click
 
-local function search(t)
-	local A = C_AuctionHouse
-	A.SendSearchQuery(t.itemKey or A.MakeItemKey(t.item), {}, true)
-	wait("search", t)
-	t.note = "searching the AH..."
-end
-
 local function findSlot(item)
 	for bag = 0, 5 do
 		for slot = 1, C_Container.GetContainerNumSlots(bag) or 0 do
@@ -442,6 +447,55 @@ local function findSlot(item)
 			if info and info.itemID == item and not info.isBound then return bag, slot end
 		end
 	end
+end
+
+-- the bag item a post of gear goes from, and which version it is (2026-12-19, the owner: "different versions are worth
+-- different prices"): its slot, its exact item key (a random suffix's search shows that version's listings only) and
+-- its link (its price: Tooltip.lua's ns.VariantPrice). Nothing for a stack of a commodity: one price, whoever made it
+local function postSource(t)
+	local bag, slot = findSlot(t.item)
+	if not bag then return nil end
+	local A = C_AuctionHouse
+	local loc = ItemLocation:CreateEmpty()
+	loc:SetBagAndSlot(bag, slot)
+	local ok, status = pcall(A.GetItemCommodityStatus, loc)
+	if not ok or status ~= Enum.ItemCommodityStatus.Item then return nil end
+	local info = C_Container.GetContainerItemInfo(bag, slot)
+	local link = info and info.hyperlink
+	local key
+	if A.GetItemKeyFromItem then
+		local ok2, k = pcall(A.GetItemKeyFromItem, loc)
+		key = ok2 and type(k) == "table" and k or nil
+	end
+	return bag, slot, key, (type(link) == "string" and not secret(link)) and link or nil
+end
+
+-- a post's name: the version in your bags when the item comes in versions (2026-12-20, the owner: the Post tab said
+-- "Robust Girdle of the Tiger" for a Robust Girdle of Arcane Protection), else the item's. The bag item is looked up
+-- once; each search looks again (postSource), as the next one can be another version
+local function postName(t)
+	if t.kind == "post" and not t.link and not t.linkLooked then
+		t.linkLooked = true
+		local bag, slot = findSlot(t.item)
+		local info = bag and C_Container.GetContainerItemInfo(bag, slot)
+		local l = info and info.hyperlink
+		t.link = (type(l) == "string" and not secret(l)) and l or nil
+	end
+	local l = t.kind == "post" and t.link
+	local n = l and ns.VariantKey and ns.VariantKey(l) and l:match("|h%[(.-)%]|h")
+	if n and n ~= "" then return n end
+	return name(t.item)
+end
+ns.AHPostName = postName   -- (tests)
+
+local function search(t)
+	local A = C_AuctionHouse
+	if t.kind == "post" then   -- (gear: the version in your bags, looked at again each time: the next one can be another)
+		t.bag, t.slot, t.itemKey, t.link = postSource(t)
+	end
+	A.SendSearchQuery(t.itemKey or A.MakeItemKey(t.item), {}, true)
+	wait("search", t)
+	t.note = "searching the AH..."
 end
 
 local function post(t)
@@ -452,6 +506,10 @@ local function post(t)
 	end
 	local count = ns.TradableBagCounts()[t.item] or 0
 	local bag, slot = findSlot(t.item)
+	if t.bag then   -- (the very one the search priced, while it's still there)
+		local info = C_Container.GetContainerItemInfo(t.bag, t.slot)
+		if info and info.itemID == t.item and not info.isBound then bag, slot = t.bag, t.slot end
+	end
 	if not bag or count == 0 then
 		t.step, t.note = "done", "none left in your bags"
 		return
@@ -537,8 +595,10 @@ end
 
 -- post at the price the cheapest listing `low` leaves, or hold under your min (the reason in the note)
 decidePost = function(t, low)
+	local scale = ns.VersionScale and ns.VersionScale(t.item, t.link)
 	local floor = ns.Floor and ns.Floor(t.item)
-	t.price = ns.AHPostPrice(t.item, low)
+	if floor and scale then floor = math.floor(floor * scale + 0.5) end
+	t.price = ns.AHPostPrice(t.item, low, scale)
 	if t.price then
 		t.step = "ready"
 	else
@@ -729,9 +789,9 @@ local function actionLabel(t)
 	end
 	if not t then return nil end
 	if t.kind == "post" then
-		if t.step == "scan" then return string.format("Check the AH price for %s x%d", name(t.item), t.qty) end
+		if t.step == "scan" then return string.format("Check the AH price for %s x%d", postName(t), t.qty) end
 		local each = t.qty > 1 and " each" or ""
-		return string.format("Post %s x%d at %s%s", name(t.item), t.qty, ns.Money(t.price), each)
+		return string.format("Post %s x%d at %s%s", postName(t), t.qty, ns.Money(t.price), each)
 	elseif t.kind == "cancel" then
 		if t.step == "scan" then return string.format("Check %s (%d listed)", name(t.item), #t.auctions) end
 		local a = t.under[1]
@@ -1023,7 +1083,7 @@ local function statusText(t)
 		local dep = ns.Deposit(t.item, t.qty)
 		parts[#parts + 1] = "deposit ~" .. ns.Money(dep)
 	end
-	local s = WHITE .. name(t.item) .. "|r  " .. GREY .. table.concat(parts, " · ") .. "|r"
+	local s = WHITE .. postName(t) .. "|r  " .. GREY .. table.concat(parts, " · ") .. "|r"
 	if t.note then s = s .. "\n" .. GOLD .. t.note .. "|r" end
 	if t.capNote then s = s .. "\n" .. GREY .. t.capNote .. "|r" end
 	if t.kind == "post" and ns.Underwater and ns.Underwater(t.item) then
@@ -1061,7 +1121,8 @@ local function taskItem(t, cur)
 			or (t.flip and ("Resells ~" .. ns.UI.Plain(ns.Money(t.sell)))) or nil
 	end
 	local finished = FINISHED[t.step]
-	return { item = t.item, title = name(t.item) .. (qty and (" x" .. qty) or ""), sub = sub, value = value, pill = pill,
+	local link = t.kind == "post" and t.link and ns.VariantKey and ns.VariantKey(t.link) and t.link or nil
+	return { item = t.item, itemLink = link, title = postName(t) .. (qty and (" x" .. qty) or ""), sub = sub, value = value, pill = pill,
 		pillStyle = style, selected = (t == cur), dim = finished and t.step ~= "done" and t.step ~= "ok", showItem = true,
 		tip = t.note and ns.UI.Plain(t.note) or nil }
 end
@@ -1122,7 +1183,7 @@ end
 
 local EMPTY = { post = (ns.HasCompanion and not ns.HasCompanion()) and "Nothing in your bags that your AH scans have a price for: " ..
 		"click Scan prices first." or "Nothing in your bags is on the post list.", buy = "Nothing to buy on the AH for your plan.",
-	flip = "No flips left in the last AH data: you've checked them, or none fit your gold. New AH data comes hourly.",
+	flip = "No flips left in the last AH data: you've checked them, or none fit your gold. New AH data comes in after you log out or /reload.",
 	cancel = "No auctions listed." }
 
 local NEEDS = {

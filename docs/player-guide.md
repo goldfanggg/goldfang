@@ -23,14 +23,15 @@ it: everything to do with gold keeps working.
 The companion is a Windows app that runs in the background, and we recommend it. Goldfang works without it, but it does
 a lot more with it:
 
-- **Prices every hour.** Your auction house's prices come in on the hour, with no accounts or keys.
+- **Fresh prices every login.** Your auction house's prices come in after you log out or reload, with no accounts or
+  keys.
 - **Your plans.** Your route with rates measured at your own pace, crafting, flips and snipes, each character's errands
-  and the weekly review, refreshed every hour.
+  and the weekly review, refreshed after each play session.
 - **Your dashboard.** Click **My dashboard** in the companion to see your gold, leveling and auctions over time on
   goldfang.gg, with a map of where you've been, beside everyone else's. There's nothing to sign up for. On a phone, type
   the code it shows.
 - **The leaderboards.** Put a character on this week's goldfang.gg leaderboards (Details > Settings > Money and AH);
-  the companion sends it each hour.
+  the companion sends it each time it runs.
 - **Updates.** It keeps itself and the addon up to date. Tick **Get beta builds** to get each new version first.
 - **Better for everyone.** With sharing on, your quest times, kill pace and prices go into everyone's routes and
   prices, yours included. You choose what's shared: [the privacy page](PRIVACY.md).
@@ -42,10 +43,12 @@ a lot more with it:
    `_forever_` in it). Click **Next**, choose what to share on the next page, then **Finish**.
 4. After the first update, a minute or two, the window says the one thing left to do in the game: `/reload`, or start
    the game again if the addon was new to it. In the game, a line in chat says the companion is connected.
-5. It sits by the clock. Right-click it to open its window or to **Refresh now** (new prices and plans now, not on the
-   hour). In the game, `/reload` after an update to see the new plan.
+5. It sits by the clock. Right-click it to open its window or to **Refresh now** (new prices and plans now, instead of
+   after you next log out or `/reload`). It also updates every 2 hours with the game closed. In the game, `/reload`
+   after an update to see the new plan.
 
-Prices need no setup. The companion downloads your realm's auction house prices every hour. It works out your realm
+Prices need no setup. The companion downloads your realm's auction house prices after you log out or reload, and
+every two hours while the game is closed. It works out your realm
 from your own visits to the auction house, so open it in game once. Your own **Scan prices** in the AH panel adds to
 them.
 
@@ -372,7 +375,7 @@ Bank characters don't get the guide.
 ## Good to know
 
 - **Other addons are optional.** If you use popular auction or quest addons, Goldfang can read their data too.
-- **Prices** come from your own AH scans in game, and with the companion, hourly prices for your realm.
+- **Prices** come from your own AH scans in game, and with the companion, your realm's prices, refreshed after each play session.
 - **Privacy**: the addon makes no internet connections. The companion shares nothing unless you turn sharing on. The
   details are on [the privacy page](PRIVACY.md).
 

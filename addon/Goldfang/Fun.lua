@@ -841,6 +841,10 @@ end
 -- Fun and friends > Gold race in a party
 local PREFIX = "Goldfang"
 local RACE_SEND, RACE_STALE, RACE_MIN = 60, 300, 600
+-- (what a racer can plausibly have earned, 2026-12-20, the security review's L5: an edited copy sent "R1|999999999|60"
+-- and won. Their first number at most RACE_RATE an hour of the session they say they've played, up to RACE_FIRST, and
+-- after that it rises at most RACE_RATE an hour of real time since we first heard them; RACE_SPARE for a lucky drop)
+local RACE_RATE, RACE_FIRST, RACE_SPARE = 4000000, 4 * 3600, 1000000   -- (400g an hour, 4 hours, 100g)
 local racers, raceSince, lastSent = {}, nil, 0
 pcall(function() if C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix then C_ChatInfo.RegisterAddonMessagePrefix(PREFIX) end end)
 
@@ -873,7 +877,12 @@ function ns.RaceReceive(prefix, msg, channel, sender)
 	local own = ns.IsMe(who)
 	if own then seen.own = seen.own + 1 end
 	if not who or own then return end
-	racers[who] = { earned = math.min(tonumber(earned), 1e9), secs = tonumber(secs), at = now() }
+	earned, secs = tonumber(earned), tonumber(secs)
+	local was = racers[who]
+	local first = was and was.first or math.min(earned, RACE_RATE * math.min(secs, RACE_FIRST) / 3600 + RACE_SPARE)
+	local since = was and was.since or now()
+	local most = first + RACE_RATE * (now() - since) / 3600 + RACE_SPARE
+	racers[who] = { earned = math.floor(math.min(earned, most, 1e9)), secs = secs, at = now(), first = first, since = since }
 	raceSince = raceSince or now()
 end
 
@@ -1495,7 +1504,7 @@ local TOUR = {
 	-- (alone: the card's words for a player without the companion, so it names only what they have, and where the
 	-- companion is; 2026-12-13, the addon-only review)
 	{ title = "Details", text = "Details holds everything else: your plan, the Gold page and the leveling guide's pages. At the auction house, Goldfang's panel opens beside it, and nothing happens unless you click. If something looks wrong, click Report at the top of Details.",
-		alone = "Details holds everything else: your goal, the Gold page and the leveling guide's pages. At the auction house, Goldfang's panel opens beside it, and nothing happens unless you click. The Goldfang companion, a small Windows app linked on Details > Today, adds your auction house's prices every hour. If something looks wrong, click Report at the top of Details." },
+		alone = "Details holds everything else: your goal, the Gold page and the leveling guide's pages. At the auction house, Goldfang's panel opens beside it, and nothing happens unless you click. The Goldfang companion, a small Windows app linked on Details > Today, brings in your auction house's prices after each play session. If something looks wrong, click Report at the top of Details." },
 }
 local tour
 local cards = TOUR

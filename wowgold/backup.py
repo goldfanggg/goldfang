@@ -25,12 +25,21 @@ def backups(dest: Path) -> list[Path]:
     return sorted(dest.glob(f"{PREFIX}*{SUFFIX}")) if dest.is_dir() else []
 
 
+def prune(dest: Path, keep: int) -> int:
+    """the newest `keep` backups kept, the rest removed; how many went"""
+    old = backups(dest)[:-keep] if keep > 0 else []
+    for p in old:
+        p.unlink()
+    return len(old)
+
+
 def daily(db: Path, dest: Path, keep: int = 7, today: dt.date | None = None) -> str:
     """Back up db once per day. Returns a short log line."""
     today = today or dt.date.today()
     out = dest / f"{PREFIX}{today.isoformat()}{SUFFIX}"
     if out.exists():
-        return f"backup: today's exists ({out.name})"
+        n = prune(dest, keep)   # (a lower keep takes effect the same day: 2026-12-19, the disk cap)
+        return f"backup: today's exists ({out.name}){f', removed {n} old' if n else ''}"
     if not db.exists():
         return "backup: no database yet"
     dest.mkdir(parents=True, exist_ok=True)
@@ -53,11 +62,9 @@ def daily(db: Path, dest: Path, keep: int = 7, today: dt.date | None = None) -> 
         for p in (raw, tmp):
             if p.exists():
                 p.unlink()
-    old = backups(dest)[:-keep] if keep > 0 else []
-    for p in old:
-        p.unlink()
+    n = prune(dest, keep)
     mb = out.stat().st_size / 1e6
-    return f"backup: {out.name} ({mb:.0f} MB){f', removed {len(old)} old' if old else ''}"
+    return f"backup: {out.name} ({mb:.0f} MB){f', removed {n} old' if n else ''}"
 
 
 def restore(gz: Path, db: Path) -> Path:

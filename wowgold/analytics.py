@@ -193,6 +193,9 @@ FEED_HIST: dict = {}
 FEED_HOURS: list | None = None
 # the region's raid lockout price pattern from the feed (pricefeed.lockout_of: {resetDay, weeks, items}), or {}
 FEED_LOCKOUT: dict = {}
+# each version's price from the feed (pricefeed.vars_for: {item: {variant: {market, listed, seen}}}): an item with random
+# suffixes priced per suffix (2026-12-19)
+FEED_VARS: dict = {}
 
 
 def feed_frame() -> pd.DataFrame:

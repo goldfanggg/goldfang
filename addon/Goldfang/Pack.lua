@@ -49,7 +49,7 @@ local function apply(kind, rs, build)
 	else
 		v = v or {}
 		ns.prices, ns.pricesAt, ns.pricesSource, ns.pricesFeed = v.prices or {}, v.at, v.source, v.feed
-		ns.pricesHouse = v.house
+		ns.pricesHouse, ns.priceVars = v.house, v.vars or {}
 	end
 	ns.dataRuleset = rs
 end

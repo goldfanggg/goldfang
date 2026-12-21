@@ -31,6 +31,10 @@ LINKS = {
 # what's public yet (2026-11-28, the owner chose "Site, no downloads": the site goes up while the beta is tested; the
 # zips go to testers on the Discord). DOWNLOADS: the Download page offers the zips; GITHUB_PUBLIC: links to the
 # repository (it's private until it's made public, so a link would only say "not found")
+# where the download buttons point (2026-12-19, daily download counts): the share server's counter
+# (https://share.goldfang.gg/v1/dl/, server.app's DL_NAME), which sends the browser on to downloads/; deploy_site sets
+# GF_DL_BASE to it once the server answers there. Otherwise the files themselves
+DL_BASE = os.environ.get("GF_DL_BASE") or "downloads/"
 DOWNLOADS = True     # (2026-12-09, the owner: "yes switch the site to public downloads", the CurseForge launch)
 GITHUB_PUBLIC = True  # (2026-12-09: goldfanggg/goldfang made public)
 # the Discord's beta channels open to everyone (docs/discord-posts.md 7, on the owner's yes): the Beta page's step 2
@@ -87,6 +91,13 @@ def css_hash() -> str:
     """the stylesheet's fingerprint in its link (2026-12-03: a restyle under the same version stayed cached)"""
     import hashlib
     return hashlib.sha1((SRC / "style.css").read_bytes()).hexdigest()[:8]
+
+
+def js_hash(path: Path) -> str:
+    """a script's fingerprint in its src, as the stylesheet's (2026-12-19: me.html got 0.29.106's account buttons while
+    browsers kept the week-cached me.js of the same version, whose code didn't know them)"""
+    import hashlib
+    return hashlib.sha1(path.read_bytes()).hexdigest()[:8]
 
 
 def version() -> str:
@@ -369,10 +380,10 @@ def home() -> str:
     # the companion's own section (2026-12-05, the owner: "the companion is important as it's what feeds us info too, so
     # I want it to be somewhat pushed as something they will find benefit in too")
     comp = [
-        ("Today's prices, every hour", "Your auction house's prices come in on the hour with no accounts or keys, so the "
+        ("Fresh prices every login", "Your auction house's prices come in after each play session with no accounts or keys, so the "
                                        "Gold page, flips and tooltips are never out of date, even before you scan."),
         ("A plan from your own play", "Your route with rates measured at your own pace, crafting plans, flips and snipes, "
-                                      "each character's errands and the weekly review, all refreshed every hour."),
+                                      "each character's errands and the weekly review, all refreshed after you play."),
         ("Your dashboard", "Your gold, leveling and auctions over time on goldfang.gg, with a map of where you've been, "
                            "beside everyone else's. One click on My dashboard opens it, with nothing to sign up for."),
     ] + ([
@@ -435,8 +446,8 @@ def home() -> str:
   <div class="feature">
     <div class="feature-text">
       <p class="lead">Goldfang works on its own, but without the companion its auction prices are the ones that shipped
-        with your version. The companion is a Windows app that runs by the clock: every hour it brings in your own
-        auction house's prices and rebuilds your plans from them.</p>
+        with your version. The companion is a Windows app that runs by the clock: after you log out or reload, it brings in
+        your own auction house's prices and rebuilds your plans from them, ready for your next login.</p>
       <ul class="ticks">{comp_html}</ul>
       <div class="buttons left"><a class="btn primary" href="download.html#companion">Get the companion</a></div>
     </div>
@@ -453,7 +464,7 @@ def home() -> str:
       <p>The leveling guide. It comes in the same download. Untick it in the AddOns list to use a different
       guide.</p></div>
     <div class="card"><h3>The companion <span>optional, Windows</span></h3>
-      <p>Brings in your auction house's prices every hour, plans from your own play, opens your dashboard, puts you on
+      <p>Brings in your auction house's prices after each play session, plans from your own play, opens your dashboard, puts you on
       the leaderboards, and keeps itself and the addon up to date.</p></div>
   </div>
 </section>
@@ -510,7 +521,7 @@ def coming_soon() -> str:
     <div class="card">
       <div class="k">Optional · Windows</div>
       <h3>The companion</h3>
-      <p>Recommended. Brings in your auction house's prices every hour, plans from your own play, opens your dashboard
+      <p>Recommended. Brings in your auction house's prices after each play session, plans from your own play, opens your dashboard
         on goldfang.gg, puts you on the leaderboards, and keeps itself and the addon up to date. If you share, your play
         makes the routes and prices better for everyone. It's code-signed, but while the signature is new Windows may still warn the first time:
         <strong>More info</strong>, then <strong>Run anyway</strong>. Tick <strong>Get beta builds</strong> in its settings
@@ -565,7 +576,7 @@ def download() -> str:
       <div class="k">The addon</div>
       <h3>Goldfang {v}</h3>
       <p>The addon, with Goldfang Guide (the leveling guide) in the same zip. It works on its own.</p>
-      <div class="buttons"><a class="btn primary" href="downloads/Goldfang-{v}.zip">Download the addon (.zip)</a>{store_buttons()}</div>
+      <div class="buttons"><a class="btn primary" href="{DL_BASE}Goldfang-{v}.zip">Download the addon (.zip)</a>{store_buttons()}</div>
       <ol class="steps">
         <li>Unzip it into <code>World of Warcraft\\_forever_\\Interface\\AddOns\\</code> (you get <code>Goldfang</code> and <code>Goldfang_Guide</code> folders).</li>
         <li>Start the game, tick Goldfang in the AddOns list, and log in. Goldfang Guide, under it, is the leveling
@@ -577,13 +588,13 @@ def download() -> str:
       <div class="k">Recommended · Windows</div>
       <h3>Goldfang companion {v}</h3>
       <p class="why">Without the companion, Goldfang uses the auction prices that shipped with your version, and they get
-        older every day. With it, your own auction house's prices come in every hour, and your plans, flips and weekly
-        review are rebuilt from them.</p>
+        older every day. With it, your own auction house's prices come in after each play session, and your plans, flips and
+        weekly review are rebuilt from them.</p>
       <p>It also opens your dashboard on goldfang.gg, can put you on the leaderboards, and keeps itself and the addon up
         to date. If you choose to share, your play makes the routes and prices better for everyone.</p>
       <p class="facts">It's for Windows and is about {mb} MB. It's signed by the developer, so Windows shows the
         developer's name as its verified publisher. Sharing is off unless you turn it on.</p>
-      <div class="buttons"><a class="btn primary" href="downloads/GoldfangCompanionSetup-{v}.exe">Download the companion ({mb} MB)</a></div>
+      <div class="buttons"><a class="btn primary" href="{DL_BASE}GoldfangCompanionSetup-{v}.exe">Download the companion ({mb} MB)</a></div>
       <ol class="steps">
         <li>Log in to the game once with Goldfang on, so there's something for it to read.</li>
         <li>Run <code>GoldfangCompanionSetup.exe</code>. If your browser or Windows asks about it first, the notes below
@@ -610,7 +621,7 @@ def download() -> str:
 """
     return page("download.html", "Download Goldfang for WoW Forever", body,
                 f"Download Goldfang {v}, the gold and leveling addon for WoW Forever, and its Windows companion, which "
-                "brings in your auction house's prices every hour.")
+                "brings in your auction house's prices after each play session.")
 
 
 LEADERBOARD_JS = r"""
@@ -802,6 +813,11 @@ def dashboard() -> str:
 <section class="doc board dashboard">
   <h1>Your Goldfang</h1>
   <div id="dash-wait"><p class="muted">Loading...</p></div>
+  <div id="dash-swap" hidden>
+    <p class="lead" id="dash-swap-text"></p>
+    <div class="buttons left"><button type="button" class="btn primary" id="dash-swap-stay">Stay on my account</button>
+      <button type="button" class="btn" id="dash-swap-go">Open the other account</button></div>
+  </div>
   <div id="dash-login" hidden>
     <p class="lead">Your dashboard shows your gold, your leveling and your auctions over time, beside everyone else's,
       from what your Goldfang companion sends. It needs no account: the companion opens it for you.</p>
@@ -824,18 +840,31 @@ def dashboard() -> str:
       <button type="submit" class="btn primary">Log in</button>
     </form>
     <p class="err" id="dash-err"></p>
+    <p>Signed in with Battle.net in the companion? You can log in with it here too, on any device.</p>
+    <div class="buttons left"><a class="btn" id="dash-bnet" href="#">Log in with Battle.net</a></div>
     <p class="muted">No password, no e-mail: the code comes from your companion and works once, for 10 minutes. You stay
       logged in on this device for 30 days. What it shows is what you share:
       <a href="privacy.html">privacy</a>.</p>
   </div>
   <div id="dash-main" hidden>
+    <div class="dash-bar"><span id="dash-state">You're logged in.</span><button type="button" class="btn" id="dash-out">Log out</button></div>
+    <p class="dash-joins" id="dash-joins" hidden></p>
     <p class="muted" id="dash-who"></p>
     <div id="dash-body"></div>
-    <p><button type="button" class="btn" id="dash-out">Log out</button></p>
+    <div class="dash-acct">
+      <p id="dash-acct-line"></p>
+      <h3>Your PCs</h3>
+      <p class="muted">Each PC by its id, which the companion shows under Settings, Your account. Remove a PC you've sold
+        or lost: it can no longer see this dashboard, and every other browser logged in here is logged out.</p>
+      <div id="dash-pcs"></div>
+      <p class="muted" id="dash-pcs-line"></p>
+      <p><button type="button" class="btn" id="dash-move">Get a move code for a new PC</button></p>
+      <p class="muted" id="dash-move-line"></p>
+    </div>
   </div>
 </section>
 <noscript><p class="muted">The dashboard needs JavaScript.</p></noscript>
-<script src="me.js?v={version()}"></script>
+<script src="me.js?v={version()}-{js_hash(DASH_JS)}"></script>
 """
     return page("me.html", "Your Goldfang dashboard", body,
                 "Your Goldfang dashboard: your gold, leveling and auctions in WoW Forever, beside everyone else's.").replace(
@@ -847,32 +876,80 @@ ADMIN_JS = Path(__file__).with_name("admin.js")
 
 def admin() -> str:
     """the admin page (2026-12-11, the owner: "can we add an admin dashboard to the site where I can skim through and click
-    accept?"): the leaderboard names waiting, approve or turn down with a click. Logged in as the dashboard is; the share
-    server answers only the author's account. Never linked, never in the sitemap"""
+    accept?"; 2026-12-19, "With the new logon process, would it make sense to have an admin dashboard for some of these
+    tasks?"): the regular check on one page (installs, companions in use, downloads, the price feed, reports, errors),
+    blocking an install, the leaderboard names, and a log of what was changed. Logged in with Battle.net or as the
+    dashboard is; the share server answers only the author's account. Never linked, never in the sitemap"""
     body = f"""
 <section class="doc board dashboard admin">
   <h1>Admin</h1>
   <div id="admin-wait"><p class="muted">Loading...</p></div>
   <div id="admin-login" hidden>
-    <p>Log in on <a href="me.html">your dashboard</a> first, from the companion. This page uses the same login.</p>
+    <p>Log in with the Battle.net account your companion signed in with. This page has its own login, separate from
+      <a href="me.html">your dashboard</a>'s, and it lasts 4 hours.</p>
+    <div class="buttons left"><a class="btn primary" id="admin-bnet" href="#">Log in with Battle.net</a></div>
+    <p class="err" id="admin-login-err"></p>
   </div>
   <div id="admin-no" hidden>
     <p>This account can't open the admin page.</p>
   </div>
   <div id="admin-main" hidden>
-    <h2>Leaderboard names</h2>
-    <p class="muted">A name shows on the boards only once you approve it. Until then it shows as "A player".</p>
-    <p><strong id="admin-count"></strong> <button type="button" class="btn" id="admin-refresh">Refresh</button></p>
+    <div class="dash-bar"><span id="admin-state">You're logged in as Goldfang's author.</span>
+      <span><button type="button" class="btn" id="admin-refresh">Refresh</button>
+      <button type="button" class="btn" id="admin-out">Log out</button></span></div>
     <p class="err" id="admin-err"></p>
+    <nav class="admin-nav"><a href="#a-overview">Overview</a> <a href="#a-prices">Price feed</a>
+      <a href="#a-reports">Reports</a> <a href="#a-errors">Errors</a> <a href="#a-installs">Installs</a>
+      <a href="#a-names">Names</a> <a href="#a-log">Log</a></nav>
+
+    <h2 id="a-overview">Overview</h2>
+    <div class="viz-tiles" id="admin-tiles"></div>
+    <h3>Companions in use</h3>
+    <p class="muted">Installs that fetched the price feed each day, and how many of them shared in the two days before.</p>
+    <div class="dash-scroll"><table class="lb dash" id="admin-feed"></table></div>
+    <h3>Downloads from goldfang.gg</h3>
+    <div class="dash-scroll"><table class="lb dash" id="admin-dl"></table></div>
+
+    <h2 id="a-prices">Price feed</h2>
+    <div id="admin-prices"></div>
+
+    <h2 id="a-reports">Reports</h2>
+    <p class="muted">What players sent with Report a problem in the last 30 days, newest first.</p>
+    <div id="admin-reports"></div>
+
+    <h2 id="a-errors">Errors</h2>
+    <p class="muted">Goldfang's errors players sent in the last 14 days, the most players first.</p>
+    <div class="dash-scroll"><table class="lb dash" id="admin-errors"></table></div>
+
+    <h2 id="a-installs">Installs</h2>
+    <h3>Newest</h3>
+    <div class="dash-scroll"><table class="lb dash" id="admin-newest"></table></div>
+    <h3>Blocked</h3>
+    <p class="muted">A blocked install and its family are left out of everything shared, and its dashboard sessions end.</p>
+    <div id="admin-blocked"></div>
+    <form id="admin-block-form" class="dash-form admin-block" autocomplete="off">
+      <input id="admin-block-id" maxlength="64" placeholder="Install id (6+ characters)" aria-label="Install id">
+      <input id="admin-block-why" maxlength="200" placeholder="Why (a note for yourself)" aria-label="Why">
+      <button type="submit" class="btn" id="admin-block-go">Block</button>
+    </form>
+    <p class="muted" id="admin-block-msg"></p>
+
+    <h2 id="a-names">Leaderboard names</h2>
+    <p class="muted">A name shows on the boards only once you approve it. Until then it shows as "A player".</p>
+    <p><strong id="admin-count"></strong></p>
     <div id="admin-pending"></div>
     <details class="admin-decided">
       <summary id="admin-decided-count">Already decided</summary>
       <div id="admin-decided"></div>
     </details>
+
+    <h2 id="a-log">Log</h2>
+    <p class="muted">What this page changed, newest first.</p>
+    <div class="dash-scroll"><table class="lb dash" id="admin-log"></table></div>
   </div>
 </section>
 <noscript><p class="muted">The admin page needs JavaScript.</p></noscript>
-<script src="admin.js?v={version()}"></script>
+<script src="admin.js?v={version()}-{js_hash(ADMIN_JS)}"></script>
 """
     return page("admin.html", "Goldfang admin", body, "Goldfang admin.").replace(
         '<meta name="description"', '<meta name="robots" content="noindex">\n<meta name="description"', 1)
@@ -971,7 +1048,7 @@ def leaderboard() -> str:
     and loot, never trades, mail or the auction house. Names are reviewed before they show.</p>
   <div class="invite" id="lb-invite" hidden>
     <p><strong>This week's board is open, and there's plenty of room at the top.</strong> Turn on the leaderboard in
-      Goldfang's settings, and the companion puts your character here with its next hourly update. Your name shows
+      Goldfang's settings, and the companion puts your character here with its next update. Your name shows
       once it has been reviewed, and until then you appear as "A player".</p>
     <div class="buttons left"><a class="btn primary" href="download.html#companion">Get the companion</a>
       <a class="btn" href="#how-to-join">How to join</a></div>
@@ -988,7 +1065,7 @@ def leaderboard() -> str:
     many days in a row a character has done Goldfang's daily bounty.</p>
   <p class="muted" id="how-to-join">To join, in game on that character: <strong>Details &gt; Settings &gt; Money and AH &gt; Leaderboard on
     goldfang.gg</strong>, then pick a name (or type <code>/gf board on</code>). The companion
-    sends it with its hourly update, and turning it off takes you off at the next one. What's sent:
+    sends it with each update, and turning it off takes you off at the next one. What's sent:
     <a href="privacy.html#leaderboards-off-unless-you-turn-them-on">privacy</a>.</p>
 {RANKED_HTML if RANKED else ""}{FINDS_HTML if HOARD_FINDS and HOARD_DATA.is_file() else ""}</section>
 <noscript><p class="muted">The leaderboard needs JavaScript.</p></noscript>

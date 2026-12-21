@@ -258,7 +258,7 @@ def test_cooking_says_keep_the_meat_as_you_go_and_buy_only_the_spices():
     assert steps["Keep as you go"]["sub"] == "Stringy Wolf Meat x5"
     assert steps["Buy from a trade supplies vendor"]["sub"] == "Mild Spices x5"
     assert "Buy on the AH" not in steps
-    assert steps["Make Spiced Wolf Meat x5"]
+    assert steps["Make Spiced Wolf Meat until 80 (about 5)"]
 
 
 def test_clicking_a_profession_opens_its_own_page_with_the_others_folded():
@@ -284,7 +284,7 @@ def test_clicking_a_profession_opens_its_own_page_with_the_others_folded():
     show["onClick"](show)
     rows = crafting_rows(L)
     at = [x.get("header") for x in rows].index("Blacksmithing 40/75")
-    assert any((r.get("title") or "").endswith("Make Copper Bracers x10") for r in rows[at:])
+    assert any((r.get("title") or "").endswith("Make Copper Bracers until 50 (about 10)") for r in rows[at:])
     # the "Your climb" row on Details > Professions opens it too
     bs = next(i for i in ns.ProfessionItems().values() if (i.title or "").endswith("Your climb|r"))
     bs.onClick(bs)
@@ -320,8 +320,11 @@ def test_the_panel_beside_the_profession_window_says_the_next_recipe_and_picks_i
       TradeSkillFrame:Show(); MOCK.fire('TRADE_SKILL_SHOW')""")
     p = L.eval("GoldfangProfCoachFrame")
     assert p.IsShown(p)
-    assert p.nextText == "Next: Spiced Wolf Meat x5 (75 -> 80)" and p.subText == "mats for 3, need 2 Stringy Wolf Meat"
+    assert p.nextText == "Next: Spiced Wolf Meat until 80 (about 5)" and p.subText == "mats for 3, need 2 Stringy Wolf Meat"
     assert L.eval("GoldfangProfCoachFrame._point[2] == TradeSkillFrame")      # beside the window
+    # clear of the profession tabs down its right side (2026-12-20, the owner: "can we make the panel sit further away
+    # from the skill tabs?"): 50 at least, past any of the window's own frames that stick out
+    assert L.eval("GoldfangProfCoachFrame._point[4]") >= 50
     ns.ProfCoachClick()
     assert L.eval("MOCK.selected") == 3
     # the bags change as you craft: the counts follow
@@ -495,3 +498,49 @@ def test_a_rank_goes_to_a_trainer_who_teaches_it_not_the_nearest_of_the_professi
     L.execute("MOCK.arrowTo = nil")
     ns.Near("blacksmithing")
     assert L.eval("MOCK.asked") == "Blacksmithing Expert"
+
+
+COMPARE_PLAN = """plan = { profCompare = { at = 1, rows = {
+    { prof = "Alchemy", net = 150000, capital = 870000, usual = 440000, train = 70000, recipes = 1200, crafts = 336, steps = 13, to = 300,
+      mats = { { item = 3820, name = "Stranglekelp", qty = 51 } },
+      earn = { { item = 12360, name = "Arcanite Bar", profit = 200000, per_week = 3.5, weekly = 700000, cooldown = 172800 } } },
+    { prof = "Tailoring", net = 1600000, capital = 5600000, usual = 3000000, train = 160000, recipes = 30000, crafts = 400, steps = 20, to = 300,
+      mats = {}, earn = {} } } },
+  profPlans = { ["Tarn Ember"] = {
+  Blacksmithing = { from = 140, capNow = 225, to = 160, training = { { recipe = "Gauntlets", fee = 200, buy = { item = 40, name = "Plans: Gauntlets", where = "vendor" } } },
+    milestones = { { skill = 150, capital = 600, net = 300, crafts = {},
+      steps = { { item = 2853, spell = 2663, n = 10, from = 140, to = 150, ah = 0, vendor = 20, made = 1, learn = 200,
+                  buy = { item = 40, name = "Plans: Gauntlets", where = "vendor" }, reagents = { { item = 2840, qty = 3 } } } },
+      mats = { { item = 2840, qty = 30, price = 18 } } } } } } },"""
+
+
+def test_a_bought_recipe_says_where_to_buy_it_and_every_profession_can_be_compared():
+    L, ns = boot(COMPARE_PLAN)
+    ns.craftFocus = "Blacksmithing"
+    rows = crafting_rows(L)
+    make = next(r for r in rows if "Make Copper Bracers" in (r.get("title") or ""))
+    assert make["sub"].startswith("Buy Plans: Gauntlets (2s 00c) · ")
+    assert "Buy Plans: Gauntlets from a vendor first (2s 00c), then learn it." in make["tip"]
+    learn = next(r for r in rows if (r.get("title") or "") == "1 recipe to learn on the way")
+    assert "bought as recipe items" in learn["sub"] and "Plans: Gauntlets, from a vendor: 2s 00c" in learn["tip"]
+    # the comparison: folded after your own climbs, one click opens it
+    fold = next(r for r in rows if r.get("title") == "Compare every profession")
+    L.execute("SlashCmdList.GOLDFANG('crafting')")
+    items = L.execute("return GoldfangCurrentItems()")
+    for r in items.values():
+        if r.title == "Compare every profession":
+            r.onClick()
+    rows = crafting_rows(L)
+    alch = next(r for r in rows if r.get("title") == "Alchemy")
+    assert "best earner at the top: Arcanite Bar" in alch["sub"] and "(one every 2 days)" in alch["tip"]
+    assert "Buying every mat and selling everything you make to a vendor: about 44g" in alch["tip"]
+    assert any((r.get("text") or "").startswith("The figure on the right") for r in rows)
+    assert fold
+
+
+def test_a_character_without_a_crafting_profession_sees_the_comparison_open():
+    plan = COMPARE_PLAN.replace('profPlans = { ["Tarn Ember"] = {', 'profPlans = { ["Someone Else"] = {', 1)
+    L, ns = boot(plan)
+    rows = crafting_rows(L)
+    assert any(r.get("title") == "Alchemy" for r in rows) and any(r.get("title") == "Tailoring" for r in rows)
+    assert not any(r.get("title") == "Compare every profession" for r in rows)

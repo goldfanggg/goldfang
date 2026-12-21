@@ -100,8 +100,9 @@ function ns.GuildReceive(prefix, msg, channel, sender)
 	if not (week and g) or tonumber(week) ~= g.week or kind ~= g.kind then return end
 	local who = short(sender)
 	if not who or (ns.IsMe and ns.IsMe(who)) then return end
-	-- (a part no bigger than one member could plausibly make in a week: ten shares)
-	parts[who] = { amount = math.min(tonumber(amount), KINDS[kind].share * 10), at = now() }
+	-- (a part no bigger than one member could plausibly make in a week: two shares. 2026-12-20, the security review's
+	-- L5: ten let one edited copy finish the goal alone for a guild of up to about nine)
+	parts[who] = { amount = math.min(tonumber(amount), KINDS[kind].share * 2), at = now() }
 end
 
 -- this week's goal with the guild's progress, or nil out of a guild

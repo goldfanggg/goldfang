@@ -208,7 +208,7 @@ def test_crafting_mats_go_on_the_buy_tab_when_you_add_them():
     add = next(r for r in rows if r.get("title") == "1. Buy on the AH")
     assert strip(add["sub"]) == "Copper Ore x10, Tin Ore x21" and add["pill"] == "add to Buy tab"
     smelt = next(r for r in rows if r.get("title") == "2. Smelt")
-    assert strip(smelt["sub"]) == "Copper Bar x10, then Tin Bar x10, then Bronze Bar x20"
+    assert strip(smelt["sub"]) == "Copper Bar x10, then Tin Bar x10, then Bronze Bar: 10 smelts, makes 20"
     add["onClick"](add)
     assert "Copper Ore x10" in text() and "Tin Ore x21" in text()
     rows = [dict(r) for r in L.execute("return GoldfangCurrentItems()").values()]
@@ -232,7 +232,7 @@ def test_bars_already_smelted_and_ore_in_the_bank_are_counted_and_not_sold():
     rows = [dict(r) for r in L.execute("return GoldfangCurrentItems()").values()]
     steps = [(strip(r["title"]), strip(r.get("sub") or "")) for r in rows if (r.get("title") or "")[:1].isdigit()]
     # nothing to buy: the Tin Ore from the bank, smelted with the Copper Bars you have
-    assert steps[:2] == [("1. Take from the bank", "Tin Ore x14"), ("2. Smelt", "Tin Bar x14, then Bronze Bar x28")]
+    assert steps[:2] == [("1. Take from the bank", "Tin Ore x14"), ("2. Smelt", "Tin Bar x14, then Bronze Bar: 14 smelts, makes 28")]
     # added: the ore you hold for it isn't offered for sale
     L.execute("MOCK.bankcounts[2771] = 0; MOCK.counts[2771] = 14")
     L.execute("SlashCmdList.GOLDFANG('crafting')")
@@ -344,3 +344,50 @@ def test_your_crafting_climb_keeps_its_mats_off_the_post_tab_and_says_so():
     L.execute("GoldfangDB.settings.keepCraftMats = false")
     ns.CraftKeepReset()
     assert ns.CraftKeep(ns.PlayerName())[0][2836] is None
+
+
+GEAR = AH + """
+-- (the bracers are gear in bag 0 slot 1, with a random suffix: bonus 12735 or 12747, MOCK.bonus)
+C_AuctionHouse.GetItemCommodityStatus = function() return 1 end
+C_AuctionHouse.GetItemKeyFromItem = function(loc) return { itemID = 20, itemSuffix = MOCK.bonus } end
+C_AuctionHouse.SendSearchQuery = function(key) table.insert(MOCK.calls, "search " .. key.itemID .. " " .. tostring(key.itemSuffix)) end
+C_AuctionHouse.GetNumItemSearchResults = function() return #(MOCK.items or {}) end
+C_AuctionHouse.GetItemSearchResultInfo = function(key, i) return MOCK.items[i] end
+local info = C_Container.GetContainerItemInfo
+C_Container.GetContainerItemInfo = function(bag, slot)
+  local x = info(bag, slot)
+  if x and x.itemID == 20 then x.hyperlink = "|Hitem:20::::::::17:1491:::1:" .. MOCK.bonus .. "::::::|h[Bracers]|h" end
+  return x
+end
+"""
+
+
+def test_gear_is_posted_by_its_own_versions_price():
+    """2026-12-19, the owner: "different versions are worth different prices". A random-suffix item in your bags is
+    searched for as that version (its item key), and its min goes with that version's price against the item's: the
+    Bracers sell for 20s, "of the Eagle" (12735) for 40s and "of the Bear" (12747) for 10s; another seller's at 25s"""
+    for bonus, want in ((12735, "hold"), (12747, "Post Bracers x1 at 24s 99c")):
+        L, ns, label, calls = open_ah(setup=GEAR, counts=f"MOCK.counts[20] = 1; MOCK.bonus = {bonus}")
+        L.eval('function(ns) ns.priceVars = { [20] = "12735=4000;12747=1000" } end')(ns)
+        ns.AHClick()
+        assert calls()[-1] == f"search 20 {bonus}"                    # (that version's listings only)
+        L.execute("MOCK.items = { { buyoutAmount = 2500 } }; MOCK.fire('ITEM_SEARCH_RESULTS_UPDATED', { itemID = 20, itemSuffix = MOCK.bonus })")
+        if want == "hold":   # (its min: 15s x 2 = 30s, over the 25s listing)
+            assert "under your min 30s" in strip(L.execute("return GoldfangAHFrame.list:GetText()"))
+        else:                # (its min: 15s x 0.5 = 7s 50c: under 25s, posted 1c under)
+            assert label() == want
+
+
+def test_a_post_of_gear_is_named_by_the_version_in_your_bags():
+    """2026-12-20, the owner: the Post tab said "Robust Girdle of the Tiger" while the girdle in the bags was "of Arcane
+    Protection". A post of an item sold in versions is named by the one in your bags, before and after its search, and its
+    row's tooltip is that version's"""
+    L, ns, label, calls = open_ah(setup=GEAR.replace("[Bracers]", "[Bracers of the Eagle]"),
+                                  counts="MOCK.counts[20] = 1; MOCK.bonus = 12735")
+    assert label() == "Check the AH price for Bracers of the Eagle x1"
+    L.execute("""local real = GoldfangAHFrame.rows.Set
+      GoldfangAHFrame.rows.Set = function(self, items) MOCK.ahRows = items; return real(self, items) end""")
+    ns.RefreshAH()
+    row = next(dict(r) for r in L.execute("return MOCK.ahRows").values() if "Bracers" in strip(dict(r).get("title") or ""))
+    assert strip(row["title"]) == "Bracers of the Eagle x1" and "12735" in row["itemLink"]
+    assert L.eval("function(ns) return ns.AHPostName({ kind = 'buy', item = 20 }) end")(ns) != "Bracers of the Eagle"

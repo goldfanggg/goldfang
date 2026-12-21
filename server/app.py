@@ -95,7 +95,14 @@ MIN_PACE_KILLS = 30   # an install's class and band counts toward the published 
 MIN_PRICE_INSTALLS = 3     # prices and sales: 3, so no one contributor can work out another's numbers
 PUBLISH_EVERY = 3600
 REGIONS = ("us", "eu", "kr", "tw")
+# goldfang.gg's downloads counted a day at a time (2026-12-19, the owner approved: "daily download count per goldfang.gg
+# file, numbers only"): the site keeps no access log, so its download buttons come here first (/v1/dl/<file>), which
+# adds one to the file's count for the day and sends the browser on to the file. Only Goldfang's own file names; nothing
+# about who downloaded it is kept (no address, no time but the day)
+DL_NAME = re.compile(r"^(GoldfangCompanionSetup|Goldfang)(-stable|-\d+\.\d+\.\d+)?\.(exe|zip)$")
+DL_TO = "https://goldfang.gg/downloads/"
 MAX_PRICES = 25_000_000            # the price feed's upload
+MAX_FEED_INFLATED = 150_000_000    # ...and what it may unpack to (today's ~10 MB)
 PRICES_MAX_AGE = 29 * 86400        # Blizzard's API terms: no data kept or shown past 30 days
 LICENSE = "CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/): Goldfang contributors"
 
@@ -170,6 +177,11 @@ CREATE TABLE IF NOT EXISTS blocked (install TEXT PRIMARY KEY, t INTEGER, why TEX
 -- day; yesterday's go when today's first fetch comes. No install ids or addresses are kept
 CREATE TABLE IF NOT EXISTS feed_days (day INTEGER PRIMARY KEY, n INTEGER, sharing INTEGER) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS feed_seen (day INTEGER, h TEXT, PRIMARY KEY (day, h)) WITHOUT ROWID;
+-- (a download counted once a day per address and file: today's keyed hashes only; 2026-12-20, the security review: one
+-- script could make the admin page's download numbers say anything)
+CREATE TABLE IF NOT EXISTS dl_seen (day INTEGER, h TEXT, PRIMARY KEY (day, h)) WITHOUT ROWID;
+-- goldfang.gg's downloads (2026-12-19): a day's count per file (DL_NAME), nothing else
+CREATE TABLE IF NOT EXISTS dl_days (day INTEGER, file TEXT, n INTEGER, PRIMARY KEY (day, file)) WITHOUT ROWID;
 -- Goldfang's slow moments (2026-12-06): its own work over 5 ms at a time, per install, version and tag, with what the
 -- player was doing at its worst (no names or times; t is when it was last sent). For the author (--slow), never published
 CREATE TABLE IF NOT EXISTS slow (install TEXT, version TEXT, tag TEXT, worst REAL, n INTEGER, band INTEGER, zone TEXT,
@@ -202,6 +214,7 @@ class Store:
         self.con.execute("PRAGMA journal_mode = WAL")
         self.con.execute("PRAGMA synchronous = NORMAL")
         self.con.executescript(SCHEMA + dash.SCHEMA)
+        dash.migrate(self.con)
         cols = {r[1] for r in self.con.execute("PRAGMA table_info(installs)")}
         if "ip_hash" not in cols:   # a database from before the per-address limit
             self.con.execute("ALTER TABLE installs ADD COLUMN ip_hash TEXT")
@@ -314,6 +327,33 @@ class Store:
                 c.commit()
             except sqlite3.Error:   # (a count is never worth a failed feed)
                 c.rollback()
+
+    def downloaded(self, file: str, now: int | None = None, ip: str = "") -> bool:
+        """one download of a goldfang.gg file (DL_NAME's) counted for the day, once per address; False for any other
+        name"""
+        if not DL_NAME.match(file or ""):
+            return False
+        day = int(now or time.time()) // 86400
+        h = hmac.new(self.ip_key or b"goldfang dl", f"dl:{day}:{file}:{ip}".encode(), hashlib.sha256).hexdigest()[:16]
+        with self.lock:
+            try:
+                self.con.execute("DELETE FROM dl_seen WHERE day < ?", (day,))
+                if ip and not self.con.execute("INSERT OR IGNORE INTO dl_seen VALUES (?, ?)", (day, h)).rowcount:
+                    self.con.commit()
+                    return True
+                self.con.execute("INSERT INTO dl_days VALUES (?, ?, 1) ON CONFLICT(day, file) DO UPDATE SET n = n + 1",
+                                 (day, file))
+                self.con.commit()
+            except sqlite3.Error:   # (a count is never worth a failed download)
+                self.con.rollback()
+        return True
+
+    def dl_days(self, days: int = 30) -> list[tuple[str, str, int]]:
+        """(date, file, downloads) for the last `days` days, newest first"""
+        with self.lock:
+            rows = self.con.execute("SELECT day, file, n FROM dl_days WHERE day >= (SELECT MAX(day) FROM dl_days) - ? "
+                                    "ORDER BY day DESC, n DESC, file", (days - 1,)).fetchall()
+        return [(time.strftime("%Y-%m-%d", time.gmtime(d * 86400)), f, n) for d, f, n in rows]
 
     def feed_days(self, days: int = 30) -> list[tuple[str, int, int]]:
         """(date, installs that fetched the feed, of them sharing), newest first"""
@@ -436,8 +476,11 @@ class Store:
             widths = {"learn_paths": 6, "learn_doors": 5, "learn_mobs": 6, "learn_places": 8, "learn_quests": 6}
             for table in LEARNED:
                 c.execute(f"DELETE FROM {table} WHERE install=?", (install,))
+                rows = r[table]
+                if table == "learn_paths" and len(rows) > MAX_INSTALL_PATHS:
+                    rows = sorted(rows, key=lambda x: -x[3])[:MAX_INSTALL_PATHS]
                 c.executemany(f"INSERT INTO {table} VALUES ({','.join('?' * widths[table])})",
-                              [(install, region, *x) for x in r[table]])
+                              [(install, region, *x) for x in rows])
         for x in r["pace"]:     # (the install's figures as they are now: the latest replaces)
             c.execute("INSERT OR REPLACE INTO pace VALUES (?,?,?,?,?,?,?)", (install, region, *x))
         if r["week"] is not None:   # (the last 7 days as they are now, "How you compare": the latest replaces, empty clears)
@@ -635,6 +678,19 @@ class Store:
         return out
 
     # -------------------------------------------------------------- the dashboard (2026-12-02, server/dash.py)
+    def rotate(self, install: str, token: str) -> tuple[int, dict]:
+        """(2026-12-19, the security review's L3: a stolen token never ran out) the companion's Log out everywhere: a new
+        token for the install, the old one no longer works, and every dashboard session and unused login of its account
+        ends. Same install, so its shared data, leaderboard places and dashboard stay"""
+        if not self.known(install, token):
+            return 403, {"error": "not a registered Goldfang install"}
+        new = secrets.token_hex(16)
+        with self._writing() as c:
+            c.execute("UPDATE installs SET token_hash=? WHERE install=?", (_h(new), install))
+            dash.end_sessions(c, install)
+            c.commit()
+        return 200, {"ok": True, "token": new}
+
     def login_start(self, install: str, token: str, now: int | None = None) -> tuple[int, dict]:
         """a one-time login for the companion holding this install's token"""
         if not self.known(install, token):
@@ -656,6 +712,125 @@ class Store:
         with self._writing() as c:
             dash.logout(c, auth, key=self.ip_key)
             c.commit()
+
+    # -------------------------------------------------------------- a new PC: Battle.net and move codes (2026-12-19)
+    def bnet_begin(self, install: str, token: str, base: str, body: bytes = b"", now: int | None = None) -> tuple[int, dict]:
+        """the companion's Sign in with Battle.net: {url} for the browser (this server's /v1/bnet/go, which marks the
+        browser and goes on to Blizzard). body {port}: where the companion listens on 127.0.0.1 for the browser's claim
+        once Blizzard says yes (2026-12-19, the security review: without it a sign-in link sent to someone else joined
+        the sender's PC to their account). A companion from before (no port) is told it isn't ready"""
+        if not self.known(install, token):
+            return 403, {"error": "not a registered Goldfang install"}
+        try:
+            port = int((json.loads(body or b"{}") or {}).get("port") or 0)
+        except (ValueError, TypeError, AttributeError):
+            port = 0
+        if not 1024 <= port <= 65535:
+            return 503, {"error": "update the companion to sign in with Battle.net: a move code works meanwhile"}
+        now = int(now or time.time())
+        with self._writing() as c:
+            status, ans = dash.bnet_start(c, install, "", now, key=self.ip_key)
+            if status == 200:
+                dash.bnet_pending_start(c, ans["state"], install, port, now, key=self.ip_key)
+            c.commit()
+        if status != 200:
+            return status, ans
+        return 200, {"ok": True, "url": f"{base}/v1/bnet/go?s={ans['state']}"}
+
+    def bnet_dash_start(self, ip: str = "", now: int | None = None, admin: bool = False) -> tuple[int, dict]:
+        """the dashboard's Log in with Battle.net (or the admin page's, admin=True): a sign-in for no install, limited
+        per address"""
+        now = int(now or time.time())
+        with self._writing() as c:
+            ans = dash.bnet_start(c, dash.ADMIN_MARK if admin else "", self.ip_hash(ip), now, key=self.ip_key)
+            c.commit()
+        return ans
+
+    def bnet_back(self, state: str, bnet_id: int, now: int | None = None) -> tuple[str, dict]:
+        """a sign-in came back from Blizzard with this Battle.net account: ("claim", {port, claim}) for a companion's
+        (the browser takes the claim to it: bnet_claim), ("dash", {code}) or ("unknown", {}) for the dashboard's
+        (("admin", {code}) for the admin page's), ("expired", {}) for a state unknown or too old"""
+        now = int(now or time.time())
+        with self._writing() as c:
+            install = dash.bnet_state(c, state, now, key=self.ip_key)
+            if install is None:
+                c.commit()
+                return "expired", {}
+            if install and install != dash.ADMIN_MARK:
+                ans = dash.bnet_pending_back(c, state, install, bnet_id, now, key=self.ip_key)
+                c.commit()
+                return ("claim", ans) if ans else ("expired", {})
+            code = dash.bnet_dashboard(c, bnet_id, now, key=self.ip_key, admin=install == dash.ADMIN_MARK)
+            c.commit()
+        if not code:
+            return "unknown", {}
+        return ("admin" if install == dash.ADMIN_MARK else "dash"), {"code": code}
+
+    def bnet_claim(self, install: str, token: str, body: bytes, now: int | None = None) -> tuple[int, dict]:
+        """the companion hands in the claim its browser brought back from Blizzard: {joined} for the install that started
+        the sign-in, 403 for any other"""
+        if not self.known(install, token):
+            return 403, {"error": "not a registered Goldfang install"}
+        try:
+            claim = (json.loads(body or b"{}") or {}).get("claim")
+        except (ValueError, AttributeError):
+            claim = None
+        with self._writing() as c:
+            ans = dash.bnet_claim(c, install, claim, int(now or time.time()), key=self.ip_key)
+            c.commit()
+        return ans
+
+    def bnet_state_ok(self, state: str, now: int | None = None) -> bool:
+        """a sign-in under way, not yet back (the /go step checks it before sending the browser on)"""
+        if not isinstance(state, str) or not 20 <= len(state) <= 100:
+            return False
+        now = int(now or time.time())
+        with self.lock:
+            row = self.con.execute("SELECT expires FROM bnet_states WHERE state_hash=?",
+                                   (dash._h(state, self.ip_key),)).fetchone()
+        return bool(row) and row[0] >= now
+
+    def account(self, install: str, token: str, now: int | None = None) -> tuple[int, dict]:
+        """what the companion shows of its account: {bnet, pcs}"""
+        if not self.known(install, token):
+            return 403, {"error": "not a registered Goldfang install"}
+        with self._writing() as c:
+            ans = dash.account_info(c, install, int(now or time.time()))
+            c.commit()
+        return 200, ans
+
+    def move_start(self, install: str = "", token: str = "", auth: str = "", now: int | None = None) -> tuple[int, dict]:
+        """a move code for the account of this install (its token), or of the dashboard's session (auth) when that
+        session is under MOVE_FRESH_SECS old (2026-12-20, the security review: a stolen session made codes that joined
+        the thief's PC for good)"""
+        now = int(now or time.time())
+        if not auth and not self.known(install, token):   # (before the lock: known takes it too)
+            return 403, {"error": "not a registered Goldfang install"}
+        with self._writing() as c:
+            if auth:
+                row = dash.session_row(c, auth, now, key=self.ip_key)
+                if not row:
+                    return 401, {"error": "not logged in"}
+                account, made, _ = row
+                if made < now - dash.MOVE_FRESH_SECS:
+                    return 403, {"error": "for your safety, move codes come from a fresh login: open My dashboard from "
+                                          "the companion again, or make the code in the companion's Settings",
+                                 "fresh": False}
+            else:
+                account = dash.account_of(c, install, now)
+            ans = dash.move_start(c, account, now, key=self.ip_key)
+            c.commit()
+        return ans
+
+    def move_join(self, install: str, token: str, body: bytes, ip: str = "", now: int | None = None) -> tuple[int, dict]:
+        """a move code typed into this install's companion: it joins the code's account"""
+        if not self.known(install, token):
+            return 403, {"error": "not a registered Goldfang install"}
+        now = int(now or time.time())
+        with self._writing() as c:
+            ans = dash.move_join(c, install, body, self.ip_hash(ip), now, net_h=self.net_hash(ip), key=self.ip_key)
+            c.commit()
+        return ans
 
     def me(self, auth: str, pub: Path, now: int | None = None) -> tuple[int, dict]:
         """your dashboard, read on a connection of its own with the lock let go (WAL: uploads write meanwhile; 2026-12-02,
@@ -709,11 +884,9 @@ class Store:
         ro = sqlite3.connect(f"{Path(self.path).resolve().as_uri()}?mode=ro", uri=True, timeout=BUSY_MS / 1000)
         try:
             ro.execute(f"PRAGMA busy_timeout = {int(BUSY_MS)}")
-            account = dash.session_account(ro, auth, now, key=self.ip_key)
-            if not account:
-                return 401, {"error": "not logged in"}
-            if not dash.is_admin(ro, account):
-                return 403, {"error": "not the author"}
+            status, account = dash.admin_session(ro, auth, now, key=self.ip_key)
+            if status != 200:
+                return status, {"error": "not logged in" if status == 401 else "not the author's admin sign-in"}
             rows: dict = {}
             for name, region, level, earned, hours, streak, t, flagged in ro.execute(
                     "SELECT name, region, level, earned, hours, streak, t, flagged FROM board ORDER BY t DESC"):
@@ -734,12 +907,9 @@ class Store:
         """one name approved ("ok"), turned down ("rejected") or put back to waiting ("pending"), from the admin page"""
         now = int(now or time.time())
         with self.lock:
-            account = dash.session_account(self.con, auth, now, key=self.ip_key)
-            admin = dash.is_admin(self.con, account)
-        if not account:
-            return 401, {"error": "not logged in"}
-        if not admin:
-            return 403, {"error": "not the author"}
+            status, account = dash.admin_session(self.con, auth, now, key=self.ip_key)
+        if status != 200:
+            return status, {"error": "not logged in" if status == 401 else "not the author's admin sign-in"}
         try:
             got = json.loads(body or b"{}")
         except ValueError:
@@ -752,7 +922,151 @@ class Store:
         if not known:
             return 404, {"error": "no such name"}
         done = self.review_names([name], state, now)
+        with self._writing() as c:
+            dash.admin_note(c, account, "name", f"{done[0] if done else name}: {state}", now)
+            c.commit()
         return 200, {"ok": True, "name": done[0] if done else name, "state": state}
+
+    def remove_pc(self, auth: str, body: bytes, now: int | None = None) -> tuple[int, dict]:
+        """the dashboard's Remove beside a PC: {pc (its id's first 6+ characters)}. dash.remove_pc"""
+        now = int(now or time.time())
+        try:
+            got = json.loads(body or b"{}")
+        except ValueError:
+            return 400, {"error": "not JSON"}
+        if not isinstance(got, dict):
+            return 400, {"error": "not JSON"}
+        with self._writing() as c:
+            account = dash.session_account(c, auth, now, key=self.ip_key)
+            if not account:
+                return 401, {"error": "not logged in"}
+            ans = dash.remove_pc(c, account, got.get("pc"), now, dash.sid_hash(auth, self.ip_key))
+            c.commit()
+        return ans
+
+    # -------------------------------------------------------------- the admin dashboard (2026-12-19)
+    # (the owner: "With the new logon process, would it make sense to have an admin dashboard for some of these tasks?"):
+    # what the regular check reads over ssh, on one page for the author's account only. Read from a read-only connection
+    # (the shared one's lock is not taken while it reads); the only change it makes is blocking an install, logged
+    def _admin_ro(self, auth: str, now: int):
+        """(status, error answer or None, read-only connection or None, account): 401 not logged in, 403 not the author"""
+        ro = sqlite3.connect(f"{Path(self.path).resolve().as_uri()}?mode=ro", uri=True, timeout=BUSY_MS / 1000)
+        ro.execute(f"PRAGMA busy_timeout = {int(BUSY_MS)}")
+        status, account = dash.admin_session(ro, auth, now, key=self.ip_key)
+        if status != 200:
+            ro.close()
+            return status, {"error": "not logged in" if status == 401 else "not the author's admin sign-in"}, None, None
+        return 200, None, ro, account
+
+    def _feed_info(self, pub: Path, region: str) -> dict | None:
+        """one region's price feed as served: when it was made, its houses, and the houses and items with version
+        prices (read once per file, by its time)"""
+        f = Path(pub) / f"prices-{region}.json.gz"
+        try:
+            st = f.stat()
+        except OSError:
+            return None
+        cache = self.__dict__.setdefault("_feed_cache", {})
+        hit = cache.get(region)
+        if hit and hit[0] == (st.st_mtime_ns, st.st_size):
+            return hit[1]
+        try:
+            b = json.loads(gzip.decompress(f.read_bytes()))
+        except (OSError, ValueError):
+            return {"region": region, "bad": True}
+        houses = b.get("houses") or {}
+        hs = list(houses.values()) if isinstance(houses, dict) else []
+        vs = [len(h.get("vars") or {}) for h in hs if isinstance(h, dict)]
+        info = {"region": region, "at": b.get("at"), "bytes": st.st_size, "houses": len(hs),
+                "houses_vars": sum(1 for n in vs if n), "vars": sum(vs)}
+        cache[region] = ((st.st_mtime_ns, st.st_size), info)
+        return info
+
+    def admin_overview(self, auth: str, pub: Path, now: int | None = None) -> tuple[int, dict]:
+        """the admin page's overview: installs, companions in use, downloads, errors, reports, the price feed, blocked
+        installs and the admin log"""
+        now = int(now or time.time())
+        status, err, ro, _ = self._admin_ro(auth, now)
+        if err:
+            return status, err
+        try:
+            week, fortnight = now - 7 * 86400, now - 14 * 86400
+            one = lambda q, *a: ro.execute(q, a).fetchone()[0] or 0   # noqa: E731
+            installs = {"total": one("SELECT COUNT(*) FROM installs"),
+                        "new_7d": one("SELECT COUNT(*) FROM installs WHERE first >= ?", week),
+                        "active_7d": one("SELECT COUNT(*) FROM installs WHERE last >= ?", week),
+                        "sharing_7d": one("SELECT COUNT(DISTINCT install) FROM uploads WHERE t >= ?", week),
+                        "accounts": one("SELECT COUNT(*) FROM accounts"),
+                        "bnet": one("SELECT COUNT(*) FROM account_bnet")}
+            newest = [{"id": i[:8], "first": f, "last": la} for i, f, la in ro.execute(
+                "SELECT install, first, last FROM installs ORDER BY first DESC LIMIT 10")]
+            feed = [{"day": time.strftime("%Y-%m-%d", time.gmtime(d * 86400)), "n": n, "sharing": sh}
+                    for d, n, sh in ro.execute("SELECT day, n, sharing FROM feed_days ORDER BY day DESC LIMIT 14")]
+            dl: dict = {}
+            for d, f, n in ro.execute("SELECT day, file, n FROM dl_days WHERE day >= ? ORDER BY day DESC",
+                                      (now // 86400 - 13,)):
+                row = dl.setdefault(d, {"day": time.strftime("%Y-%m-%d", time.gmtime(d * 86400)), "n": 0, "files": {}})
+                row["n"] += n
+                row["files"][f] = row["files"].get(f, 0) + n
+            errors = [{"version": v, "message": m[:400], "players": p, "times": n} for v, m, p, n in ro.execute(
+                "SELECT version, message, COUNT(DISTINCT install), SUM(n) FROM errors WHERE t >= ? GROUP BY version, "
+                "message ORDER BY COUNT(DISTINCT install) DESC, SUM(n) DESC LIMIT 25", (fortnight,))]
+            reports = []
+            for i, rid, t, k, v, w, e, c in ro.execute(
+                    "SELECT install, id, received, kind, version, what, expected, ctx FROM reports WHERE received >= ? "
+                    "ORDER BY received DESC LIMIT 40", (now - 30 * 86400,)):
+                try:
+                    ctx = [str(x)[:200] for x in (json.loads(c or "[]") or [])][:12]
+                except ValueError:
+                    ctx = []
+                reports.append({"install": i[:8], "id": rid, "t": t, "kind": KIND_WORDS.get(k, k), "version": v,
+                                "what": (w or "")[:2000], "expected": (e or "")[:1000], "ctx": ctx})
+            blocked = [{"id": i[:8], "t": t, "why": why} for i, t, why in
+                       ro.execute("SELECT install, t, why FROM blocked ORDER BY t DESC")]
+            log = [{"t": t, "action": a, "detail": d} for t, a, d in
+                   ro.execute("SELECT t, action, detail FROM admin_log ORDER BY t DESC LIMIT 50")]
+        finally:
+            ro.close()
+        prices = [dict(x) for x in (self._feed_info(pub, r) for r in ("us", "eu")) if x]   # (copies: the cache stays clean)
+        for x in prices:   # (a feed held back as far off the last one: when, and why)
+            try:
+                x["held"] = json.loads((Path(pub).parent / "held" / f"prices-{x['region']}.why.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                pass
+        return 200, {"ok": True, "now": now, "installs": installs, "newest": newest, "feed": feed,
+                     "downloads": sorted(dl.values(), key=lambda r: r["day"], reverse=True), "errors": errors,
+                     "reports": reports, "prices": prices, "blocked": blocked, "log": log}
+
+    def admin_block(self, auth: str, body: bytes, now: int | None = None) -> tuple[int, dict]:
+        """an install left out of everything shared (on) or let back in, from the admin page: {id (its first 6+
+        characters), on, why}. Never the author's own installs"""
+        now = int(now or time.time())
+        status, err, ro, account = self._admin_ro(auth, now)
+        if err:
+            return status, err
+        try:
+            admins = dash.admin_installs(ro)
+        finally:
+            ro.close()
+        try:
+            got = json.loads(body or b"{}")
+        except ValueError:
+            return 400, {"error": "not JSON"}
+        if not isinstance(got, dict):
+            return 400, {"error": "not JSON"}
+        p, on, why = str(got.get("id") or "").strip().lower(), got.get("on") is not False, str(got.get("why") or "")[:200]
+        if len(p) < 6 or len(p) > 64 or not p.isalnum():
+            return 400, {"error": "the install's id: its first 6 or more letters and numbers"}
+        if on and any(a.startswith(p) for a in admins):
+            return 400, {"error": "that's one of your own installs"}
+        done = self.block([p], why, on=on)
+        if not done:
+            return 404, {"error": "no single install starts with that" if on else "no blocked install starts with that"}
+        with self._writing() as c:
+            dash.admin_note(c, account, "block" if on else "unblock", ", ".join(i[:8] for i in done) +
+                            (f" ({why})" if on and why else ""), now)
+            c.commit()
+        return 200, {"ok": True, "done": [i[:8] for i in done], "on": on}
 
     # -------------------------------------------------------------- reports (2026-11-28)
     def report(self, install: str, token: str, body: bytes, now: int | None = None, ip: str = "") -> tuple[int, dict, dict | None]:
@@ -1227,6 +1541,8 @@ REPORT_KINDS = ("bug", "route", "idea", "note")   # (note: a quest tip, 2026-12-
 NEW_INSTALLS_PER_IP = 30
 NEW_INSTALLS_PER_IP_HOUR = 10
 MAX_ROWS = 200_000             # rows of any one kind in an upload
+MAX_INSTALL_PATHS = 20_000     # walked stretches kept per install, the most walked (2026-12-19, the owner's disk
+                               # projection: 85 bytes each, the addon keeps up to ~60,000; the busiest carry the route)
 KEEP_SCANS_DAYS = 30
 KEEP_LOG_DAYS = 90
 MAX_CONNECTIONS = 32
@@ -1274,6 +1590,8 @@ MAX_BOARDS_A_DAY = 48          # leaderboard posts an install may make a day (th
 BOARD_MAX_AGE = 8 * 86400      # a row not updated in this long is off the boards (and out of compare)
 KEEP_BOARD_DAYS = 30           # ...and deleted after this
 KEEP_HISTORY_DAYS = 366        # your dashboard's history: a year (PRIVACY.md)
+KEEP_GONE_DAYS = 365           # an install not heard from in a year: all it shared, and then its account if empty (PRIVACY.md)
+KEEP_GONE_SPARE = ("blocked",)  # (a blocked install's id and reason stay: what the owner left out stays out)
 BOARD_TOP = 25
 # trust (2026-12-01): how much each install's numbers count in what's published
 MAX_LEVEL_BAND = 60            # a quest row's band at the level cap (the companion's 5-level bands)
@@ -1298,9 +1616,22 @@ RANKED_KEEP_DAYS = 30          # a character's days kept (matches use the last r
 MAX_RANKED_DAYS = 8 * MAX_BOARD_CHARS   # day rows in one post: a week and today, each character
 BOUNTY_START = 1_795_824_000   # 2026-11-28 00:00 UTC: no bounty streak is longer than the days since (Goldfang 0.28.0)
 ANON = "A player"              # a name not approved (yet)
-DASH_PATHS = ("/v1/login", "/v1/logout", "/v1/me", "/v1/me/paths", "/v1/admin/names")   # (the dashboard's and the
+DASH_PATHS = ("/v1/login", "/v1/logout", "/v1/me", "/v1/me/paths", "/v1/me/move", "/v1/admin/names",
+              "/v1/admin/overview", "/v1/admin/block", "/v1/me/pcs")   # (the dashboard's and the
 # admin page's, called from the site)
 MAX_LOGIN = 512                # bytes, a login's body
+# Signing in with Battle.net (2026-12-19, server/dash.py): Blizzard's authorization code flow, its one global host
+# (community.developer.battle.net, "Authorization Code Flow": authorize, token with the client's id and secret as HTTP
+# basic, userinfo with the access token: the account's id and BattleTag). Only the id is used, keyed (dash.bnet_hash);
+# the token is used once and never kept
+BNET_AUTHORIZE = "https://oauth.battle.net/authorize"
+BNET_TOKEN = "https://oauth.battle.net/token"
+BNET_USERINFO = "https://oauth.battle.net/userinfo"
+BNET_REDIRECT = "https://share.goldfang.gg/v1/bnet/back"   # (as registered on the client in Blizzard's API Access tool)
+BNET_COOKIE = "gf_bnet"        # the browser that started a sign-in is the one it comes back to (a link someone sends you
+                               # can't sign your Battle.net in to their Goldfang)
+DASHBOARD_PAGE = "https://goldfang.gg/me.html"
+ADMIN_PAGE = "https://goldfang.gg/admin.html"
 BOARD_ORIGINS = ("https://goldfang.gg", "http://localhost:8791")   # (the site, and its local preview)
 
 
@@ -1703,6 +2034,23 @@ def _no_constant(name):
     raise ValueError(f"{name} isn't a number")
 
 
+def _feed_json(data: bytes):
+    """a price feed (gzip) parsed, unpacked to at most MAX_FEED_INFLATED (2026-12-20, the security review: three
+    uncapped gzip.decompress calls on the feed, the last one and the one held back)"""
+    import zlib
+    d = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    try:
+        out = d.decompress(data, MAX_FEED_INFLATED)
+        if d.unconsumed_tail or len(out) >= MAX_FEED_INFLATED:
+            raise ValueError("expands too far")
+        out += d.flush()
+    except zlib.error as e:
+        raise ValueError(f"not gzip ({e})") from None
+    if not d.eof:
+        raise ValueError("cut short")
+    return json.loads(out)
+
+
 def _inflate(body: bytes) -> bytes:
     """The upload, gunzipped with a size cap (plain JSON passes through)."""
     import zlib
@@ -2010,8 +2358,33 @@ def prune(con, now: int | None = None) -> None:
     con.execute("UPDATE installs SET ip_hash = NULL, net_hash = NULL WHERE first < ? AND "
                 "(ip_hash IS NOT NULL OR net_hash IS NOT NULL)", (now - 86400,))
     con.execute("UPDATE reports SET ip_hash = NULL WHERE received < ? AND ip_hash IS NOT NULL", (now - 86400,))
+    forget_gone(con, now)
     dash.prune(con, now)   # (logins, sessions and wrong-code counts past their time)
     con.commit()
+
+
+def forget_gone(con, now: int) -> int:
+    """(2026-12-20, the security review's L2: what an install shared was kept for good) an install not heard from in
+    KEEP_GONE_DAYS: every row it has in any table with an install column (found from the schema, so a new table is
+    covered too), the name it first used, then the install itself, and an account left with no installs. Returns how
+    many installs went"""
+    con.execute("DROP TABLE IF EXISTS temp.gone")
+    con.execute("CREATE TEMP TABLE gone AS SELECT install FROM installs WHERE COALESCE(last, first) < ?",
+                (now - KEEP_GONE_DAYS * 86400,))
+    n = con.execute("SELECT COUNT(*) FROM temp.gone").fetchone()[0]
+    if n:
+        tables = [t for (t,) in con.execute("SELECT name FROM main.sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
+        for t in tables:
+            if t in ("installs", *KEEP_GONE_SPARE):
+                continue
+            cols = {r[1] for r in con.execute(f"PRAGMA main.table_info({t})")}
+            if "install" in cols:
+                con.execute(f"DELETE FROM main.{t} WHERE install IN (SELECT install FROM temp.gone)")
+        con.execute("DELETE FROM names WHERE owner IN (SELECT install FROM temp.gone)")
+        con.execute("DELETE FROM installs WHERE install IN (SELECT install FROM temp.gone)")
+        dash.forget_empty(con)
+    con.execute("DROP TABLE temp.gone")
+    return n
 
 
 def too_many_new(c, ip_h: str, now: int) -> bool:
@@ -2036,6 +2409,12 @@ def _forwarded(headers) -> str:
     return ",".join(headers.get_all("X-Forwarded-For") or [])
 
 
+def public_base() -> str:
+    """this server's address as players reach it (GF_PUBLIC_BASE for a local test server)"""
+    import os
+    return (os.environ.get("GF_PUBLIC_BASE") or "https://share.goldfang.gg").rstrip("/")
+
+
 def client_ip(addr: str, forwarded: str | None, behind_proxy: bool) -> str:
     """The player's address. Behind the host's web server (--behind-proxy) every request comes from 127.0.0.1, so the
     address is the last X-Forwarded-For entry: the one that web server added (earlier entries are the client's to forge)."""
@@ -2046,15 +2425,84 @@ def client_ip(addr: str, forwarded: str | None, behind_proxy: bool) -> str:
     return addr
 
 
-def put_prices(pub: Path, region: str, body: bytes, now: int | None = None) -> tuple[int, dict]:
+# A price feed far off the last one is held back (2026-12-19, the security review's M3: "Refuse a price feed far off the
+# last one, in the companion and on the server"): one broken Blizzard answer or a tampered file would otherwise reprice
+# every player at once. Judged across auction houses (one house alone can double overnight): the middle of each house's
+# middle price change, over items in both feeds. A real shift isn't stuck: the next feed agreeing with the one held back
+# is taken. The same rule as server/app.py's feed_shift (tests/test_feedcheck.py runs both on the same cases)
+SHIFT_LIMIT = 3.0          # prices this many times higher, or lower, than the last feed's
+SHIFT_MIN_ITEMS = 20       # items a house needs in both feeds to be judged
+# Between feeds close together, each house and each item is judged too (2026-12-20, the security review's L1: changing
+# only the 20 or 30 items worth flipping left the middle of the middles at 1.0). Measured on the producer's own hourly
+# snapshots, 48 hours of US and EU: no house's middle change ever left 1.0, and no item seen in 5 houses moved 5 times
+# in 6 hours. A day apart a few items really do, so feeds further apart get only the checks above
+ITEM_LIMIT = 5.0           # one item's price this many times the last feed's (its middle change across houses)
+ITEM_MIN_HOUSES = 5        # houses an item needs in both feeds to be judged
+ITEM_HOURS = 6             # feeds at most this many hours apart get the house and item checks
+
+
+def _feed_price(row):
+    if isinstance(row, (list, tuple)):
+        for v in row[:2]:   # (market, then the lowest listed)
+            if isinstance(v, (int, float)) and v > 0:
+                return float(v)
+    return None
+
+
+def feed_shift(old: dict, new: dict, limit: float = SHIFT_LIMIT) -> str:
+    """why `new` is held back against `old` ('' if it isn't): most houses or item prices gone, or prices `limit` times
+    off across houses"""
+    import statistics
+    oh, nh = (old or {}).get("houses"), (new or {}).get("houses")
+    if not isinstance(oh, dict) or not isinstance(nh, dict) or not oh:
+        return ""
+    if len(oh) >= 4 and len(nh) < len(oh) * 0.5:
+        return f"only {len(nh)} of the last feed's {len(oh)} auction houses"
+    ratios, n_old, n_new, per_item = {}, 0, 0, {}
+    for k in set(oh) & set(nh):
+        oi = (oh[k] or {}).get("items") if isinstance(oh[k], dict) else None
+        ni = (nh[k] or {}).get("items") if isinstance(nh[k], dict) else None
+        if not isinstance(oi, dict) or not isinstance(ni, dict):
+            continue
+        n_old, n_new = n_old + len(oi), n_new + len(ni)
+        rs = []
+        for i in set(oi) & set(ni):
+            a, b = _feed_price(oi[i]), _feed_price(ni[i])
+            if a and b:
+                rs.append(b / a)
+                per_item.setdefault(i, []).append(b / a)
+        if len(rs) >= SHIFT_MIN_ITEMS:
+            ratios[k] = statistics.median(rs)
+    if n_old >= 200 and n_new < n_old * 0.3:
+        return f"only {n_new} item prices where the last feed had {n_old}"
+    if ratios:
+        m = statistics.median(ratios.values())
+        if m > limit or m < 1 / limit:
+            return f"prices {m:.2f} times the last feed's"
+    oa, na = old.get("at"), new.get("at")
+    if not (isinstance(oa, (int, float)) and isinstance(na, (int, float)) and abs(na - oa) <= ITEM_HOURS * 3600):
+        return ""
+    for k, m in sorted(ratios.items()):
+        if m > limit or m < 1 / limit:
+            name = nh[k].get("name") if isinstance(nh[k].get("name"), str) else ""
+            return f"prices at house {k}{' (' + name[:40] + ')' if name else ''} {m:.2f} times the last feed's"
+    off = sorted((i for i, rs in per_item.items() if len(rs) >= ITEM_MIN_HOUSES
+                  and not 1 / ITEM_LIMIT <= statistics.median(rs) <= ITEM_LIMIT), key=str)
+    if off:
+        return (f"{len(off)} item{'s' if len(off) > 1 else ''} priced over {ITEM_LIMIT:g} times the last feed's across "
+                f"auction houses ({', '.join(map(str, off[:5]))}{', ...' if len(off) > 5 else ''})")
+    return ""
+
+
+def put_prices(pub: Path, region: str, body: bytes, now: int | None = None, force: bool = False) -> tuple[int, dict]:
     """the price feed (wowgold.pricefeed) checked and kept as pub/prices-<region>.json.gz"""
     if region not in REGIONS:
         return 404, {"error": "unknown region"}
     if len(body) > MAX_PRICES:
         return 413, {"error": "too big"}
     try:
-        b = json.loads(gzip.decompress(body))
-    except (OSError, ValueError) as e:
+        b = _feed_json(body)
+    except (OSError, ValueError, EOFError) as e:
         return 400, {"error": f"not a price feed ({e})"}
     now = int(now or time.time())
     if not (isinstance(b, dict) and b.get("v") == 1 and isinstance(b.get("houses"), dict) and isinstance(b.get("at"), int)):
@@ -2065,6 +2513,27 @@ def put_prices(pub: Path, region: str, body: bytes, now: int | None = None) -> t
         return 400, {"error": "older than 30 days"}
     if not b["houses"]:   # (an empty feed would replace every player's good one; 2026-11-26 review)
         return 400, {"error": "no houses in it"}
+    held = pub.parent / "held"   # (beside the served folder, never in it)
+    hf, hn = held / f"prices-{region}.json.gz", held / f"prices-{region}.why.json"
+    try:
+        last = _feed_json((pub / f"prices-{region}.json.gz").read_bytes())
+    except (OSError, ValueError, EOFError):
+        last = {}
+    fresh = isinstance(last, dict) and isinstance(last.get("at"), int) and last["at"] >= now - 3 * 86400
+    why = feed_shift(last, b) if fresh else ""
+    if why and not force:   # (held back, unless the one held back last agrees with it: a real shift, two in a row)
+        try:   # (a newer feed, not the held one sent again: 2026-12-20, the security review's L1)
+            h = _feed_json(hf.read_bytes())
+            agree = not feed_shift(h, b) and b["at"] > int(h.get("at") or 0)
+        except (OSError, ValueError, EOFError, AttributeError, TypeError):
+            agree = False
+        if not agree:
+            held.mkdir(parents=True, exist_ok=True)
+            hf.write_bytes(body)
+            hn.write_text(json.dumps({"at": now, "feed_at": b["at"], "why": why}), encoding="utf-8")
+            return 409, {"error": f"held back: {why}. The next feed that agrees with it is taken (or send with ?force=1)"}
+    for f in (hf, hn):
+        f.unlink(missing_ok=True)
     pub.mkdir(parents=True, exist_ok=True)
     tmp = pub / f"prices-{region}.json.gz.tmp"
     tmp.write_bytes(body)
@@ -2074,7 +2543,7 @@ def put_prices(pub: Path, region: str, body: bytes, now: int | None = None) -> t
     return 200, {"ok": True, "houses": len(b["houses"])}
 
 
-_PRICES_CACHE: dict = {}   # region -> (mtime, bytes): read once per upload, not per request (2026-11-26 review)
+_PRICES_CACHE: dict = {}   # region -> (file key, bytes, ETag): read once per upload, not per request (2026-11-26 review)
 
 
 def get_prices(pub: Path, region: str, now: float | None = None) -> bytes | None:
@@ -2082,22 +2551,86 @@ def get_prices(pub: Path, region: str, now: float | None = None) -> bytes | None
     p = pub / f"prices-{region}.json.gz"
     if region not in REGIONS or not p.is_file():
         return None
-    mt = p.stat().st_mtime
+    st = p.stat()
+    mt = st.st_mtime
     if mt < (now or time.time()) - PRICES_MAX_AGE:
         p.unlink(missing_ok=True)
         _PRICES_CACHE.pop(region, None)
         return None
     got = _PRICES_CACHE.get(region)
-    if not got or got[0] != mt:
-        got = _PRICES_CACHE[region] = (mt, p.read_bytes())
+    if not got or got[0] != (mt, st.st_size, st.st_mtime_ns, st.st_ino):
+        body = p.read_bytes()
+        got = _PRICES_CACHE[region] = ((mt, st.st_size, st.st_mtime_ns, st.st_ino), body,
+                                       '"' + hashlib.sha256(body).hexdigest()[:32] + '"')
     return got[1]
+
+
+def prices_etag(region: str) -> str:
+    """the feed get_prices last served for region, as an ETag ("" when none)"""
+    got = _PRICES_CACHE.get(region)
+    return got[2] if got else ""
 
 
 class _Busy(Exception):
     """no slot free in SLOT_WAIT, or the body didn't come in BODY_SECS: the request gets 503"""
 
 
-def handler(store: Store, pub: Path, behind_proxy: bool = False, admin_key: str = "", webhook: str = ""):
+class Bnet:
+    """Blizzard's sign-in for this server's client (the price feed's: BLIZZARD_CLIENT_ID and BLIZZARD_CLIENT_SECRET)"""
+
+    def __init__(self, client_id: str, secret: str, redirect: str = BNET_REDIRECT):
+        self.client_id, self.secret, self.redirect = client_id, secret, redirect
+
+    def authorize_url(self, state: str) -> str:
+        import urllib.parse
+        return BNET_AUTHORIZE + "?" + urllib.parse.urlencode({"response_type": "code", "client_id": self.client_id,
+                                                               "scope": "openid", "state": state,
+                                                               "redirect_uri": self.redirect})
+
+    def account(self, code: str) -> tuple[int, str]:
+        """(the Battle.net account's id, its BattleTag) for a sign-in's code; raises if Blizzard says no"""
+        import base64
+        import urllib.parse
+        import urllib.request
+        auth = base64.b64encode(f"{self.client_id}:{self.secret}".encode()).decode()
+        req = urllib.request.Request(BNET_TOKEN, method="POST", data=urllib.parse.urlencode(
+            {"grant_type": "authorization_code", "code": code, "redirect_uri": self.redirect}).encode(),
+            headers={"Authorization": "Basic " + auth, "Content-Type": "application/x-www-form-urlencoded"})
+        with urllib.request.urlopen(req, timeout=15) as r:   # noqa: S310  (Blizzard's https address)
+            tok = json.loads(r.read(100_000)).get("access_token")
+        if not isinstance(tok, str) or not tok:
+            raise RuntimeError("no access token")
+        req = urllib.request.Request(BNET_USERINFO, headers={"Authorization": "Bearer " + tok})
+        with urllib.request.urlopen(req, timeout=15) as r:   # noqa: S310
+            info = json.loads(r.read(100_000))
+        bid = info.get("id", info.get("sub"))
+        return int(bid), str(info.get("battletag") or "")
+
+
+def bnet_from_env(environ=None) -> "Bnet | None":
+    import os
+    env = environ if environ is not None else os.environ
+    cid, sec = env.get("BLIZZARD_CLIENT_ID", "").strip(), env.get("BLIZZARD_CLIENT_SECRET", "").strip()
+    return Bnet(cid, sec, env.get("GF_BNET_REDIRECT", "").strip() or BNET_REDIRECT) if cid and sec else None
+
+
+def _page(title: str, text: str, link: tuple[str, str] | None = None) -> bytes:
+    """a small page of the server's own (a Battle.net sign-in's end): nothing loaded from anywhere"""
+    import html
+    a = f'<p><a href="{html.escape(link[0])}">{html.escape(link[1])}</a></p>' if link else ""
+    return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,'
+            f'initial-scale=1"><meta name="robots" content="noindex"><title>{html.escape(title)} - Goldfang</title><style>'
+            f'body{{font:16px/1.5 system-ui,sans-serif;background:#14110d;color:#eee4d0;max-width:34em;margin:12vh auto;'
+            f'padding:0 1em}}h1{{color:#e8b64c;font-size:1.4em}}a{{color:#e8b64c}}</style></head><body><h1>'
+            f'{html.escape(title)}</h1><p>{html.escape(text)}</p>{a}</body></html>').encode()
+
+
+PAGE_HEADERS = {"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'", "Cache-Control": "no-store",
+                "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer"}
+
+
+def handler(store: Store, pub: Path, behind_proxy: bool = False, admin_key: str = "", webhook: str = "",
+            bnet: "Bnet | None" = None):
     slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
     discord = DiscordQueue(webhook) if webhook else None
     # (the site only, live; its local preview only on a local run: 2026-12-02, the security review)
@@ -2160,6 +2693,24 @@ def handler(store: Store, pub: Path, behind_proxy: bool = False, admin_key: str 
             except (sqlite3.Error, _Busy):
                 return self._send(503, b'{"error":"busy: try later"}')
 
+        def _download(self, count: bool):
+            """/v1/dl/<file>: counted (a GET), then on to the file on goldfang.gg"""
+            name = self.path.split("?", 1)[0][len("/v1/dl/"):]
+            if not DL_NAME.match(name):
+                return self._send(404, b'{"error":"not found"}')
+            if count:
+                store.downloaded(name, ip=self._ip())
+            self.send_response(302)
+            self.send_header("Location", DL_TO + name)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def do_HEAD(self):   # (a link check, the site's deploy: not a download)
+            if self.path.startswith("/v1/dl/"):
+                return self._download(count=False)
+            self._send(405, b"")
+
         def _cors(self):
             """the dashboard's: goldfang.gg's page (and its local preview) calls these with its session"""
             origin = self.headers.get("Origin", "")
@@ -2180,6 +2731,11 @@ def handler(store: Store, pub: Path, behind_proxy: bool = False, admin_key: str 
             self._send(404, b'{"error":"not found"}')
 
         def _post(self):
+            if self.path == "/v1/token/rotate":   # (the companion's Log out everywhere)
+                status, ans = store.rotate(self.headers.get("X-Install", ""), self.headers.get("X-Token", ""))
+                return self._send(status, json.dumps(ans).encode())
+            if self.path in ("/v1/bnet/begin", "/v1/bnet/claim", "/v1/account", "/v1/move/start", "/v1/move", "/v1/me/move"):
+                return self._account_post()
             if self.path == "/v1/login/start":   # (the companion: its install and token)
                 status, ans = store.login_start(self.headers.get("X-Install", ""), self.headers.get("X-Token", ""))
                 return self._send(status, json.dumps(ans).encode())
@@ -2196,7 +2752,8 @@ def handler(store: Store, pub: Path, behind_proxy: bool = False, admin_key: str 
                     return self._send(200, b'{"ok":true}', headers=self._cors())
                 status, ans = store.login(body, ip=self._ip())
                 return self._send(status, json.dumps(ans).encode(), headers=self._cors())
-            if self.path == "/v1/admin/names":   # (the admin page: one name decided)
+            if self.path in ("/v1/admin/names", "/v1/admin/block", "/v1/me/pcs"):   # (the admin page: a name decided, an
+                # install blocked; the dashboard: a PC removed from your account)
                 try:
                     n = int(self.headers.get("Content-Length") or "0")
                 except ValueError:
@@ -2204,7 +2761,9 @@ def handler(store: Store, pub: Path, behind_proxy: bool = False, admin_key: str 
                 if n < 0 or n > MAX_LOGIN:
                     return self._send(413, b'{"error":"too big"}', headers=self._cors())
                 body = self._read(n)
-                status, ans = store.admin_review(self.headers.get("Authorization", ""), body)
+                act = {"/v1/admin/names": store.admin_review, "/v1/admin/block": store.admin_block,
+                       "/v1/me/pcs": store.remove_pc}[self.path]
+                status, ans = act(self.headers.get("Authorization", ""), body)
                 return self._send(status, json.dumps(ans).encode(), headers=self._cors())
             if self.path == "/v1/register":
                 status, ans = store.register(self.headers.get("X-Install", ""), ip=self._ip())
@@ -2220,8 +2779,9 @@ def handler(store: Store, pub: Path, behind_proxy: bool = False, admin_key: str 
                     return self._send(411, b'{"error":"Content-Length needed"}')
                 if n < 0 or n > MAX_PRICES:
                     return self._send(413, b'{"error":"too big"}')
+                where, _, query = self.path[len("/v1/prices/"):].partition("?")
                 with slot():
-                    status, ans = put_prices(pub, self.path[len("/v1/prices/"):], self._read(n))
+                    status, ans = put_prices(pub, where, self._read(n), force=query == "force=1")
                 return self._send(status, json.dumps(ans).encode())
             if self.path == "/v1/report":
                 try:
@@ -2261,7 +2821,113 @@ def handler(store: Store, pub: Path, behind_proxy: bool = False, admin_key: str 
                                                         _forwarded(self.headers), behind_proxy))
             self._send(status, json.dumps(ans).encode())
 
+        def _account_post(self):
+            """a new PC's ways in (2026-12-19): the companion's (its install and token) and the dashboard's move code"""
+            try:
+                n = int(self.headers.get("Content-Length") or "0")
+            except ValueError:
+                n = -1
+            dash_call = self.path == "/v1/me/move"
+            cors = self._cors() if dash_call else None
+            if n < 0 or n > MAX_LOGIN:
+                return self._send(413, b'{"error":"too big"}', headers=cors)
+            body = self._read(n)
+            inst, tok = self.headers.get("X-Install", ""), self.headers.get("X-Token", "")
+            if self.path == "/v1/bnet/begin":
+                if not bnet:
+                    return self._send(503, b'{"error":"Battle.net sign-in isn\'t set up on this server yet"}')
+                status, ans = store.bnet_begin(inst, tok, public_base(), body)
+            elif self.path == "/v1/bnet/claim":
+                status, ans = store.bnet_claim(inst, tok, body)
+            elif self.path == "/v1/account":
+                status, ans = store.account(inst, tok)
+            elif self.path == "/v1/move/start":
+                status, ans = store.move_start(inst, tok)
+            elif self.path == "/v1/me/move":
+                status, ans = store.move_start(auth=self.headers.get("Authorization", ""))
+            else:
+                status, ans = store.move_join(inst, tok, body, ip=self._ip())
+            return self._send(status, json.dumps(ans).encode(), headers=cors)
+
+        def _redirect(self, to: str, cookie: str | None = None):
+            self.send_response(302)
+            self.send_header("Location", to)
+            if cookie is not None:
+                self.send_header("Set-Cookie", cookie)
+            for k, v in PAGE_HEADERS.items():
+                self.send_header(k, v)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def _bnet_get(self):
+            """/v1/bnet/go: the browser marked (a cookie for this sign-in only) and sent to Blizzard. /v1/bnet/back:
+            Blizzard's answer, for the browser that went"""
+            import urllib.parse
+            path, _, query = self.path.partition("?")
+            q = urllib.parse.parse_qs(query)
+            one = lambda k: (q.get(k) or [""])[0][:400]   # noqa: E731
+            secure = "; Secure" if behind_proxy else ""
+            page = lambda st, t, x, link=None, cookie=None: self._send(   # noqa: E731
+                st, _page(t, x, link), "text/html; charset=utf-8",
+                headers={**PAGE_HEADERS, **({"Set-Cookie": cookie} if cookie else {})})
+            if not bnet:
+                return page(503, "Not set up yet", "Signing in with Battle.net isn't set up on Goldfang's server yet.")
+            if path == "/v1/bnet/go":
+                state = one("s")
+                if one("dash"):   # (dash=admin: the admin page's, back to it)
+                    with slot():
+                        status, ans = store.bnet_dash_start(ip=self._ip(), admin=one("dash") == "admin")
+                    if status != 200:
+                        return page(429, "Try again later", ans.get("error", "Too many sign-ins just now."))
+                    state = ans["state"]
+                elif not store.bnet_state_ok(state):
+                    return page(400, "That link has run out",
+                                "Sign-in links work for 10 minutes. Click Sign in with Battle.net in the companion again.")
+                return self._redirect(bnet.authorize_url(state), f"{BNET_COOKIE}={state}; Path=/v1/bnet; Max-Age="
+                                      f"{dash.STATE_SECS}; HttpOnly; SameSite=Lax{secure}")
+            # /v1/bnet/back
+            clear = f"{BNET_COOKIE}=; Path=/v1/bnet; Max-Age=0; HttpOnly; SameSite=Lax{secure}"
+            state, code = one("state"), one("code")
+            mine = ""
+            for part in (self.headers.get("Cookie") or "").split(";"):
+                k, _, v = part.strip().partition("=")
+                if k == BNET_COOKIE:
+                    mine = v
+            if one("error"):
+                return page(200, "Not signed in", "The Battle.net sign-in was cancelled. Nothing was changed.",
+                            cookie=clear)
+            if not state or not mine or not secrets.compare_digest(state.encode(), mine.encode()):
+                return page(400, "Start again from Goldfang", "This sign-in didn't start in this browser. Click Sign in "
+                            "with Battle.net in the companion (or Log in with Battle.net on the dashboard) again.",
+                            cookie=clear)
+            if not store.bnet_state_ok(state):   # (before asking Blizzard: only a sign-in this server started)
+                return page(400, "That sign-in has run out", "Sign-ins must finish within 10 minutes. Start it again "
+                            "from Goldfang.", cookie=clear)
+            try:
+                with slot():
+                    bid, tag = bnet.account(code)
+            except Exception:  # noqa: BLE001  (Blizzard said no, or couldn't be reached)
+                return page(502, "Couldn't sign in", "Battle.net didn't confirm the sign-in. Try again in a minute.",
+                            cookie=clear)
+            with slot():
+                kind, ans = store.bnet_back(state, bid)
+            who = f" as {tag}" if tag else ""
+            if kind == "expired":
+                return page(400, "That sign-in has run out", "Sign-ins must finish within 10 minutes. Start it again from "
+                            "the companion.", cookie=clear)
+            if kind == "claim":   # (to the companion on this PC, which hands the claim in: Store.bnet_claim)
+                return self._redirect(f"http://127.0.0.1:{int(ans['port'])}/goldfang-bnet?c={ans['claim']}", clear)
+            if kind in ("dash", "admin"):
+                return self._redirect((ADMIN_PAGE if kind == "admin" else DASHBOARD_PAGE) + "#c=" + ans["code"], clear)
+            if kind == "unknown":
+                return page(200, "No Goldfang account yet", f"You signed in{who}, but no Goldfang companion has signed in "
+                            "with this Battle.net account yet. In the companion, open Settings and click Sign in with "
+                            "Battle.net first.", ("https://goldfang.gg/download.html", "Get the companion"), cookie=clear)
+            return page(400, "That sign-in has run out", "Start it again from Goldfang.", cookie=clear)
+
         def _get(self):
+            if self.path.split("?", 1)[0] in ("/v1/bnet/go", "/v1/bnet/back"):   # signing in with Battle.net
+                return self._bnet_get()
             if self.path == "/v1/me":   # your dashboard (the site's page, with its session)
                 with slot():
                     status, ans = store.me(self.headers.get("Authorization", ""), pub)
@@ -2269,6 +2935,10 @@ def handler(store: Store, pub: Path, behind_proxy: bool = False, admin_key: str 
             if self.path == "/v1/admin/names":   # the admin page: the leaderboard names to review
                 with slot():
                     status, ans = store.admin_names(self.headers.get("Authorization", ""))
+                return self._send(status, json.dumps(ans).encode(), headers=self._cors())
+            if self.path == "/v1/admin/overview":   # the admin page: the regular check on one page
+                with slot():
+                    status, ans = store.admin_overview(self.headers.get("Authorization", ""), pub)
                 return self._send(status, json.dumps(ans).encode(), headers=self._cors())
             if self.path.split("?", 1)[0] == "/v1/me/paths":   # your dashboard's map: where you've walked on one map
                 import urllib.parse
@@ -2328,11 +2998,19 @@ def handler(store: Store, pub: Path, behind_proxy: bool = False, admin_key: str 
                 if not store.known(self.headers.get("X-Install", ""), self.headers.get("X-Token", "")):
                     return self._send(403, b'{"error":"for Goldfang installs: register first"}')
                 with slot():   # (at most MAX_CONNECTIONS at once)
-                    body = get_prices(pub, self.path[len("/v1/prices/"):-len(".json.gz")])
+                    region = self.path[len("/v1/prices/"):-len(".json.gz")]
+                    body = get_prices(pub, region)
                     if body is None:
                         return self._send(404, b'{"error":"no price feed"}')
                     store.feed_fetched(self.headers.get("X-Install", ""))
-                    return self._send(200, body, "application/gzip")
+                    # (2026-12-19, the owner's traffic projection: 2.7 MB a download; a companion holding this feed
+                    # already gets 304 and no body)
+                    tag = prices_etag(region)
+                    if tag and self.headers.get("If-None-Match", "") == tag:
+                        return self._send(304, b"", headers={"ETag": tag})
+                    return self._send(200, body, "application/gzip", headers={"ETag": tag} if tag else None)
+            if self.path.startswith("/v1/dl/"):
+                return self._download(count=True)
             if self.path.startswith("/v1/data/") and self.path.endswith(".json.gz"):
                 region = self.path[len("/v1/data/"):-len(".json.gz")]
                 p = pub / f"{region}.json.gz"
@@ -2402,6 +3080,8 @@ def main(argv=None) -> int:
                          "(only VERSION's, given one), and exit")
     ap.add_argument("--feed", action="store_true",
                     help="list each day's companions in use (installs that fetched the price feed; of them sharing), and exit")
+    ap.add_argument("--downloads", action="store_true",
+                    help="list each day's downloads of goldfang.gg's files (the last 30 days), and exit")
     ap.add_argument("--behind-proxy", action="store_true",
                     help="behind the host's web server on this machine: take the player's address from X-Forwarded-For")
     ap.add_argument("--backup", metavar="FILE", help="write a consistent copy of the database to FILE and exit")
@@ -2422,7 +3102,7 @@ def main(argv=None) -> int:
     # would run with the per-address limits on new installs and reports switched off (and those limits are part of what
     # keeps a burst of fake installs out of the published numbers). The listings, publish and backup don't need it
     serving = not (a.reports or a.errors or a.publish or a.backup or a.names or a.approve or a.reject or a.trust or a.admin
-                   or a.block or a.unblock or a.slow is not None or a.feed)
+                   or a.block or a.unblock or a.slow is not None or a.feed or a.downloads)
     secret = ip_secret_from_env() if serving else None
     if serving and not secret:
         import sys
@@ -2440,6 +3120,10 @@ def main(argv=None) -> int:
                 print("Expected:", r["expected"])
             for line in r["ctx"]:
                 print("  " + line)
+        return 0
+    if a.downloads:   # (2026-12-19: goldfang.gg's downloads, a day at a time)
+        for d, f, n in store.dl_days():
+            print(f"{d}  {n:5d}  {f}")
         return 0
     if a.feed:   # (2026-12-15: companions in use, a day at a time)
         for d, n, sh in store.feed_days():
@@ -2488,8 +3172,20 @@ def main(argv=None) -> int:
             print(p)
         return 0
     if a.backup:   # sqlite's online backup: safe while the server is writing
-        with sqlite3.connect(a.backup) as dst:
+        out = Path(a.backup)
+        tmp = out.with_name(out.name + ".tmp") if out.suffix == ".gz" else out
+        dst = sqlite3.connect(tmp)
+        try:
             store.con.backup(dst)
+        finally:
+            dst.close()
+        if tmp != out:   # (FILE.gz: compressed, about a quarter the size; 2026-12-19, the owner's disk projection)
+            import gzip
+            import shutil
+            with open(tmp, "rb") as f, gzip.open(out.with_name(out.name + ".part"), "wb", compresslevel=6) as g:
+                shutil.copyfileobj(f, g, 1 << 20)
+            out.with_name(out.name + ".part").replace(out)
+            tmp.unlink()
         print(a.backup)
         return 0
 
@@ -2505,7 +3201,8 @@ def main(argv=None) -> int:
     import os
     admin = os.environ.get("GOLDFANG_ADMIN_KEY", "")   # (the price feed's uploads: the author's own; none, no feed)
     webhook = os.environ.get("GOLDFANG_DISCORD_WEBHOOK", "")   # (reports to the author's channel; none, kept only)
-    ThreadingHTTPServer(("127.0.0.1", a.port), handler(store, pub, a.behind_proxy, admin, webhook)).serve_forever()
+    bnet = bnet_from_env()   # (Battle.net sign-in: the price feed's client, /etc/goldfang/blizzard.env; none, no sign-in)
+    ThreadingHTTPServer(("127.0.0.1", a.port), handler(store, pub, a.behind_proxy, admin, webhook, bnet)).serve_forever()
     return 0
 
 

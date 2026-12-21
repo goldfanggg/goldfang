@@ -269,6 +269,19 @@ CREATE TABLE IF NOT EXISTS ah_last_listings (
     item_id INTEGER NOT NULL, quantity INTEGER NOT NULL, unit_price REAL, time_left TEXT,
     PRIMARY KEY (house_id, kind, auction_id)
 ) WITHOUT ROWID;
+-- Each version's prices (2026-12-19, the owner on two tooltips: "different versions are worth different prices"): the
+-- same item with another random suffix ("of the Bear", "of the Eagle") is its own price. Per items snapshot, each
+-- item's listings by variant (the API's bonus lists, sorted and joined by ","; the game's item links carry the same ids)
+CREATE TABLE IF NOT EXISTS ah_variant_stats (
+    snapshot_id INTEGER NOT NULL,           -- ah_snapshots (no foreign key: prune_api_data deletes both)
+    item_id     INTEGER NOT NULL,
+    variant     TEXT NOT NULL,
+    n_auctions  INTEGER NOT NULL,
+    quantity    INTEGER NOT NULL,
+    min_unit    REAL,
+    market_unit REAL,
+    PRIMARY KEY (snapshot_id, item_id, variant)
+) WITHOUT ROWID;
 -- Realm sales (wowgold.realmsales, 2026-11-22): each listing's expiry bounds (unix), narrowed by every time_left
 -- bucket it was seen in, and its variant (bonus lists, items only), beside ah_last_listings. Own tables rather than
 -- new columns, so the existing tables keep their shape.

@@ -51,3 +51,32 @@ def test_the_signing_workflow_pins_its_actions_and_gives_the_token_to_its_job_on
             if "uses" in step:
                 assert re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", step["uses"]), (name, step["uses"])
     assert wf["jobs"]["build"]["permissions"] == {"contents": "read", "id-token": "write"}
+
+
+def test_the_build_server_installs_only_hash_checked_packages_and_a_signed_inno_setup():
+    """2026-12-19, the security review's M4: every package the build server installs is checked by hash
+    (requirements-build.lock, tools/lock_build.py), and Inno Setup comes from its maker with its signature checked, not
+    an unpinned Chocolatey package. The lock matches requirements.txt and the versions installed here"""
+    import importlib.util
+    import subprocess
+    import sys
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    wf = (root / ".github" / "workflows" / "build-companion.yml").read_text(encoding="utf-8")
+    assert "--require-hashes" in wf and "requirements-build.lock" in wf
+    assert "pip install -r requirements.txt" not in wf and "choco install" not in wf
+    assert "Get-AuthenticodeSignature $iscc" in wf or "Test-Maker $iscc" in wf
+    lock = (root / "requirements-build.lock").read_text(encoding="utf-8")
+    for line in lock.splitlines():
+        if line and not line.startswith(("#", " ")):
+            assert "==" in line and line.endswith("\\"), line          # (a version and at least one hash each)
+    assert "pytest" not in lock and "streamlit" not in lock
+    spec = importlib.util.spec_from_file_location("lock_build", root / "tools" / "lock_build.py")
+    L = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(L)
+    try:
+        pins = L.closure(L.top_level())
+    except SystemExit as e:   # (a PC without the build's packages at their pinned versions)
+        import pytest
+        pytest.skip(str(e))
+    assert L.pinned(lock) == pins, "requirements-build.lock is out of date: python tools/lock_build.py"

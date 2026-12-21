@@ -7,7 +7,9 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import html
+import json
 import sqlite3
+import time
 from pathlib import Path
 
 import pandas as pd
@@ -40,11 +42,24 @@ svg text { fill: var(--text2); font-size: 11px; }
 """
 
 
+# the columns' names as a player reads them (2026-12-19 companion review: the page showed per_hour, revenue_net ...)
+COLUMNS = {"per_hour": "Per hour", "revenue_net": "After the AH cut", "region_sold_per_day": "Sold a day (region)",
+           "learned_by": "Known by", "learnable_by": "Could learn", "required_skill": "Skill needed",
+           "learn_from": "Learn from", "recipe_item_price": "Recipe price", "price_now": "Price now",
+           "chg_1d": "1 day", "chg_3d": "3 days", "daily_trend": "Trend a day", "item_subclass": "Kind",
+           "est_sold_today": "Sold today (est.)", "est_sold_baseline": "Usual a day (est.)", "demand_ratio": "x usual",
+           "region_market_per_day": "Market a day (region)"}
+
+
+def _col(c) -> str:
+    return COLUMNS.get(c, str(c).replace("_", " ").capitalize())
+
+
 def _table(df: pd.DataFrame, money_cols=(), pct_cols=(), limit=12) -> str:
     if df is None or df.empty:
         return '<p class="note">No data yet.</p>'
     df = df.head(limit)
-    head = "".join(f"<th>{html.escape(str(c))}</th>" for c in df.columns)
+    head = "".join(f"<th>{html.escape(_col(c))}</th>" for c in df.columns)
     rows = []
     for _, r in df.iterrows():
         cells = []
@@ -85,7 +100,8 @@ def _bars(days: pd.DataFrame, value_col: str, label: str) -> str:
     return "".join(parts)
 
 
-def build(con: sqlite3.Connection, addons: str, chars: dict, week_start: dt.date) -> str:
+def build(con: sqlite3.Connection, addons: str, chars: dict, week_start: dt.date, detail: dict | None = None) -> str:
+    """detail: filled with the week's top gold sources and best sellers, for the companion's Your week page"""
     week_end = week_start + dt.timedelta(days=6)
     t0 = int(dt.datetime.combine(week_start, dt.time()).timestamp())
     t1 = int(dt.datetime.combine(week_end + dt.timedelta(days=1), dt.time()).timestamp())
@@ -126,8 +142,9 @@ def build(con: sqlite3.Connection, addons: str, chars: dict, week_start: dt.date
     tiles = [("Gold (all characters)", A.money(gold_now)),
              ("Change this week*", A.money(change) if change is not None else "—"),
              ("Tradable inventory", A.money(inv_val)), ("Net worth", A.money(gold_now + inv_val)),
-             ("Net sales this week", A.money(daily["revenue_net"].sum()) if not daily.empty else "—"),
-             ("Days to raid unlock", str((A.RAID_UNLOCK - dt.date.today()).days))]
+             ("Net sales this week", A.money(daily["revenue_net"].sum()) if not daily.empty else "—")]
+    if A.RAID_UNLOCK >= dt.date.today():   # (gone once the raids are open: it showed "-10")
+        tiles.append(("Days to raid unlock", str((A.RAID_UNLOCK - dt.date.today()).days)))
     s = []
     s.append(f"<h1>Week of {week_start:%b %d}–{week_end:%b %d, %Y}</h1>")
     s.append(f'<p class="sub">{html.escape(_place(con))} · prices from {html.escape(_price_source(con))} · generated {dt.datetime.now():%a %b %d %H:%M}</p>')
@@ -144,14 +161,22 @@ def build(con: sqlite3.Connection, addons: str, chars: dict, week_start: dt.date
         src = pd.DataFrame([{"source": x["label"] + (" (loot sold: counted when looted)" if x.get("loot") else ""),
                              "gold": x["gold"], "hours": x.get("hours"), "per_hour": x.get("gph"),
                              "sold": x.get("n")} for x in rv["sources"]])
+        if detail is not None:   # (counted once: loot sold is already in the gold it was looted for)
+            detail["sources"] = [{"label": x["label"], "gold": int(x["gold"])} for x in rv["sources"]
+                                 if not x.get("loot") and x["gold"] > 0][:4]
         s.append("<h2>Where the gold came from (last 7 days)</h2>" + _table(src, money_cols=("gold", "per_hour"))
                  + "".join(f'<p class="note">{html.escape(str(n))}</p>' for n in rv["notes"]))
-    except Exception as e:  # noqa: BLE001  (the review only adds detail)
-        s.append(f'<h2>Where the gold came from</h2><p class="note">Unavailable: {type(e).__name__}: {html.escape(str(e))}</p>')
+    except Exception:  # noqa: BLE001  (the review only adds detail)
+        s.append('<h2>Where the gold came from</h2><p class="note">Not worked out this week. It comes back after the next '
+                 'update.</p>')
     if not wk.empty:
         by = wk.groupby("name", dropna=False).agg(units=("quantity", "sum"), revenue=("revenue_net", "sum"),
                                                    profit=("profit", "sum")).reset_index().sort_values("profit", ascending=False)
         s.append("<h2>Best sellers</h2>" + _table(by, money_cols=("revenue", "profit")))
+        if detail is not None:
+            detail["sellers"] = [{"name": str(r["name"]), "gold": int(r["revenue"]), "units": int(r["units"])}
+                                 for _, r in by.sort_values("revenue", ascending=False).head(4).iterrows()
+                                 if r["revenue"] > 0 and isinstance(r["name"], str)]
 
     mine = cm[cm["mine"] & ~cm["thin_market"]].sort_values("profit", ascending=False) if not cm.empty else cm
     s.append("<h2>Your most profitable crafts right now</h2>" + _table(
@@ -161,8 +186,9 @@ def build(con: sqlite3.Connection, addons: str, chars: dict, week_start: dt.date
     s.append("<h2>Worth learning</h2>" + _table(
         learn[["profession", "name", "profit", "region_sold_per_day", "required_skill", "learn_from", "recipe_item_price", "learnable_by"]] if not learn.empty else learn,
         money_cols=("profit", "recipe_item_price"), limit=10))
-    if newly:
-        s.append("<h2>Newly profitable</h2>" + _table(cm[cm["spell"].isin(newly)][["profession", "name", "profit", "learned_by"]], money_cols=("profit",)))
+    fresh = cm[cm["spell"].isin(newly) & (cm["profit"] > 0)] if newly and not cm.empty else pd.DataFrame()
+    if not fresh.empty:   # (profitable over the days, at a loss at today's prices: left out, it showed -10s 10c)
+        s.append("<h2>Newly profitable</h2>" + _table(fresh[["profession", "name", "profit", "learned_by"]], money_cols=("profit",)))
 
     if not tr.empty:
         mv = tr[tr["item_id"].isin(held)].sort_values("daily_trend")
@@ -177,18 +203,6 @@ def build(con: sqlite3.Connection, addons: str, chars: dict, week_start: dt.date
         s.append("<h2>Groups: earning and opportunities</h2>" + _table(
             ga[ga["verdict"].isin(["earning", "opportunity (big market, unused)"])][["group", "items", "verdict", "revenue_net", "region_market_per_day"]],
             money_cols=("revenue_net", "region_market_per_day"), limit=15))
-    # what Goldfang learned from your play (2026-11-22): the guide's steps you skip or stall on, where the route needs work
-    try:
-        trouble = pd.read_sql_query(
-            "SELECT l.quest, COALESCE(q.title, '') AS name, COALESCE(l.skips, 0) AS skips, COALESCE(l.stuck, 0) AS typical_stall_min "
-            "FROM learn_quests l LEFT JOIN classic_quests q ON q.quest = l.quest WHERE COALESCE(l.skips, 0) >= 2 OR COALESCE(l.stuck, 0) >= 20 "
-            "ORDER BY COALESCE(l.skips, 0) * 10 + COALESCE(l.stuck, 0) DESC LIMIT 15", con)
-        if not trouble.empty:
-            s.append("<h2>Guide trouble spots</h2>" + _table(trouble)
-                     + '<p class="note">Steps you skipped twice or more, or that usually stay first in the guide 20+ minutes of play: '
-                       'where the route may need fixing.</p>')
-    except Exception:  # noqa: BLE001  (a database from before the learning tables)
-        pass
     s.append('<p class="note">Estimates: lost deposits use an assumed rate; "est. sold" counts AH listings that vanished '
              'before expiring and includes cancellations.</p>')
     if _has_api(con):
@@ -227,8 +241,8 @@ def _price_source(con) -> str:
     if A.FEED_USED:   # (the price feed: Blizzard's AH data, credited, 2026-11-26 review)
         return ("your auction addon's market data and " if A.USE_TSM else "") + "Blizzard's auction house data (Goldfang's price feed)"
     if A.USE_TSM:
-        return "your auction addon's market data and the Battle.net API" if api else "your auction addon's market data"
-    return "the Battle.net API" if api else "your own AH scans"
+        return "your auction addon's market data and Blizzard's auction house data" if api else "your auction addon's market data"
+    return "Blizzard's auction house data" if api else "your own AH scans"
 
 
 def _latest(con, name):
@@ -252,8 +266,15 @@ def write_weekly(root: Path, cfg: dict, day: dt.date | None = None, con: sqlite3
     addons = str(discover(cfg["install_dir"], cfg["account"]).addons)
     chars = G.characters(con)
     out.parent.mkdir(parents=True, exist_ok=True)
+    detail: dict = {}
     with A.run_cache():
-        out.write_text(build(con, addons, chars, week_start), encoding="utf-8")
+        out.write_text(build(con, addons, chars, week_start, detail), encoding="utf-8")
+    # (the companion's Your week page: where the gold came from and the best sellers, 2026-12-20 redesign)
+    try:
+        (root / "work").mkdir(parents=True, exist_ok=True)
+        (root / "work" / "week_detail.json").write_text(json.dumps({"at": int(time.time()), **detail}), encoding="utf-8")
+    except OSError:
+        pass
     return out
 
 

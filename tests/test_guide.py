@@ -3119,3 +3119,14 @@ def test_the_quest_item_button_never_works_out_the_steps_itself():
     assert ns.GuidePlan().id == before            # (no pass of its own)
     ns.GuideSteps(1)                              # (the pass, as the guide runs it: the buttons then, Guide.lua's changed)
     assert ns.GuidePlan().id == before + 1
+
+
+def test_an_item_started_quest_waits_for_the_quest_its_item_needs():
+    """2026-12-20, the owner at the Rustmaul Digsite: "you sure this quest is real, been here ages killing these mobs".
+    Parts of the Swarm (1148) starts from a Cracked Silithid Carapace, which drops only after The Swarm Grows (1147): the
+    quest data keeps that in field 34 of its summary, and the route never read it"""
+    rows = {"X-Quest-1148-13": None, "X-Quest-1148-12": None, "X-Quest-1184-13": [1148], "X-Quest-1184-12": None}
+    row = rows.get
+    assert QD.pre_lists(1148, {1: "Parts of the Swarm", 11: 5877, 34: 1147}, row) == ([], [1147])
+    assert QD.pre_lists(1184, {1: "Parts of the Swarm"}, row) == ([], [1148])
+    assert QD.pre_lists(1184, {34: 1148}, row) == ([], [1148])          # (not twice)

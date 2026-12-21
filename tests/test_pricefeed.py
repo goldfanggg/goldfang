@@ -202,3 +202,85 @@ def test_the_server_counts_companions_in_use_a_day_at_a_time_and_keeps_no_ids(tm
     assert [d for d, _ in rows] == [20801] and all("quiet" not in h for _, h in rows)
     text = "\n".join(str(r) for t in ("feed_days", "feed_seen") for r in st.con.execute(f"SELECT * FROM {t}"))
     assert "sharer" not in text and "quiet" not in text
+
+
+def test_goldfang_gg_downloads_are_counted_a_day_at_a_time_and_sent_on_to_the_file(server, tmp_path):
+    """2026-12-19, the owner approved: a daily download count per goldfang.gg file, numbers only. The site keeps no
+    access log, so its buttons go through /v1/dl/<file>: a count for the day, then on to the file. Goldfang's own file
+    names only; a HEAD (the site deploy's link check) isn't counted"""
+    import urllib.request
+    url, _ = server
+
+    class NoFollow(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *a, **k):
+            return None
+    op = urllib.request.build_opener(NoFollow)
+
+    def hit(name, method="GET"):
+        try:
+            op.open(Request(f"{url}/v1/dl/{name}", method=method), timeout=10)
+        except HTTPError as e:
+            return e.code, e.headers.get("Location")
+    assert hit("GoldfangCompanionSetup-0.29.104.exe") == (302, "https://goldfang.gg/downloads/GoldfangCompanionSetup-0.29.104.exe")
+    assert hit("GoldfangCompanionSetup-0.29.104.exe")[0] == 302
+    assert hit("Goldfang-stable.zip")[0] == 302
+    assert hit("Goldfang-stable.zip", "HEAD")[0] == 302                    # (not counted)
+    assert hit("evil.exe")[0] == 404 and hit("Goldfang-1.0.zip%2F..%2Fx")[0] == 404
+    st = Store(tmp_path / "s.sqlite")
+    rows = st.dl_days()
+    # (the second from the same address the same day isn't counted: 2026-12-20, the security review, one script could
+    # make the numbers say anything)
+    assert sorted((f, n) for _, f, n in rows) == [("Goldfang-stable.zip", 1), ("GoldfangCompanionSetup-0.29.104.exe", 1)]
+    assert [r[1] for r in st.con.execute("PRAGMA table_info(dl_days)")] == ["day", "file", "n"]   # (nothing else kept)
+    # another address counts; the next day the same one counts again; only today's keyed hashes are kept
+    assert st.downloaded("Goldfang-stable.zip", ip="10.1.2.3") and st.downloaded("Goldfang-stable.zip", ip="10.1.2.3")
+    day = int(time.time()) // 86400
+    assert st.downloaded("Goldfang-stable.zip", now=(day + 1) * 86400 + 5, ip="10.1.2.3")
+    got = {(d, f): n for d, f, n in st.con.execute("SELECT day, file, n FROM dl_days")}
+    assert got[(day, "Goldfang-stable.zip")] == 2 and got[(day + 1, "Goldfang-stable.zip")] == 1
+    assert {d for (d,) in st.con.execute("SELECT day FROM dl_seen")} == {day + 1}
+
+
+def test_an_unchanged_feed_isnt_downloaded_again(server, tmp_path, monkeypatch):
+    """2026-12-19, the owner ("yes do all three"): 2.7 MB a download at every update came to ~1.6 GB a month a player.
+    Now: not asked for again within 30 minutes, and asked with the held feed's ETag, so an unchanged one is a 304"""
+    url, pub = server
+    src = connect(tmp_path / "feed.sqlite")
+    _snapshots(src, 114, 60, 100)
+    feed = gzip.compress(json.dumps(PF.build(src, [{"id": 114, "name": "H"}], "us")).encode())
+    assert _post(f"{url}/v1/prices/us", feed, {"X-Admin": "s3cret"})[0] == 200
+    seen, real = [], PF.net.urlopen
+
+    def counted(req, timeout=60):
+        if "/v1/prices/" not in req.full_url:   # (registering for a token)
+            return real(req, timeout)
+        seen.append(req.get_header("If-none-match"))
+        try:
+            r = real(req, timeout)
+        except HTTPError as e:
+            seen[-1] = (seen[-1], e.code)
+            raise
+        seen[-1] = (seen[-1], r.status)
+        return r
+    monkeypatch.setattr(PF.net, "urlopen", counted)
+    root = tmp_path / "player"
+    out = PF.fetch("us", url, root)
+    body = out.read_bytes()
+    assert seen == [(None, 200)] and (root / "data" / "prices-us.etag").is_file()
+    PF.fetch("us", url, root)
+    assert len(seen) == 1                                   # (within 30 minutes: not asked)
+    old = time.time() - 3600
+    os.utime(out, (old, old))
+    PF.fetch("us", url, root)
+    assert seen[-1][1] == 304 and seen[-1][0] and out.read_bytes() == body and time.time() - out.stat().st_mtime < 60
+    # the same feed sent again: still unchanged; a new one: downloaded
+    assert _post(f"{url}/v1/prices/us", feed, {"X-Admin": "s3cret"})[0] == 200
+    os.utime(out, (old, old))
+    PF.fetch("us", url, root)
+    assert seen[-1][1] == 304
+    newer = json.loads(gzip.decompress(feed))
+    newer["at"] += 60
+    assert _post(f"{url}/v1/prices/us", gzip.compress(json.dumps(newer).encode()), {"X-Admin": "s3cret"})[0] == 200
+    os.utime(out, (old, old))
+    PF.fetch("us", url, root)
+    assert seen[-1][1] == 200 and PF.load("us", root)["houses"]

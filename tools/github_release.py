@@ -21,9 +21,14 @@ sys.path.insert(0, str(ROOT / "tools"))
 REPO = "goldfanggg/goldfang"
 
 
-def notes(v: str) -> str:
+def notes(v: str, since: str | None = None) -> str:
+    """the version's What's new lines (with --since=<last Stable>, every version's since, as the release post has
+    them: a GitHub release is made on Stable), and its fixes as a count (2026-12-18)"""
     import release_post
-    lines = release_post.player_notes(v)
+    lines = release_post.since_notes(v, since) if since else release_post.player_notes(v, since)
+    nfix = release_post.fixes_since(v, since)
+    if nfix:
+        lines = lines + [f"{'...and ' if lines else ''}{nfix} fix{'es' if nfix != 1 else ''}"]
     if not lines:
         raise SystemExit(f"no What's new lines for {v}")
     folder = "World of Warcraft" + chr(92) + "_forever_" + chr(92) + "Interface" + chr(92) + "AddOns" + chr(92)
@@ -44,6 +49,7 @@ def main(argv=None) -> int:
         print(__doc__)
         return 2
     v = argv[0]
+    since = next((a.split("=", 1)[1] for a in argv if a.startswith("--since=")), None)
     zp = ROOT / "dist" / f"Goldfang-{v}.zip"
     if not zp.is_file():
         raise SystemExit(f"{zp.name} isn't in dist/")
@@ -58,7 +64,7 @@ def main(argv=None) -> int:
         else:   # (released before the installer went on: added, and the notes say so)
             gh("release", "upload", tag, str(setup), "--repo", REPO)
             with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8") as f:
-                f.write(notes(v))
+                f.write(notes(v, since))
             gh("release", "edit", tag, "--repo", REPO, "--notes-file", f.name)
             print(f"{tag}: the companion's installer added")
         return 0
@@ -67,7 +73,7 @@ def main(argv=None) -> int:
         raise SystemExit(f"the public repository's newest commit isn't {v}'s (make_public_repo.py --update, push, first)")
     sha = gh("api", f"repos/{REPO}/commits/main", "--jq", ".sha")
     with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8") as f:
-        f.write(notes(v))
+        f.write(notes(v, since))
     gh("release", "create", tag, str(zp), str(setup), "--repo", REPO, "--target", sha, "--title", f"Goldfang {v}", "--notes-file",
        f.name, "--latest")
     print("released:", gh("release", "view", tag, "--repo", REPO, "--json", "url", "--jq", ".url"))

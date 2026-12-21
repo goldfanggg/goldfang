@@ -291,3 +291,31 @@ def test_an_auction_listed_twice_in_one_snapshot_is_kept_once(tmp_path):
     run(con, c, tmp_path / "raw", 1)
     assert con.execute("SELECT COUNT(*) FROM ah_last_listings WHERE kind='commodities'").fetchone()[0] == 2
     assert con.execute("SELECT n_auctions, quantity FROM ah_item_stats WHERE item_id=?", (ORE,)).fetchone() == (2, 9)
+
+
+def test_each_version_of_an_item_gets_its_own_price_once_seen_enough(tmp_path):
+    """2026-12-19, the owner on two tooltips: "different versions are worth different prices". Each items snapshot keeps
+    an item's listings by version (bnet.variant_stats: only items with two or more); the feed gives a version the median
+    of its snapshots' prices once it's in VAR_SEEN of them, and an item its versions when two or more are priced"""
+    from wowgold import pricefeed as PF
+    con = connect(tmp_path / "db.sqlite")
+    c = FakeClient()
+    for k in range(3):
+        swords = [sword(10 * k + 1, 1000 + 100 * k, "LONG", [12730]), sword(10 * k + 2, 9000, "LONG", [12719]),
+                  sword(10 * k + 3, 8000, "LONG", [12719])]
+        if k == 2:
+            swords.append(sword(10 * k + 4, 50000, "LONG", [12745]))         # (seen once: no price of its own)
+        c.push(T + k * H, items=swords + [{"id": 900 + k, "item": {"id": TIN}, "quantity": 1, "buyout": 70,
+                                            "time_left": "LONG"}])
+    run(con, c, tmp_path / "raw", 3)
+    got = {(i, v): (n, mk) for i, v, n, mk in con.execute(
+        "SELECT v.item_id, v.variant, v.n_auctions, v.market_unit FROM ah_variant_stats v JOIN ah_snapshots s USING(snapshot_id) "
+        "WHERE s.last_modified=?", (T + 2 * H,))}
+    assert got == {(SWORD, "12730"): (1, 1200), (SWORD, "12719"): (2, 8000), (SWORD, "12745"): (1, 50000)}   # (no tin: one version)
+    vs = PF.house_variants(con, 114)
+    assert vs == {SWORD: {"12730": [1100, 1, 3], "12719": [8000, 2, 3]}}
+    feed = PF.build(con, [{"id": 114, "name": "Test"}], "us", now=T + 3 * H)
+    assert PF.vars_for(feed, 114)[SWORD]["12719"] == {"market": 8000, "listed": 2, "seen": 3}
+    assert PF.vars_for({"houses": {}}, 114) == {}
+    assert bnet.prune_api_data(con, now=T + 400 * 86400)["snapshots"] == 6
+    assert con.execute("SELECT COUNT(*) FROM ah_variant_stats").fetchone()[0] == 0

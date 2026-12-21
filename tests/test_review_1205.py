@@ -36,7 +36,9 @@ def test_an_update_that_adds_files_is_told_apart(tmp_path):
 def test_an_addon_that_couldnt_be_put_in_the_game_folder_is_said(tmp_path):
     assert CO.sync_problem(tmp_path) == ""
     CO.sync_failed(tmp_path, "PermissionError: [WinError 5] Access is denied")
-    assert "Couldn't update the Goldfang addon in your game folder (PermissionError" in CO.sync_problem(tmp_path)
+    said = CO.sync_problem(tmp_path)
+    # (2026-12-19: in plain words, no exception text or folder paths)
+    assert "Couldn't update the Goldfang addon in your game folder. Windows wouldn't let" in said and "WinError" not in said
     CO.sync_failed(tmp_path, None)
     assert CO.sync_problem(tmp_path) == ""
 

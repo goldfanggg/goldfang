@@ -163,6 +163,16 @@ def vanished(prev: dict[int, tuple], cur_ids: dict[int, int]) -> dict[int, dict]
     return out
 
 
+def variant_stats(full: list[tuple]) -> dict[tuple[int, str], dict]:
+    """{(item, variant): item_stats' figures} for the items with listings of two or more variants (an item with one
+    has its own price already). full: realmsales.parse_auctions' rows"""
+    seen: dict[int, set] = collections.defaultdict(set)
+    for r in full:
+        seen[r[1]].add(r[5])
+    rows = [(aid, (iid, v), q, u, tl) for aid, iid, q, u, tl, v in full if len(seen[iid]) > 1]
+    return item_stats(rows)
+
+
 def snapshot_house(con: sqlite3.Connection, client: Client, run_id: int, raw_dir: Path,
                    house_id: int = 114, ruleset: int = 2, namespace: str = "dynamic-forever-us") -> dict:
     result = {}
@@ -206,6 +216,10 @@ def snapshot_house(con: sqlite3.Connection, client: Client, run_id: int, raw_dir
                          g.get("gone_auctions") if prev else None, g.get("gone_quantity") if prev else None,
                          g.get("gone_not_short_quantity") if prev else None, g.get("gone_value") if prev else None))
         con.executemany("INSERT INTO ah_item_stats VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+        if kind == "items":   # (each version's own prices: variant_stats)
+            con.executemany("INSERT INTO ah_variant_stats VALUES (?,?,?,?,?,?,?)",
+                            [(sid, iid, v, s["n_auctions"], s["quantity"], s["min_unit"], s["market_unit"])
+                             for (iid, v), s in variant_stats(full).items()])
         con.execute("DELETE FROM ah_last_listings WHERE house_id=? AND kind=?", (house_id, kind))
         con.executemany("INSERT INTO ah_last_listings VALUES (?,?,?,?,?,?,?)",
                         [(house_id, kind, aid, iid, q, u, tl) for aid, iid, q, u, tl in listings])
@@ -285,6 +299,7 @@ def prune_api_data(con: sqlite3.Connection, now: int | None = None, ttl_days: in
         q = ",".join("?" * len(chunk))
         stats += con.execute(f"DELETE FROM ah_item_stats WHERE snapshot_id IN ({q})", chunk).rowcount
         con.execute(f"DELETE FROM ah_item_fates WHERE snapshot_id IN ({q})", chunk)       # realm sales (realmsales)
+        con.execute(f"DELETE FROM ah_variant_stats WHERE snapshot_id IN ({q})", chunk)    # each version's (variant_stats)
         con.execute(f"DELETE FROM ah_fate_snapshots WHERE snapshot_id IN ({q})", chunk)
         con.execute(f"DELETE FROM ah_snapshots WHERE snapshot_id IN ({q})", chunk)
     items = con.execute("DELETE FROM items WHERE status=200 AND fetched_at < ?", (cutoff,)).rowcount

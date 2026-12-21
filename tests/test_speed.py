@@ -459,7 +459,9 @@ def test_the_companion_keeps_the_slow_moments_and_shows_the_worst(tmp_path):
     assert [k for k, (_, kinds) in share.PARTS.items() if "slow" in kinds] == ["errors"]
 
 
-def test_the_companion_window_shows_them(tmp_path, monkeypatch):
+def test_the_companion_window_no_longer_shows_them(tmp_path, monkeypatch):
+    """2026-12-19, the owner: "I don't think this slow piece should be displayed in the companion app": the slow moments
+    still go up with sharing (errors), the window doesn't list them"""
     from wowgold import companion as C
     from wowgold.db import connect
     from wowgold.pipeline import load_config
@@ -470,9 +472,10 @@ def test_the_companion_window_shows_them(tmp_path, monkeypatch):
     con = connect(tmp_path / load_config(tmp_path)["db_path"])
     SL.ingest(con, {"speed": {"tags": {"QUEST_LOG_UPDATE": {"n": 83, "worst": 13.2, "last": 1}}}})
     con.commit()
-    assert api.state()["slow"] == [{"tag": "QUEST_LOG_UPDATE", "worst": 13.2, "n": 83, "last": 1, "version": None}]
+    assert "slow" not in api.state()
+    assert SL.top(con, 3)[0]["tag"] == "QUEST_LOG_UPDATE"     # (still kept, for sharing)
     page = (ROOT / "wowgold" / "ui" / "app.html").read_text(encoding="utf-8")
-    assert 'id="slowline"' in page and "S.slow" in page
+    assert 'id="slowline"' not in page and "S.slow" not in page
 
 
 def test_the_look_for_new_frames_takes_a_millisecond_at_most_and_goes_on_from_there():

@@ -24,6 +24,9 @@ def test_daily_backup_once_a_day_keeps_the_newest_and_restores(tmp_path):
     # a second run the same day does nothing; no temp files left behind
     assert "exists" in backup.daily(db, dest, keep=7, today=day + dt.timedelta(days=8))
     assert sorted(p.name for p in dest.iterdir()) == names
+    # a lower keep (2026-12-19, the disk cap: 7 to 3) takes effect the same day, not after the next day's backup
+    assert "removed 4 old" in backup.daily(db, dest, keep=3, today=day + dt.timedelta(days=8))
+    names = names[-3:]
     # the backup is a real, readable database
     raw = gzip.decompress((dest / names[-1]).read_bytes())
     assert raw.startswith(b"SQLite format 3")

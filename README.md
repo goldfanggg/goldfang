@@ -12,9 +12,9 @@ Goldfang comes in three parts:
 |---|---|
 | **Goldfang** (the addon, works on its own) | the Gold page, the auction house panel and its price scan, the mail and vendor panels, the quest tracker, your ledger and price tooltips |
 | **Goldfang Guide** (optional, same download) | the leveling guide; untick it to use a different guide |
-| **The companion** (optional Windows app, recommended) | the planner: hourly prices, your next steps toward the goal, your route, crafting plans, market moves, flips, each character's errands and the weekly review; plus your dashboard and the leaderboards on goldfang.gg |
+| **The companion** (optional Windows app, recommended) | the planner: fresh prices every login, your next steps toward the goal, your route, crafting plans, market moves, flips, each character's errands and the weekly review; plus your dashboard and the leaderboards on goldfang.gg |
 
-The companion runs in the background and refreshes the plan every hour. Goldfang works without it, but it does a lot
+The companion runs in the background and refreshes the plan after you log out or reload in game. Goldfang works without it, but it does a lot
 more with it. See [the companion](#the-companion-optional-windows) below.
 
 GPLv3.
@@ -48,6 +48,8 @@ GPLv3.
 - **Your profession climb**, step by step, for every crafting profession, Cooking and First Aid too: what to craft for each
   skill-up, what the materials cost, and when to visit the trainer. It uses what you already have first (your bank,
   your alts, ore you can smelt), and a small panel beside your profession window says what to make next.
+- **Which profession to pick**: every profession side by side, what it costs to reach 300 on your auction house's prices
+  and what it earns once you're there.
 - **Crafts that make money right now**, after the auction house cut, and only for things that actually sell.
 - **A shopping list** for your next stretch, which the auction house and vendor panels can fill.
 
@@ -91,11 +93,11 @@ Flips and snipes never spend your **reserve**, the gold you keep back for the go
 
 ## The companion (optional, Windows)
 
-The **Goldfang companion** is a small Windows tray app. Every hour it reads your realm's auction house and your play
-history, works out the plan, and hands it to the addon (a `/reload` in game picks it up). It gives Goldfang:
+The **Goldfang companion** is a small Windows tray app. After each play session (and every 2 hours otherwise) it reads
+your realm's auction house and your play history, works out the plan, and hands it to the addon (a `/reload` in game picks it up). It gives Goldfang:
 
 - your next steps toward the goal, and your route with rates measured at your own pace;
-- crafting plans, market moves, flips and snipes from your auction house's prices, brought in every hour with no
+- crafting plans, market moves, flips and snipes from your auction house's prices, brought in after each play session with no
   accounts or keys;
 - each character's errands, and the weekly review with the advice scorecard;
 - **your dashboard** on goldfang.gg: your gold, leveling and auctions over time, with a map of where you've been,
@@ -117,7 +119,7 @@ unless you turn it on, and you choose what's shared.
 3. Type `/gf check`: one line per feature, so you can see that everything works.
 
 The **[player guide](docs/player-guide.md)** covers the first run, what's where, every command, and setting up the
-companion. The companion, a Windows app that brings in your realm's prices every hour and plans your professions and
+companion. The companion, a Windows app that brings in your realm's prices after each play session and plans your professions and
 flips from them, is on [the download page](https://goldfang.gg/download.html#companion).
 
 ## Privacy

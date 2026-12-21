@@ -49,7 +49,8 @@ stalls shape the guide built on your PC only; they're never in the published add
 The companion reads your game's saved files on your PC (Goldfang's, and those of a few popular auction, bag and
 character addons if you use them) into a database in `%LOCALAPPDATA%\Goldfang`. It never changes those files.
 
-**Prices** (the price feed): every hour the companion downloads auction house prices for your region from the Goldfang
+**Prices** (the price feed): each time it updates (after you log out of the game or reload, and every two hours
+while the game is closed), the companion downloads auction house prices for your region from the Goldfang
 server. They're worked out by Goldfang's author from Blizzard's World of Warcraft API, which Blizzard's terms allow
 only for Goldfang's own users, so the server asks for a token first. To get one, the companion sends a random install id
 (the one in `share.json`) and nothing else, whether sharing is on or off. The feed is never older than 30 days, and the
@@ -59,9 +60,9 @@ fetched today, made with a secret key only the server has, and deletes those mar
 the day's two numbers are left.
 
 **Battle.net API** (only if you add your own API keys, under Advanced in the setup): it downloads your realm's auction
-house every hour itself, instead of the price feed.
+house itself each time it updates, instead of the price feed.
 Blizzard's terms allow keeping that data for at most 30 days, so the companion deletes it from its database
-after 23 days (its 7 daily backups then never hold any older than 30) and its weekly reports after 30. Your keys
+after 23 days (its 3 daily backups then never hold any older than 30) and its weekly reports after 30. Your keys
 are kept as your own Windows environment variables, never in a file.
 
 ## Reports you write (only the ones you send)
@@ -77,9 +78,16 @@ The report is kept in your saved files. It leaves your PC only if you tick **Sen
 server, which keeps it for the Goldfang team for a year and posts it to the team's channel on the Goldfang Discord.
 Reports are never published. Without the companion, nothing is sent: you get the text to paste in the Discord yourself.
 
+**Report a problem in the companion** (its Settings, or **Report this** beside a problem it shows) works the same way:
+the box for your words, then **See what's sent** shows every line before you click **Send**. It adds the companion's
+version, your Windows version, what its window says, and the newest lines of its own logs (`work\pipeline.log` and
+`work\crash.log`), with your characters' and game accounts' names, folder paths, your Windows user name and any e-mail
+address taken out. It's sent only when you click **Send**, whatever your share settings, and kept as a report written
+in game is. If it can't be sent, you get the text to post on the Discord yourself.
+
 ## Sharing (off unless you turn it on)
 
-With "Share my game data" on, the companion sends what's new to the Goldfang shared database every hour. **What to
+With "Share my game data" on, the companion sends what's new to the Goldfang shared database each time it updates. **What to
 share** (in the companion's setup, or Companion window > Settings > Sharing) has a setting for each kind, so you can share some and not others:
 your leveling data but not how you make gold, for example. Each is on until you turn it off, and nothing is sent with
 "Share my game data" off. A kind you turn on later starts from then: nothing it recorded while it was off is sent.
@@ -127,6 +135,12 @@ install ids. Auction prices are published **per auction house**
 people what a realm's prices are, not who scanned them. The server keeps scans 30 days and its upload logs, error reports and slow moments
 90 days. The published data is free to reuse under **CC BY 4.0** (credit: Goldfang contributors).
 
+What a PC shared is kept only while the PC is in use. Once the server hasn't heard from a PC's companion in a year, it
+deletes everything that PC shared and the leaderboard name it used, and then its account if no PC is left in it. If
+the server's owner left a PC out of everything shared, its random id and the reason are kept, so it stays left out.
+The server's admin page keeps a log of what the owner did there (approving names, leaving a PC out), with the PC ids it
+acted on, for a year.
+
 Sharing can also be chosen in game, in the welcome window or What's new: the answer is kept in Goldfang's saved file
 and the companion applies it on its next update. Whichever choice is newest, in game or in the companion, is the one
 that counts. Nothing is ticked for you.
@@ -141,7 +155,7 @@ pick the name it shows as. It doesn't have to be the character's name. It's sepa
 it whether "Share my game data" is on or off, and only for the characters you turned on. Without the companion,
 nothing is sent.
 
-For each character you turned on, the companion sends with its hourly update: the name you picked, the character's
+For each character you turned on, the companion sends with each update: the name you picked, the character's
 level and region, the gold it earned out in the world in the last 7 days (quests and loot; never trades, mail, the
 auction house or the bank) and the hours, and its daily bounty streak. For ranked seasons it also sends the same two
 figures (gold earned out in the world and hours) for each of today and the 7 days before, with the level played that
@@ -179,3 +193,34 @@ sharing uses, and then forgets it.
 
 The page itself loads nothing from anyone else: the names of quests, items and mobs, and the zone maps (drawn from
 Goldfang's own walking map), come from goldfang.gg.
+
+## A new PC: Battle.net sign-in and move codes (only if you use them)
+
+Your dashboard and stats belong to an account on Goldfang's server, made of your installs. Two optional ways bring a new
+PC's install into the same account, so you keep them.
+
+**Sign in with Battle.net** (the companion's settings, or the dashboard's login) uses Blizzard's own sign-in page:
+Goldfang never sees your Battle.net e-mail or password. Blizzard tells Goldfang's server your Battle.net account's number
+and BattleTag. The server keeps only a keyed hash of the number (so the number can't be read back from a copy of the
+database) and which Goldfang account it signs in to. Your BattleTag isn't kept. The sign-in asks Blizzard for nothing
+else, and the access token Blizzard gives for it is used once and thrown away. When you sign in from the companion, your
+browser comes back to the companion on your own PC (an address only your PC can reach), and the companion finishes the
+sign-in itself, so a sign-in link someone sends you can't sign your Battle.net account in to their Goldfang. A small
+cookie also marks the browser that started a sign-in, for up to 10 minutes.
+
+**A move code** is made by the companion on your old PC, or by your dashboard within 10 minutes of logging in, and typed
+once into the companion on the new PC within 30 minutes. The server keeps only a hash of it until it's used or runs out.
+Wrong codes count against the same hourly limit as wrong login codes.
+
+When a PC joins your account either way, the server notes which PC joined, when and how, for 90 days, so your dashboard
+and your other PCs' companions can tell you for 30 days. If it wasn't you, remove that PC on your dashboard.
+
+If you think someone copied your PC's Goldfang files, **Get a new key** in the companion's settings gives your PC a new
+key: the old one stops working everywhere, and every browser is logged out of your dashboard. Your data and stats stay.
+
+## The website
+
+goldfang.gg keeps no log of its visitors. To know how many people download Goldfang, its download buttons first go to
+the Goldfang server, which adds one to that file's count for the day and sends your browser on to the file. Only the
+day, the file's name and the count are kept for good: nothing about you or your browser. So the same download isn't
+counted twice in a day, a keyed hash of your address and the file's name is kept until the day ends, then deleted.

@@ -9,7 +9,7 @@ Blizzard's UI Add-On Development Policy asks of every addon. The code is visible
 |---|---|---|
 | **Questie / QuestieDB** (Questie team and contributors) | Forever quests, NPCs, objects, items, spawn points, drop sources, zones, area-to-map ids, dungeon entrances, which items exist on Forever; Questie's list of quests not in the game | GPLv3 |
 | **cmangos classic-db** (CMaNGOS project) | Classic 1.12 drop rates, quest gold and XP, class trainer costs, vendor stock (shown as Classic estimates); creature positions, guards' and escorts' walking routes and the lifts (for the walking map) | GPLv3; its COPYRIGHT.md (non-commercial use of Blizzard's game content) ships with the dump in the companion |
-| **SkillUpForever** (cjber) | recipes, skill thresholds, trainer fees, limited-stock vendors | GPL-3.0-or-later |
+| **SkillUpForever** (cjber) | recipes, skill thresholds, trainer fees, vendor prices, limited-stock vendors; a copy of its data tables ships with the companion (`data/skillup`) for players who don't have it installed | GPL-3.0-or-later |
 | **WoW Forever's own game files** (Blizzard Entertainment), read on the developer's PC | terrain heights and water, made into a map of where you can walk (50-yard squares); which items start which quests | Facts derived from the game; none of its files ship |
 | **Blizzard Battle.net API** | auction house snapshots and item data (PC companion only, kept at most 30 days, never shipped) | Blizzard Developer API Terms of Use |
 

@@ -39,7 +39,8 @@ def test_parts_are_sent_added_up_and_done_once():
     ns.GuildReceive("Goldfang", f"W1|{int(g.week) - 1}|{g.kind}|{big}", "GUILD", "Old")        # (last week's)
     ns.GuildReceive("Goldfang", f"W1|{int(g.week)}|{g.kind}|{big}", "PARTY", "Party")           # (not the guild's)
     p = ns.GuildProgress()
-    assert p.members == 2 and p.total >= big
+    share = {"earn": 400000, "gather": 60, "sell": 15}[g.kind]
+    assert p.members == 2 and p.total >= 2 * share and p.total - p.mine == 2 * share   # (a member's part: 2 shares at most)
     L.execute("MOCK.chat = {}")
     ns.GuildCheck()
     assert any("guild goal done:" in c for c in chat(L))

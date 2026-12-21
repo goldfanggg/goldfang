@@ -32,8 +32,8 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Packages
-        run: python -m pip install -r requirements.txt
+      - name: Packages (each file checked against the hash in requirements-build.lock, tools/lock_build.py)
+        run: python -m pip install --require-hashes --no-deps -r requirements-build.lock
 
       - name: The Classic database (CMaNGOS classic-db, GPLv3), checked against the releases' copy
         shell: pwsh
@@ -52,10 +52,21 @@ jobs:
             if ($h -ne $files[$f]) { throw "$f isn't the copy the releases use ($h)" }
           }
 
-      - name: Inno Setup
+      - name: Inno Setup (the local builds' version from its maker, its signature checked; the compiler's too)
         shell: pwsh
         run: |
-          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          $maker = "CN=Pyrsys B.V.,*"
+          function Test-Maker($f) { $s = Get-AuthenticodeSignature $f; $s.Status -eq "Valid" -and $s.SignerCertificate.Subject -like $maker }
+          if (-not ((Test-Path $iscc) -and (Test-Maker $iscc))) {   # (none, or the image's copy not by its maker: ours)
+            $exe = Join-Path $env:RUNNER_TEMP "innosetup-6.7.3.exe"
+            Invoke-WebRequest -Uri "https://files.jrsoftware.org/is/6/innosetup-6.7.3.exe" -OutFile $exe
+            $s = Get-AuthenticodeSignature $exe
+            if ($s.Status -ne "Valid" -or $s.SignerCertificate.Subject -notlike $maker) { throw "the Inno Setup installer isn't signed by its maker ($($s.Status), $($s.SignerCertificate.Subject))" }
+            Start-Process $exe -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/ALLUSERS" -Wait
+          }
+          $s = Get-AuthenticodeSignature $iscc
+          if ($s.Status -ne "Valid" -or $s.SignerCertificate.Subject -notlike $maker) { throw "ISCC.exe isn't signed by Inno Setup's maker ($($s.Status), $($s.SignerCertificate.Subject))" }
 
       - name: Sign in to Azure (no secret, only GitHub's token for the signing environment)
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906   # v3.1.0

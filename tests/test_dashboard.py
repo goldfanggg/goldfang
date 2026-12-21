@@ -99,7 +99,9 @@ def test_the_dashboard_is_what_you_share_beside_everyone(tmp_path):
     assert me["quests"]["timed"] == 2 and me["quests"]["quickest"][0]["quest"] == 872 and me["quests"]["slowest"][0]["quest"] == 871   # (16 against 20; 12 against 8)
     assert me["sales"]["total"] == {"sold": 2, "expired": 1, "cancelled": 0, "gold": 240}
     assert me["shared"]["gold"] and me["shared"]["auctions"] and not me["shared"]["prices"]
-    assert inst not in json.dumps(me)                                      # (no install id on the page)
+    assert inst not in json.dumps({k: v for k, v in me.items() if k != "pcs"})   # (no install id on the page,
+    # but the list of your PCs: an id's first 8 characters only, to remove one, 2026-12-19)
+    assert [p["id"] for p in me["pcs"]] == [inst[:8]]
 
 
 def test_the_charts_history_and_map_of_where_you_walked(tmp_path):
@@ -304,13 +306,16 @@ def test_the_admin_page_shows_names_to_the_author_only_and_a_click_decides_one(t
     st = Store(tmp_path / "s.sqlite", ip_secret=SECRET)
     me, my_token = _install(st, "authorinstall1")
     other, other_token = _install(st, "someoneelse01")
-    mine, theirs = _session(st, me, my_token), _session(st, other, other_token)
+    # (admin sessions come from the admin page's own Battle.net sign-in: 2026-12-20, the security review)
+    from tests.test_admin import _admin
+    (mine, _), (theirs, _) = _admin(st, me, my_token, 21), _admin(st, other, other_token, 22)
     assert st.board_post(other, other_token, json.dumps({"chars": [["0123456789abcdef", "Big Tusk", "us", 30, 120_000, 3.0, 2]]}).encode())[0] == 200
     assert st.admin_names("Bearer " + "x" * 43)[0] == 401
     assert st.admin_names(mine)[0] == 403                     # (no admin yet: no one)
     assert st.add_admin("author") == "authorinstall1"
     assert st.add_admin("xyz") is None and st.add_admin("nosuchinstall") is None
     assert st.admin_names(theirs)[0] == 403                   # (only the marked install's account)
+    assert st.admin_names(_session(st, me, my_token))[0] == 403   # (the author's dashboard login isn't an admin one)
     status, got = st.admin_names(mine)
     assert status == 200 and [n["name"] for n in got["pending"]] == ["Big Tusk"] and got["decided"] == []
     assert got["pending"][0]["chars"][0]["level"] == 30
@@ -341,5 +346,41 @@ def test_the_admin_page_is_called_across_origins(tmp_path):
             with pytest.raises(urllib.error.HTTPError) as e:
                 urllib.request.urlopen(req, timeout=10)
             assert e.value.code == 401
+    finally:
+        srv.shutdown()
+
+
+def test_log_out_everywhere_gives_a_new_token_and_ends_every_session_and_unused_login(tmp_path, monkeypatch):
+    """2026-12-19, the security review's L3 (a stolen token never ran out): the companion's Log out everywhere gives the
+    install a new token; the old one stops working, and every session and unused login of the account ends. The same
+    install, so what it shared stays"""
+    st = Store(tmp_path / "s.sqlite", ip_secret=SECRET)
+    inst, token = _install(st)
+    _, ans = st.login_start(inst, token)
+    _, got = st.login(json.dumps({"code": ans["code"]}).encode(), ip="10.0.0.1")
+    _, waiting = st.login_start(inst, token)                           # (asked for, not used yet)
+    assert st.rotate(inst, "wrong")[0] == 403
+    status, r = st.rotate(inst, token)
+    assert status == 200 and r["token"] != token and len(r["token"]) == 32
+    assert not st.known(inst, token) and st.known(inst, r["token"])
+    assert st.me("Bearer " + got["session"], tmp_path / "pub")[0] == 401
+    assert st.login(json.dumps({"code": waiting["code"]}).encode(), ip="10.0.0.1")[0] == 403
+    assert st.login_start(inst, token)[0] == 403 and st.login_start(inst, r["token"])[0] == 200
+    # the companion's side, against this server: the new token replaces the kept one; a failure keeps the old one
+    from wowgold import share as S
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), A.handler(st, tmp_path / "pub"))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{srv.server_address[1]}"
+    try:
+        monkeypatch.setattr(S, "_safe_server", lambda s: s)
+        home = tmp_path / "pc"
+        S.save_state({"install": inst, "token": r["token"], "last": {}}, home)
+        S.rotate_token(home, url)
+        kept = S.state(home)["token"]
+        assert kept != r["token"] and st.known(inst, kept)
+        S.save_state({"install": inst, "token": "0" * 32, "last": {}}, home)
+        with pytest.raises(urllib.error.HTTPError):
+            S.rotate_token(home, url)
+        assert S.state(home)["token"] == "0" * 32 and st.known(inst, kept)
     finally:
         srv.shutdown()

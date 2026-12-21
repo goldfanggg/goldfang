@@ -367,7 +367,7 @@ function ns.ReportOpen(kind)
 	setKind(KIND[kind] and kind or "bug")
 	if companion() then
 		frame.send:Show(); frame.send:SetChecked(true)
-		frame.sendText:SetText("Send this with the Goldfang companion (to the Goldfang team, on its next hourly run)")
+		frame.sendText:SetText("Send this with the Goldfang companion (to the Goldfang team, on its next run, after you log out or /reload)")
 		frame.note:SetText("Copy text keeps it here without sending: paste it in #bug-reports on the Goldfang Discord.")
 	else
 		frame.send:Hide(); frame.send:SetChecked(false)

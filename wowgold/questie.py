@@ -139,22 +139,57 @@ def npc(addons: str, npc_id: int) -> dict | None:
             "zone": _zones(addons).get(int(zone_id)) if isinstance(zone_id, int) else None}
 
 
-def fill_item_names(con, addons: str | None) -> int:
+# a random suffix at the end of an item's name: "Robust Girdle of the Tiger", "Spiritchaser Staff of Holy Wrath"
+_SUFFIX = re.compile(r"^(.+?) (of (?:the )?[A-Z][\w'-]*(?: [A-Z][\w'-]*)?)$")
+
+
+def versioned_items(con, feed: dict | None = None) -> set[int]:
+    """items sold in 2+ versions (random suffixes): in your own snapshots, or in any auction house of the price feed"""
+    out: set[int] = set()
+    try:
+        out |= {r[0] for r in con.execute("SELECT item_id FROM ah_variant_stats GROUP BY item_id "
+                                          "HAVING COUNT(DISTINCT variant) >= 2")}
+    except Exception:  # noqa: BLE001  (a database from before ah_variant_stats)
+        pass
+    for h in ((feed or {}).get("houses") or {}).values():
+        for i, vs in ((h or {}).get("vars") or {}).items():
+            if isinstance(vs, dict) and len(vs) >= 2 and str(i).isdigit():
+                out.add(int(i))
+    return out
+
+
+def base_names(names: dict[int, str], versioned: set[int]) -> dict[int, str]:
+    """{item: name} without the random suffix Questie names some items with (2026-12-20, the owner: the Post tab said
+    "Robust Girdle of the Tiger" for a Robust Girdle of Arcane Protection: item 15120 is a Robust Girdle, and Questie
+    names it after one of its versions). Taken off items sold in versions only: a suffix alone would rename unique
+    items too (Ring of Defense, Band of the Hierophant: tried on the owner's data and dropped)"""
+    out = dict(names)
+    for i, n in names.items():
+        m = i in versioned and _SUFFIX.match(n)
+        if m:
+            out[i] = m.group(1)
+    return out
+
+
+def fill_item_names(con, addons: str | None, feed: dict | None = None) -> int:
     """Name the items Blizzard's static API returns 404 for (3209 on 2026-11-15, e.g. 2962 Burnt Leather Breeches)
-    from Questie's item data (field 1 of X-Item-<id>-S), so plans say the name instead of "item 2962". The API
-    lookup stays 404; only the name is filled. Returns how many were named."""
+    from Questie's item data (field 1 of X-Item-<id>-S), so plans say the name instead of "item 2962", without a
+    random suffix (base_names). The API lookup stays 404; only the name is filled, and put right each run. Returns
+    how many were named or renamed."""
     if not available(addons):
         return 0
-    ids = [r[0] for r in con.execute("SELECT item_id FROM items WHERE status=404 AND name IS NULL")]
-    if not ids:
+    have = dict(con.execute("SELECT item_id, name FROM items WHERE status=404"))
+    if not have:
         return 0
     meta = _meta(addons)
-    rows = []
-    for i in ids:
+    names = {}
+    for i in have:
         r = _row(meta, f"X-Item-{i}-S")
         name = r.get(1) if isinstance(r, dict) else None
         if isinstance(name, str) and name:
-            rows.append((name, i))
+            names[i] = name
+    want = base_names(names, versioned_items(con, feed))
+    rows = [(n, i) for i, n in want.items() if have.get(i) != n]
     con.executemany("UPDATE items SET name=? WHERE item_id=? AND status=404", rows)
     return len(rows)
 

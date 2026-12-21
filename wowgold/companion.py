@@ -2,7 +2,8 @@
 that does what the toolkit does with no Python, no Task Scheduler and no setup by hand.
 
   * a tray icon by the clock: Run now, Open the weekly report, Setup, Share my data (on/off), Quit;
-  * the pipeline every hour (at :35, as the scheduled task did), its log in <home>/work/pipeline.log;
+  * the pipeline when the game saves (you log out, /reload or quit: its SavedVariables written), and every FALLBACK_H
+    hours with the game closed for fresh prices, its log in <home>/work/pipeline.log;
   * the pipeline-down alerts (wowgold.watchdog) as the tray's own notifications;
   * a first-run setup: find World of Warcraft Forever, install Goldfang into it, prices from the price feed (your own Battle.net API keys only under Advanced), share
     data (off unless you tick it), start with Windows.
@@ -19,6 +20,7 @@ import contextlib
 import datetime as dt
 import json
 import os
+import platform
 import subprocess
 import sys
 import threading
@@ -28,6 +30,12 @@ from pathlib import Path
 
 APP = "Goldfang"
 RUN_AT_MINUTE = 35
+# When it runs (2026-12-19, the owner approved: "Companion runs when the game saves (logout or /reload) instead of
+# hourly all day"). The game reads Goldfang's data only as it loads, and writes what you did only as you log out,
+# /reload or quit: a run each hour all day did nothing new most hours. Now: SAVE_SETTLE seconds after the game's
+# SavedVariables for Goldfang were written (the game's done writing), at most once each SAVE_GAP; with the game closed,
+# every FALLBACK_H hours (the price feed, ready for your next login); looked at every TICK seconds
+SAVE_SETTLE, SAVE_GAP, FALLBACK_H, TICK = 20, 10 * 60, 2, 30   # (2 h: under the watchdog's STALE_H)
 
 
 # said beside the sharing checkbox and when sharing is turned on (release plan section 4: contributors agree how their
@@ -123,6 +131,27 @@ def check_alerts(root: Path) -> list[dict]:
     return say
 
 
+def saved_stamp(root: Path) -> float | None:
+    """when the game last wrote Goldfang's SavedVariables (any account's), or None (no game folder, or never played)"""
+    try:
+        from .addon import addon_dir
+        from .pipeline import load_config
+        acc = addon_dir(load_config(root)).parents[2] / "WTF" / "Account"   # (AddOns/Goldfang: the game folder 3 up)
+        return max((f.stat().st_mtime for f in acc.glob("*/SavedVariables/Goldfang.lua")), default=None)
+    except Exception:  # noqa: BLE001  (no folder set yet: the fallback runs)
+        return None
+
+
+def run_due(now: float, last_run: float, stamp: float | None, seen: float | None) -> str | None:
+    """why a run is due now ("save": the game saved since the last run, and it's had SAVE_SETTLE seconds;
+    "fallback": FALLBACK_H hours since the last run), or None"""
+    if stamp is not None and stamp != seen and stamp > last_run and now - stamp >= SAVE_SETTLE and now - last_run >= SAVE_GAP:
+        return "save"
+    if now - last_run >= FALLBACK_H * 3600:
+        return "fallback"
+    return None
+
+
 def seconds_to_next_run(now: dt.datetime | None = None) -> float:
     now = now or dt.datetime.now()
     nxt = now.replace(minute=RUN_AT_MINUTE, second=0, microsecond=0)
@@ -157,10 +186,19 @@ def autostart(on: bool) -> Path | None:
 def save_credentials(client_id: str, secret: str) -> None:
     """Your Battle.net API keys as your own Windows environment variables (never written into a file), for this
     program now and after a restart."""
-    for k, v in (("BLIZZARD_CLIENT_ID", client_id), ("BLIZZARD_CLIENT_SECRET", secret)):
-        if v:
-            os.environ[k] = v
-            subprocess.run(["setx", k, v], check=False, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    # (written to HKCU\Environment directly, not by setx, whose command line other programs can read while it runs:
+    # 2026-12-20, the security review; Windows is told so new programs see them)
+    import winreg
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_SET_VALUE) as env:
+        for k, v in (("BLIZZARD_CLIENT_ID", client_id), ("BLIZZARD_CLIENT_SECRET", secret)):
+            if v:
+                os.environ[k] = v
+                winreg.SetValueEx(env, k, 0, winreg.REG_SZ, v)
+    try:
+        import ctypes
+        ctypes.windll.user32.SendMessageTimeoutW(0xFFFF, 0x001A, 0, "Environment", 0x0002, 2000, None)
+    except (AttributeError, OSError):
+        pass
 
 
 # ---------------------------------------------------------------------------- setup window (tkinter, part of Python)
@@ -181,7 +219,7 @@ def setup_window(root: Path) -> bool:
     frm = ttk.Frame(w, padding=12)
     frm.grid()
     ttk.Label(frm, text="Goldfang companion", font=("Segoe UI", 13, "bold")).grid(column=0, row=0, columnspan=3, sticky="w")
-    ttk.Label(frm, text="Runs every hour in the background and keeps Goldfang's data fresh.").grid(column=0, row=1, columnspan=3, sticky="w")
+    ttk.Label(frm, text="Runs in the background after you log out or reload in game, and keeps Goldfang's data fresh.").grid(column=0, row=1, columnspan=3, sticky="w")
     ttk.Label(frm, text="World of Warcraft folder:").grid(column=0, row=2, sticky="w", **pad)
     wow = tk.StringVar(value=found)
     ttk.Entry(frm, textvariable=wow, width=48).grid(column=1, row=2, **pad)
@@ -190,7 +228,7 @@ def setup_window(root: Path) -> bool:
     ttk.Checkbutton(frm, text="Install or update the Goldfang addon there", variable=inst).grid(column=0, row=3, columnspan=3, sticky="w", **pad)
     # prices (2026-11-25, the owner: players won't make API keys): the price feed, Blizzard's AH data worked out by
     # Goldfang's author (wowgold.pricefeed), downloaded every hour; your own keys only under Advanced, for developers
-    ttk.Label(frm, text="Prices: auction house data from Blizzard Entertainment, sent by Goldfang every hour. Nothing to set up.",
+    ttk.Label(frm, text="Prices: auction house data from Blizzard Entertainment, sent by Goldfang. Nothing to set up.",
               wraplength=520).grid(column=0, row=4, columnspan=2, sticky="w", **pad)
     cid, sec = tk.StringVar(value=os.environ.get("BLIZZARD_CLIENT_ID", "")), tk.StringVar()
     adv = ttk.Frame(frm)
@@ -309,7 +347,7 @@ class Tray:
             pystray.MenuItem("Refresh now", lambda *a: threading.Thread(target=self.run_now, daemon=True).start()),
             pystray.MenuItem("Show notifications", self.toggle_notifications, checked=self.notifications),
             pystray.MenuItem("Quit", lambda *a: self.quit()))
-        self.icon = pystray.Icon(APP, icon_image(), "Goldfang", menu)
+        self.icon = pystray.Icon(APP, icon_image(), tray_tip(self.root), menu)
         threading.Thread(target=self.icon.run, daemon=True).start()
 
     def start_loop(self):
@@ -468,7 +506,7 @@ class Tray:
                 if apply_share_choice(self.root) and getattr(self, "icon", None):
                     self.notify("Goldfang", "Sharing set as you chose in game. Thank you!")
             code = run_pipeline(self.root)
-            self.last = f"{dt.datetime.now():%H:%M} {'ok' if code == 0 else 'failed (see the log)'}"
+            self.last = f"{dt.datetime.now():%H:%M} {'ok' if code == 0 else 'failed: open Goldfang for the details'}"
             save_last_run(self.root, code == 0)
             for p in check_alerts(self.root):
                 title, text = player_words(p)
@@ -477,7 +515,8 @@ class Tray:
             self.busy.release()
             threading.Thread(target=self.maybe_update, daemon=True).start()
             if getattr(self, "icon", None):
-                self.icon.title = f"Goldfang: last run {self.last}"
+                with contextlib.suppress(Exception):
+                    self.icon.title = tray_tip(self.root)
 
     def notify(self, title: str, text: str):
         # (none with "Show notifications" off: the window and the tray menu, settings' notifications = false; 2026-12-12,
@@ -499,11 +538,17 @@ class Tray:
         write_settings(self.root, s)
 
     def loop(self):
-        # a first run now when the data is stale (just set up, or the PC was off), then at :35 every hour
+        # a first run now when the data is stale (just set up, or the PC was off), then when the game saves (run_due)
+        seen = saved_stamp(self.root)
         if self.stale() and not self.stop.is_set():   # (told to stop already: Quit, or a test)
             self.run_now()
-        while not self.stop.wait(seconds_to_next_run()):
-            self.run_now()
+        while not self.stop.wait(TICK):
+            log = self.root / "work" / "pipeline.log"
+            last = log.stat().st_mtime if log.exists() else 0.0
+            stamp = saved_stamp(self.root)
+            if run_due(time.time(), last, stamp, seen):
+                seen = stamp
+                self.run_now()
 
     def stale(self, minutes: int = 50) -> bool:
         log = self.root / "work" / "pipeline.log"
@@ -621,7 +666,7 @@ def match_note(root: Path) -> tuple[str, bool]:
 DONE_DAYS = 3   # the "Done" card stays this long after setup, or till it's closed
 
 
-def done_words(root: Path) -> str:
+def done_words(root: Path, characters: int | None = None) -> str:
     """after setup, once the first update has finished: the one thing left to do in the game, till it's closed
     (2026-12-15, the companion review: setup ended on "log in to the game once", wrong with the game open, and a new
     addon folder needs the game started again, not a /reload)"""
@@ -633,10 +678,15 @@ def done_words(root: Path) -> str:
     if not at or c.get("done_seen") or time.time() - at > DONE_DAYS * 86400 or not lr.get("ok", False) \
             or int(lr.get("t") or 0) < at:
         return ""
+    # (2026-12-19, the companion review: "Done: your first plan is ready" over a red "Log in to the game once" on a
+    # fresh install: with no character read yet, the card says the one step left and there's no red line)
+    if characters == 0:
+        return ("One step left: start World of Warcraft (or close it and start it again if it's open), log in, and make sure "
+                "Goldfang is ticked in the AddOns list. This window fills in after you log out or type /reload.")
     if c.get("fresh_addon"):
-        return ("Done: your first plan is ready. Close World of Warcraft if it's open and start it again, because the game "
+        return ("Your first plan is ready. Close World of Warcraft if it's open and start it again, because the game "
                 "only finds a new addon when it starts. Then log in, and Goldfang's box shows your plan.")
-    return ("Done: your first plan is ready. In the game, type /reload, or log in if it isn't running, and Goldfang's box "
+    return ("Your first plan is ready. In the game, type /reload, or log in if it isn't running, and Goldfang's box "
             "shows your plan.")
 
 
@@ -651,12 +701,86 @@ def sync_failed(root: Path, error: str | None) -> None:
             p.write_text(json.dumps({"t": int(time.time()), "error": error[:300]}), encoding="utf-8")
 
 
+def plain_error(e: str) -> str:
+    """what went wrong in words a player can act on (2026-12-19, the companion review: raw exception text, with folder
+    paths holding the Windows user name)"""
+    e = str(e or "")
+    if "PermissionError" in e or "Access is denied" in e or "WinError 5" in e or "WinError 32" in e:
+        return "Windows wouldn't let Goldfang write there. Close the game and try again, or pick another folder in Settings."
+    if "No space left" in e or "WinError 112" in e:
+        return "The drive is full. Free up some space and click Refresh now."
+    if "FileNotFoundError" in e or "WinError 3" in e or "WinError 2" in e:
+        return "The game folder has moved or gone. Pick it again in Settings."
+    return "Click Refresh now to try again, or check the game folder in Settings."
+
+
 def sync_problem(root: Path) -> str:
     try:
         e = json.loads((root / "work" / "addon-sync.json").read_text(encoding="utf-8")).get("error")
     except (OSError, ValueError):
         return ""
-    return f"Couldn't update the Goldfang addon in your game folder ({e}). Check the folder in Setup." if e else ""
+    return f"Couldn't update the Goldfang addon in your game folder. {plain_error(e)}" if e else ""
+
+
+STALE_H = 6   # the status line turns amber with prices or the last update this many hours old
+
+
+def status_line(st: dict) -> tuple[str, str]:
+    """(level, words) for the window's status line and the tray: "bad" (a problem), "next" (setup's one step left),
+    "wait" (no update yet), "stale" (prices or the last update STALE_H+ hours old), "ok". 2026-12-19, the companion
+    review: it said "Prices and plans up to date" before any update and with prices a day old"""
+    if st.get("problem"):
+        return "bad", st["problem"]
+    if st.get("characters") == 0 and st.get("setup"):
+        return "next", "One step left: log in to the game once with Goldfang ticked in the AddOns list."
+    if not st.get("last_run"):
+        return "wait", "Getting your first prices and plan ready."
+    age_h = max(st.get("prices_age") or 0, time.time() - st["last_run"]) / 3600
+    if age_h >= STALE_H:
+        return "stale", (f"Prices are {int(age_h)} hours old. Goldfang refreshes them after you play, "
+                         "or click Refresh now.")
+    return "ok", "Prices and your plan are up to date."
+
+
+TIP_MAX = 127   # (Windows cuts a tray icon's tooltip at 127 characters)
+WINDOW, WINDOW_MIN = (980, 680), (900, 640)   # (the window: wide, with a menu on the left; 2026-12-20 redesign)
+
+
+def _coin(c) -> str:
+    c = int(c or 0)
+    return f"{c // 10000:,}g" if c >= 10000 else f"{c // 100}s"
+
+
+def tray_tip(root: Path) -> str:
+    """the tray icon's tooltip (2026-12-20, the companion review: it said only "Goldfang: last run 15:58 ok"): when the
+    last update was, and your plan now as the window shows it (addon.plan_now): the best gold an hour, the flips waiting
+    and the goal's gold to go. Lines are dropped from the end to fit Windows' limit"""
+    lr = last_run(root)
+    if not lr.get("t"):
+        head = "Goldfang: getting your first prices and plan ready"
+    elif not lr.get("ok", True):
+        head = "Goldfang: the last update didn't finish. Open Goldfang to see why"
+    else:
+        head = "Goldfang: updated " + dt.datetime.fromtimestamp(lr["t"]).strftime("%I:%M %p").lstrip("0")
+    lines = [head]
+    try:
+        p = json.loads((root / "work" / "plan_now.json").read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001  (none before the first update)
+        p = None
+    if isinstance(p, dict):
+        b = p.get("best") or {}
+        if b.get("gph"):
+            title = str(b.get("title") or "")
+            lines.append(f"Best now: {_coin(b['gph'])} an hour" + (f", {title[:48]}" if title else ""))
+        if p.get("goal"):
+            goal = str(p["goal"])[:40]
+            lines.append(f"{goal}: you have the gold" if p.get("ready") else f"{goal}: {_coin(p.get('need'))} to go"
+                         + (f", about {round(p['hours'])} hours" if p.get("hours") and p["hours"] >= 1 else ""))
+        if p.get("flips"):
+            lines.append(f"{p['flips']} flip{'s' if p['flips'] != 1 else ''} waiting")
+    while len(lines) > 1 and len("\n".join(lines)) > TIP_MAX:
+        lines.pop()
+    return "\n".join(lines)[:TIP_MAX]
 
 
 def save_last_run(root: Path, ok: bool) -> None:
@@ -760,9 +884,9 @@ def run_note(root: Path) -> str:
         return ""
     last = tail.rsplit("===== ", 1)[-1]
     if "feed download skipped" in last:
-        return "Couldn't get auction prices from the Goldfang server just now. It tries again every hour."
+        return "Couldn't get auction prices from the Goldfang server just now. It tries again on its next update."
     if "share: upload skipped" in last:
-        return "Couldn't send your shared data to the Goldfang server just now. It tries again every hour."
+        return "Couldn't send your shared data to the Goldfang server just now. It tries again on its next update."
     return ""
 
 
@@ -777,9 +901,9 @@ def player_words(p: dict) -> tuple[str, str]:
     """a watchdog alert (written for the toolkit's own scheduled task) in a player's words"""
     key = str(p.get("key", ""))
     if key == "noah":
-        return "Goldfang", "No new auction prices for a while. Goldfang keeps trying every hour."
+        return "Goldfang", "No new auction prices for a while. Goldfang keeps trying."
     if key.startswith("failing"):
-        return "Goldfang", "Goldfang couldn't update its data. It keeps trying every hour; the Discord can help if it doesn't clear."
+        return "Goldfang", "Goldfang couldn't update its data. It keeps trying; the Discord can help if it doesn't clear."
     if key == "nodb":
         return "Goldfang", "Goldfang hasn't been able to set up its data yet."
     return "Goldfang", str(p.get("text", ""))[:200]
@@ -835,6 +959,21 @@ def read_db(root: Path):
 # owner's say. 2026-12-03, for the beta (the owner: "Yes, testers get it"): on for everyone (GF_DASHBOARD=0 hides it);
 # the page stays out of the site's links and search (build_site DASHBOARD_LINKED)
 DASHBOARD = os.environ.get("GF_DASHBOARD") != "0"
+SEEN_JOIN = "seen-join.txt"   # (the newest PC join this PC's home screen was shown: Api.seen_join)
+SEEN_CLOSE = "seen-close.txt"   # (the window was closed to the tray once, and the player was told: first_close)
+CLOSE_NOTE = "Goldfang is still running in the tray and updates after you play. Its icon there opens it again."
+
+
+def first_close(root: Path, tray) -> bool:
+    """the first time the window is closed to the tray after setup, a notification says it's still running there
+    (2026-12-20, the companion review: closing it hid it with no word). True: told now"""
+    flag = Path(root) / SEEN_CLOSE
+    if flag.exists():
+        return False
+    with contextlib.suppress(OSError):
+        flag.write_text("1", encoding="utf-8")
+    tray.notify("Goldfang", CLOSE_NOTE)
+    return True
 
 
 def ours_only(fn):
@@ -897,27 +1036,47 @@ class Api:
         lr = last_run(root)
         out["last_run"] = lr.get("t")
         out["problem"] = ((lr.get("note") or "") if lr.get("ok", True)
-                          else "The last update didn't finish. Goldfang tries again every hour.")
+                          else "The last update didn't finish. Click Refresh now to try again, or Goldfang tries again "
+                               "after you next play.")
         note, serious = match_note(root)
         out["problem"] = sync_problem(root) or (note if serious else "") or out["problem"]
         out["note"] = "" if serious else note
-        out["done"] = done_words(root)
-        out["next_run"] = int(time.time() + seconds_to_next_run()) + 1   # (:35, not 12:34:59)
+        # (the latest it comes: FALLBACK_H after the last; sooner when you log out or reload in game, run_due)
+        out["next_run"] = int((lr.get("t") or time.time()) + FALLBACK_H * 3600) if lr.get("t") else None
         out["prices_age"], out["characters"] = None, None
+        region = None
         try:
             with read_db(root) as con:
                 out["characters"] = con.execute("SELECT COUNT(*) FROM addon_characters").fetchone()[0]
                 region = (con.execute("SELECT region FROM addon_characters WHERE region IS NOT NULL LIMIT 1").fetchone()
                           or [None])[0]
-                from . import slowspots   # (Goldfang's slow moments in game, the worst few: Speed.lua)
-                out["slow"] = slowspots.top(con, 3)
             at = self._feed_at(region) if region else None
             if at:
                 out["prices_age"] = max(0, int(time.time()) - at)
-            if out["characters"] == 0 and out["setup"]:
-                out["problem"] = out["problem"] or "Log in to the game once with Goldfang ticked in the AddOns list."
         except Exception:  # noqa: BLE001  (before the first run there's nothing to read)
             pass
+        # (why there are none yet, under the tile: 2026-12-20, the companion review)
+        out["prices_why"] = ("They come with the next update." if region else
+                             "Log in to the game once so Goldfang knows your region.")
+        out["done"] = done_words(root, out["characters"])
+        out["status"], out["status_text"] = status_line(out)
+        out["crash"] = last_crash(root)
+        out["plan_now"] = None   # (addon.plan_now: written by each update)
+        with contextlib.suppress(Exception):
+            out["plan_now"] = json.loads((root / "work" / "plan_now.json").read_text(encoding="utf-8"))
+        out["your_week"] = None   # (addon.your_week: written by each update, from this PC's own records)
+        with contextlib.suppress(Exception):
+            out["your_week"] = json.loads((root / "work" / "your_week.json").read_text(encoding="utf-8"))
+        if out["your_week"] is None and not busy and not getattr(self, "_week_started", False):
+            # (none written yet: a companion just updated, before its next update. 2026-12-19, the owner: "I dont see the
+            # dashboards in the app". Worked out once now, from this PC's own records)
+            self._week_started = True
+            threading.Thread(target=_fill_week, args=(root,), daemon=True, name="your week").start()
+        out["week_detail"] = None   # (report.write_weekly: the week's gold sources and best sellers, for Your week)
+        with contextlib.suppress(Exception):
+            d = json.loads((root / "work" / "week_detail.json").read_text(encoding="utf-8"))
+            if isinstance(d, dict) and time.time() - float(d.get("at") or 0) < 8 * 86400:
+                out["week_detail"] = {k: d.get(k) or [] for k in ("sources", "sellers")}
         out["reports_sent"] = len(S.state(root).get("reports_sent") or [])
         from . import updater as UP
         u = UP.load_state(root)
@@ -958,12 +1117,13 @@ class Api:
             words = {"scans": "auction prices", "sales": "auction results", "quests": "quest rewards", "kills": "mob kills",
                      "drops": "drops", "nodes": "gathering", "rates": "time per zone", "errors": "error reports",
                      "pace": "kill pace", "questtimes": "quest times", "paths": "walked routes", "places": "places found",
-                     "slow": "slow moments"}
+                     "slow": "slow moments", "week": "weeks of gold an hour by level band", "doors": "doors found",
+                     "mobs": "mob spots"}
             got = [f"{len(b.get(k) or [])} {w}" for k, w in words.items() if b.get(k)]
             if not got:
                 return "Nothing to send yet: it builds up as you play."
-            return ("The next upload would hold: " + ", ".join(got) + ".\nNever: names, accounts, chat, gold or bags. "
-                    "Only combined numbers are published.")
+            return ("The next upload would hold: " + ", ".join(got) + ".\nNever: names, accounts, chat, your gold total "
+                    "or bags. Only combined numbers are published.")
         except Exception:  # noqa: BLE001
             return "Nothing to send yet: it builds up as you play."
 
@@ -1107,6 +1267,81 @@ class Api:
         threading.Thread(target=self._tray.maybe_update, kwargs={"force": True}, daemon=True).start()
         time.sleep(0.3)
 
+    # -- Report a problem (2026-12-19, the owner: "yes do the report a problem button")
+    def _report(self, what: str) -> dict:
+        from . import share as S
+        root, st = self._root, {}
+        with contextlib.suppress(Exception):
+            st = self.state()
+        names = []
+        with contextlib.suppress(Exception):
+            with read_db(root) as con:
+                names = S._names(con)
+        with contextlib.suppress(Exception):   # (the game's account folders' names: a WoW account's own name)
+            from .paths import discover
+            ar = discover(st.get("wow_dir") or None).client / "WTF" / "Account"
+            names += [p.name for p in ar.iterdir() if p.is_dir()]
+        ctx = [f"companion {st.get('version') or _version()}, Windows {platform.release()}",
+               f"status: {st.get('status') or '?'}: {st.get('status_text') or ''}",
+               f"addon: {st.get('note') or 'matches'}", f"sharing: {'on' if st.get('share') else 'off'}",
+               f"last update: {st.get('last_run') and dt.datetime.fromtimestamp(st['last_run']).isoformat(timespec='minutes')}"]
+        crash = st.get("crash")
+        if crash:
+            ctx.append(f"crash: {crash.get('what')}")
+        for name, n in (("pipeline.log", 45), ("crash.log", 25)):
+            with contextlib.suppress(OSError):
+                lines = (root / "work" / name).read_text(encoding="utf-8", errors="replace").splitlines()[-n:]
+                if lines:
+                    ctx += [f"-- {name}"] + lines
+        return S.problem_report(what, _version(), ctx, names)
+
+    @ours_only
+    def report_preview(self, what: str = "") -> dict:
+        """what Send would send, every line of it"""
+        r = self._report(str(what or "")[:2000])
+        return {"text": "\n".join([r["what"], ""] + r["ctx"])}
+
+    @ours_only
+    def send_report(self, what: str = "") -> dict:
+        from . import share as S
+        import urllib.error
+        r = self._report(str(what or "")[:2000])
+        try:
+            S.send_problem(r, self._root)
+        except urllib.error.HTTPError as e:
+            why = ("You've sent a lot of reports today. Try again tomorrow, or post it on Discord." if e.code == 429
+                   else "Goldfang's server didn't take it. Copy the report below and post it on Discord.")
+            return {"ok": False, "msg": why, "copy": "\n".join([r["what"], ""] + r["ctx"])}
+        except Exception:  # noqa: BLE001
+            return {"ok": False, "msg": "Couldn't reach Goldfang just now. Copy the report below and post it on Discord.",
+                    "copy": "\n".join([r["what"], ""] + r["ctx"])}
+        return {"ok": True, "msg": "Sent. Thank you: reports go straight to Goldfang's author."}
+
+    # -- disk use (2026-12-19, the owner: "yes do ... disk cap")
+    @ours_only
+    def disk_use(self) -> dict:
+        """{bytes, parts: {name: bytes}}: the data folder's size, measured when asked (Settings)"""
+        parts = {}
+        for name, rel in (("database", "data/wowgold.sqlite"), ("backups", "data/backups"), ("game file copies", "work/raw"),
+                          ("price snapshots", "work/api"), ("updates", "work/updates")):
+            parts[name] = _size(self._root / rel)
+        total = _size(self._root)
+        return {"bytes": total, "parts": parts}
+
+    @ours_only
+    def free_space(self) -> dict:
+        """old copies, backups and installers removed now (as each update does), not waiting for the next update"""
+        if not self._tray.busy.acquire(blocking=False):
+            return {"ok": False, "msg": "An update is running. Try again when it's finished."}
+        try:
+            before = _size(self._root)
+            free_up(self._root)
+            freed = max(0, before - _size(self._root))
+        finally:
+            self._tray.busy.release()
+        return {"ok": True, "msg": f"Freed {_mb(freed)}." if freed >= 1_000_000 else "Nothing more to free just now.",
+                **self.disk_use()}
+
     @ours_only
     def open_data_folder(self) -> None:
         os.startfile(str(self._root))   # noqa: S606
@@ -1134,6 +1369,112 @@ class Api:
                                        f"code {d['short']} (10 minutes)."}
         return {"ok": True, "msg": f"Opened in your browser. On your phone: goldfang.gg/me.html and the code {d['short']} "
                                    "(10 minutes)."}
+
+    # your account (2026-12-19, server/dash.py): a new PC keeps your dashboard and stats, by Battle.net or a move code
+    @ours_only
+    def account_status(self) -> dict:
+        """{ok, bnet, pcs, id, joins, new_join}: new_join, a PC that joined since the newest this PC was shown (seen_join)"""
+        from . import share as S
+        try:
+            a = {"ok": True, **S.account_status(self._root)}
+        except Exception:  # noqa: BLE001
+            return {"ok": False}
+        a["new_join"] = bool(a["joins"]) and a["joins"][0]["t"] > self._seen_join()
+        return a
+
+    def _seen_join(self) -> int:
+        try:
+            return int((Path(self._root) / SEEN_JOIN).read_text(encoding="utf-8").strip() or 0)
+        except (OSError, ValueError):
+            return 0
+
+    @ours_only
+    def seen_join(self, t) -> dict:
+        """the home screen's Got it on "A PC joined your account": not shown again for that join"""
+        try:
+            t = int(t)
+            if t > self._seen_join():
+                (Path(self._root) / SEEN_JOIN).write_text(str(t), encoding="utf-8")
+        except (OSError, ValueError, TypeError):
+            return {"ok": False}
+        return {"ok": True}
+
+    @ours_only
+    def sign_in_bnet(self) -> dict:
+        """Battle.net's sign-in opened in the browser (through Goldfang's server, share.bnet_sign_in)"""
+        from . import share as S
+        import urllib.error
+        # (2026-12-19, the security review: the browser comes back here, to this PC, and this companion finishes it)
+        old = getattr(self, "_bnet_catcher", None)
+        if old:
+            old.stop()
+        try:
+            catcher = S.BnetCatcher(self._root).start()
+        except OSError:
+            return {"ok": False, "msg": "Couldn't get ready to sign in on this PC. Try again in a minute."}
+        self._bnet_catcher = catcher
+        try:
+            url = S.bnet_sign_in(self._root, port=catcher.port)
+        except urllib.error.HTTPError as e:
+            catcher.stop()
+            if e.code == 503:
+                return {"ok": False, "msg": "Signing in with Battle.net isn't ready on Goldfang's server yet. A move code "
+                                            "works meanwhile."}
+            if e.code == 429:
+                return {"ok": False, "msg": "That's a lot of sign-ins in an hour. Try again later."}
+            return {"ok": False, "msg": f"Couldn't start the sign-in just now ({e.code}). Try again in a minute."}
+        except Exception:  # noqa: BLE001
+            catcher.stop()
+            return {"ok": False, "msg": "Couldn't reach Goldfang just now. Try again in a minute."}
+        try:
+            os.startfile(url)   # noqa: S606  (Goldfang's own server, checked by share.bnet_sign_in)
+        except OSError:
+            return {"ok": True, "msg": f"Open this in your browser to sign in: {url}"}
+        return {"ok": True, "msg": "Battle.net's sign-in page opened in your browser. Sign in there, and this line "
+                                   "updates when you're done."}
+
+    @ours_only
+    def move_code(self) -> dict:
+        from . import share as S
+        try:
+            m = S.move_code(self._root)
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "msg": f"Couldn't get a move code just now ({type(e).__name__}). Try again in a minute."}
+        return {"ok": True, "code": m["code"], "msg": f"Your move code is {m['code']}. Type it into the companion on your "
+                                                      f"other PC within {m['minutes']} minutes. It works once."}
+
+    @ours_only
+    def new_key(self) -> dict:
+        """a new key for this install (share.rotate_token; 2026-12-20, the security review's L3): a copy of the old one
+        stops working, and every dashboard login of the account ends. Same install and account, so nothing is lost"""
+        from . import share as S
+        try:
+            S.rotate_token(self._root)
+        except Exception:  # noqa: BLE001
+            return {"ok": False, "msg": "Couldn't reach Goldfang just now, so nothing changed. Try again in a minute."}
+        return {"ok": True, "msg": "Done. This PC has a new key, and the old one no longer works anywhere. Every browser "
+                                   "is logged out of your dashboard: open it again from here. If a PC you don't know is "
+                                   "in your account, remove it in My dashboard under Your PCs."}
+
+    @ours_only
+    def move_here(self, code: str) -> dict:
+        from . import share as S
+        import urllib.error
+        try:
+            r = S.move_here(str(code or "")[:20], self._root)
+        except urllib.error.HTTPError as e:
+            if e.code == 403:
+                return {"ok": False, "msg": "That code isn't right, or it's more than 30 minutes old. Make a new one on "
+                                            "your other PC."}
+            if e.code == 429:
+                return {"ok": False, "msg": "Too many wrong codes. Try again in an hour."}
+            return {"ok": False, "msg": f"Couldn't move just now ({e.code}). Try again in a minute."}
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "msg": f"Couldn't reach Goldfang just now ({type(e).__name__}). Try again in a minute."}
+        if not r["joined"]:
+            return {"ok": True, "msg": "This PC was already in that account. Nothing changed."}
+        return {"ok": True, "msg": "Done. This PC is now in the same account as your other PC, so your dashboard shows "
+                                   "both and your stats carry on."}
 
     @ours_only
     def quit(self) -> None:
@@ -1209,7 +1550,10 @@ def run_app(root: Path, show: bool, updated: bool = False) -> bool:
     api = Api(root, tray)
     guard_bridge(api)
     first = not setup_done(root)
-    w = webview.create_window("Goldfang", url=str(page), js_api=api, width=500, height=640, resizable=False,
+    # (2026-12-20, the owner: "not keen on having to scroll for everything": a wide window with a menu on the left and
+    # pages that fit it, no smaller than 900 x 640)
+    w = webview.create_window("Goldfang", url=str(page), js_api=api, width=WINDOW[0], height=WINDOW[1], resizable=True,
+                              min_size=WINDOW_MIN,
                               hidden=not (show or first), background_color="#070505")
     api._window, tray.window = w, w
 
@@ -1218,6 +1562,7 @@ def run_app(root: Path, show: bool, updated: bool = False) -> bool:
             tray.quit(from_window=True)
             return True
         w.hide()   # (closed: it keeps running by the clock)
+        first_close(root, tray)
         return False
     w.events.closing += closing
 
@@ -1330,6 +1675,104 @@ def selftest(out: Path) -> dict:
     return res
 
 
+def _fill_week(root: Path) -> None:
+    """work/your_week.json from this PC's own records, when no update has written it yet (no level-band comparison:
+    that comes with the next update)"""
+    with contextlib.suppress(Exception):
+        from . import addon as W
+        p = root / "work" / "your_week.json"
+        if p.exists():
+            return
+        with read_db(root) as con:
+            W.write_your_week(root, con, {})
+
+
+# ---------------------------------------------------------------------------- disk use
+def _size(p: Path) -> int:
+    try:
+        if p.is_file():
+            return p.stat().st_size
+        return sum(f.stat().st_size for f in p.rglob("*") if f.is_file())
+    except OSError:
+        return 0
+
+
+def _mb(n: int) -> str:
+    return f"{n / 1e9:.1f} GB" if n >= 1e9 else f"{max(1, round(n / 1e6))} MB"
+
+
+def free_up(root: Path) -> None:
+    """what each update prunes, now: game file copies past keep_raw_days, backups past keep_backups, price snapshots past
+    keep_api_raw_days, and installers already installed (2026-12-19, the companion review: 4.9 GB here)"""
+    from .pipeline import load_config, prune_snapshots
+    from .backup import prune as prune_backups
+    cfg = load_config(root)
+    with contextlib.suppress(Exception):
+        prune_snapshots(root / cfg["raw_dir"], int(cfg["keep_raw_days"]))
+    with contextlib.suppress(Exception):
+        prune_snapshots(root / cfg["api_raw_dir"], int(cfg["keep_api_raw_days"]))
+    with contextlib.suppress(Exception):
+        prune_backups(root / cfg["backup_dir"], int(cfg["keep_backups"]))
+    for p in (root / "work" / "updates").glob("GoldfangCompanionSetup-*.exe"):
+        with contextlib.suppress(Exception):
+            from .updater import newer
+            if not newer(p.stem.split("-", 1)[1], _version()):   # (installed already, or older)
+                p.unlink()
+
+
+# ---------------------------------------------------------------------------- the crash log
+# (2026-12-19, the owner approved a crash log for the companion): an error nothing caught, in the window's code, a
+# background thread or at the start, written with its full traceback to work/crash.log in the data folder (kept on
+# this PC, never sent; the newest CRASH_MAX bytes kept). The window says so for CRASH_DAYS after, with where the file is
+CRASH_MAX, CRASH_DAYS = 200_000, 3
+
+
+def note_crash(root: Path, exc_type, exc, tb, where: str = "") -> None:
+    with contextlib.suppress(Exception):
+        p = root / "work" / "crash.log"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        text = "".join(traceback.format_exception(exc_type, exc, tb))
+        entry = f"== {dt.datetime.now().isoformat(timespec='seconds')} {_version()} {where}\n{text}\n"
+        old = p.read_text(encoding="utf-8", errors="replace") if p.exists() else ""
+        keep = old + entry
+        if len(keep) > CRASH_MAX:
+            keep = keep[-CRASH_MAX:]
+            if "\n== " in keep:   # (cut at an entry's start, not mid-traceback)
+                keep = keep[keep.index("\n== ") + 1:]
+        p.write_text(keep, encoding="utf-8")
+
+
+def install_crash_log(root: Path) -> None:
+    before = sys.excepthook
+
+    def hook(t, e, tb):
+        note_crash(root, t, e, tb, "main")
+        before(t, e, tb)
+    sys.excepthook = hook
+    threading.excepthook = lambda a: note_crash(root, a.exc_type, a.exc_value, a.exc_traceback,
+                                                f"thread {getattr(a.thread, 'name', '?')}")
+
+
+def last_crash(root: Path, now: float | None = None) -> dict | None:
+    """{t, what} of the newest crash within CRASH_DAYS (what: the error's own line), or None"""
+    try:
+        text = (root / "work" / "crash.log").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    i = text.rfind("== ")
+    if i < 0:
+        return None
+    head, _, body = text[i + 3:].partition("\n")
+    try:
+        t = dt.datetime.fromisoformat(head.split()[0]).timestamp()
+    except (ValueError, IndexError):
+        return None
+    if (now or time.time()) - t > CRASH_DAYS * 86400:
+        return None
+    lines = [ln for ln in body.splitlines() if ln.strip()]
+    return {"t": int(t), "what": (lines[-1] if lines else "")[:160]}
+
+
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:1] == ["--selftest"]:
@@ -1341,6 +1784,7 @@ def main(argv=None) -> int:
         return run_pipeline(root, argv[1:])
     root = home()
     root.mkdir(parents=True, exist_ok=True)
+    install_crash_log(root)
     app_identity()
     if not single_instance():
         # (already running: ask it to show its window, unless this is the start-with-Windows one)

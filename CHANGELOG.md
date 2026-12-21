@@ -1,5 +1,158 @@
 # Changelog
 
+## 0.29.116 (unreleased)
+
+### Changed
+- Crafting Make steps count to a skill target: "Make Heavy Bronze Mace until 147 (about 6)", done when your skill gets there. The "about" is the average from each point's chance at the recipe's color (orange a point a craft, yellow less as it nears gray), from the yellow and gray levels the companion now sends with each step; past it, "1 more, a chance each time" and the mats of one more craft at a time. The skill-up header and the "with more gold" rows say the same
+- A crafting stretch keeps the recipes it started with until you're past it: the batches your gold share buys all come from them, and the plan's "Changed:" note shows when the next stretch starts. It gives way after a week, or when a mat it buys on the AH has no price and you hold none
+- The skill-up panel sits clear of the profession tabs down the window's right side (50 at least, past any of the window's frames that stick out)
+
+### Added
+- The AH Buy tab keeps a note of what it found each time it builds its list (saved data, buyLook), to look into a Buy tab left empty beside the Crafting tab's "on Buy tab"
+
+## 0.29.115 (2026-12-20)
+
+### Fixed
+- Skill-up batch: crafts made at your rank came off only the Make step; the mats, the header ("mats for all N") and the Post step still counted the whole batch, so a mace made and posted was still listed to post. They now count what's left: the Make step says "(1 of 2 made)", the Post step lists the crafts still to make and the batch's made ones you still hold, the header says "mats for the last N"
+- The Smelt step listed bars, not casts: "Bronze Bar x58" was 29 casts of Smelt Bronze. A recipe that makes more than one now gives its casts first ("Bronze Bar: 29 smelts, makes 58")
+
+## 0.29.114 (2026-12-20)
+
+### Fixed
+- A quest started by an item whose drop needs an earlier quest was offered without it: the guide sent you to the Rustmaul Digsite to farm a Cracked Silithid Carapace (Parts of the Swarm) before The Swarm Grows, when it can't drop. The quest data keeps that quest in its summary's field 34; it's now read as one of the quests needed first (questdb.pre_lists), so the guide holds the step until it's done. 8 quests have it, all item-started. The full route's play-through is unchanged for all eight races
+
+## 0.29.113 (2026-12-20)
+
+### Added
+- The companion's Your week page lists where your gold came from and your best sellers, from the weekly report (report.build detail, work/week_detail.json, shown while under 8 days old)
+
+### Changed
+- The companion window is redesigned: 980 x 680 (no smaller than 900 x 640) with a menu on the left and one page each for Overview, Your week, Sharing, Account, Updates, Settings and Help, each fitting the window; rounded cards, sentence-case labels and switches; the first-run steps restyled to match
+- The Post tab names a post of gear sold in versions by the version in your bags ("Robust Girdle of Arcane Protection"), before and after its search, and its row's tooltip is that version's (AH.lua postName; UI rows take an itemLink)
+
+### Fixed
+- Items Blizzard's item API doesn't know took their name from the quest data, which names some random-suffix items after one version: item 15120 read "Robust Girdle of the Tiger" everywhere. The suffix now comes off for items sold in versions (your own snapshots or any house in the price feed), and the names are put right each update (base_names; 1,556 items on one player's data)
+
+## 0.29.112 (2026-12-20): choosing a profession
+
+### Added
+- Details > Crafting, "Choosing a profession": every crafting profession, Cooking and First Aid from 1 to 300 on your house's prices, with the gold it needs along the way, what it costs once the products sell, what buying everything and vendoring would cost, the biggest buys and the best earner at the top (profplan.compare, kept 12 hours in prof_compare; open by itself for a character with no crafting profession)
+- The companion carries its own copy of the recipe data tables (GPL-3.0-or-later, credited in CREDITS.md) and reads it when the addon they come from isn't installed
+
+### Changed
+- A profession climb can learn a recipe no trainer teaches by buying its recipe item, from a vendor (its price; not the other faction's vendor recipes) or on the AH (listed, or 0.5+ sold a day in the region); the step and the climb's recipe row say which and where
+- A recipe on a cooldown over 10 minutes (transmutes, Mooncloth) isn't used to climb; as an earner its weekly count is capped by the cooldown
+
+### Fixed
+- Without one particular recipe addon installed, the companion had no recipe data: no profession climb, no skill-up panel, no vendor prices for crafting or vendor flips
+
+## 0.29.111 (2026-12-20): a plan in the tray, a new key, built from the lock
+
+### Added
+- The tray icon's tooltip shows the last update's time and your plan now: the best gold an hour, the goal's gold to go and the flips waiting (companion.tray_tip, within Windows' 127 characters)
+- Settings, Your account: "Get a new key" gives this PC a new token (share.rotate_token); a copy of the old one stops working and every dashboard login ends
+
+### Changed
+- Releases are built in .venv-build, made from requirements-build.lock with every file checked by hash (tools/build_env.py); the build refuses anything else, and publishing refuses an installer without its note (dist/build-env-<v>.json)
+- First run: step 1 says what the companion does, Finish says "Installing the addon…" while it works, the folder note isn't red before the player acts, "Auction prices: none yet" says why (Api.state prices_why), and the first close to the tray says Goldfang is still running there (companion.first_close)
+- The price feed check also judges each house, and each item seen in 5 or more houses, between feeds 6 hours apart or less (feed_shift ITEM_LIMIT 5x, ITEM_MIN_HOUSES, ITEM_HOURS; on the share server and in the companion); measured on 48 hours of the producer's hourly snapshots, US and EU, it holds back nothing real. A held feed is taken only when a newer feed agrees with it
+- The share server forgets a PC not heard from in a year: every row it shared, its leaderboard name, then its account if empty (app.forget_gone; a blocked PC's id stays)
+
+### Fixed
+- Game text no longer says prices come in every hour (the companion runs after each play session since 0.29.105): the pages shown without the companion, its link window, the Gold page, Flips, crafting, Report a problem, and the tour's last page in all five translations
+- A dashboard link (#c=) for another account than the one logged in asks first, naming that account's PCs
+- A guild member's part of the guild goal counts up to 2 shares (was 10)
+- A party member's gold race total can't rise faster than about 400g an hour (an edited copy could claim 99,999g)
+
+## 0.29.110 (2026-12-20): safer accounts
+
+### Added
+- A PC that joins your account (a move code or Battle.net sign-in) is shown: a card on the companion's home screen once ("That was me" / "See my PCs"), a line in Settings, Your account, and a notice at the top of the dashboard, for 30 days (dash.account_joins, kept 90 days)
+
+### Changed
+- The admin page has its own login, made only by its own Battle.net sign-in and good for 4 hours (dash.ADMIN_SECS); a dashboard session, a phone's included, no longer opens it
+- The dashboard makes a move code only within 10 minutes of logging in (dash.MOVE_FRESH_SECS); the companion makes them any time
+- Each update manifest is signed for its track ("stable", "early"), and the companion refuses one served from the other track's file
+
+### Fixed
+- The share server unpacked an uploaded price feed (and the last and held ones) with no size cap: now 150 MB (_feed_json)
+- The companion would unpack a price feed up to 300 MB: now 60 MB (pricefeed.FEED_UNPACKED)
+- Download counts could be pushed up by one address: each address counts once a day per file (keyed hashes, today only)
+- The Blizzard API keys were saved with setx, whose command line other programs can read: written to HKCU\Environment
+- The sharing line was built with innerHTML: text nodes now
+
+## 0.29.109 (2026-12-20): a readable weekly report, less download traffic
+
+### Changed
+- The weekly report: column names in plain words (report.COLUMNS), the price source named as Blizzard's auction house data, no route data for the author (Guide trouble spots), no exception text; opened from "Open the full weekly report" under Your week (the home screen's Weekly review button removed)
+- The price feed: asked for at most every 30 minutes (pricefeed.FETCH_EVERY) and with the held feed's ETag; an unchanged feed is a 304 with no body (was 2.7 MB at every update)
+- Walked paths shared: the 20,000 most walked (share.MAX_SHARED_PATHS); the share server keeps no more per install
+
+### Fixed
+- The weekly report counted down to a raid unlock already past ("Days to raid unlock -10")
+- The weekly report's Newly profitable listed crafts at a loss at today's prices
+
+### Server
+- The nightly backup is gzip-compressed, 7 kept (was 14 uncompressed)
+
+## 0.29.108 (2026-12-19): Report a problem in the companion, a disk cap
+
+### Added
+- Report a problem in the companion (Settings, and Report this beside a problem the window shows): the player's words with the companion's version, Windows version, what the window says and the newest pipeline.log and crash.log lines; character and game account names, folder paths, the Windows user name and e-mail addresses taken out (share.clean_error); every line shown before Send; sent to /v1/report as a report written in game; when it can't be sent, the text to post on Discord
+- Settings shows the data folder's size by part, with Free up space now (companion.free_up: what each update prunes, now; not during an update)
+
+### Changed
+- The disk cap: copies of the game's saved files kept 7 days (was 30) and database backups 3 (was 7); a lower keep takes effect the same day (backup.prune); installers already installed are removed
+
+### Fixed
+- Your week was empty after the companion updated until its next update ran: it's worked out once when the window first looks
+- Your week's chart left out loot picked up after midnight in a session that started the day before (share.days_earned, shared with the ranked days)
+
+## 0.29.107 (2026-12-19): Your week in the companion, remove a PC, a safer Battle.net sign-in
+
+### Added
+- Your week on the companion's main screen (addon.your_week, work/your_week.json): gold earned out in the world (share.week_stats), hours, quests turned in, auction gold and each of the last 14 days' gold, from this PC's own records so it shows with sharing off; where your gold an hour sits in your level band only with 10+ players in it (COMPARE_SHOW_PLAYERS)
+- Remove a PC from your account (the dashboard's Your PCs, asked twice; POST /v1/me/pcs): the PC moves to an account of its own and keeps working, the account's other dashboard sessions, logins and move codes end; never the last PC. The companion shows its own PC's id under Settings, Your account
+- A price feed far off the last one is held back, on the share server (409, kept under held/ with why) and in the companion (data/prices-<region>.held.json.gz): prices 3 times off across auction houses, half the houses or 70% of the item prices gone; the next feed agreeing with the held one is taken, the author can force one (?force=1); the admin page shows it
+
+### Changed
+- Battle.net sign-in from the companion is finished by the companion on the same PC (security review, high): it listens on 127.0.0.1 (share.BnetCatcher), the server sends the browser there with a one-time claim, and only the install that started the sign-in can hand it in (/v1/bnet/claim). /v1/bnet/back checks the sign-in is the server's own before asking Blizzard. A 0.29.106 companion is told to update or use a move code
+- The companion's status line comes from the facts (companion.status_line): waiting for the first update, amber with prices or the last update 6+ hours old, setup's one step left; the tray says the same on a failure
+- The companion window: no slow moments line (the owner), the Characters tile gone, a 64 px header, resizable (no smaller than 500x640), times with their day and no leading zero, "Best way to make gold", hours of play in whole hours, the flips tile says where they are
+
+### Fixed
+- A fresh install's card said "Done: your first plan is ready" over a red "Log in to the game once": now the one step left, and no red line
+- Errors showed exception text and folder paths with the Windows user name, and sent players to a Setup screen that no longer exists: plain words now (companion.plain_error)
+- The sharing preview said gold is never sent: it counts every kind now (weeks of gold an hour by level band, doors, mob spots) and says no gold total
+- Settings rebuilt its sharing boxes every 4 seconds (keyboard focus and clicks lost); text couldn't be selected (the move code, error lines); Get beta builds opened a box off screen; Back scrolled away; links weren't reachable by keyboard
+- The in-game "connected" line and the player guide said prices update every hour
+- The price feed's upload named urllib.error before importing it, so a region that failed raised UnboundLocalError
+
+## 0.29.106 (2026-12-19): a new PC keeps your stats
+
+### Added
+- Sign in with Battle.net (the companion's Settings, Your account; the dashboard's login): Blizzard's authorization code flow through the share server (/v1/bnet/begin, /v1/bnet/go, /v1/bnet/back), the browser that started it marked by a 10-minute cookie. A Battle.net account already signed in brings a new PC's install into its account (dashboard and stats with it); the server keeps only a keyed hash of the account's number (dash.account_bnet), never the BattleTag or e-mail, and the access token is used once
+- Move codes (/v1/move/start from the companion, /v1/me/move from the dashboard, /v1/move typed into the new PC's companion): 8 characters, once, 30 minutes, wrong ones counted with wrong login codes
+- The dashboard logs in with Battle.net (once a companion has signed in with it) and makes move codes; it says whether the account has Battle.net
+- server/deploy: bnet.conf reads the price feed's Blizzard client (/etc/goldfang/blizzard.env); its redirect URL is added in Blizzard's API Access tool
+
+## 0.29.105 (2026-12-19): each version's price, updates after you play, quicker solo routes
+
+### Added
+- Each version's price: the snapshots keep each item's listings by version (its bonus ids, ah_variant_stats), the feed carries a version's 7-day median once seen 3 times (varFields, per-house vars), Prices.lua carries them (ns.priceVars), tooltips show This version first (or that the price is for all versions), and the Post tab searches, posts and floors gear by its own version (ns.VersionScale)
+- The companion runs once the game saves (Goldfang.lua in any account's SavedVariables newer than the last run, after 20 s, at most every 10 minutes) and every 2 hours otherwise, not each hour all day
+- Your plan now in the companion's window (addon.plan_now, work/plan_now.json): the best gold an hour the plan rates do or consider, flips waiting, and the gold and hours to the goal at your measured pace
+- A crash log (work/crash.log, kept on the PC, the newest 200 KB): errors nothing caught, in the main thread or any other, with their tracebacks; the window says so for 3 days
+- The share server can give an install a new token (/v1/token/rotate, share.rotate_token): the old one refused, every dashboard session and unused login of its account ended. No button yet: it comes with the Battle.net login (the owner, 2026-12-19: a real login, so a new PC keeps your stats)
+- Daily download counts per goldfang.gg file (/v1/dl/<file>, dl_days: day, file, count only; --downloads); the site's buttons go through it once the server answers there
+- The build server installs only hash-checked packages (requirements-build.lock, tools/lock_build.py) and an Inno Setup signed by its maker (security review M4)
+
+### Changed
+- The solo routes (group quests off) are the overnight route search's (work/opt/opt2.py: moved and joined zone visits, a few slow quests left out, kept only when no race of the side was slower): replayed on 0.29.105's data for all 56 race and class pairs, every one quicker to 60 (Alliance 0.1 to 2.7 h, mean 1.25 h; Horde 0.7 to 4.0 h, mean 2.62 h). The grouped routes stay: the search's were slower for 17 pairs
+
+### Fixed
+- The profession window read every recipe on each list update (TRADE_SKILL_LIST_UPDATE fires often while it's open): it reads once per open and on a real change, and asks only for recipes it doesn't know yet
+
 ## 0.29.104 (2026-12-18): no whole passes in a frame
 
 ### Fixed

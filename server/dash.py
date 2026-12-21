@@ -3,8 +3,12 @@ their data? That way it incentivizes users to use the companion"; then "yes go w
 
 Logging in takes no password and no e-mail: the companion, which holds its install's token, asks for a one-time login
 (login_start) and opens the site with it, or shows its short code to type on a phone; the site swaps either for a session
-(login) that lasts SESSION_DAYS. Only hashes of the codes and sessions are kept. An account is a set of installs (one
-for now; more PCs linked later, and a Battle.net login could be another way into the same account).
+(login) that lasts SESSION_DAYS. Only hashes of the codes and sessions are kept. An account is a set of installs.
+
+Two ways bring a new PC's install into an account (2026-12-19, the owner: "I think it's better to just do a login, what if
+they get a new pc but want to keep their stats?"): signing in with Battle.net (bnet_*: Blizzard's own login; the server
+keeps a keyed hash of the Battle.net account's number, never its BattleTag or e-mail), and a move code (move_*: the old
+PC's companion, or the dashboard, shows a code that the new PC's companion types in once).
 
 The dashboard (me) shows what your installs already share, beside what everyone's do (the region's published file: the
 trust-weighted medians). The one thing kept for it (2026-12-03, the owner: "Dashboard is very weak ... even just more
@@ -50,7 +54,47 @@ CREATE TABLE IF NOT EXISTS login_fails (ip_hash TEXT, t INTEGER);
 CREATE INDEX IF NOT EXISTS login_fails_ip ON login_fails (ip_hash, t);
 CREATE TABLE IF NOT EXISTS login_log (account TEXT, t INTEGER);
 CREATE INDEX IF NOT EXISTS login_log_account ON login_log (account, t);
+-- a Battle.net account's keyed hash -> the Goldfang account it signs in to (2026-12-19)
+CREATE TABLE IF NOT EXISTS account_bnet (bnet_hash TEXT PRIMARY KEY, account TEXT NOT NULL, linked INTEGER) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS account_bnet_account ON account_bnet (account);
+-- a Battle.net sign-in under way: the install it's for ('' for the dashboard's), the browser's address hash, 10 minutes
+CREATE TABLE IF NOT EXISTS bnet_states (state_hash TEXT PRIMARY KEY, install TEXT NOT NULL, ip_hash TEXT, made INTEGER,
+                                        expires INTEGER) WITHOUT ROWID;
+-- a companion's sign-in under way (2026-12-19, the security review: a sign-in link sent to someone else joined the
+-- sender's PC to their account): the port its companion listens on, on 127.0.0.1. Back from Blizzard, the browser goes
+-- there with a one-time claim, and only that same install's companion can use it (bnet_claim)
+CREATE TABLE IF NOT EXISTS bnet_pending (state_hash TEXT PRIMARY KEY, install TEXT NOT NULL, port INTEGER NOT NULL,
+                                         claim_hash TEXT, bnet_hash TEXT, expires INTEGER) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS bnet_pending_claim ON bnet_pending (claim_hash);
+-- move codes: an account's, typed once into a new PC's companion within MOVE_SECS
+CREATE TABLE IF NOT EXISTS moves (code_hash TEXT PRIMARY KEY, account TEXT NOT NULL, made INTEGER, expires INTEGER) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS move_log (account TEXT, t INTEGER);
+-- what the admin page changed (2026-12-19, the admin dashboard): when, by which account, what. Kept a year
+CREATE TABLE IF NOT EXISTS admin_log (t INTEGER, account TEXT, action TEXT, detail TEXT);
+CREATE INDEX IF NOT EXISTS admin_log_t ON admin_log (t);
+-- a PC that joined an account (2026-12-20, the security review: a join was silent, so a PC brought in with a stolen
+-- session stayed unnoticed): the dashboard and every companion of the account say so for JOINS_DAYS
+CREATE TABLE IF NOT EXISTS account_joins (account TEXT NOT NULL, install TEXT NOT NULL, t INTEGER, how TEXT);
+CREATE INDEX IF NOT EXISTS account_joins_account ON account_joins (account, t);
 """
+
+
+def migrate(c) -> None:
+    """columns added since the tables were made (2026-12-20, the security review): a login and a session made by the
+    admin page's own Battle.net sign-in are marked admin"""
+    for t in ("logins", "sessions"):
+        if "admin" not in {r[1] for r in c.execute(f"PRAGMA table_info({t})")}:
+            c.execute(f"ALTER TABLE {t} ADD COLUMN admin INTEGER DEFAULT 0")
+
+STATE_SECS = 600              # a Battle.net sign-in must come back within this long
+MAX_STATES_HOUR = 12          # Battle.net sign-ins an install, or a browser's address, may start in an hour
+MOVE_SECS = 1800              # a move code lasts this long
+MAX_MOVES_HOUR = 6            # move codes an account may ask for in an hour
+# (2026-12-20, the security review: owner rights rode on every 30-day dashboard session, a phone's included, and a
+# session alone made move codes, so whoever held one could join their own PC to the account for good)
+ADMIN_SECS = 4 * 3600         # an admin session (the admin page's own Battle.net sign-in) lasts this long
+MOVE_FRESH_SECS = 600         # the dashboard makes a move code only in a session this new (the companion's always)
+JOINS_DAYS = 30               # a PC that joined is shown this long
 
 
 def _h(s: str, key: bytes | None = None) -> str:
@@ -91,7 +135,8 @@ def login_start(c, install: str, now: int, key: bytes | None = None) -> tuple[in
         return 429, {"error": "too many logins just now: try again in a while"}
     c.execute("INSERT INTO login_log VALUES (?,?)", (account, now))
     code, short = secrets.token_urlsafe(32), _short()
-    c.execute("INSERT INTO logins VALUES (?,?,?,?,?)", (_h(code, key), _h(short, key), account, now, now + LOGIN_SECS))
+    c.execute("INSERT INTO logins (code_hash, short_hash, account, made, expires) VALUES (?,?,?,?,?)",
+              (_h(code, key), _h(short, key), account, now, now + LOGIN_SECS))
     return 200, {"ok": True, "code": code, "short": short[:4] + "-" + short[4:], "expires": LOGIN_SECS}
 
 
@@ -118,11 +163,11 @@ def login(c, body: bytes, ip_h: str, now: int, net_h: str = "", key: bytes | Non
     row = None
     blocked = _too_many(c, ip_h, net_h, now)
     if isinstance(code, str) and 20 <= len(code) <= 100:
-        row = c.execute("SELECT code_hash, account, expires FROM logins WHERE code_hash=?", (_h(code, key),)).fetchone()
+        row = c.execute("SELECT code_hash, account, expires, admin FROM logins WHERE code_hash=?", (_h(code, key),)).fetchone()
     elif isinstance(short, str) and len(short) <= 20 and not blocked:   # (past the limit, no more guessing short codes)
         s = _norm_short(short)
         if len(s) == SHORT_LEN:
-            row = c.execute("SELECT code_hash, account, expires FROM logins WHERE short_hash=?", (_h(s, key),)).fetchone()
+            row = c.execute("SELECT code_hash, account, expires, admin FROM logins WHERE short_hash=?", (_h(s, key),)).fetchone()
     if not row or row[2] < now:
         if blocked:
             return 429, {"error": "too many wrong codes: try again in an hour"}
@@ -134,12 +179,15 @@ def login(c, body: bytes, ip_h: str, now: int, net_h: str = "", key: bytes | Non
     c.execute("DELETE FROM logins WHERE code_hash=?", (row[0],))   # (once)
     session = secrets.token_urlsafe(32)
     sid = _h(session, key)
-    c.execute("INSERT INTO sessions VALUES (?,?,?,?)", (sid, row[1], now, now + SESSION_DAYS * 86400))
+    admin = 1 if row[3] else 0
+    life = ADMIN_SECS if admin else SESSION_DAYS * 86400
+    c.execute("INSERT INTO sessions (sid_hash, account, created, expires, admin) VALUES (?,?,?,?,?)",
+              (sid, row[1], now, now + life, admin))
     # (the oldest sessions go past MAX_SESSIONS; never the one just made: 2026-12-02, the security review, a tie on the
     # second took it)
     c.execute("DELETE FROM sessions WHERE account=? AND sid_hash != ? AND sid_hash NOT IN (SELECT sid_hash FROM sessions "
               "WHERE account=? AND sid_hash != ? ORDER BY created DESC LIMIT ?)", (row[1], sid, row[1], sid, MAX_SESSIONS - 1))
-    return 200, {"ok": True, "session": session, "expires": SESSION_DAYS * 86400}
+    return 200, {"ok": True, "session": session, "expires": life, **({"admin": True} if admin else {})}
 
 
 def _bearer(auth: str) -> str | None:
@@ -156,6 +204,15 @@ def session_account(c, auth: str, now: int, key: bytes | None = None) -> str | N
         return None
     row = c.execute("SELECT account, expires FROM sessions WHERE sid_hash=?", (_h(sid, key),)).fetchone()
     return row[0] if row and row[1] >= now else None
+
+
+def session_row(c, auth: str, now: int, key: bytes | None = None) -> tuple[str, int, bool] | None:
+    """(account, created, admin) of a live "Authorization: Bearer <session>" header's session, or None"""
+    sid = _bearer(auth)
+    if not sid:
+        return None
+    row = c.execute("SELECT account, created, expires, admin FROM sessions WHERE sid_hash=?", (_h(sid, key),)).fetchone()
+    return (row[0], int(row[1] or 0), bool(row[3])) if row and row[2] >= now else None
 
 
 ADMINS_KEY = "admins"   # meta: the installs whose accounts may open the admin page (JSON list; --admin adds one)
@@ -180,6 +237,231 @@ def is_admin(c, account: str | None) -> bool:
                                 c.execute("SELECT install FROM account_installs WHERE account=?", (account,)))
 
 
+def admin_session(c, auth: str, now: int, key: bytes | None = None) -> tuple[int, str | None]:
+    """(status, account) for the admin page: 200 and the account for an admin session (made by the admin page's own
+    Battle.net sign-in, ADMIN_SECS) of an account the author marked; 401 no live session; 403 a dashboard session (it
+    must sign in on the admin page) or not the author"""
+    row = session_row(c, auth, now, key)
+    if not row:
+        return 401, None
+    account, _, admin = row
+    if not admin or not is_admin(c, account):
+        return 403, account
+    return 200, account
+
+
+def admin_note(c, account: str, action: str, detail: str, now: int) -> None:
+    """one change made from the admin page, for its log"""
+    c.execute("INSERT INTO admin_log VALUES (?,?,?,?)", (now, account, action[:40], str(detail)[:300]))
+
+
+ADMIN_MARK = "#admin"   # a Battle.net sign-in started on the admin page (bnet_states.install): back to admin.html
+
+
+# ---------------------------------------------------------------------- a new PC: Battle.net and move codes (2026-12-19)
+def bnet_hash(bnet_id, key: bytes | None) -> str:
+    """the Battle.net account's number, keyed (the number itself is never kept)"""
+    return _h("bnet:" + str(int(bnet_id)), key)
+
+
+def bnet_start(c, install: str, ip_h: str, now: int, key: bytes | None = None) -> tuple[int, dict]:
+    """a Battle.net sign-in starting: {state} for the install the caller has checked, or for the dashboard (install
+    ''), limited to MAX_STATES_HOUR an install or an address"""
+    if install and install != ADMIN_MARK:
+        n = c.execute("SELECT COUNT(*) FROM bnet_states WHERE install=? AND made > ?", (install, now - 3600)).fetchone()[0]
+    else:   # (the dashboard's and the admin page's: by address)
+        n = c.execute("SELECT COUNT(*) FROM bnet_states WHERE install IN ('', ?) AND ip_hash=? AND made > ?",
+                      (ADMIN_MARK, ip_h, now - 3600)).fetchone()[0] if ip_h else 0
+    if n >= MAX_STATES_HOUR:
+        return 429, {"error": "too many sign-ins just now: try again in a while"}
+    state = secrets.token_urlsafe(24)
+    c.execute("INSERT INTO bnet_states VALUES (?,?,?,?,?)", (_h(state, key), install, ip_h, now, now + STATE_SECS))
+    return 200, {"ok": True, "state": state}
+
+
+def bnet_state(c, state: str, now: int, key: bytes | None = None) -> str | None:
+    """the install a sign-in under way is for ('' the dashboard's), used up; None if unknown or too old"""
+    if not isinstance(state, str) or not 20 <= len(state) <= 100:
+        return None
+    h = _h(state, key)
+    row = c.execute("SELECT install, expires FROM bnet_states WHERE state_hash=? AND expires >= 0", (h,)).fetchone()
+    if not row:
+        return None
+    c.execute("UPDATE bnet_states SET expires=-1 WHERE state_hash=?", (h,))   # (once; the row stays for the hour's count)
+    return row[0] if row[1] >= now else None
+
+
+def _join(c, install: str, account: str, now: int, how: str = "") -> bool:
+    """the install moved into `account` (True if it moved), noted for the account's PCs to see (account_joins). Its old
+    account, left with no install and no Battle.net, goes with its sessions"""
+    old = account_of(c, install, now)
+    if old == account:
+        return False
+    c.execute("UPDATE account_installs SET account=?, linked=? WHERE install=?", (account, now, install))
+    c.execute("INSERT INTO account_joins VALUES (?,?,?,?)", (account, install, now, how[:10]))
+    if not c.execute("SELECT 1 FROM account_installs WHERE account=?", (old,)).fetchone():
+        c.execute("UPDATE account_bnet SET account=? WHERE account=?", (account, old))   # (its Battle.net comes along)
+        for t in ("sessions", "logins", "moves"):
+            c.execute(f"DELETE FROM {t} WHERE account=?", (old,))
+        c.execute("DELETE FROM accounts WHERE account=?", (old,))
+    return True
+
+
+CLAIM_SECS = 120   # the browser, back from Blizzard, has this long to hand its claim to the companion
+
+
+def bnet_pending_start(c, state: str, install: str, port: int, now: int, key: bytes | None = None) -> None:
+    c.execute("INSERT OR REPLACE INTO bnet_pending VALUES (?,?,?,?,?,?)",
+              (_h(state, key), install, int(port), None, None, now + STATE_SECS))
+
+
+def bnet_pending_back(c, state: str, install: str, bnet_id, now: int, key: bytes | None = None) -> dict | None:
+    """a companion's sign-in back from Blizzard (its state already used up by bnet_state): {port, claim} for the
+    browser to take to the companion on 127.0.0.1, or None when none was started for this install"""
+    sh = _h(state, key)
+    row = c.execute("SELECT install, port FROM bnet_pending WHERE state_hash=?", (sh,)).fetchone()
+    if not row or row[0] != install:
+        return None
+    claim = secrets.token_urlsafe(24)
+    c.execute("UPDATE bnet_pending SET claim_hash=?, bnet_hash=?, expires=? WHERE state_hash=?",
+              (_h(claim, key), bnet_hash(bnet_id, key), now + CLAIM_SECS, sh))
+    return {"port": int(row[1]), "claim": claim}
+
+
+def bnet_claim(c, install: str, claim: str, now: int, key: bytes | None = None) -> tuple[int, dict]:
+    """the companion hands in the claim its browser brought back: the sign-in counts only for the install that started
+    it (one sent to someone else reaches their PC, whose companion is another install: refused). Once"""
+    if not isinstance(claim, str) or not 20 <= len(claim) <= 100:
+        return 400, {"error": "no sign-in to finish"}
+    row = c.execute("SELECT state_hash, install, bnet_hash, expires FROM bnet_pending WHERE claim_hash=?",
+                    (_h(claim, key),)).fetchone()
+    if not row:
+        return 404, {"error": "that sign-in has run out"}
+    c.execute("DELETE FROM bnet_pending WHERE state_hash=?", (row[0],))
+    if row[1] != install:
+        return 403, {"error": "this sign-in was started on another PC"}
+    if not row[2] or row[3] < now:
+        return 404, {"error": "that sign-in has run out"}
+    return 200, {"ok": True, **_bnet_link(c, install, row[2], now)}
+
+
+def bnet_signed_in(c, install: str, bnet_id, now: int, key: bytes | None = None) -> dict:
+    """a companion's Battle.net sign-in came back: a Battle.net account already signed in to Goldfang brings this
+    install into that account (a new PC: its stats with it); a new one is linked to the install's own account"""
+    return _bnet_link(c, install, bnet_hash(bnet_id, key), now)
+
+
+def _bnet_link(c, install: str, h: str, now: int) -> dict:
+    mine = account_of(c, install, now)
+    row = c.execute("SELECT account FROM account_bnet WHERE bnet_hash=?", (h,)).fetchone()
+    if row and row[0] != mine:
+        _join(c, install, row[0], now, "bnet")
+        return {"joined": True}
+    if not row:
+        c.execute("INSERT INTO account_bnet VALUES (?,?,?)", (h, mine, now))
+    return {"joined": False}
+
+
+def bnet_dashboard(c, bnet_id, now: int, key: bytes | None = None, admin: bool = False) -> str | None:
+    """the dashboard's Battle.net sign-in came back: a one-time login code for its account (the page swaps it for a
+    session, as the companion's), or None when no companion has signed in with this Battle.net account yet. admin: the
+    admin page's sign-in, whose session is an admin one (ADMIN_SECS)"""
+    row = c.execute("SELECT account FROM account_bnet WHERE bnet_hash=?", (bnet_hash(bnet_id, key),)).fetchone()
+    if not row:
+        return None
+    code = secrets.token_urlsafe(32)
+    c.execute("INSERT INTO logins (code_hash, short_hash, account, made, expires, admin) VALUES (?,?,?,?,?,?)",
+              (_h(code, key), None, row[0], now, now + LOGIN_SECS, 1 if admin else 0))
+    return code
+
+
+def move_start(c, account: str, now: int, key: bytes | None = None) -> tuple[int, dict]:
+    """a move code for the account: {code: "ABCD-EFGH", expires}, typed once into a new PC's companion"""
+    n = c.execute("SELECT COUNT(*) FROM move_log WHERE account=? AND t > ?", (account, now - 3600)).fetchone()[0]
+    if n >= MAX_MOVES_HOUR:
+        return 429, {"error": "too many move codes just now: try again in a while"}
+    c.execute("INSERT INTO move_log VALUES (?,?)", (account, now))
+    code = _short()
+    c.execute("INSERT INTO moves VALUES (?,?,?,?)", (_h("move:" + code, key), account, now, now + MOVE_SECS))
+    return 200, {"ok": True, "code": code[:4] + "-" + code[4:], "expires": MOVE_SECS}
+
+
+def move_join(c, install: str, body: bytes, ip_h: str, now: int, net_h: str = "", key: bytes | None = None) -> tuple[int, dict]:
+    """a move code typed into a companion: its install joins the code's account. Wrong codes count as wrong login codes
+    (per address and network), and past the limit none is tried"""
+    try:
+        b = json.loads(body or b"{}")
+    except ValueError:
+        return 400, {"error": "bad body"}
+    code = _norm_short(b.get("code") if isinstance(b, dict) and isinstance(b.get("code"), str) and len(b["code"]) <= 20 else "")
+    if _too_many(c, ip_h, net_h, now):
+        return 429, {"error": "too many wrong codes: try again in an hour"}
+    row = None
+    if len(code) == SHORT_LEN:
+        row = c.execute("SELECT code_hash, account, expires FROM moves WHERE code_hash=?",
+                        (_h("move:" + code, key),)).fetchone()
+    if not row or row[2] < now:
+        if ip_h:
+            c.execute("INSERT INTO login_fails VALUES (?,?)", (ip_h, now))
+        if net_h:
+            c.execute("INSERT INTO login_fails VALUES (?,?)", ("net:" + net_h, now))
+        return 403, {"error": "that code isn't right, or it's over 30 minutes old: make a new one on your other PC"}
+    c.execute("DELETE FROM moves WHERE code_hash=?", (row[0],))   # (once)
+    moved = _join(c, install, row[1], now, "move")
+    return 200, {"ok": True, "joined": moved}
+
+
+def joins(c, account: str, now: int, but: str = "") -> list[dict]:
+    """the PCs that joined the account in the last JOINS_DAYS, newest first (not `but`, the asking PC itself): {id, t,
+    how ("move", "bnet"), here (still in the account)}"""
+    out = []
+    for i, t, how in c.execute("SELECT install, t, how FROM account_joins WHERE account=? AND t >= ? ORDER BY t DESC "
+                               "LIMIT 10", (account, now - JOINS_DAYS * 86400)):
+        if i == but:
+            continue
+        here = bool(c.execute("SELECT 1 FROM account_installs WHERE install=? AND account=?", (i, account)).fetchone())
+        out.append({"id": i[:8], "t": t, "how": how or "", "here": here})
+    return out
+
+
+def account_info(c, install: str, now: int) -> dict:
+    """what the companion shows of its account: signed in with Battle.net or not, how many PCs are in it, and the PCs
+    that joined it lately (2026-12-20: each companion of the account says so)"""
+    account = account_of(c, install, now)
+    return {"ok": True, "bnet": bool(c.execute("SELECT 1 FROM account_bnet WHERE account=?", (account,)).fetchone()),
+            "pcs": c.execute("SELECT COUNT(*) FROM account_installs WHERE account=?", (account,)).fetchone()[0],
+            "id": install[:8],   # (this PC's, as the dashboard's list of PCs shows it)
+            "joins": [j for j in joins(c, account, now, but=install) if j["here"]]}
+
+
+def remove_pc(c, account: str, pc: str, now: int, keep_sid_hash: str = "") -> tuple[int, dict]:
+    """a PC taken out of the account (2026-12-19: a PC sold or lost could still read your dashboard): its install moves to
+    an account of its own (it keeps working and sharing), and every other dashboard session of the account ends, with
+    its unused logins and move codes. Never the account's last PC"""
+    pc = str(pc or "").strip().lower()
+    if not 6 <= len(pc) <= 64 or not pc.isalnum():
+        return 400, {"error": "the PC's id: its first 6 or more letters and numbers"}
+    installs = [i for (i,) in c.execute("SELECT install FROM account_installs WHERE account=?", (account,))]
+    hits = [i for i in installs if i.startswith(pc)]
+    if len(hits) != 1:
+        return 404, {"error": "no PC in your account has that id"}
+    if len(installs) < 2:
+        return 400, {"error": "that's the only PC in your account"}
+    own = secrets.token_hex(12)
+    c.execute("INSERT INTO accounts VALUES (?,?)", (own, now))
+    c.execute("UPDATE account_installs SET account=?, linked=? WHERE install=?", (own, now, hits[0]))
+    c.execute("DELETE FROM sessions WHERE account=? AND sid_hash<>?", (account, keep_sid_hash))
+    c.execute("DELETE FROM logins WHERE account=?", (account,))
+    c.execute("DELETE FROM moves WHERE account=?", (account,))
+    return 200, {"ok": True, "removed": hits[0][:8], "pcs": len(installs) - 1}
+
+
+def sid_hash(auth: str, key: bytes | None = None) -> str:
+    """the stored hash of an "Authorization: Bearer <session>" header's session ('' if none)"""
+    sid = _bearer(auth)
+    return _h(sid, key) if sid else ""
+
+
 def logout(c, auth: str, key: bytes | None = None) -> None:
     sid = _bearer(auth)
     if sid:
@@ -187,11 +469,27 @@ def logout(c, auth: str, key: bytes | None = None) -> None:
 
 
 def end_sessions(c, install: str) -> None:
-    """an install left out (--block): its account's sessions end"""
+    """an install left out (--block), or its token changed (Log out everywhere): its account's sessions end, and the
+    logins not yet used with them"""
     c.execute("DELETE FROM sessions WHERE account IN (SELECT account FROM account_installs WHERE install=?)", (install,))
+    c.execute("DELETE FROM logins WHERE account IN (SELECT account FROM account_installs WHERE install=?)", (install,))
+
+
+def forget_empty(c) -> None:
+    """an account with no installs left (they all went, app.forget_gone): the account and everything kept for it"""
+    empty = "SELECT account FROM accounts WHERE account NOT IN (SELECT account FROM account_installs)"
+    for t in ("account_bnet", "account_joins", "sessions", "logins", "moves", "move_log", "login_log"):
+        c.execute(f"DELETE FROM {t} WHERE account IN ({empty})")
+    c.execute(f"DELETE FROM accounts WHERE account IN ({empty})")
 
 
 def prune(c, now: int) -> None:
+    c.execute("DELETE FROM bnet_states WHERE expires < ?", (now - 3600,))   # (kept an hour: they count toward the limit)
+    c.execute("DELETE FROM bnet_pending WHERE expires < ?", (now,))
+    c.execute("DELETE FROM moves WHERE expires < ?", (now,))
+    c.execute("DELETE FROM move_log WHERE t < ?", (now - 3600,))
+    c.execute("DELETE FROM admin_log WHERE t < ?", (now - 366 * 86400,))
+    c.execute("DELETE FROM account_joins WHERE t < ?", (now - 90 * 86400,))
     c.execute("DELETE FROM logins WHERE expires < ?", (now,))
     c.execute("DELETE FROM sessions WHERE expires < ?", (now,))
     c.execute("DELETE FROM login_fails WHERE t < ?", (now - 3600,))
@@ -227,14 +525,21 @@ def me(c, account: str, pub: Path, now: int) -> dict:
     installs = [i for (i,) in c.execute("SELECT install FROM account_installs WHERE account=?", (account,))]
     q = ",".join("?" * len(installs))
     if not installs:
-        return {"ok": True, "installs": 0}
+        return {"ok": True, "installs": 0, "bnet": False}
     first = c.execute(f"SELECT MIN(first), MAX(last) FROM installs WHERE install IN ({q})", installs).fetchone()
     row = c.execute(f"SELECT region FROM uploads WHERE install IN ({q}) AND region IS NOT NULL ORDER BY t DESC LIMIT 1",
                     installs).fetchone()
     region = row[0] if row else None
     everyone = _published(pub, region) if region else {}
-    out = {"ok": True, "installs": len(installs), "region": region, "since": first[0], "last": first[1], "at": now,
-           "contributors": everyone.get("contributors")}
+    # (signed in with Battle.net or not: the page offers it, or a move code for a new PC; 2026-12-19)
+    bnet = bool(c.execute("SELECT 1 FROM account_bnet WHERE account=?", (account,)).fetchone())
+    out = {"ok": True, "installs": len(installs), "bnet": bnet, "region": region, "since": first[0], "last": first[1], "at": now,
+           "contributors": everyone.get("contributors"),
+           # (your PCs, each by the first 8 characters of its id as the companion shows it, to remove one: 2026-12-19)
+           "pcs": [{"id": i[:8], "first": f, "last": la} for i, f, la in c.execute(
+               f"SELECT install, first, last FROM installs WHERE install IN ({q}) ORDER BY first", installs)],
+           # (the PCs that joined lately: 2026-12-20, a join was silent)
+           "joins": joins(c, account, now)}
 
     # the week: each character's gold an hour out in the world, beside everyone's in its band ("How you compare")
     week = []

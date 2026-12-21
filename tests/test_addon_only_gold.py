@@ -37,7 +37,7 @@ def test_the_gold_tab_has_your_mount_money_not_an_empty_box(newbie):
     assert first[:1].isupper() and first.endswith("."), texts
     # what the companion adds: one quiet line that opens the link
     last = rows[-1]
-    assert plain(str(last.title)).startswith("The companion adds your realm's prices every hour") and last.click
+    assert plain(str(last.title)).startswith("The companion adds your realm's prices, crafting picks and flips, fresh after each play session") and last.click
 
 
 def test_your_pace_turns_the_mount_into_hours_of_play(newbie):

@@ -1,10 +1,12 @@
 # Generated or large: the database, its backups, the Classic dump, pipeline working copies and logs
-data/
+data/*
+!data/skillup/
 work/
 /wowgold.sqlite
 reports/weekly-*.html
 
-# Python and test caches
+# Python and test caches (and .venv-build, the locked build's Python: tools/build_env.py)
+.venv-build/
 __pycache__/
 *.pyc
 .pytest_cache/

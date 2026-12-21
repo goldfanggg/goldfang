@@ -281,7 +281,7 @@ def test_test_builds_turn_on_only_from_the_window_after_its_notice(tmp_path, mon
     html = (Path(C.__file__).parent / "ui" / "app.html").read_text(encoding="utf-8")
     # the notice says what it means before anything changes: ticking the box only shows it
     assert 'id="earlybox"' in html and "less testing" in html and "turn this off" in html
-    assert '$("early").checked = false; $("earlybox").classList.remove("hide"); return;' in html
+    assert '$("early").checked = false; $("earlybox").classList.remove("hide");' in html
     monkeypatch.setenv("WOWGOLD_HOME", str(tmp_path))
     (tmp_path / "data").mkdir()
     (tmp_path / "data" / "companion.json").write_text("{}")
@@ -347,7 +347,8 @@ def test_a_release_carries_its_players_notes_and_the_companion_keeps_and_shows_t
     import re
     toc = (Path(__file__).resolve().parents[1] / "addon" / "Goldfang" / "Goldfang.toc").read_text(encoding="utf-8")
     notes = P.release_notes(re.search(r"^## Version:\s*(\S+)", toc, re.M).group(1)).split("\n")
-    assert len(notes) >= 2 and all(0 < len(n) <= 90 for n in notes)
+    # (one line at least: a fix-only version's is its count, "2 fixes: goldfang.gg/changelog.html", since 0.29.104)
+    assert len(notes) >= 1 and all(0 < len(n) <= 90 for n in notes)
     with pytest.raises(SystemExit, match="no release notes"):
         P.release_notes("0.0.1")
     # the companion keeps the update's notes, and its window lists them under Check for updates
@@ -387,3 +388,110 @@ def test_protect_changes_a_passphrase_the_key_already_has(tmp_path, monkeypatch)
     assert P.public_of(new) == P.public_of(KEY)
     with pytest.raises(ValueError):
         serialization.load_pem_private_key(key_file.read_bytes(), password=b"old passphrase here")
+
+
+def test_publishing_never_waits_forever_on_the_server(monkeypatch):
+    """2026-12-19: 0.29.105's publish hung for an hour on the ssh that moved early.json into place (the server had done
+    it, the connection never closed): every call to the server has a time limit; one that runs out carries on when the
+    server did it, is tried once more when that's harmless, and otherwise stops saying what to check"""
+    import importlib.util
+    import subprocess
+    import sys
+    from pathlib import Path
+    tool = Path(U.__file__).parents[1] / "tools" / "publish_companion.py"
+    if not tool.is_file():
+        pytest.skip("the publish tool is the owner's only (not in the public repo)")
+    spec = importlib.util.spec_from_file_location("publish_companion", tool)
+    P = importlib.util.module_from_spec(spec)
+    sys.modules["publish_companion"] = P
+    spec.loader.exec_module(P)
+    calls = []
+
+    def hangs(cmd, **kw):
+        calls.append((cmd, kw))
+        raise subprocess.TimeoutExpired(cmd, kw.get("timeout"))
+    monkeypatch.setattr(P.subprocess, "run", hangs)
+    # every call: BatchMode, a connect limit, keep-alives and a time limit
+    with pytest.raises(SystemExit, match="no answer from the server"):
+        P.on_server(["ssh", P.VPS, "true"], "a test")
+    assert len(calls) == 2    # (tried once more: harmless to repeat)
+    cmd, kw = calls[0]
+    assert cmd[0] == "ssh" and "BatchMode=yes" in cmd and "ConnectTimeout=20" in cmd and "ServerAliveInterval=15" in cmd
+    assert kw["timeout"] == P.SSH_TIMEOUT and cmd[-2:] == [P.VPS, "true"]
+    # the manifest's move: never repeated; the live manifest checked instead, and the publish goes on when it's there
+    calls.clear()
+    m = {"version": "9.9.9", "sha256": "ab", "url": "u"}
+    served = {}
+    monkeypatch.setattr(P, "live", lambda name: served.get(name))
+    with pytest.raises(SystemExit, match="early.json's upload"):
+        P.put_manifest(m, "early.json")
+    calls.clear()
+    seq = iter([None])
+
+    def upload_ok_then_hang(cmd, **kw):
+        calls.append((cmd, kw))
+        if cmd[0] == "scp" and next(seq, 1) is None:
+            return subprocess.CompletedProcess(cmd, 0)
+        served["early.json"] = dict(m)    # (the server did the move; the connection hung)
+        raise subprocess.TimeoutExpired(cmd, kw.get("timeout"))
+    monkeypatch.setattr(P.subprocess, "run", upload_ok_then_hang)
+    P.put_manifest(m, "early.json")
+    assert [c[0][0] for c in calls] == ["scp", "ssh"]
+    # a move that didn't happen stops the publish (nothing after it runs)
+    calls.clear()
+    seq = iter([None])
+    served.clear()
+
+    def upload_ok_then_hang_undone(cmd, **kw):
+        calls.append((cmd, kw))
+        if cmd[0] == "scp" and next(seq, 1) is None:
+            return subprocess.CompletedProcess(cmd, 0)
+        raise subprocess.TimeoutExpired(cmd, kw.get("timeout"))
+    monkeypatch.setattr(P.subprocess, "run", upload_ok_then_hang_undone)
+    with pytest.raises(SystemExit, match="move into place"):
+        P.put_manifest(m, "early.json")
+    assert [c[0][0] for c in calls] == ["scp", "ssh"]
+    # the installer's upload gets its own, longer limit
+    src = tool.read_text(encoding="utf-8")
+    assert "subprocess.run([\"ssh\"" not in src and "subprocess.run([\"scp\"" not in src
+    assert 'timeout=UPLOAD_TIMEOUT' in src
+
+
+def test_a_manifest_signed_for_one_track_isnt_taken_from_the_other():
+    """2026-12-20, the security review: early.json served as latest.json gave every Stable player a test build. Each
+    manifest names its track (tools/publish_companion.py stamp); one from before names none and is still taken"""
+    stable, early = signed(version="0.30.0", track="stable"), signed(version="0.30.1", track="early")
+    assert U.check_track("0.29.0", early=True, fetch=_two_tracks(stable, early), public_key=PUB)["version"] == "0.30.1"
+    # Early's file served in Stable's place: refused, so a Stable player stays put
+    with pytest.raises(ValueError, match="other release track"):
+        U.check_track("0.29.0", early=False, fetch=_two_tracks(early, None), public_key=PUB)
+    # ...and a tester takes Early's own, not the copy
+    assert U.check_track("0.29.0", early=True, fetch=_two_tracks(early, early), public_key=PUB)["version"] == "0.30.1"
+    # older manifests, with no track: as before
+    assert U.check_track("0.29.0", early=False, fetch=_two_tracks(signed(version="0.30.0"), None),
+                         public_key=PUB)["version"] == "0.30.0"
+    # the track is signed: changing it breaks the signature
+    forged = dict(early, track="stable")
+    with pytest.raises(ValueError, match="isn't signed"):
+        U.check_track("0.29.0", early=False, fetch=_two_tracks(forged, None), public_key=PUB)
+
+
+def test_publishing_signs_each_track_for_itself():
+    import importlib.util
+    import sys
+    from pathlib import Path
+    p = Path(__file__).resolve().parents[1] / "tools" / "publish_companion.py"
+    src = p.read_text(encoding="utf-8")
+    assert 'def manifest(setup: Path, v: str, key, notes: str = "", now: int | None = None, track: str = "early")' in src
+    assert 'stamp(early, key, track="stable")' in src and 'put_manifest(stamp(m, key, track="stable"), STABLE)' in src
+    assert 'track="stable" if name == STABLE else "early"' in src
+    sys.path.insert(0, str(p.parent))
+    try:
+        spec = importlib.util.spec_from_file_location("publish_companion_t", p)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    finally:
+        sys.path.remove(str(p.parent))
+    m = mod.stamp({"version": "0.30.0"}, KEY, now=1_000, track="early")
+    assert m["track"] == "early" and U.verify(m, PUB)
+    assert "track" not in mod.stamp({"version": "0.30.0"}, KEY, now=1_000)

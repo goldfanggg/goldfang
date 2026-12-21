@@ -30,10 +30,10 @@ DEFAULTS = {
     "db_path": "data/wowgold.sqlite",
     "raw_dir": "work/raw",
     "api_raw_dir": "work/api/raw",
-    "keep_raw_days": 30,
+    "keep_raw_days": 7,                      # (2026-12-19, the owner: "yes do ... disk cap": was 30, 1.2 GB here)
     "keep_api_raw_days": 14,
     "backup_dir": "data/backups",
-    "keep_backups": 7,                       # daily gzipped copies of the database
+    "keep_backups": 3,                       # daily gzipped copies of the database (7 till 2026-12-19: 1.7 GB here)
     # house_id "auto": found from your AH visits (bnet.detect_house) and kept in data/house.json; a number overrides
     # tsm "auto": the TSM desktop app's prices when its AppHelper file is fresh (TSM_FRESH_DAYS), else Goldfang's own
     # estimates from your auction house's snapshots (analytics.own_market); true / false force it
@@ -277,7 +277,7 @@ def main(argv=None) -> int:
             # no keys of your own: the price feed (2026-11-25, the owner: players won't make API keys). Set afresh each run:
             # the tray app runs this in one process, and a feed gone past 30 days mustn't carry on (2026-11-26 review)
             _A0.FEED, _A0.FEED_AT, _A0.FEED_USED, _A0.FEED_REGION, _A0.FEED_HIST = {}, 0, False, {}, {}
-            _A0.FEED_LOCKOUT = {}
+            _A0.FEED_LOCKOUT, _A0.FEED_VARS = {}, {}
             feed = {}
             # (with keys of your own but no TSM: the feed too, for its region-wide figures; 2026-11-26. And with characters
             # on another ruleset: its auction house's prices are the feed's, 2026-11-27)
@@ -303,6 +303,7 @@ def main(argv=None) -> int:
                     _A.FEED_HIST = _PF.hist_for(feed, house)   # (used only where your own snapshots have none)
                     _A.FEED_HOURS = _PF.hours_for(feed, house)
                     _A.FEED_LOCKOUT = _PF.lockout_of(feed)   # (the region's, measured across its houses)
+                    _A.FEED_VARS = _PF.vars_for(feed, house)   # (each version's price; your own snapshots' first)
                     _A.FEED_AT = int(((feed.get("houses") or {}).get(str(house)) or {}).get("at") or feed.get("at") or 0)
                     if _A.FEED:
                         log(f"prices: the price feed for your auction house ({len(_A.FEED)} items; {_PF.SOURCE})")
@@ -344,7 +345,8 @@ def main(argv=None) -> int:
             if "items" in steps:
                 try:
                     from .questie import fill_item_names
-                    n = fill_item_names(con, str(discover(cfg["install_dir"], cfg["account"]).addons))
+                    n = fill_item_names(con, str(discover(cfg["install_dir"], cfg["account"]).addons),
+                                        feed)   # (which items are sold in versions: random suffixes)
                     con.commit()
                     if n:
                         log(f"items: named {n} from Questie (not in Blizzard's API)")

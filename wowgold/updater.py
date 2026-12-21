@@ -90,7 +90,7 @@ MAX_MANIFEST = 64_000         # bytes: a manifest is a few hundred
 
 
 def check(current: str, url: str = MANIFEST_URL, fetch=_get, public_key: str = None, now: float | None = None,
-          seen: dict | None = None) -> dict | None:
+          seen: dict | None = None, track: str | None = None) -> dict | None:
     """the signed manifest when it names a newer version, else None. seen: {"issued": the newest manifest's issue time
     seen before}, refused if this one's older, and set to this one's (2026-12-02, the security review: an old signed
     manifest, still in date, could be served to hold installs back from a fix)"""
@@ -109,6 +109,10 @@ def check(current: str, url: str = MANIFEST_URL, fetch=_get, public_key: str = N
         raise ValueError("the update information has expired: if this lasts, tell the Goldfang Discord")
     if not (ours(m.get("url")) and isinstance(m.get("sha256"), str) and len(m["sha256"]) == 64):
         raise ValueError("the update information is malformed")
+    # (the track it was signed for, when it names one: 2026-12-20, the security review, early.json served as latest.json
+    # gave Stable players a test build. Manifests from before 0.29.110 name none)
+    if track and "track" in m and m["track"] != track:
+        raise ValueError("the update information is for the other release track")
     if seen is not None:
         issued = m.get("issued") if isinstance(m.get("issued"), int) and not isinstance(m.get("issued"), bool) else 0
         if issued < int(seen.get("issued") or 0):
@@ -131,12 +135,12 @@ def check_track(current: str, early: bool = False, url: str | None = None, fetch
         m = check(current, url, fetch, public_key, now, s)
         seen["issued_url"] = s["issued"]
         return m
-    files = [("issued", MANIFEST_URL)] + ([("issued_early", EARLY_URL)] if early else [])
+    files = [("issued", MANIFEST_URL, "stable")] + ([("issued_early", EARLY_URL, "early")] if early else [])
     best, errors = None, []
-    for key, u in files:
+    for key, u, track in files:
         s = {"issued": seen.get(key) or 0}
         try:
-            m = check(current, u, fetch, public_key, now, s)
+            m = check(current, u, fetch, public_key, now, s, track)
         except Exception as e:  # noqa: BLE001  (one track's file missing or bad: the other's still counts)
             errors.append(e)
             continue

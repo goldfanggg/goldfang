@@ -50,7 +50,11 @@ def _table_end(text: str, start: int) -> int:
 
 
 def load_tables(path: Path) -> dict[str, object]:
-    text = path.read_text(encoding="utf-8")
+    if path.suffix == ".gz":   # (the companion's own copy, data/skillup: bundled())
+        import gzip
+        text = gzip.decompress(path.read_bytes()).decode("utf-8")
+    else:
+        text = path.read_text(encoding="utf-8")
     out = {}
     for m in _NS_RE.finditer(text):
         start = m.end()
@@ -60,11 +64,26 @@ def load_tables(path: Path) -> dict[str, object]:
     return out
 
 
+# the companion's own copy of the tables (data/skillup, tools/update_skillup_data.py), read when the player hasn't
+# installed SkillUpForever (2026-12-20: until then the profession climb, the skill-up panel, vendor prices and every
+# profession's cost to level were empty for them, nearly every player). False: never (the tests' made-up folders)
+USE_BUNDLED = True
+
+
+def bundled() -> Path:
+    from .paths import resource_root
+    return resource_root() / "data" / "skillup"
+
+
 @lru_cache(maxsize=4)
 def load(addons_dir: str) -> dict[str, object]:
+    """the tables from the player's installed SkillUpForever (Data/*.lua); without one, the companion's copy"""
     data_dir = Path(addons_dir) / "SkillUpForever" / "Data"
+    files = sorted(data_dir.glob("*.lua"))
+    if not files and USE_BUNDLED:
+        files = sorted(bundled().glob("*.lua.gz"))
     tables: dict[str, object] = {}
-    for f in sorted(data_dir.glob("*.lua")):
+    for f in files:
         tables.update(load_tables(f))
     _orange_from_trainer(tables)
     return tables
@@ -95,7 +114,7 @@ def _rows(t):
 
 
 def recipes(tables: dict) -> dict[int, dict]:
-    """spell -> {skill_line, profession, reagents: [(item, qty)], output: (item, qty) | None}"""
+    """spell -> {skill_line, profession, reagents: [(item, qty)], output: (item, qty) | None, cooldown: seconds}"""
     out = {}
     for spell, r in _rows(tables.get("RecipeData", {})):
         if not isinstance(r, dict):
@@ -104,5 +123,6 @@ def recipes(tables: dict) -> dict[int, dict]:
         o = r.get("output")
         out[int(spell)] = {"skill_line": r.get("skillLine"), "profession": SKILL_LINES.get(r.get("skillLine")),
                            "reagents": reag,
-                           "output": (int(o["itemID"]), o.get("quantity", 1)) if isinstance(o, dict) else None}
+                           "output": (int(o["itemID"]), o.get("quantity", 1)) if isinstance(o, dict) else None,
+                           "cooldown": int(r.get("cooldown") or 0)}
     return out

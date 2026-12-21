@@ -14,7 +14,8 @@ def test_load_tables(tmp_path):
                  'output = { itemID = 2866, quantity = 1 } }, -- Rough Bronze Cuirass\n}\nns.ItemSellPrices = { [118] = 5 }\n', encoding="utf-8")
     t = skillup.load_tables(p)
     r = skillup.recipes(t)
-    assert r[2670] == {"skill_line": 164, "profession": "Blacksmithing", "reagents": [(2841, 7)], "output": (2866, 1)}
+    assert r[2670] == {"skill_line": 164, "profession": "Blacksmithing", "reagents": [(2841, 7)], "output": (2866, 1),
+                       "cooldown": 0}
     assert t["ItemSellPrices"] == {118: 5}
 
 

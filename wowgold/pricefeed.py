@@ -24,6 +24,7 @@ import gzip
 import json
 import os
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -82,6 +83,50 @@ def house_rows(con, house: int) -> dict:
 #   base         the median market price over the BASELINE_DAYS (7) before raids open, before then the last 7 days:
 #                from feed_daily, the producer's daily medians kept DAILY_DAYS (the snapshots are kept 8 days; the
 #                pre-raid week is needed to Dec 23, the last selling day)
+# ---- each version's price (2026-12-19, the owner on two tooltips: "why doesnt the tool tip ref the item, different
+# versions are worth different prices"): an item with a random suffix sells "of the Bear" and "of the Eagle" at prices
+# nine times apart (house 114: the median item with versions, the dearest against the cheapest). Most versions have one
+# or two listings up at a time, so a version's price is the median of its snapshots' over VAR_DAYS, and only a version
+# seen in VAR_SEEN snapshots or more gets one (the game falls back to the item's price, "all versions", for the rest).
+#   market   the median of the version's market price in each snapshot it was in
+#   listed   how many are up now (the newest snapshot; 0 if none)
+#   seen     the snapshots it was in
+VAR_FIELDS = ("market", "listed", "seen")
+VAR_DAYS, VAR_SEEN = 7, 3
+
+
+def house_variants(con, house: int) -> dict:
+    """{item: {variant: [..VAR_FIELDS]}} for one house's items with two or more versions priced (bnet.variant_stats)"""
+    import statistics
+    rows = con.execute(
+        "SELECT v.item_id, v.variant, v.market_unit, v.quantity, sn.snapshot_id FROM ah_variant_stats v JOIN ah_snapshots sn "
+        "ON sn.snapshot_id = v.snapshot_id WHERE sn.house_id=? AND sn.kind='items' AND v.market_unit > 0 AND "
+        "sn.last_modified >= (SELECT MAX(last_modified) FROM ah_snapshots WHERE house_id=? AND kind='items') - ?",
+        (house, house, VAR_DAYS * 86400)).fetchall()
+    if not rows:
+        return {}
+    newest = max(r[4] for r in rows)
+    by: dict = {}
+    for iid, v, m, q, sid in rows:
+        e = by.setdefault(iid, {}).setdefault(v, [[], 0])
+        e[0].append(m)
+        if sid == newest:
+            e[1] = q
+    out = {}
+    for iid, vs in by.items():
+        keep = {v: [int(round(statistics.median(ms))), q, len(ms)] for v, (ms, q) in vs.items() if len(ms) >= VAR_SEEN}
+        if len(keep) >= 2:
+            out[iid] = keep
+    return out
+
+
+def vars_for(feed: dict, house: int | None) -> dict:
+    """{item: {variant: {VAR_FIELDS name: value}}} of a house in the feed, or {} (an older feed has none)"""
+    h = (feed.get("houses") or {}).get(str(house)) if house else None
+    names = feed.get("varFields") or []
+    return {int(i): {v: dict(zip(names, x)) for v, x in vs.items()} for i, vs in (h or {}).get("vars", {}).items()}
+
+
 HIST_FIELDS = ("chg7", "hrs7", "chg2", "hrs2", "chg3", "hrs3", "lo7", "hi7", "base")
 DAILY_DAYS = 29   # (Blizzard's API terms: nothing older than 30 days)
 
@@ -232,7 +277,7 @@ def build(con, houses: list[dict], region: str, now: int | None = None) -> dict:
     """the feed: {v, at, region, source, fields, histFields, houses: {house: {name, at, items, hist}}}"""
     now = int(now or time.time())
     out = {"v": 1, "at": now, "region": region, "source": SOURCE, "fields": list(FIELDS),
-           "histFields": list(HIST_FIELDS), "houses": {}}
+           "histFields": list(HIST_FIELDS), "varFields": list(VAR_FIELDS), "houses": {}}
     for h in houses:
         rows = house_rows(con, int(h["id"]))
         if not rows:
@@ -249,6 +294,12 @@ def build(con, houses: list[dict], region: str, now: int | None = None) -> dict:
             hrs = None
         if hrs:
             out["houses"][str(h["id"])]["hours"] = [int(round(x * 1000)) for x in hrs]
+        try:   # (each version's price: house_variants)
+            vs = house_variants(con, int(h["id"]))
+        except Exception:  # noqa: BLE001  (only adds; a database from before ah_variant_stats has none)
+            vs = {}
+        if vs:
+            out["houses"][str(h["id"])]["vars"] = {str(i): v for i, v in sorted(vs.items())}
     try:   # (the raid lockout's price pattern, measured across the region's houses: lockout() above)
         out["lockout"] = lockout(con, region, now)
     except Exception:  # noqa: BLE001  (only adds)
@@ -352,8 +403,14 @@ def produce(root: Path, cfg: dict, only: list[int] | None = None, upload: bool =
         else:
             req = urllib.request.Request(f"{server}/v1/prices/{region}", data=body, method="POST",
                                          headers={"X-Admin": key, "Content-Type": "application/gzip"})
-            with net.urlopen(req, timeout=120) as r:
-                log(f"{tag} sent ({r.read().decode()[:200]})")
+            try:
+                with net.urlopen(req, timeout=120) as r:
+                    log(f"{tag} sent ({r.read().decode()[:200]})")
+            except urllib.error.HTTPError as e:
+                if e.code != 409:
+                    raise
+                # (the server held it back as far off the last one: server/app.py feed_shift; the next agreeing is taken)
+                log(f"{tag} HELD BACK by the server ({e.read().decode('utf-8', 'replace')[:200]})")
     return out
 
 
@@ -373,29 +430,144 @@ def produce_regions(root: Path, cfg: dict, regions: list[str], only: list[int] |
 
 
 # ------------------------------------------------------------------------------------------------ a player's side
-def fetch(region: str, server: str, root: Path) -> Path:
-    """download the feed (registering this install for a token first if it has none): data/prices-<region>.json.gz"""
+# A price feed far off the last one is held back (2026-12-19, the security review's M3: "Refuse a price feed far off the
+# last one, in the companion and on the server"): one broken Blizzard answer or a tampered file would otherwise reprice
+# every player at once. Judged across auction houses (one house alone can double overnight): the middle of each house's
+# middle price change, over items in both feeds. A real shift isn't stuck: the next feed agreeing with the one held back
+# is taken. The same rule as server/app.py's feed_shift (tests/test_feedcheck.py runs both on the same cases)
+SHIFT_LIMIT = 3.0          # prices this many times higher, or lower, than the last feed's
+SHIFT_MIN_ITEMS = 20       # items a house needs in both feeds to be judged
+# Between feeds close together, each house and each item is judged too (2026-12-20, the security review's L1: changing
+# only the 20 or 30 items worth flipping left the middle of the middles at 1.0). Measured on the producer's own hourly
+# snapshots, 48 hours of US and EU: no house's middle change ever left 1.0, and no item seen in 5 houses moved 5 times
+# in 6 hours. A day apart a few items really do, so feeds further apart get only the checks above
+ITEM_LIMIT = 5.0           # one item's price this many times the last feed's (its middle change across houses)
+ITEM_MIN_HOUSES = 5        # houses an item needs in both feeds to be judged
+ITEM_HOURS = 6             # feeds at most this many hours apart get the house and item checks
+
+
+def _feed_price(row):
+    if isinstance(row, (list, tuple)):
+        for v in row[:2]:   # (market, then the lowest listed)
+            if isinstance(v, (int, float)) and v > 0:
+                return float(v)
+    return None
+
+
+def feed_shift(old: dict, new: dict, limit: float = SHIFT_LIMIT) -> str:
+    """why `new` is held back against `old` ('' if it isn't): most houses or item prices gone, or prices `limit` times
+    off across houses"""
+    import statistics
+    oh, nh = (old or {}).get("houses"), (new or {}).get("houses")
+    if not isinstance(oh, dict) or not isinstance(nh, dict) or not oh:
+        return ""
+    if len(oh) >= 4 and len(nh) < len(oh) * 0.5:
+        return f"only {len(nh)} of the last feed's {len(oh)} auction houses"
+    ratios, n_old, n_new, per_item = {}, 0, 0, {}
+    for k in set(oh) & set(nh):
+        oi = (oh[k] or {}).get("items") if isinstance(oh[k], dict) else None
+        ni = (nh[k] or {}).get("items") if isinstance(nh[k], dict) else None
+        if not isinstance(oi, dict) or not isinstance(ni, dict):
+            continue
+        n_old, n_new = n_old + len(oi), n_new + len(ni)
+        rs = []
+        for i in set(oi) & set(ni):
+            a, b = _feed_price(oi[i]), _feed_price(ni[i])
+            if a and b:
+                rs.append(b / a)
+                per_item.setdefault(i, []).append(b / a)
+        if len(rs) >= SHIFT_MIN_ITEMS:
+            ratios[k] = statistics.median(rs)
+    if n_old >= 200 and n_new < n_old * 0.3:
+        return f"only {n_new} item prices where the last feed had {n_old}"
+    if ratios:
+        m = statistics.median(ratios.values())
+        if m > limit or m < 1 / limit:
+            return f"prices {m:.2f} times the last feed's"
+    oa, na = old.get("at"), new.get("at")
+    if not (isinstance(oa, (int, float)) and isinstance(na, (int, float)) and abs(na - oa) <= ITEM_HOURS * 3600):
+        return ""
+    for k, m in sorted(ratios.items()):
+        if m > limit or m < 1 / limit:
+            name = nh[k].get("name") if isinstance(nh[k].get("name"), str) else ""
+            return f"prices at house {k}{' (' + name[:40] + ')' if name else ''} {m:.2f} times the last feed's"
+    off = sorted((i for i, rs in per_item.items() if len(rs) >= ITEM_MIN_HOUSES
+                  and not 1 / ITEM_LIMIT <= statistics.median(rs) <= ITEM_LIMIT), key=str)
+    if off:
+        return (f"{len(off)} item{'s' if len(off) > 1 else ''} priced over {ITEM_LIMIT:g} times the last feed's across "
+                f"auction houses ({', '.join(map(str, off[:5]))}{', ...' if len(off) > 5 else ''})")
+    return ""
+
+
+class FeedHeld(Exception):
+    """a downloaded feed held back (feed_shift): the last one stays in use"""
+
+
+FEED_UNPACKED = 60_000_000   # bytes a feed may unpack to (today's ~10 MB; 2026-12-20, the security review: 300 MB
+# of JSON could take the companion past a gigabyte)
+FETCH_EVERY = 30 * 60   # a feed downloaded (or found unchanged) this recently isn't asked for again (it changes hourly)
+
+
+def fetch(region: str, server: str, root: Path, now: float | None = None) -> Path:
+    """download the feed (registering this install for a token first if it has none): data/prices-<region>.json.gz.
+    2026-12-19, the owner's traffic projection (2.7 MB a download, every update): not asked for again within FETCH_EVERY,
+    and asked with the ETag of the one held, so an unchanged feed comes back 304 with no body"""
     from . import share
     import urllib.error
+    out = root / "data" / f"prices-{region}.json.gz"
+    tagf = out.with_name(f"prices-{region}.etag")
+    now = now or time.time()
+    if out.is_file() and 0 <= now - out.stat().st_mtime < FETCH_EVERY:
+        return out
     for attempt in range(2):
         install, token = share.credentials(root, server)
-        req = urllib.request.Request(f"{share._safe_server(server)}/v1/prices/{region}.json.gz",
-                                     headers={"X-Install": install, "X-Token": token})
+        headers = {"X-Install": install, "X-Token": token}
+        try:
+            if out.is_file() and tagf.is_file():
+                headers["If-None-Match"] = tagf.read_text(encoding="ascii").strip()[:100]
+        except (OSError, UnicodeError):
+            pass
+        req = urllib.request.Request(f"{share._safe_server(server)}/v1/prices/{region}.json.gz", headers=headers)
         try:
             with net.urlopen(req, timeout=120) as r:
+                tag = (getattr(r, "headers", None) or {}).get("ETag") or ""
                 body = net.read(r)
             break
         except urllib.error.HTTPError as e:
+            if e.code == 304 and out.is_file():   # (unchanged: the one held stays, its time marks the check)
+                os.utime(out, (now, now))
+                return out
             # (403: the server doesn't know our token, its database reset: register again, once; 2026-11-26 review)
             if e.code == 403 and attempt == 0:
                 share.forget_token(root)
                 continue
             raise
-    out = root / "data" / f"prices-{region}.json.gz"
     out.parent.mkdir(parents=True, exist_ok=True)
+    held = out.with_name(f"prices-{region}.held.json.gz")
+    try:
+        got = json.loads(net.gunzip(body, FEED_UNPACKED))
+    except (OSError, ValueError):
+        got = None
+    last = load(region, root) if got else {}
+    why = feed_shift(last, got) if last else ""
+    if why:   # (held back, unless the one held back last time agrees with it: a real shift, two feeds in a row)
+        try:   # (a newer feed, not the held one downloaded again: 2026-12-20, the security review's L1)
+            h = json.loads(net.gunzip(held.read_bytes(), FEED_UNPACKED)) if held.is_file() else None
+            agree = bool(h) and not feed_shift(h, got) and int(got.get("at") or 0) > int(h.get("at") or 0)
+        except (OSError, ValueError, AttributeError, TypeError):
+            agree = False
+        if not agree:
+            held.write_bytes(body)
+            raise FeedHeld(f"held back: {why}; the last feed stays in use")
+    held.unlink(missing_ok=True)
     tmp = out.with_suffix(".tmp")
     tmp.write_bytes(body)
     tmp.replace(out)
+    # (only an accepted feed's tag: one held back is downloaded again, as before, so the next agrees or not)
+    if tag and len(tag) <= 100 and tag.isascii():
+        tagf.write_text(tag, encoding="ascii")
+    else:
+        tagf.unlink(missing_ok=True)
     return out
 
 
@@ -405,7 +577,7 @@ def load(region: str, root: Path, now: float | None = None) -> dict:
     if not p.is_file():
         return {}
     try:
-        feed = json.loads(net.gunzip(p.read_bytes()))
+        feed = json.loads(net.gunzip(p.read_bytes(), FEED_UNPACKED))
     except (OSError, ValueError):
         return {}
     if not isinstance(feed, dict) or feed.get("v") != 1 or int(feed.get("at") or 0) < (now or time.time()) - MAX_AGE:

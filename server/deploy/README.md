@@ -8,7 +8,7 @@ answers for its name over https and passes `/v1/` to it.
 |---|---|
 | `install.sh` | the whole setup; run it again to update the code |
 | `goldfang-share.service` | the server, restarted if it stops, limited to its data folder `/var/lib/goldfang` |
-| `goldfang-backup.service` / `.timer` | a consistent copy of the database every night at 04:20, 14 kept |
+| `goldfang-backup.service` / `.timer` | a consistent, gzip-compressed copy of the database every night at 04:20, 7 kept (restore: `gunzip -k`) |
 | `vhconf.conf` | the OpenLiteSpeed virtual host: `/v1/` to the server, the certbot challenge, https only, no access log |
 
 ## Steps
@@ -71,6 +71,17 @@ journalctl -u goldfang-prices -n 30
 
 It keeps 8 days of snapshots a region (the feed uses the last 7) and a day of raw listings. Its database isn't backed up. Only
 one place may upload the feed: the author's PC has `produce = false` in its `wowgold.toml`.
+
+## Signing in with Battle.net
+
+Players can sign in with Battle.net (the companion's settings, the dashboard's login) so a new PC keeps their dashboard
+and stats; a move code does the same without it. The server uses the price feed's Blizzard client: `bnet.conf` in
+`goldfang-share.service.d` reads `/etc/goldfang/blizzard.env` (`BLIZZARD_CLIENT_ID=...`, `BLIZZARD_CLIENT_SECRET=...`,
+root only, mode 600). On that client in Blizzard's API Access tool (develop.battle.net, API Access, the client, Redirect
+URLs) add `https://share.goldfang.gg/v1/bnet/back`. Without the file the sign-in answers 503 and move codes still work.
+
+The server keeps a hash of each Battle.net account's number keyed with `GOLDFANG_IP_SECRET`, so a new address key
+unlinks every Battle.net sign-in (players sign in again; their accounts stay).
 
 ## Running it
 

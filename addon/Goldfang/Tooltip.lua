@@ -31,6 +31,66 @@ function ns.PriceInfo(itemID)
 	return out
 end
 
+-- Each version's price (2026-12-19, the owner on two tooltips: "why doesnt the tool tip ref the item, different versions
+-- are worth different prices"): an item with random suffixes, "of the Bear" or "of the Eagle", is priced per version
+-- where the companion has seen enough of it (Prices.lua's ns.priceVars: "variant=price;variant=price" an item). A
+-- version is the item link's bonus ids, sorted and joined by "," (Forever's links carry the same ids as the auction
+-- data: item:14113::::::::17:1491:::1:12745 is bonus 12745)
+function ns.VariantKey(link)
+	if type(link) ~= "string" or (ns.Secret and ns.Secret(link)) then return nil end
+	local s = link:match("item:([%-%d:]*)")
+	if not s then return nil end
+	local f = {}
+	for v in (s .. ":"):gmatch("([^:]*):") do f[#f + 1] = v end
+	local n = tonumber(f[13] or "")
+	if not n or n < 1 then return nil end
+	local ids = {}
+	for i = 1, n do
+		local b = tonumber(f[13 + i] or "")
+		if b then ids[#ids + 1] = b end
+	end
+	if #ids == 0 then return nil end
+	table.sort(ids)
+	return table.concat(ids, ",")
+end
+
+-- the price of the version a link is: price, or nil and true when the item has priced versions but not this one (too
+-- few seen: the item's price is for all of them), or nil when the item has none
+function ns.VariantPrice(itemID, link)
+	local row = ns.priceVars and ns.priceVars[itemID]
+	if type(row) ~= "string" then return nil end
+	local key = ns.VariantKey(link)
+	if key then
+		for k, m in row:gmatch("([^;=]+)=(%d+)") do
+			if k == key then return tonumber(m) end
+		end
+	end
+	return nil, true
+end
+
+-- a version's price against the item's (all versions): the Post tab's floor for gear goes with it (AH.lua). nil when
+-- it's the item's price that counts (no versions, this one not priced, or no price for the item)
+function ns.VersionScale(itemID, link)
+	local v = link and ns.VariantPrice(itemID, link)
+	if not v then return nil end
+	local it = ns.data and ns.data.items and ns.data.items[itemID]
+	local pi = ns.PriceInfo(itemID)
+	local all = (it and it.p) or (pi and pi.price)
+	if not all or all <= 0 then return nil end
+	return v / all
+end
+
+-- the tooltip's line for it: "This version: 4g 20s (all versions 1g 10s)", or that the price is for all versions
+local function variantLine(itemID, link, all)
+	if not link then return nil end
+	local m, others = ns.VariantPrice(itemID, link)
+	if m then
+		return { "This version", ns.Money(m) .. (all and (GREY .. "  (all versions " .. ns.Money(all) .. ")|r") or "") }
+	elseif others then
+		return { "This version", GREY .. "too few sold to price: the price is for all versions|r" }
+	end
+end
+
 -- money to the nearest useful coin, for "about" figures: "1g 20s", "22s", "4s 50c", "75c" (the 7-day low and high are
 -- whole percents of the price, and the craft check's figures are estimates: copper would read as false precision)
 local function approx(c)
@@ -161,8 +221,8 @@ local function withDrops(lines, itemID)
 	return lines
 end
 
--- Pure function so it can be tested: returns a list of {left, right} lines for an item id.
-function ns.TooltipLines(itemID)
+-- Pure function so it can be tested: returns a list of {left, right} lines for an item id (and its link: which version)
+function ns.TooltipLines(itemID, link)
 	local d = ns.data
 	local it = d and d.items and d.items[itemID]
 	if not it then
@@ -176,10 +236,14 @@ function ns.TooltipLines(itemID)
 			lines[1] = { "Your AH", "from " .. ns.Money(price) .. GREY .. "  (" .. (q and (q .. " listed, ") or "") ..
 				"your scan " .. ns.Ago(at) .. ")|r" }
 		end
+		local vl = variantLine(itemID, link, pi and pi.price)
+		if vl then lines[#lines + 1] = vl end
 		for _, l in ipairs(pi and priceOnlyLines(pi, itemID) or {}) do lines[#lines + 1] = l end
 		return withDrops(#lines > 0 and lines or nil, itemID)
 	end
 	local lines = {}
+	local vl = variantLine(itemID, link, it.p)
+	if vl then lines[#lines + 1] = vl end
 	if it.p then
 		local right = ns.Money(it.p)
 		if it.s then right = right .. GREY .. string.format("  (%s/day %s)", perDay(it.s), ns.SaleWhere()) .. "|r" end
@@ -246,7 +310,13 @@ local function OnTooltipSetItem(tooltip, data)
 	if not (ns.db and ns.db.settings.tooltip) or not data then return end
 	local id = data.id
 	if id == nil or (issecretvalue and issecretvalue(id)) then return end
-	local lines = ns.TooltipLines(id)
+	-- (the link, for which version it is: the data's, else the tooltip's own)
+	local link = data.hyperlink
+	if type(link) ~= "string" and tooltip.GetItem then
+		local ok, _, l = pcall(tooltip.GetItem, tooltip)
+		link = ok and l or nil
+	end
+	local lines = ns.TooltipLines(id, link)
 	if not lines or #lines == 0 then return end
 	tooltip:AddLine(GOLD .. "Goldfang|r")
 	for _, l in ipairs(lines) do
