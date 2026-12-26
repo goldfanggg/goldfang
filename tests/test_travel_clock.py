@@ -66,7 +66,7 @@ def test_a_flight_under_1500_yards_is_taken_when_the_walk_on_the_ground_is_long(
     first = _first(ns)
     assert first.title == "Fly to The Barrens (Thork)"
     # (the why: each way's time, the one taken first; the walk the ground's, 2.5 times the 1,349 yd line)
-    assert first.why == "Fly ~1 min (Cliffwatcher Longhorn → The Barrens) · walk ~8 min"
+    assert first.why == "Fly ~1 min (Cliffwatcher Longhorn → The Barrens) · or walk ~8 min"
 
 
 def test_the_flight_a_minute_or_less_quicker_is_walked_and_the_step_says_so():
@@ -77,7 +77,7 @@ def test_the_flight_a_minute_or_less_quicker_is_walked_and_the_step_says_so():
     _know(L, 10, 11)
     first = _first(ns)
     assert not first.title.startswith(("Fly to", "Hearth to"))
-    assert first.why.endswith("Walk ~5 min · fly ~4 min (Cliffwatcher Longhorn → The Barrens)")
+    assert first.why.endswith("Walk ~5 min · or fly ~4 min (Cliffwatcher Longhorn → The Barrens)")
 
 
 def test_nothing_is_searched_for_a_step_no_flight_or_hearth_could_help_with():
@@ -118,7 +118,7 @@ def test_the_hearth_is_taken_when_it_saves_a_minute_or_more():
     L.execute(f"""GoldfangDB.travel['{me}'].home = {{ area = 17, x = 51, y = 31, name = 'Crossroads' }}
       MOCK.counts[6948] = 1; C_Container.GetItemCooldown = function() return 0, 0 end""")
     first = _first(ns)
-    assert first.title == "Hearth to Crossroads" and first.why.startswith("Hearth ~1 min · fly ~2 min")
+    assert first.title == "Hearth to Crossroads" and first.why.startswith("Hearth ~1 min · or fly ~3 min")
 
 
 def test_a_flight_taken_is_timed_and_its_time_is_what_the_next_one_weighs():
@@ -211,10 +211,10 @@ def test_the_hand_in_by_the_flight_master_is_done_before_the_flight_the_clock_of
 def test_the_why_line_puts_the_way_taken_first():
     L, ns = _boot(1150)
     c = L.eval("{ walk = 400, fly = 100, hearthNote = 'hearth on cooldown (~12 min)' }")
-    assert ns.TravelWhyLine("fly", c) == "Fly ~2 min · walk ~7 min · hearth on cooldown (~12 min)"
-    assert ns.TravelWhyLine("walk", c) == "Walk ~7 min · fly ~2 min · hearth on cooldown (~12 min)"
+    assert ns.TravelWhyLine("fly", c) == "Fly ~2 min · or walk ~7 min · hearth on cooldown (~12 min)"
+    assert ns.TravelWhyLine("walk", c) == "Walk ~7 min · or fly ~2 min · hearth on cooldown (~12 min)"
     c = L.eval("{ walk = 2820, boat = 250, boatWhat = \"the zeppelin to Grom'gol\" }")
-    assert ns.TravelWhyLine("boat", c) == "Zeppelin ~4 min (to Grom'gol) · walk ~47 min"
+    assert ns.TravelWhyLine("boat", c) == "Zeppelin ~4 min (to Grom'gol) · or walk ~47 min"
 
 
 def test_you_walk_at_40_until_you_can_ride():

@@ -5,7 +5,7 @@ sends them to Goldfang installs, so a companion without keys has prices from the
 Blizzard's Developer API Terms of Use (checked 2026-11-25, last updated 2019-10-01) allow distributing the data "to end
 users for their personal use via Your Application", not to anyone else (2.5, 2.9), free (2.2), credited to Blizzard
 (2.13) and nothing older than 30 days (2.18). So:
-  - the feed is the figures Goldfang works out (market, cheapest, listed, sold a day, sale price, sale rate) from the
+  - the feed is the figures Goldfang works out (market, cheapest, listed, sold a day, sale price, sale rate, flips) from the
     last OWN_DAYS of snapshots, never the raw listings, and the server sends it only to registered installs;
   - the producer's own snapshots are kept OWN_DAYS + 1 (8), the file is refused past PRICES_MAX_AGE (29 days)
     by the server and here;
@@ -26,6 +26,7 @@ import os
 import time
 import urllib.error
 import urllib.request
+import zlib
 from pathlib import Path
 
 from . import net
@@ -259,6 +260,12 @@ def lockout(con, region: str, now: int | None = None) -> dict:
     return out
 
 
+def lockout_line(items: dict) -> str:
+    """the pattern's items as one line for the addon, "|13510=1,25,2|...": item, its best day, percent over, weeks. (2026-12-23:
+    2,260 items the day two whole lockouts were in, a Lua table each: 301 KB in every player's memory; the line is 30)"""
+    return "".join(f"|{int(i)}={v[0]},{round(v[1] * 100)},{v[2]}" for i, v in sorted(items.items(), key=lambda kv: int(kv[0])))
+
+
 def lockout_of(feed: dict) -> dict:
     """the feed's lockout pattern: {"resetDay", "weeks", "items": {item: (best, lift, lockouts)}}, or {} (an older
     feed, or a bad one)"""
@@ -273,11 +280,53 @@ def lockout_of(feed: dict) -> dict:
     return {"resetDay": int(lo.get("resetDay") or 0), "weeks": int(lo.get("weeks") or 0), "items": items}
 
 
+# Each house's flips (2026-12-22, the product review: only a PC with its own API keys has the listings flips are found in,
+# so a player on the feed never had one, though the store page promises them). Worked out here from the producer's newest
+# listings by the companion's own rule (opportunities.flips), and sent as figures: what to buy, how many, under what price
+FLIP_FIELDS = ("item", "qty", "max", "cost", "sell", "profit", "spd", "hold")
+FLIP_DEPOSIT = (0.2, 100)      # an auction's deposit: 20% of the vendor price, 1s at least (addon.deposit_model's figures)
+FLIP_MAX_AGE = 24 * 3600       # an older feed's flips are gone by now
+
+
+def house_flips(con, house: int, region: dict) -> list:
+    """[[FLIP_FIELDS]] of one house, strict flips then hold flips; region: region_rows of the whole feed"""
+    from . import analytics as A
+    from . import opportunities as O
+    kept = {k: getattr(A, k) for k in ("HOUSE_ID", "USE_TSM", "FEED", "FEED_REGION", "FEED_USED", "FEED_HIST")}
+    A.HOUSE_ID, A.USE_TSM, A.FEED, A.FEED_REGION, A.FEED_HIST = house, False, {}, region, {}
+    try:
+        f = O.flips(con, None, FLIP_DEPOSIT[0], dep_min=FLIP_DEPOSIT[1])
+    finally:
+        for k, v in kept.items():
+            setattr(A, k, v)
+    return [[int(x.get(k) or 0) if k != "spd" else x["spd"] for k in FLIP_FIELDS] for x in f["list"] + f["hold"]]
+
+
+def flips_for(feed: dict, house: int | None, now: float | None = None) -> dict:
+    """{"at", "list", "hold"} as opportunities.flips gives them, from a house in the feed; {} without any (an older feed,
+    or one past FLIP_MAX_AGE)"""
+    h = (feed.get("houses") or {}).get(str(house)) if house else None
+    names, rows = feed.get("flipFields") or [], (h or {}).get("flips")
+    at = int((h or {}).get("at") or 0)
+    if not isinstance(rows, list) or not set(FLIP_FIELDS) <= set(names) or (now or time.time()) - at > FLIP_MAX_AGE:
+        return {}
+    out = {"at": at, "list": [], "hold": []}
+    for r in rows:
+        if not (isinstance(r, list) and len(r) == len(names) and all(isinstance(x, (int, float)) for x in r)):
+            continue
+        x = dict(zip(names, r))
+        if x["item"] > 0 and x["qty"] > 0 and x["max"] > 0 and x["sell"] > x["max"]:
+            hold = x.pop("hold")
+            out["hold" if hold else "list"].append({**{k: x[k] for k in FLIP_FIELDS if k != "hold"}, **({"hold": True} if hold else {})})
+    return out
+
+
 def build(con, houses: list[dict], region: str, now: int | None = None) -> dict:
     """the feed: {v, at, region, source, fields, histFields, houses: {house: {name, at, items, hist}}}"""
     now = int(now or time.time())
     out = {"v": 1, "at": now, "region": region, "source": SOURCE, "fields": list(FIELDS),
-           "histFields": list(HIST_FIELDS), "varFields": list(VAR_FIELDS), "houses": {}}
+           "histFields": list(HIST_FIELDS), "varFields": list(VAR_FIELDS), "flipFields": list(FLIP_FIELDS),
+           "houses": {}}
     for h in houses:
         rows = house_rows(con, int(h["id"]))
         if not rows:
@@ -300,6 +349,12 @@ def build(con, houses: list[dict], region: str, now: int | None = None) -> dict:
             vs = {}
         if vs:
             out["houses"][str(h["id"])]["vars"] = {str(i): v for i, v in sorted(vs.items())}
+    sold = region_rows(out)
+    for hid, h in out["houses"].items():
+        try:
+            h["flips"] = house_flips(con, int(hid), sold)
+        except Exception:  # noqa: BLE001  (only adds)
+            pass
     try:   # (the raid lockout's price pattern, measured across the region's houses: lockout() above)
         out["lockout"] = lockout(con, region, now)
     except Exception:  # noqa: BLE001  (only adds)
@@ -369,6 +424,7 @@ def produce(root: Path, cfg: dict, only: list[int] | None = None, upload: bool =
                 r = bnet.snapshot_house(con, client, run, raw, h["id"], ruleset, ns)
                 log(f"{tag} house {h['id']} {h.get('name') or ''}: {r}")
             except Exception as e:  # noqa: BLE001  (one house failing doesn't stop the rest)
+                con.rollback()   # (never a snapshot without its prices)
                 log(f"{tag} house {h['id']} FAILED ({type(e).__name__}: {e})")
             con.commit()
         for h in hs:   # (each house's daily medians, for its pre-raid price once the snapshots are gone)
@@ -546,9 +602,11 @@ def fetch(region: str, server: str, root: Path, now: float | None = None) -> Pat
     held = out.with_name(f"prices-{region}.held.json.gz")
     try:
         got = json.loads(net.gunzip(body, FEED_UNPACKED))
-    except (OSError, ValueError):
+    except (OSError, ValueError, zlib.error):
         got = None
-    last = load(region, root) if got else {}
+    if not (isinstance(got, dict) and isinstance(got.get("houses"), dict)):   # (never over the last good one)
+        raise ValueError("the price feed's download can't be read; the last one stays in use")
+    last = load(region, root)
     why = feed_shift(last, got) if last else ""
     if why:   # (held back, unless the one held back last time agrees with it: a real shift, two feeds in a row)
         try:   # (a newer feed, not the held one downloaded again: 2026-12-20, the security review's L1)
@@ -653,6 +711,8 @@ def region_rows(feed: dict) -> dict:
         sales = sorted((v[ix["sale"]], v[ix["spd"]] or 0) for v in vs if v[ix["sale"]])
         rates = [(v[ix["rate"]], v[ix["spd"]] or 0) for v in vs if v[ix["rate"]] is not None]
         spd = round(sum(spds) / len(live) * scale, 2) if spds else None
+        if spd == 0 and sum(spds) > 0:
+            spd = 0.01   # (some house saw it sell: rounding mustn't say none did, inventory_value caps those)
         sale = None
         w = sum(s for _, s in sales)
         if sales and w > 0:   # (the price half the sales were at or under)

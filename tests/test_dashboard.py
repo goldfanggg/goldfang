@@ -98,6 +98,7 @@ def test_the_dashboard_is_what_you_share_beside_everyone(tmp_path):
     assert me["week"][0]["gph"] == 12500 and me["compare"]["1-29"][2] == 11000
     assert me["quests"]["timed"] == 2 and me["quests"]["quickest"][0]["quest"] == 872 and me["quests"]["slowest"][0]["quest"] == 871   # (16 against 20; 12 against 8)
     assert me["sales"]["total"] == {"sold": 2, "expired": 1, "cancelled": 0, "gold": 240}
+    assert me["sales"]["all"] == [[2589, 2, 1, 0, 240]]   # (every item, for the spreadsheet file)
     assert me["shared"]["gold"] and me["shared"]["auctions"] and not me["shared"]["prices"]
     assert inst not in json.dumps({k: v for k, v in me.items() if k != "pcs"})   # (no install id on the page,
     # but the list of your PCs: an id's first 8 characters only, to remove one, 2026-12-19)
@@ -314,6 +315,7 @@ def test_the_admin_page_shows_names_to_the_author_only_and_a_click_decides_one(t
     assert st.admin_names(mine)[0] == 403                     # (no admin yet: no one)
     assert st.add_admin("author") == "authorinstall1"
     assert st.add_admin("xyz") is None and st.add_admin("nosuchinstall") is None
+    (mine, _), (theirs, _) = _admin(st, me, my_token, 21), _admin(st, other, other_token, 22, admin=False)
     assert st.admin_names(theirs)[0] == 403                   # (only the marked install's account)
     assert st.admin_names(_session(st, me, my_token))[0] == 403   # (the author's dashboard login isn't an admin one)
     status, got = st.admin_names(mine)

@@ -131,7 +131,7 @@ end
 
 -- what you hold that the climb leaves unused (the plan's `unused`, 2026-12-08): { item, qty, text } for those still in
 -- your bags, at most the plan's count. "Sell 20 Stringy Wolf Meat on the AH: ~96c each"
-function ns.ProfSpare(pl)
+function ns.ProfSpare(pl, nx)
 	local out = {}
 	-- (what the plan's steps still use of it stays: the bags' count less that, at most the plan's spare)
 	local use = {}
@@ -140,8 +140,19 @@ function ns.ProfSpare(pl)
 			for _, r in ipairs(st.reagents or {}) do use[r.item] = (use[r.item] or 0) + (r.qty or 1) * (st.n or 0) end
 		end
 	end
+	local today
 	for _, u in ipairs(pl and pl.unused or {}) do
-		local n = math.min(u.qty or 0, inBags(u.item) - (use[u.item] or 0))
+		-- (nx, ns.ProfNext's: what this batch makes its mats from stays too. 2026-12-23, the advice review: "sell Copper
+		-- Bar x6" under "Smelt Copper Bar x11", for bronze)
+		-- (nor what's kept, for a later step or as you bought it: "sell Heavy Stone x23" here, with the Gold tab's "Put in the
+		-- bank: Heavy Stone x23. Your professions use them later". 2026-12-23)
+		local kept = ns.CraftKeep and (ns.CraftKeep(ns.PlayerName()) or {})[u.item] or 0
+		local n = math.min(u.qty or 0, (C_Item.GetItemCount(u.item, true, false, true, true) or 0) - kept, inBags(u.item) - math.max(use[u.item] or 0, nx and nx.reserved and nx.reserved[u.item] or 0))
+		-- (nor what today's crafts to sell use: "Empty Vial x1: sell it" beside "Craft 10 Blackmouth Oil", ten vials. 2026-12-24)
+		if n > 0 and ns.BuildPlan and GetMoney then
+			today = today or ns.BuildPlan(GetMoney() or 0, ns.PlayerName())
+			n = math.min(n, today.left and today.left(u.item) or n)
+		end
 		if n > 0 then
 			local where = (u.ah and u.ah > 0) and string.format("on the AH: ~%s each", ns.UI.Plain(ns.MoneyShort(u.ah)))
 				or (u.vendor and u.vendor > 0) and string.format("to a vendor: %s each", ns.UI.Plain(ns.MoneyShort(u.vendor))) or "or keep it"
@@ -158,10 +169,10 @@ function ns.ProfCoachAdvice(prof, rank, max)
 	local me = ns.PlayerName()
 	local pp = ns.data and ns.data.plan and ns.data.plan.profPlans and ns.data.plan.profPlans[me]
 	local pl = pp and pp[prof]
-	local out
+	local out, nx
 	if pl and ns.ProfNext then
-		local ok, nx = pcall(ns.ProfNext, me, prof, pl)
-		nx = ok and nx or nil
+		local ok, r = pcall(ns.ProfNext, me, prof, pl)
+		nx = ok and r or nil
 		local x = nx and ((nx.steps and nx.steps[1]) or (nx.later and nx.later.steps and nx.later.steps[1]))
 		if x then
 			local s = x.step
@@ -172,14 +183,15 @@ function ns.ProfCoachAdvice(prof, rank, max)
 				spell = s.spell, item = s.item, recipeName = ns.ItemName(s.item),
 				learn = (s.learn or 0) > 0 and not ns.RecipeKnown(s.spell) }
 			if out.learn then
-				out.sub = (s.buy and string.format("buy %s %s first · ", s.buy.name or "its recipe", s.buy.where == "ah" and "on the AH" or "from a vendor")
+				local own = s.buy and s.buy.item and (C_Item.GetItemCount(s.buy.item, true, false, true, true) or 0) > 0
+				out.sub = (own and string.format("learn %s first · ", s.buy.name or "its recipe") or s.buy and string.format("buy %s %s first · ", s.buy.name or "its recipe", s.buy.where == "ah" and "on the AH" or "from a vendor")
 					or "learn it at the trainer first · ") .. out.sub
 			end
 		end
 	end
 	if not out and ns.windowOpen then out = windowPick() end
 	-- (the stock the climb leaves unused: the panel's last line when there's no rank to train, else its hover)
-	local spare = pl and ns.ProfSpare(pl) or {}
+	local spare = pl and ns.ProfSpare(pl, nx) or {}
 	if #spare > 0 then
 		out = out or {}
 		out.spare = spare[1].text .. (#spare > 1 and string.format(" (+%d more: Details > Professions > Crafting)", #spare - 1) or "")
@@ -377,8 +389,14 @@ local function climbRow(anywhere)
 	if (not anywhere and not (IsResting and IsResting())) or ns.windowOpen then return nil end
 	local me = ns.PlayerName and ns.PlayerName()
 	local pp = me and ns.data and ns.data.plan and ns.data.plan.profPlans and ns.data.plan.profPlans[me]
-	for prof, pl in pairs(pp or {}) do
+	-- (one at its cap waits for its trainer or book, which has a line of its own: "Cooking 150/150: Hot Lion Chops until
+	-- 175". The next one you can work on, by name: the same one each time. 2026-12-24)
+	local names = {}
+	for prof in pairs(pp or {}) do names[#names + 1] = prof end
+	table.sort(names)
+	for _, prof in ipairs(names) do
 		local live = ns.LiveProfessions and ns.LiveProfessions()[prof]
+		if live and (live.max or 0) > 0 and (live.rank or 0) >= live.max then live = nil end
 		local adv = live and ns.ProfCoachAdvice(prof, live.rank, live.max)
 		if adv and adv.title then
 			local p = prof
@@ -414,6 +432,9 @@ local function later()
 		if ns.windowOpen then
 			local w = readWindow(ns.windowOpen == "craft")
 			open = w
+		elseif open and open.standalone then
+			local live = ns.LiveProfessions and ns.LiveProfessions()[open.prof]
+			if live then open.rank, open.max = live.rank, live.max end
 		end
 		pcall(ns.ProfCoachRefresh)
 	end
@@ -433,7 +454,7 @@ watch:SetScript("OnEvent", function(_, event)
 	elseif event == "TRADE_SKILL_CLOSE" or event == "CRAFT_CLOSE" then
 		ns.windowOpen, open = nil, nil
 		if panel then panel.closed = nil; panel:Hide() end
-	elseif ns.windowOpen then
+	elseif ns.windowOpen or (open and open.standalone and panel and panel:IsShown()) then
 		later()
 	end
 end)

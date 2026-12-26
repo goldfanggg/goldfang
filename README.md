@@ -50,6 +50,7 @@ GPLv3.
   your alts, ore you can smelt), and a small panel beside your profession window says what to make next.
 - **Which profession to pick**: every profession side by side, what it costs to reach 300 on your auction house's prices
   and what it earns once you're there.
+- **Craftsman's Writs** that are likely to pay more than they cost you, by the zone they're handed in.
 - **Crafts that make money right now**, after the auction house cut, and only for things that actually sell.
 - **A shopping list** for your next stretch, which the auction house and vendor panels can fill.
 
@@ -62,9 +63,11 @@ The Goldfang panel opens next to the auction house, with one action per click:
 - **Cancel**: your auctions that have been undercut, when reposting still beats your floor.
 - **Buy**: your shopping list, within the price limits you set.
 - **Flip**: items listed well under what they reliably sell for, after the cut and deposits (with the companion).
-- **Snipe**: scans the whole auction house for price mistakes, and plays a sound when it finds one (with the
-  companion).
+- **Snipe**: scans the whole auction house for price mistakes, and plays a sound when it finds one. Without the
+  companion, it compares with your region's prices and asks for a bigger margin.
 - **Scan prices**: every item's cheapest price, for tooltips and posting.
+- **Say price**: click an item link in chat, and a button puts what it goes for in your chat box. You press Enter to
+  send it.
 
 Flips and snipes never spend your **reserve**, the gold you keep back for the goal.
 
@@ -83,6 +86,7 @@ Flips and snipes never spend your **reserve**, the gold you keep back for the go
   fall back, so sell into it.
 - **Raid-week timing**: which materials to hold before raids open, and when to post them.
 - **Tooltips** on every item: what it sells for, how fast, what you've seen it at, and what drops it.
+- **A price of your own** on an item you watch: Goldfang tells you when it gets there.
 
 ## A weekly review that keeps score
 
@@ -102,6 +106,8 @@ your realm's auction house and your play history, works out the plan, and hands 
 - each character's errands, and the weekly review with the advice scorecard;
 - **your dashboard** on goldfang.gg: your gold, leveling and auctions over time, with a map of where you've been,
   beside everyone else's. Click **My dashboard** in the companion; there's nothing to sign up for;
+- **price alerts** while you're away: a watched item is cheap or your auction was undercut, as a Windows notification
+  or in your own Discord channel (off until you turn them on);
 - **the leaderboards** on goldfang.gg, under a name you pick, if you put a character on them;
 - one-click updates for itself and the addon (tick **Get beta builds** to get new versions first).
 

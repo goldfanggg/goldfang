@@ -69,6 +69,8 @@ local function daysAgo(t)
 	local d = math.max(0, math.floor((time() - (t or time())) / 86400))
 	return d == 0 and "today" or d == 1 and "yesterday" or (d .. " days ago")
 end
+-- the shipped prices' age in words, for other files (AH.lua's Snipe line)
+function ns.PricesAgeWords() return ns.pricesAt and daysAgo(ns.pricesAt) or nil end
 
 -- the auction prices Goldfang has without the companion, as a Today row: your own scans, else the region's prices this
 -- version came with (Core.lua's ns.UseShippedPrices), else none yet. (2026-12-13, the addon-only review: a fresh
@@ -111,6 +113,8 @@ function ns.GoalName(me)
 	return a and a.goal and a.goal.name or nil
 end
 
+local function rideWords(level) return "Your class quest gives the mount at " .. level .. ": you only need gold for class training" end
+
 -- the first-run setup (once; Settings has everything later): a goal, whether this is a bank character, the panels
 function ns.SetupItems(me)
 	if not ns.db or ns.db.settings.setupDone then return {} end
@@ -119,11 +123,10 @@ function ns.SetupItems(me)
 	local goal = ns.GoalName(me)
 	-- 2026-11-22 (the owner: "pick with suggestion"): with no goal, the companion's default is offered; one click takes
 	-- it, right-click picks your own in Settings (Settings showed the default while this said only "Pick a goal")
-	local sg = ns.DEFAULT_GOAL
+	local sg = ns.DefaultGoal and ns.DefaultGoal() or ns.DEFAULT_GOAL
 	items[#items + 1] = { title = goal and ("Your goal: " .. goal) or ("Pick a goal: " .. sg.name .. " suggested"),
 		sub = goal and ("Click to change it in " .. ns.SettingPath("goal"))
-			or (((ns.ClassQuestRides and ns.ClassQuestRides(sg.level)) and ("Your class quest gives the mount at " .. sg.level ..
-				": you only need gold for class training") or (ns.UI.PlainShort(sg.gold) .. " by level " .. sg.level)) ..
+			or ((sg.gold == 0 and rideWords(sg.level) or (ns.UI.PlainShort(sg.gold) .. " by level " .. sg.level)) ..
 				". Click to use it, or right-click to pick your own in " .. ns.SettingPath("goal") .. "."),
 		icon = "Interface\\Icons\\INV_Misc_Map_01", pill = goal and "set" or "to do", pillStyle = goal and "good" or "warn",
 		onClick = function()
@@ -161,7 +164,7 @@ function ns.AddonOnlyToday(me)
 	items[#items + 1] = { header = "Goldfang on its own", note = "what works without the companion" }
 	local here = {}
 	if ns.AvailableQuests then here = ns.AvailableQuests(UnitLevel("player") or 1, ns.CurrentZone and ns.CurrentZone() or "") end
-	items[#items + 1] = { title = string.format("%d %s you can pick up here", #here, #here == 1 and "quest" or "quests"),
+	items[#items + 1] = { title = string.format("%s %s you can pick up here", #here == 0 and "No" or #here, #here == 1 and "quest" or "quests"),
 		sub = #here > 0 and "Click to see them in Quest search, the best gold for your XP first, with who gives each and where."
 			or "Click to see every quest around your level in Quest search.",
 		icon = "Interface\\GossipFrame\\AvailableQuestIcon", onClick = function() ns.PlanTab("quests") end }
@@ -185,9 +188,15 @@ end
 -- level (Goldfang Guide's), and what's short. Another character's goal: whose it is (its gold isn't known here)
 function ns.AddonOnlyGoalRows(items, me)
 	local g = ns.GoalSetting and ns.GoalSetting()
-	if not (g and g.name and (g.gold or 0) > 0) then return end
+	if not (g and g.name) then return end
+	if g.gold == 0 and g.level and ns.ClassQuestRides and ns.ClassQuestRides(g.level) then
+		items[#items + 1] = { header = "Your goal", note = g.name }
+		items[#items + 1] = { text = GREY .. rideWords(g.level) .. ".|r" }
+		return
+	end
+	if (g.gold or 0) <= 0 then return end
 	-- (to the nearest gold from 1g, as the Gold page's mount money says it: "52g", not "51g 88s")
-	local function plain(c) return c >= 10000 and (math.floor(c / 10000 + 0.5) .. "g") or ns.UI.PlainShort(c) end
+	local function plain(c) return c >= 10000 and (ns.Commas(math.floor(c / 10000 + 0.5)) .. "g") or ns.UI.PlainShort(c) end
 	local suggested = not (ns.MyGoal and ns.MyGoal() and ns.MyGoal().name)
 	items[#items + 1] = { header = "Your goal", note = g.name .. (suggested and " (suggested)" or "") }
 	if g.character and g.character ~= me then
@@ -198,14 +207,21 @@ function ns.AddonOnlyGoalRows(items, me)
 	end
 	local have = GetMoney and GetMoney() or 0
 	local level = UnitLevel and UnitLevel("player") or 1
-	local toCome = (g.level and level < g.level and ns.GuideGoldToCome) and ns.GuideGoldToCome(g.level) or 0
+	-- (a goal at 60 counts the route's level 60 quests too, as Mount money does: Gold.lua's ns.MountGoalHead. 2026-12-21,
+	-- the addon-only review: Plan said 400g to go beside Mount money's 232g short)
+	local to60 = g.level == 60
+	-- (less the class spells on the way, as there)
+	local toCome, spells = 0, 0
+	if to60 or (g.level and level < g.level) then toCome, spells = ns.GoldToCome(to60 and 61 or g.level) end
 	local short = math.max(0, g.gold - have - toCome)
 	local sub
-	if have >= g.gold then
-		sub = "You have the gold for it."
+	if g.item and ns.GoalBought(g, me) then
+		sub = "You have it. Pick what to save for next in Settings."
+	elseif have >= g.gold then
+		sub = g.item and "You have the gold for it: look for it at the auction house." or "You have the gold for it."
 	elseif toCome > 0 then
-		sub = string.format("The quests on your route pay about %s more on the way%s. ", plain(toCome),
-			g.level and (" to level " .. g.level) or "") .. (short > 0 and string.format("That leaves about %s to make: " ..
+		sub = string.format("The quests on your route pay about %s more%s%s. ", plain(toCome), spells > 0 and " after your spells" or "",
+			to60 and "" or g.level and (" on the way to level " .. g.level) or " on the way") .. (short > 0 and string.format("That leaves about %s to make: " ..
 			"the Gold page has ways to make it.", plain(short)) or "That's enough to reach it.")
 	else
 		sub = string.format("About %s to go: the Gold page has ways to make it.", plain(g.gold - have))
@@ -248,7 +264,8 @@ end
 -- see, why only the companion can work it out, and what works now. Each "why" is the page's real reason.
 local COIN, CHART, BAG, NOTE = "Interface\\Icons\\INV_Misc_Coin_02", "Interface\\Icons\\INV_Misc_Note_02",
 	"Interface\\Icons\\INV_Misc_Bag_10", "Interface\\Icons\\INV_Misc_Note_01"
-local PAGES = {
+-- (built when a page is opened, not kept: only someone without the companion sees one)
+local function pages() return {
 	crafting = { title = "Crafting plans",
 		see = { { "The cheapest way to level each profession", "Step by step at your realm's prices: what to make, what " ..
 				"to buy, and what to sell back.", "Interface\\Icons\\Trade_BlackSmithing" },
@@ -307,12 +324,10 @@ local PAGES = {
 		why = "A price error only shows against what an item usually sells for on your realm, which comes from the price " ..
 			"history the companion keeps for you.",
 		now = "Scan prices works without it, and keeps your tooltips and posting prices current." },
-}
-PAGES.flip = PAGES.flips
-ns.COMPANION_PAGES = PAGES   -- (tests)
+} end
 
 function ns.NeedsCompanion(key)
-	local pg = PAGES[key]
+	local pg = pages()[key == "flip" and "flips" or key]
 	if not pg then
 		return { { header = "Only with the Goldfang companion" },
 			{ text = string.format("%sThis page shows %s. It's only available with the Goldfang companion, a Windows app " ..
@@ -353,9 +368,12 @@ end
 
 -- Characters without the companion: where your characters are listed, then what the companion adds
 function ns.AddonOnlyCharacters(me)
-	local items = { { title = "Your characters", sub = "Details > Settings > Bank and alts lists every character Goldfang " ..
+	local items = ns.OwnedItems and ns.OwnedItems() or {}
+	-- (Cooldowns.lua: the game's own, no companion needed)
+	for _, d in ipairs(ns.CooldownItems and ns.CooldownItems() or {}) do items[#items + 1] = d end
+	items[#items + 1] = { title = "Your characters", sub = "Details > Settings > Bank and alts lists every character Goldfang " ..
 		"has seen on this account. Click to open it and mark a bank character.", icon = "Interface\\Icons\\INV_Misc_Bag_10",
-		onClick = function() ns.ShowSettings("characters") end } }
+		onClick = function() ns.ShowSettings("characters") end }
 	for _, d in ipairs(ns.NeedsCompanion("characters")) do items[#items + 1] = d end
 	return items
 end

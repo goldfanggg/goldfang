@@ -130,8 +130,50 @@ def build(addons: str) -> dict[int, str]:
 DANGER_OVER, ELITE_PLUS, PAD, SIDE, DEPTH = 3, 3, 20.0, 1.3, 3
 
 
+SIDES = ("", "A", "H")
+ANY_LEVEL, ANY_CODE = 9999, 77   # (a level the data has none of: "??")
+
+
+def pack(s: str) -> str:
+    """build's text for an area as the addon keeps it (guide format 2, 2026-12-23 memory pass: 179 KB of text, a mob's name
+    once a camp): "!" and "name,camps" for each mob, comma-separated, a camp nine characters from "0" up: x, y and r in
+    tenths of a percent (two each, base 32), its lowest and highest level, elite + 4 * side. As text when one doesn't fit"""
+    two = lambda v: chr(48 + v // 32) + chr(48 + v % 32)
+    by: dict[str, list] = {}
+    for c in s.split(";"):
+        p = c.split(",")
+        try:
+            x, y, r = (round(float(v) * 10) for v in p[:3])
+            lo, hi = (ANY_CODE if int(v) == ANY_LEVEL else int(v) if int(v) < ANY_CODE else -1 for v in p[3:5])
+            if len(p) != 8 or not p[7] or min(lo, hi) < 0 or not all(0 <= v < 1024 for v in (x, y, r)):
+                return s
+            by.setdefault(p[7], []).append(two(x) + two(y) + two(r) + chr(48 + lo) + chr(48 + hi)
+                                           + chr(48 + int(p[5]) + 4 * SIDES.index(p[6])))
+        except ValueError:
+            return s
+    out = "!" + ",".join(f"{n},{''.join(v)}" for n, v in sorted(by.items()))
+    return out if parse(out) == sorted(parse(s), key=_order) else s
+
+
+def _order(c: tuple) -> tuple:
+    return c[:5] + (c[5] + 2 * c[8], c[6], c[7])   # (build's: the text's fields in turn)
+
+
+def _unpack(s: str) -> list[tuple]:
+    out, v = [], s[1:].split(",")
+    for name, p in zip(v[::2], v[1::2]):
+        n = [ord(ch) - 48 for ch in p]
+        for k in range(0, len(n), 9):
+            a, b, c, d, e, f, lo, hi, g = n[k:k + 9]
+            out.append(((a * 32 + b) / 10, (c * 32 + d) / 10, (e * 32 + f) / 10, ANY_LEVEL if lo == ANY_CODE else lo,
+                        ANY_LEVEL if hi == ANY_CODE else hi, g % 2 == 1, SIDES[g // 4], name, g % 4 >= 2))
+    return sorted(out, key=_order)
+
+
 def parse(s: str) -> list[tuple]:
-    """Quests.lua's string for an area -> [(x, y, r, lo, hi, elite, friendly to, name, underground), ...]"""
+    """an area's camps, as text or packed -> [(x, y, r, lo, hi, elite, friendly to, name, underground), ...]"""
+    if (s or "").startswith("!"):
+        return _unpack(s)
     out = []
     for c in (s or "").split(";"):
         p = c.split(",")

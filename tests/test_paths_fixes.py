@@ -212,6 +212,14 @@ def test_on_a_boat_or_a_lift_nothing_is_learned_and_no_position_is_skipped():
     go(ns, 0.60, 0.60)
     go(ns, 0.0, 0.0)
     assert not has_edge(L, cell(0.60, 0.60), 0)
+    # aboard with your speed hidden (a secret number): as it last said, still, so not walking
+    go(ns, 40.10, 40.10, speed=0)
+    go(ns, 40.30, 40.10, speed=0)
+    L.execute("SPEED_WAS = GetUnitSpeed; GetUnitSpeed = function() return {} end")
+    go(ns, 41.30, 40.10)
+    go(ns, 42.30, 40.10)
+    assert not has_edge(L, cell(41.30, 40.10), cell(42.30, 40.10)) and not has_edge(L, cell(40.30, 40.10), cell(41.30, 40.10))
+    L.execute("GetUnitSpeed = SPEED_WAS")
     # the game without GetUnitSpeed: walking is learned as before
     L.execute("GetUnitSpeed = nil")
     go(ns, 30.25, 30.25)

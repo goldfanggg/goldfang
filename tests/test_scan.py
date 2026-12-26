@@ -174,3 +174,28 @@ def test_the_companion_reads_live_prices_in_both_saved_formats():
     assert _live("25:1794500000") == (25, 1794500000)
     assert _live({"price": 300, "at": 5, "q": 1}) == (300, 5)
     assert _live("junk") == (None, None) and _live(None) == (None, None)
+
+
+def test_the_full_dump_leaves_out_your_own_listings():
+    """2026-12-22, the product review: they'd be the price the Post tab undercuts"""
+    L, ns = boot("""
+C_AuctionHouse.ReplicateItems = function() end
+C_AuctionHouse.GetNumReplicateItems = function() return 2 end
+C_AuctionHouse.GetReplicateItemInfo = function(i)
+  if i == 0 then return 'Iron Ore', nil, 20, 1, true, 1, 0, 0, 0, 6000, 0, false, nil, 'x', 'x', 0, 2772, true end
+  return 'Iron Ore', nil, 5, 1, true, 1, 0, 0, 0, 1400, 0, false, nil, UnitName('player'), 'y', 0, 2772, true
+end""")
+    ns.ScanStart()
+    L.execute("MOCK.fire('REPLICATE_ITEM_LIST_UPDATE')")
+    assert tuple(ns.Live(2772))[0::2] == (300, 20)
+
+
+def test_a_stack_under_a_copper_each_is_scanned_as_one_copper():
+    """2026-12-23: saved as 0, and the share server refused everything the player sent with it"""
+    L, ns = boot("""
+C_AuctionHouse.ReplicateItems = function() end
+C_AuctionHouse.GetNumReplicateItems = function() return 1 end
+C_AuctionHouse.GetReplicateItemInfo = function() return 'Iron Ore', nil, 20, 1, true, 1, 0, 0, 0, 10, 0, false, nil, 'x', 'x', 0, 2772, true end""")
+    ns.ScanStart()
+    L.execute("MOCK.fire('REPLICATE_ITEM_LIST_UPDATE')")
+    assert tuple(ns.Live(2772))[0::2] == (1, 20)

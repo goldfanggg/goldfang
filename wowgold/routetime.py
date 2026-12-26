@@ -6,6 +6,7 @@ to where you were), then the time (hours: the walk, each zone's own size, the tr
 you've learnt, round the camps well over you, the kills; XP from objectives' kills and hand-ins at your level)."""
 from __future__ import annotations
 
+import heapq
 import math
 
 from . import guide as G
@@ -217,7 +218,7 @@ def kill_time(level=None, pace=None, cls=None, elite=False, group=1, kit=None) -
         s *= KT.kill_time(level, cls, elite, group, kit) / KT.kill_time(level, cls)
     return s
 RED_GAP = 5          # (Guide.lua's)
-CONTINENT_YARDS = 36000.0   # (a continent map's span, about: the play-through's)
+CONTINENT_YARDS = 36000.0   # (what journey.GEO's hundredths are of; no map's own size)
 
 # The trips as the guide has you take them (2026-11-26: Travel.lua's twin; the trips had been the walk or a flight from
 # anywhere at TRIP_SEC and TRIP_YPS, and against the play-through, seven of the Alliance's ways to 60, they read 10 to 20 h
@@ -229,7 +230,7 @@ CONTINENT_YARDS = 36000.0   # (a continent map's span, about: the play-through's
 # continent: the dock whose crossing goes nearest (a flight to it when that's quicker), BOAT_SECS over, landing at its
 # dock. No hearthstone (the play-through uses it a few times, minutes in all)
 FAR, FP_NEAR = 1500.0, 450.0
-FLY_YPS, FLY_SECS = 30.0, 20.0
+FLY_YPS, FLY_SECS = 23.0, 20.0   # (FLY_YPS: the straight line of a flight the chart hasn't; its path is 1.4 times that)
 BOAT_SECS = 240.0
 # (Travel.lua's TRANSPORT: side, from (zone, x, y), to; a test holds them the same)
 DOCKS = (
@@ -237,9 +238,40 @@ DOCKS = (
     ("H", (14, 50.6, 12.6), (33, 31.6, 29.1)), ("H", (33, 31.6, 29.1), (14, 50.6, 12.6)),
     ("H", (85, 61.9, 59.0), (33, 31.4, 29.5)), ("H", (33, 31.4, 29.5), (85, 61.9, 59.0)),
     ("B", (17, 63.7, 38.6), (33, 25.9, 73.1)), ("B", (33, 25.9, 73.1), (17, 63.7, 38.6)),
-    ("A", (11, 4.6, 57.1), (15, 71.6, 56.4)), ("A", (15, 71.6, 56.4), (11, 4.6, 57.1)),
-    ("A", (11, 5.0, 63.4), (148, 32.4, 43.8)), ("A", (148, 32.4, 43.8), (11, 5.0, 63.4)),
+    ("A", (11, 5.0, 63.4), (15, 71.6, 56.4)), ("A", (15, 71.6, 56.4), (11, 5.0, 63.4)),
+    ("A", (11, 4.6, 57.1), (148, 32.4, 43.8)), ("A", (148, 32.4, 43.8), (11, 4.6, 57.1)),
+    ("A", (11, 4.6, 57.1), (267, 50.7, 70.4)), ("A", (267, 50.7, 70.4), (148, 32.4, 43.8)),
+    ("A", (1519, 21.8, 56.9), (148, 30.5, 40.9)), ("A", (148, 30.5, 40.9), (1519, 21.8, 56.9)),
+    ("A", (141, 54.9, 96.8), (148, 33.2, 40.1)), ("A", (148, 33.2, 40.1), (141, 54.9, 96.8)),
+    ("A", (357, 31.0, 39.8), (357, 43.3, 42.8)), ("A", (357, 43.3, 42.8), (357, 31.0, 39.8)),
+    ("B", (440, 68.6, 23.0), (16591, 80.6, 54.6)), ("B", (16591, 80.6, 54.6), (440, 68.6, 23.0)),
+    ("A", (36, 12.8, 51.2), (16593, 65.8, 83.8)), ("A", (16593, 65.8, 83.8), (36, 12.8, 51.2)),
+    ("H", (215, 34.3, 26.1), (16593, 57.8, 81.0)), ("H", (16593, 57.8, 81.0), (215, 34.3, 26.1)),
 )
+
+
+def flight_rows(known) -> dict:
+    """{flight master: {flight master: seconds}} over the flight paths known (ids), stop by stop, by the game's own flight
+    paths (flight_data.LEGS; Travel.lua's chartSecs is its twin)"""
+    from .flight_data import LEGS
+    known = set(known)
+    nxt: dict = {}
+    for (a, b), s in LEGS.items():
+        if a in known and b in known:
+            nxt.setdefault(a, []).append((b, s))
+    out = {}
+    for a in known:
+        row, todo = {a: 0}, [(0, a)]
+        while todo:
+            d, at = heapq.heappop(todo)
+            if d > row[at]:
+                continue
+            for b, s in nxt.get(at, ()):
+                if d + s < row.get(b, 1e9):
+                    row[b] = d + s
+                    heapq.heappush(todo, (d + s, b))
+        out[a] = row
+    return out
 
 
 
@@ -289,6 +321,17 @@ class Camps:
             v = self._memo[key] = max(0.0, self.CM.path_yards(lst, pa, pb) - straight) if lst else 0.0
         return v
 
+_CHART: set = set()
+
+
+def _charted() -> set:
+    """the flight masters on the game's chart (flight_data.LEGS)"""
+    if not _CHART:
+        from .flight_data import LEGS
+        _CHART.update(i for k in LEGS for i in k)
+    return _CHART
+
+
 class Travel:
     """the guide's way between two places for side f: seconds, and the flight paths you learn on the way (Travel.lua,
     the note above). Places as place() has them: (continent, x, y) in yards"""
@@ -298,7 +341,12 @@ class Travel:
 
         def at(z, x, y):
             return place(int(maps.get(z) or z), x, y)
-        self.fms = [at(z, x, y) for _, side, z, x, y in db.get("flights") or () if not side or f in side]
+        self.fms, self.ids, self.rows = [], {}, {}   # (ids: a flight master's place -> which; rows: flight_rows of the known)
+        for n, side, z, x, y in db.get("flights") or ():
+            if not side or f in side:
+                p = at(z, x, y)
+                self.fms.append(p)
+                self.ids[p] = n
         self.docks = [(at(*a), at(*b)) for side, a, b in DOCKS if side in (f, "B")]
         self.known = []   # (the flight masters you've learnt)
         self.mounted = None   # (riding: True or False as hours() has it; None, from MOUNT_LEVEL)
@@ -310,6 +358,13 @@ class Travel:
     @staticmethod
     def yards(a, b):
         return ((a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2) ** 0.5 if a[0] == b[0] else None
+
+    @classmethod
+    def walk(cls, a, b):
+        """yards on foot: FAR or more, the straight line times the walk over it (walkratio.far); nearer, the straight
+        line (hours() adds the terrain on one map)"""
+        d = cls.yards(a, b)
+        return d if d is None or d < FAR else d * WR.far(on_map(a), on_map(b))
 
     def learn(self, here, level=None):
         """(seconds, where you are): to a flight master within FP_NEAR whose flight path you haven't learnt, learnt (on
@@ -323,41 +378,51 @@ class Travel:
         if best is None or by > FP_NEAR:
             return 0.0, here
         self.known.append(best)
+        self.rows = flight_rows(self.ids[k] for k in self.known if k in self.ids)
         return by / self.pace(level) + TALK_SECS, best
+
+    def flight(self, f, t):
+        """seconds from flight master f to t, both known, taking off and landing in; None: no flight joins them"""
+        a, b = self.ids.get(f), self.ids.get(t)
+        if a in _charted() and b in _charted():
+            s = self.rows.get(a, {}).get(b)
+            return None if s is None else s + FLY_SECS
+        d = self.yards(f, t)
+        return None if d is None else d / FLY_YPS + FLY_SECS
 
     def quickest(self, a, b, level=None):
         """(seconds, from, to) a to b on one continent: walking (or riding, at your level), or the flight that gets you
         there soonest"""
-        walk = self.yards(a, b)
+        walk = self.walk(a, b)
         if walk is None:
             return None, None, None
         yps = self.pace(level)
         best, bf, bt = walk / yps, None, None
-        to_b = [self.yards(t, b) for t in self.known]
+        to_b = [self.walk(t, b) for t in self.known]
         for f in self.known:
-            fa = self.yards(a, f)
+            fa = self.walk(a, f)
             if fa is None or fa / yps >= best:
                 continue
             for t, tb in zip(self.known, to_b):
                 if t is not f and tb is not None:
-                    ft = self.yards(f, t)
+                    ft = self.flight(f, t)
                     if ft is not None:
-                        s = fa / yps + ft / FLY_YPS + FLY_SECS + tb / yps
+                        s = fa / yps + ft + tb / yps
                         if s < best:
                             best, bf, bt = s, f, t
         return best, bf, bt
 
     def fly(self, a, f1, f2, level=None):
         """seconds: to flight master f1 on foot (or riding), the flight to f2"""
-        return self.yards(a, f1) / self.pace(level) + TALK_SECS + self.yards(f1, f2) / FLY_YPS + FLY_SECS
+        return self.walk(a, f1) / self.pace(level) + TALK_SECS + self.flight(f1, f2)
 
     def to_dock(self, a, dock, level=None):
         """seconds to a dock: a flight on the way when it's quicker and the dock is FAR, else on foot"""
-        d = self.yards(a, dock) or 0.0
+        d = self.walk(a, dock) or 0.0
         if d >= FAR:
             _, f1, f2 = self.quickest(a, dock, level)
             if f1 is not None:
-                return self.fly(a, f1, f2, level) + (self.yards(f2, dock) or 0.0) / self.pace(level)
+                return self.fly(a, f1, f2, level) + (self.walk(f2, dock) or 0.0) / self.pace(level)
         return d / self.pace(level)
 
     def go(self, a, b, hops=3, level=None):
@@ -373,7 +438,7 @@ class Travel:
                 return BOAT_SECS
             _, fr, to = best
             return self.to_dock(a, fr, level) + TALK_SECS + BOAT_SECS + (self.go(to, b, hops - 1, level) if hops > 0 else 0.0)
-        d = self.yards(a, b)
+        d = self.walk(a, b)
         yps = self.pace(level)
         if d < FAR or hops <= 0:
             return d / yps
@@ -544,6 +609,9 @@ def death_secs(level, mob) -> float:
 def kill_secs_at(level, mob, n: float = 1, pace=None, cls=None, elite: bool = False, group: int = 1) -> float:
     """n kills' whole time at level against mobs of level mob: the fight (fight_factor) and finding the next; elites
     and a group's kills as killtime has them"""
+    if group > 1 and not elite:   # (the party's kills go n at a time: the whole kill's nth, as killtime's _model; with
+        # fight_factor on the nth less the whole finding time, a harder mob died sooner)
+        return kill_secs_at(level, mob, n, pace, cls) / min(5, group)
     k = kill_time(level, pace, cls, elite, group)
     return n * ((k - SEARCH_SECS) * fight_factor(level, mob) + death_secs(level, mob) + SEARCH_SECS)
 
@@ -647,6 +715,11 @@ DUNGEON_WORTH = 0.55   # a run is offered at this share of the route's XP an hou
                       # a player who turns dungeons on gets 4-5 runs to 60, not 1, and still reaches 60 sooner than before the rule;
                       # XP only counts here, not a run's gear or rewards)
 WORTH_MARGIN = 5   # levels each side of a dungeon's window its numbers are shipped for (the guide's window may differ)
+
+
+def on_map(p):
+    """a place (_placer's: continent, east, south in yards) as walkratio.far takes it: (instance map, north, west)"""
+    return ({"K": 1, "E": 0}.get(p[0], p[0]), -p[2], -p[1])
 
 
 def _placer(db: dict):
@@ -848,6 +921,30 @@ def hours(db: dict, f: str, walk: list, level: int = 60, start_xp: float = 0.0, 
     trip.mounted = False   # (on foot until the mount's bought: earn)
     camps = Camps(db, f, zn)
 
+    def needed(r):
+        """r is a quest you'd have to do yourself (not a class quest: the class legs', which the walk leaves out)"""
+        return r in quests and not G.one_class(quests[r])
+
+    def unlocked(q):
+        """as the game offers it (QuestDB.lua's QuestEligible): all of pre handed in and one of pre1. One the walk
+        doesn't do is never met (2026-12-22: it had been taken for done, its follow-up's XP free)"""
+        Q = quests[q]
+        for r in Q.get("pre") or ():
+            if r not in done:
+                if r in on_route and r not in passed:
+                    return "wait"
+                if r in passed or needed(r):
+                    passed.add(q)
+                    return "gone"
+        one = Q.get("pre1") or ()
+        if one and not any(r in done for r in one):
+            if any(r in on_route and r not in passed for r in one):
+                return "wait"
+            if all(r in passed or needed(r) for r in one):
+                passed.add(q)
+                return "gone"
+        return "todo"
+
     def status(i):
         """"todo", "wait" (not yet) or "gone" (done, or passed over: never)"""
         k, q, m, _, _ = steps[i]
@@ -863,16 +960,13 @@ def hours(db: dict, f: str, walk: list, level: int = 60, start_xp: float = 0.0, 
                 return "gone"
             if lvl > lv + RED_GAP:
                 return "wait"
-            for r in Q.get("pre") or ():
-                if r in on_route and r not in done:
-                    return "gone" if r in passed else "wait"
-            return "todo"
+            return unlocked(q)
         if k == "objective":
             if q in log and not log[q] and olvl[q] - OWN_OVER > lv:   # (its mobs over you: Guide.lua's hold)
                 return "wait"
             return "wait" if q not in log else "gone" if log[q] else "todo"
-        if q not in log:
-            return "wait" if q in taken or q in has_obj else "todo"   # (nothing but the hand-in: an item's quest)
+        if q not in log:   # (nothing but the hand-in: an item's quest)
+            return "wait" if q in taken or q in has_obj else unlocked(q)
         if not log[q] or (lvl <= G.grey_level(lv) and here is not None and m != here[0]):
             return "wait"
         return "todo"
@@ -898,9 +992,15 @@ def hours(db: dict, f: str, walk: list, level: int = 60, start_xp: float = 0.0, 
             nxt = min((quests[steps[i][1]].get("lvl") or 1 for i in pending if steps[i][0] == "accept"
                        and steps[i][1] not in passed and steps[i][1] not in log
                        and (quests[steps[i][1]].get("lvl") or 1) > lv + RED_GAP), default=None)
-            if nxt is None:
+            # (or to where an objective held for its mobs is released, if that's sooner: GrindDue's held. Without it,
+            # nothing else being left, the walk ended with the objective and all after it undone)
+            to = min((olvl[q] - OWN_OVER for q in (steps[i][1] for i in pending if steps[i][0] == "objective")
+                      if q in log and not log[q] and olvl[q] - OWN_OVER > lv), default=None)
+            if nxt is not None:
+                to = nxt - RED_GAP if to is None else min(to, nxt - RED_GAP)
+            if to is None:
                 break
-            grind_to(min(nxt - RED_GAP, level))
+            grind_to(min(to, level))
             continue
         k, q, m, x, y = steps[pending[pick]]
         for j in sorted(set(gone + [pick]), reverse=True):
@@ -915,6 +1015,10 @@ def hours(db: dict, f: str, walk: list, level: int = 60, start_xp: float = 0.0, 
                 straight = math.dist(pa[1:], pb[1:])
                 if straight < FAR:
                     sec += straight * (WR.factor(m, here[1:], (x, y), by_map=True) - 1.0) / run_yps(lv, mounted)
+            elif got == 0.0:   # (into the next zone, near: the same)
+                pa, pb = place(*here), place(m, x, y)
+                if pa[0] == pb[0] and math.dist(pa[1:], pb[1:]) < FAR:
+                    sec += math.dist(pa[1:], pb[1:]) * (WR.far(on_map(pa), on_map(pb)) - 1.0) / run_yps(lv, mounted)
         here = (m, x, y)
         sec += TALK_SECS
         Q = quests[q]

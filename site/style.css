@@ -12,6 +12,7 @@
   --muted: #8f8676;
   --blood: #8e1d12;
   --ember: #c4471b;
+  --ember-text: #d95e31;   /* (the same ember for words: at least 4.5:1 on every surface; 2026-12-22) */
   --wide: 1080px;
   --caps: "Segoe UI", -apple-system, "Helvetica Neue", Arial, sans-serif;
   --sans: -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
@@ -29,6 +30,14 @@ code { font-size: 0.88em; color: var(--gold-hi); background: rgba(217, 170, 69, 
 pre { border: 1px solid var(--line); padding: 14px 16px; overflow-x: auto; }
 pre code { background: none; padding: 0; }
 
+/* the first Tab on a page: straight to its words; a ring on whatever the keyboard is on; words only a screen reader says */
+.skip { position: absolute; left: 12px; top: -80px; z-index: 60; background: var(--gold); color: #120d0b; padding: 10px 16px; }
+.skip:focus { top: 8px; color: #120d0b; }
+a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible, [tabindex]:focus-visible {
+  outline: 2px solid var(--gold-hi); outline-offset: 3px; }
+main:focus { outline: none; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
 /* capitals with air in them: the house style for titles and labels */
 .caps, h1, h2, h3, .top nav a, .btn, th { font-family: var(--caps); text-transform: uppercase; letter-spacing: 0.32em; font-weight: 600; }
 h1, h2, h3 { color: var(--bone); line-height: 1.3; scroll-margin-top: 90px; }
@@ -36,7 +45,7 @@ h3 { font-size: 13.5px; letter-spacing: 0.24em; margin: 0 0 12px; color: var(--g
 
 /* section titles: a roman numeral in red, the title, a hairline to the edge */
 .sec { display: flex; align-items: center; gap: 18px; margin: 0 0 30px; }
-.sec .no { color: var(--ember); font: 600 13px var(--caps); letter-spacing: 0.2em; }
+.sec .no { color: var(--ember-text); font: 600 13px var(--caps); letter-spacing: 0.2em; }
 .sec h2 { margin: 0; font-size: 15px; white-space: nowrap; }
 .sec::after { content: ""; flex: 1; height: 1px; background: linear-gradient(90deg, var(--line), transparent); }
 
@@ -88,8 +97,8 @@ p.lead { font-size: 18px; max-width: 760px; color: var(--bone); }
 .card::before { top: -1px; left: -1px; border-top: 1px solid var(--gold); border-left: 1px solid var(--gold); }
 .card::after { bottom: -1px; right: -1px; border-bottom: 1px solid var(--gold); border-right: 1px solid var(--gold); }
 .card p { margin: 0; color: var(--muted); }
-.card .k { color: var(--ember); font-size: 11px; letter-spacing: 0.3em; margin-bottom: 8px; }
-.card .num { position: absolute; top: 20px; right: 22px; color: var(--ember); font: 600 12px var(--caps); letter-spacing: 0.2em; }
+.card .k { color: var(--ember-text); font-size: 11px; letter-spacing: 0.3em; margin-bottom: 8px; }
+.card .num { position: absolute; top: 20px; right: 22px; color: var(--ember-text); font: 600 12px var(--caps); letter-spacing: 0.2em; }
 .card .num ~ h3 { padding-right: 46px; }
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 18px; }
 .parts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
@@ -127,7 +136,7 @@ th { color: var(--gold); font-size: 10.5px; letter-spacing: 0.28em; }
 .dl .card .buttons { justify-content: flex-start; margin: 20px 0 8px; }
 .steps { counter-reset: s; list-style: none; padding: 0; margin-top: 18px; }
 .steps li { counter-increment: s; position: relative; padding-left: 40px; margin: 14px 0; color: #cfc6b6; }
-.steps li::before { content: counter(s, upper-roman); position: absolute; left: 0; top: 0; color: var(--ember);
+.steps li::before { content: counter(s, upper-roman); position: absolute; left: 0; top: 0; color: var(--ember-text);
   font: 600 12px/1.9 var(--caps); letter-spacing: 0.15em; }
 
 /* the leaderboard: rows of hairline tabs (region, board, level band), then the table */
@@ -148,7 +157,7 @@ table.lb { margin-top: 26px; }
 .rk-gold { color: var(--gold-hi); } .rk-mithril { color: #9fc7d8; } .rk-thorium { color: #79c79a; }
 .rk-arcanite { color: #e08acb; }
 table.lb .n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-table.lb td:first-child { color: var(--ember); width: 3em; }
+table.lb td:first-child { color: var(--ember-text); width: 3em; }
 table.lb td { color: #cfc6b6; }
 table.lb td.anon { color: var(--muted); font-style: italic; }
 table.lb tbody tr:nth-child(-n+3) td:nth-child(2) { color: var(--gold); }
@@ -158,7 +167,7 @@ table.lb tbody tr:nth-child(-n+3) td:nth-child(2) { color: var(--gold); }
 footer { border-top: 1px solid var(--line); margin-top: 120px; }
 footer .in { max-width: var(--wide); margin: 0 auto; padding: 26px 24px 46px; color: var(--muted); font-size: 12.5px;
   display: flex; gap: 18px; flex-wrap: wrap; justify-content: space-between; letter-spacing: 0.04em; }
-footer a { color: var(--muted); }
+footer a { color: var(--muted); display: inline-block; padding: 5px 2px; }
 footer a:hover { color: var(--gold); }
 
 @media (max-width: 760px) {
@@ -299,7 +308,7 @@ ul.ticks li span { color: #cfc6b6; }
 
 /* the generated pages: a contents box, callouts, lists, tables */
 .toc { border: 1px solid var(--line); background: var(--panel); padding: 16px 22px 14px; margin: 28px 0 10px; }
-.toc-t { color: var(--ember); font-size: 11px; letter-spacing: 0.3em; margin-bottom: 8px; }
+.toc-t { color: var(--ember-text); font-size: 11px; letter-spacing: 0.3em; margin-bottom: 8px; }
 .toc ol { margin: 0; padding: 0; list-style: none; columns: 2 220px; column-gap: 30px; }
 .toc li { margin: 3px 0; break-inside: avoid; }
 .toc a { color: #cfc6b6; font-size: 15px; }
@@ -322,7 +331,7 @@ aside.note p + p { margin-top: 8px; }
 /* the Beta page: three big numbered steps */
 .big-steps { list-style: none; counter-reset: b; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
 .big-steps li { counter-increment: b; position: relative; border: 1px solid var(--line); background: var(--panel); padding: 54px 24px 24px; }
-.big-steps li::before { content: counter(b, upper-roman); position: absolute; top: 18px; left: 24px; color: var(--ember);
+.big-steps li::before { content: counter(b, upper-roman); position: absolute; top: 18px; left: 24px; color: var(--ember-text);
   font: 600 13px var(--caps); letter-spacing: 0.2em; }
 .big-steps li > b { display: block; font: 600 12.5px var(--caps); letter-spacing: 0.26em; text-transform: uppercase; color: var(--gold); margin-bottom: 8px; }
 .big-steps li > span { display: block; color: #cfc6b6; }
@@ -347,7 +356,7 @@ details.older { margin-top: 30px; }
 details.older > summary { cursor: pointer; color: var(--gold); font: 600 12px var(--caps); letter-spacing: 0.28em;
   text-transform: uppercase; padding: 14px 0; border-top: 1px solid var(--line); list-style: none; }
 details.older > summary::-webkit-details-marker { display: none; }
-details.older > summary::before { content: "+ "; color: var(--ember); }
+details.older > summary::before { content: "+ "; color: var(--ember-text); }
 details.older[open] > summary::before { content: "- "; }
 
 @media (max-width: 760px) {
@@ -373,18 +382,19 @@ figure.pic img { width: 100%; height: auto; }
 figure.pic figcaption { padding: 10px 16px 12px; border-top: 1px solid var(--line); color: var(--muted); font-size: 14.5px; }
 .places { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 14px; margin: 20px 0; }
 .place { border: 1px solid var(--line); background: var(--panel); padding: 16px 18px; }
-.place h4 { margin: 0 0 6px; font: 600 12px var(--caps); letter-spacing: 0.24em; text-transform: uppercase; color: var(--gold); }
-.place h4 strong { color: var(--gold); font-weight: 600; }
+.place h3 { margin: 0 0 6px; font: 600 12px var(--caps); letter-spacing: 0.24em; text-transform: uppercase; color: var(--gold); }
+.place h3 strong { color: var(--gold); font-weight: 600; }
 .place p { margin: 0; font-size: 14.5px; color: #cfc6b6; }
 .doc ol { counter-reset: o; list-style: none; padding: 0; }
 .doc ol > li { counter-increment: o; position: relative; padding-left: 36px; margin: 10px 0; }
-.doc ol > li::before { content: counter(o, upper-roman); position: absolute; left: 0; top: 0; color: var(--ember);
+.doc ol > li::before { content: counter(o, upper-roman); position: absolute; left: 0; top: 0; color: var(--ember-text);
   font: 600 12px/1.95 var(--caps); letter-spacing: 0.12em; }
 .toc ol > li { padding-left: 0; margin: 3px 0; }
 .toc ol > li::before { content: none; }
 .doc td:first-child { white-space: normal; width: 36%; }
 .doc td code { white-space: nowrap; }
 details.cmds { margin-top: 6px; }
+.dashboard details > summary { padding: 4px 0; }
 details.cmds > summary { border-top: 0; padding-top: 4px; }
 @media (max-width: 760px) {
   .shots { grid-template-columns: 1fr; }
@@ -451,3 +461,28 @@ details.cmds > summary { border-top: 0; padding-top: 4px; }
   .hero .buttons { justify-content: center; }
   .shots .shot:nth-child(n+6) { grid-column: auto; }
 }
+
+/* the public price page (2026-12-21, prices.html) */
+.doc.prices { max-width: var(--wide); }
+.prices [hidden] { display: none; }   /* (a button's own display would show it) */
+.prices .dash-form input { width: 22em; max-width: 100%; letter-spacing: normal; text-transform: none; font-weight: 400; }
+.prices .dash-form input:focus-visible { outline: 1px solid var(--gold-hi); outline-offset: 2px; }
+.prices .dash-scroll { overflow-x: auto; }
+.prices table.lb { margin-top: 12px; }
+.prices table.lb td:first-child, .prices table.lb tbody tr:nth-child(-n+3) td:nth-child(2) { color: #cfc6b6; width: auto; }
+.prices table.lb a { color: var(--bone); text-decoration: none; }
+.prices table.lb a:hover { color: var(--gold-hi); }
+.prices th button { min-height: 28px; font: inherit; letter-spacing: inherit; text-transform: inherit; color: inherit; background: none; border: 0;
+  padding: 0; cursor: pointer; }
+.prices th button:hover, .prices th[aria-sort="ascending"] button, .prices th[aria-sort="descending"] button { color: var(--gold-hi); }
+.prices th[aria-sort="descending"] button::after { content: " \2193"; }
+.prices th[aria-sort="ascending"] button::after { content: " \2191"; }
+.prices table.lb td.pr-up { color: #79c79a; }
+.prices table.lb td.pr-down { color: #e07a5f; }
+@media (max-width: 640px) {
+  .prices .pr-wide { display: none; }
+  .prices table.lb { font-size: 14px; }
+  .prices table.lb th, .prices table.lb td { padding: 8px 5px; }
+  .prices th { letter-spacing: 0.08em; }
+}
+.dash-csv { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }

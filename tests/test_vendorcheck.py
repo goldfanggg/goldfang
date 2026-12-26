@@ -28,7 +28,12 @@ def test_a_price_that_doesnt_fit_its_visit_is_a_change_with_the_discount_taken_b
 
 def test_alone_at_a_merchant_only_a_price_no_discount_explains_is_a_change():
     # 50s for what the data says is 2.50g: under any discount (the 2026-12-07 cut); 2.25g is Honored, not a change
-    assert V.check(seen([(5, 5000, 1, NOW - 60, 9)]), DATA, NOW)[0] == {5: int(round(5000 / V.DISCOUNTS[-1]))}
+    # (2026-12-22: the price as seen. It took the largest discount there is, and showed 69s for a 50s price; nothing
+    # here or in the save tells which discount you have)
+    assert V.check(seen([(5, 5000, 1, NOW - 60, 9)]), DATA, NOW)[0] == {5: 5000}
+    # every item of the visit cut: still the prices seen
+    cut = seen([(1, 2000, 1, NOW - 60, 9), (2, 2400, 1, NOW - 60, 9), (5, 5000, 1, NOW - 60, 9)])
+    assert V.check(cut, DATA, NOW)[0] == {1: 2000, 2: 2400, 5: 5000}
     assert V.check(seen([(5, 22500, 1, NOW - 60, 9)]), DATA, NOW) == ({}, [])
     # dearer than the data with no discount at all: the price you saw
     assert V.check(seen([(5, 30000, 1, NOW - 60, 9)]), DATA, NOW)[0] == {5: 30000}

@@ -7,6 +7,7 @@ import csv
 import datetime as dt
 import io
 import json
+import math
 import re
 import sqlite3
 import time
@@ -195,6 +196,30 @@ def loot_row(r):
             "items": _counts(f[5]), "n": _counts(f[6]) or None}
 
 
+# what a row that isn't what the addon writes raises (a value of another type, one missing, one too big for sqlite). A
+# locked, full or damaged database isn't one: that stops the read
+BAD_ROW = (KeyError, TypeError, ValueError, OverflowError, AttributeError, IndexError, sqlite3.InterfaceError,
+           sqlite3.ProgrammingError)
+
+
+def each(xs, stats: dict | None = None):
+    """the function below it, run on each of xs: a bad row is left out and counted, and the rest are read (2026-12-22,
+    random input: one bad value ended the read there, every hour, so nothing after it ever came in)"""
+    def run(take):
+        for x in xs:
+            try:
+                take(x)
+            except BAD_ROW as e:
+                if stats is not None:
+                    stats["bad_rows"] = stats.get("bad_rows", 0) + 1
+                    stats["bad_row_latest"] = f"{type(e).__name__}: {e}"[:200]
+    return run
+
+
+def table_of(x) -> dict:
+    return x if isinstance(x, dict) else {}
+
+
 def ingest_addon(con, path: Path) -> dict:
     """Our addon's save data (GoldfangDB; LedgerwrightDB before the 2026-11-15 rename): sessions, gathering log,
     deposits, auctions. Character keys are 'Name - Realm'. Every log row is keyed, so reading the same records from
@@ -210,8 +235,20 @@ def ingest_addon(con, path: Path) -> dict:
             if len(full) == 1:
                 return full[0]
         return name
-    rows = lambda x: x if isinstance(x, list) else list((x or {}).values())
+    rows = lambda x: x if isinstance(x, list) else list(x.values()) if isinstance(x, dict) else []
     stats = collections.Counter()
+
+    def part(f, *a) -> dict:
+        """a part that replaces its tables: all of it or none"""
+        con.execute("SAVEPOINT part")
+        try:
+            got = f(*a)
+        except BAD_ROW as e:
+            con.execute("ROLLBACK TO part")
+            stats["bad_rows"] += 1
+            stats["bad_row_latest"], got = f"{f.__name__}: {type(e).__name__}: {e}"[:200], {}
+        con.execute("RELEASE part")
+        return got
     from .advisor import total_xp
 
     def xp_total(level, xp):
@@ -220,37 +257,53 @@ def ingest_addon(con, path: Path) -> dict:
         except KeyError:   # beyond the table (level 40+)
             return None
     # the addon's own Lua errors in the last day (it keeps them in LedgerwrightDB.errors): into the run log
-    recent = [e for e in rows(db.get("errors")) if isinstance(e, dict) and time.time() - float(e.get("t") or 0) < 86400]
+    recent = [e for e in rows(db.get("errors")) if isinstance(e, dict) and isinstance(e.get("t") or 0, (int, float))
+              and time.time() - (e.get("t") or 0) < 86400]
     if recent:
         stats["addon_errors_24h"] = len(recent)
-        stats["addon_error_latest"] = str(max(recent, key=lambda e: float(e.get("t") or 0)).get("m"))[:200]
-    for s in rows(db.get("sessions")):
+        stats["addon_error_latest"] = str(max(recent, key=lambda e: e.get("t") or 0).get("m"))[:200]
+    @each(rows(db.get("sessions")), stats)
+    def _(s):
         if isinstance(s, dict) and s.get("start"):
+            # (a word for a number would stay in the database and stop own_characters at every read)
+            for k in ("stop", "startMoney", "stopMoney", "level", "startLevel", "stopLevel"):
+                if s.get(k) is not None and not whole(s[k]):
+                    raise ValueError(f"session {k}")
             cur = con.execute("""INSERT INTO addon_sessions (character, start, stop, start_money, stop_money, unclean, level, zone,
-                                     start_level, start_xp_total, stop_level, stop_xp_total, field_seconds, field_money, market_money)
-                                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                                     start_level, start_xp_total, stop_level, stop_xp_total, field_seconds, field_money, market_money,
+                                     own_money)
+                                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                                  ON CONFLICT(character, start) DO UPDATE SET stop=excluded.stop, stop_money=excluded.stop_money,
                                  unclean=excluded.unclean, stop_level=excluded.stop_level, stop_xp_total=excluded.stop_xp_total,
-                                 field_seconds=excluded.field_seconds, field_money=excluded.field_money, market_money=excluded.market_money
+                                 field_seconds=excluded.field_seconds, field_money=excluded.field_money, market_money=excluded.market_money,
+                                 own_money=excluded.own_money
                                  WHERE stop IS NOT excluded.stop OR stop_xp_total IS NOT excluded.stop_xp_total
                                     OR field_seconds IS NOT excluded.field_seconds""",
                               (char(s.get("char")), int(s["start"]), s.get("stop"), s.get("startMoney"), s.get("stopMoney"),
                                int(bool(s.get("unclean"))), s.get("level"), s.get("zone"),
                                s.get("startLevel"), xp_total(s.get("startLevel"), s.get("startXP")),
                                s.get("stopLevel"), xp_total(s.get("stopLevel"), s.get("stopXP")),
-                               s.get("fieldSecs"), s.get("fieldMoney"), s.get("marketMoney")))
+                               s.get("fieldSecs"), s.get("fieldMoney"), s.get("marketMoney"), s.get("ownMoney")))
             stats["sessions"] += cur.rowcount
     stats["sessions_repaired"] = repair_session_ends(con)
-    for g in rows(db.get("gathered")):
+    own = part(own_characters, con, db, char)
+    if own.pop("bad", 0):
+        stats["bad_rows"] += 1
+        stats["bad_row_latest"] = own.pop("why")
+    stats.update({k: own[k] for k in ("own_gold", "own_xp") if k in own})
+    @each(rows(db.get("gathered")), stats)
+    def _(g):
         if isinstance(g, dict) and g.get("item"):
             stats["gathered"] += con.execute("INSERT OR IGNORE INTO addon_gathered VALUES (?,?,?,?,?)",
                                              (char(g.get("char")), int(g["t"]), int(g["item"]), int(g["qty"]), g.get("zone"))).rowcount
-    for d in rows(db.get("deposits")):
+    @each(rows(db.get("deposits")), stats)
+    def _(d):
         if isinstance(d, dict) and d.get("copper") is not None:
             stats["deposits"] += con.execute("INSERT OR IGNORE INTO addon_deposits VALUES (?,?,?,?)",
                                              (char(d.get("char")), int(d["t"]), d.get("auctionID"), int(d["copper"]))).rowcount
     # activity log: minutes, quest turn-ins, loot
-    for r in rows(db.get("minutes")):
+    @each(rows(db.get("minutes")), stats)
+    def _(r):
         r = minute_row(r)
         if isinstance(r, dict) and r.get("t"):
             stats["minutes"] += con.execute("INSERT OR IGNORE INTO addon_minutes (character, t, field_secs, xp, money, zone, "
@@ -260,11 +313,13 @@ def ingest_addon(con, path: Path) -> dict:
                                              int(r.get("m") or 0), r.get("z"), 1 if r.get("d") else 0,
                                              r.get("s"), r.get("tp"), r.get("sn"), r.get("op"),
                                              r.get("rx"), r.get("g"), r.get("gi"))).rowcount
-    for r in rows(db.get("quests")):
+    @each(rows(db.get("quests")), stats)
+    def _(r):
         if isinstance(r, dict) and r.get("q"):
             stats["quests"] += con.execute("INSERT OR IGNORE INTO addon_quests VALUES (?,?,?,?,?)",
                                            (char(r.get("c")), int(r["t"]), int(r["q"]), r.get("x"), r.get("m"))).rowcount
-    for r in rows(db.get("loot")):
+    @each(rows(db.get("loot")), stats)
+    def _(r):
         r = loot_row(r)
         if isinstance(r, dict) and r.get("t"):
             c, t, k, z = char(r.get("c")), int(r["t"]), str(r.get("k") or "other"), r.get("z")
@@ -278,10 +333,11 @@ def ingest_addon(con, path: Path) -> dict:
                 con.execute(sql, (c, t, k, 0, int(r["coin"]), z, npc))
             if npcs:
                 con.execute(sql, (c, t, k, -1, sum(npcs.values()), z, npc))   # corpses looted in this window
-    for r in rows(db.get("outcomes")):
+    @each(rows(db.get("outcomes")), stats)
+    def _(r):
         if isinstance(r, dict) and r.get("k") and r.get("r") in ("sold", "expired", "cancelled"):
             if r["r"] == "sold" and not r.get("m"):
-                continue   # a sold mail whose gold you'd taken: logged already, with its money (Ledgerwright < 0.11)
+                return   # a sold mail whose gold you'd taken: logged already, with its money (Ledgerwright < 0.11)
             stats["outcomes"] += con.execute("INSERT OR IGNORE INTO addon_outcomes VALUES (?,?,?,?,?,?,?)",
                                              (char(r.get("c")), str(r["k"]), int(r.get("t") or 0), r.get("i"), r.get("q"),
                                               r["r"], r.get("m"))).rowcount
@@ -289,23 +345,27 @@ def ingest_addon(con, path: Path) -> dict:
     stats["outcomes_dupes_removed"] = con.execute(
         "DELETE FROM addon_outcomes WHERE result='sold' AND money IS NULL").rowcount
     stats.setdefault("vendor_sales", 0)
-    for r in rows(db.get("vendorSales")):
+    @each(rows(db.get("vendorSales")), stats)
+    def _(r):
         if isinstance(r, dict) and r.get("i") and r.get("q") and r.get("m"):
             stats["vendor_sales"] += con.execute("INSERT OR IGNORE INTO addon_vendor_sales VALUES (?,?,?,?,?)",
                                                  (char(r.get("c")), int(r["t"]), int(r["i"]), int(r["q"]), int(r["m"]))).rowcount
     stats.setdefault("purchases", 0)
-    for r in rows(db.get("purchases")):
+    @each(rows(db.get("purchases")), stats)
+    def _(r):
         if isinstance(r, dict) and r.get("i") and r.get("q") and r.get("u") is not None:
             stats["purchases"] += con.execute(
                 "INSERT OR IGNORE INTO addon_purchases (character, t, item_id, qty, unit, source, expect) VALUES (?,?,?,?,?,?,?)",
                 (char(r.get("c")), int(r.get("t") or 0), int(r["i"]), int(r["q"]), int(r["u"]), str(r.get("s") or "plan"),
                  int(r["e"]) if isinstance(r.get("e"), (int, float)) else None)).rowcount
-    for e in rows(db.get("errors")):
+    @each(rows(db.get("errors")), stats)
+    def _(e):
         if isinstance(e, dict) and e.get("m"):
             con.execute("INSERT INTO addon_errors VALUES (?,?,?,?) ON CONFLICT DO UPDATE SET n = MAX(n, excluded.n), "
                         "t = MAX(t, excluded.t)", (str(e["m"])[:500], str(e.get("v") or ""), int(e.get("n") or 1), int(e.get("t") or 0)))
     # the reports you wrote in game (Report.lua, 2026-11-28): kept here; sent only those you ticked (share.send_reports)
-    for r in rows(db.get("reports")):
+    @each(rows(db.get("reports")), stats)
+    def _(r):
         if isinstance(r, dict) and r.get("id") and r.get("what") and str(r["id"]).isalnum():
             ctx = [str(x) for x in rows(r.get("ctx"))][:80]
             con.execute("INSERT INTO addon_reports VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET send = excluded.send",
@@ -314,15 +374,17 @@ def ingest_addon(con, path: Path) -> dict:
     stats.setdefault("live_prices", 0)
     # (db.live: the Normal ruleset's auction house, as before the split; db.liveSets[ruleset] each other ruleset's,
     # 2026-11-27: each ruleset has its own auction house)
-    live_sets = [("Normal", db.get("live"))] + [(str(rs), t) for rs, t in (db.get("liveSets") or {}).items() if rs != "Normal"]
-    for rs, table in live_sets:
-        for iid, r in (table or {}).items() if isinstance(table, dict) else ():
-            price, at = _live(r)
-            if price and at and str(iid).isdigit():
-                stats["live_prices"] += con.execute("INSERT OR IGNORE INTO addon_live (item_id, t, price, ruleset) VALUES (?,?,?,?)",
-                                                    (int(iid), at, price, rs)).rowcount
+    live_sets = [("Normal", db.get("live"))] + [(str(rs), t) for rs, t in table_of(db.get("liveSets")).items() if rs != "Normal"]
+    @each([(rs, iid, r) for rs, table in live_sets if isinstance(table, dict) for iid, r in table.items()], stats)
+    def _(x):
+        rs, iid, r = x
+        price, at = _live(r)
+        if price and at and str(iid).isdigit():
+            stats["live_prices"] += con.execute("INSERT OR IGNORE INTO addon_live (item_id, t, price, ruleset) VALUES (?,?,?,?)",
+                                                (int(iid), at, price, rs)).rowcount
     stats.setdefault("scan_rows", 0)
-    for sc in rows(db.get("scans")):
+    @each(rows(db.get("scans")), stats)
+    def _(sc):
         if isinstance(sc, dict) and sc.get("t") and isinstance(sc.get("d"), str):
             out = []
             for part in sc["d"].split(";"):
@@ -334,33 +396,38 @@ def ingest_addon(con, path: Path) -> dict:
                                                   "VALUES (?,?,?,?,?,?)", out).rowcount
     # oldest first, so a character keyed under both its old realm ("... PvE") and "" (GetRealmName is "" on Forever now)
     # keeps its newest row: the one with its ruleset (2026-11-27, wowgold.rulesets)
-    chars_in = [(k, r) for k, r in (db.get("chars") or {}).items() if isinstance(r, dict)]
-    for key, r in sorted(chars_in, key=lambda kr: kr[1].get("t") if isinstance(kr[1].get("t"), (int, float)) else 0):
+    chars_in = [(k, r) for k, r in table_of(db.get("chars")).items() if isinstance(r, dict)]
+    @each(sorted(chars_in, key=lambda kr: kr[1].get("t") if isinstance(kr[1].get("t"), (int, float)) else 0), stats)
+    def _(x):
+        key, r = x
         mode = r.get("mode")
         con.execute("INSERT OR REPLACE INTO addon_characters (character, faction, race, class, realm, level, t, region, "
                     "ruleset, game_mode) VALUES (?,?,?,?,?,?,?,?,?,?)",
                     (char(key), {"Horde": "H", "Alliance": "A"}.get(r.get("faction"), r.get("faction")), r.get("race"),
-                     r.get("class"), r.get("realm"), r.get("level"), r.get("t"),
+                     r.get("class"), r.get("realm"), _num(r.get("level")), _num(r.get("t")),
                      # (only a region there is: it goes into web addresses and file names; 2026-11-29, the security pass)
                      r.get("region") if r.get("region") in ("us", "eu", "kr", "tw") else None,
                      r.get("ruleset") if isinstance(r.get("ruleset"), str) and r.get("ruleset") else None,
                      int(mode) if isinstance(mode, (int, float)) and not isinstance(mode, bool) else None))
-    stats.update(ingest_learning(con, db))
+    stats.update(part(ingest_learning, con, db))
     from . import slowspots   # (Goldfang's slow moments in game, Speed.lua: kept here, shown in the window)
-    for k, v in slowspots.ingest(con, db).items():   # (a count and a line: set, not added)
+    for k, v in part(slowspots.ingest, con, db).items():   # (a count and a line: set, not added)
         stats[k] = v
-    stats.update(ingest_map_yards(con, db))
-    stats.update(ingest_trainer_lists(con, db))
+    stats.update(part(ingest_map_yards, con, db))
+    stats.update(part(ingest_trainer_lists, con, db))
     # auctions: the file holds the current state per character, so replace that character's rows
-    for key, auctions in (db.get("auctions") or {}).items():
+    for key, auctions in table_of(db.get("auctions")).items():
         c = char(key)
         con.execute("DELETE FROM addon_auctions WHERE character=?", (c,))
-        for aid, a in (auctions or {}).items():
+
+        @each(list(table_of(auctions).items()), stats)
+        def _(x, c=c):
+            aid, a = x
             if isinstance(a, dict) and a.get("item") and a.get("qty"):
                 con.execute("""INSERT OR REPLACE INTO addon_auctions (character, auction_id, item_id, quantity, buyout, status,
                                posted_at, expires_at, updated_at, posted_qty) VALUES (?,?,?,?,?,?,?,?,?,?)""",
-                            (c, int(aid), int(a["item"]), int(a["qty"]), a.get("buyout"), str(a.get("status") or "active"),
-                             a.get("posted"), a.get("expires"), a.get("t"), a.get("pq")))
+                            (c, int(aid), int(a["item"]), int(a["qty"]), _num(a.get("buyout")), str(a.get("status") or "active"),
+                             _num(a.get("posted")), _num(a.get("expires")), _num(a.get("t")), _num(a.get("pq"))))
                 stats["auctions"] += 1
     return dict(stats)
 
@@ -441,26 +508,35 @@ def ingest_learning(con, db: dict) -> dict:
     """What Goldfang learned from your play (GoldfangDB.paths, .learn: the current state, so the tables are replaced): the
     walked squares and ways out per map, where mobs were looted, where NPCs and objects stood, quest minutes, skips and
     stalls. Nothing in it names you."""
-    paths, learn = db.get("paths") or {}, db.get("learn") or {}
+    paths, learn = table_of(db.get("paths")), table_of(db.get("learn"))
     if not (paths or learn):
         return {}
     import re
     n2 = PATH_GRID * PATH_GRID
+
+    def small(v) -> int:   # (one past what sqlite holds would end the whole table)
+        n = int(float(v))
+        if abs(n) >= 2 ** 63:
+            raise OverflowError(n)
+        return n
     edges, doors = [], []
-    for m, rec in (paths.get("maps") or {}).items():
+
+    @each(table_of(paths.get("maps")).items())
+    def _(x):
+        m, rec = int(x[0]), table_of(x[1])
         # a map's squares as a table ("e"), or packed as the addon saves them since 2026-12-10 ("es": "key:count,...")
-        es = (rec or {}).get("es")
+        es = rec.get("es")
         packed = re.findall(r"(\d+):(\d+)", es) if isinstance(es, str) else []
-        for k, n in list(((rec or {}).get("e") or {}).items()) + packed:
-            k = int(float(k))
-            edges.append((int(m), k // n2, k % n2, int(n)))
-        for c, n in ((rec or {}).get("d") or {}).items():
-            doors.append((int(m), int(float(c)), int(n)))
-    mobs = [(int(npc), int(a), float(x), float(y)) for npc, raw in (learn.get("mob") or {}).items()
+        each(list(table_of(rec.get("e")).items()) + packed)(
+            lambda kn: edges.append((m, int(float(kn[0])) // n2, int(float(kn[0])) % n2, small(kn[1]))))
+        each(table_of(rec.get("d")).items())(lambda cn: doors.append((m, small(cn[0]), small(cn[1]))))
+    mobs = [(int(npc), int(a), float(x), float(y)) for npc, raw in table_of(learn.get("mob")).items() if str(npc).isdigit()
             for a, x, y in re.findall(r"(\d+):([\d.]+),([\d.]+)", str(raw))]
     places = []
     for kind, key in (("n", "npc"), ("o", "obj")):
-        for i, raw in (learn.get(key) or {}).items():
+        for i, raw in table_of(learn.get(key)).items():
+            if not str(i).isdigit():
+                continue
             # "area:x,y;area:x,y" (the last few places, 2026-11-22 review: one looted object of several hid the rest; a
             # place from before is one "area:x,y"), ":i" after one when it was found indoors (quest givers inside
             # buildings)
@@ -471,18 +547,26 @@ def ingest_learning(con, db: dict) -> dict:
     quests = {}
     # (quest times and stalls only from Goldfang's idle rule on, learn.qv 2: before it the clock ran while you idled,
     # 2026-11-25; the game sets the old ones aside at its next login)
-    timed = (learn.get("qv") or 0) >= 2
-    for q, raw in ((learn.get("qmin") or {}) if timed else {}).items():
-        quests.setdefault(int(q), [None, None, None])[0] = str(raw)
-    for q, n in (learn.get("skip") or {}).items():
-        quests.setdefault(int(q), [None, None, None])[1] = int(n)
+    timed = isinstance(learn.get("qv"), (int, float)) and learn["qv"] >= 2
+
+    @each(table_of(learn.get("qmin")).items() if timed else ())
+    def _(x):
+        quests.setdefault(small(x[0]), [None, None, None])[0] = str(x[1])
+
+    @each(table_of(learn.get("skip")).items())
+    def _(x):
+        n = small(x[1])
+        quests.setdefault(small(x[0]), [None, None, None])[1] = n
     from .guide import middle_minutes
-    for q, raw in ((learn.get("stuck") or {}) if timed else {}).items():
+
+    @each(table_of(learn.get("stuck")).items() if timed else ())
+    def _(x):
         # the typical stall (2026-11-22, the owner: "use the typical stall rather than the longest"): the middle of the
         # last few ("m,m,m"; a plain number from before reads as one), as the game's ns.LearnedStall
-        m = middle_minutes(raw)
+        m = middle_minutes(x[1])
         if m is not None:
-            quests.setdefault(int(q), [None, None, None])[2] = int(m)
+            m = small(m)
+            quests.setdefault(small(x[0]), [None, None, None])[2] = m
     for table, rows, cols in (("learn_paths", edges, ""), ("learn_doors", doors, ""), ("learn_mobs", mobs, ""),
                               ("learn_places", places, " (kind, id, area, x, y, inside)"),
                               ("learn_quests", [(q, *v) for q, v in quests.items()], "")):
@@ -512,6 +596,48 @@ def repair_session_ends(con) -> int:
                         (nxt[2] if bad_money else em, nxt[4] if bad_level else el, nxt[6] if bad_level else ex, ch, st))
             n += 1
     return n
+
+
+def whole(v) -> bool:
+    """a number the save can hold: no word, no yes or no, no inf or nan"""
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def own_characters(con, db: dict, char) -> dict:
+    """Each character's gold, level and XP as its sessions ended, and its profession ranks, from Goldfang's own save, where
+    another addon's saved data was the only source (2026-12-22, the product review: a player without that addon got no
+    advice toward the goal, 0 gold and no crafting plans from the companion). Beside the other sources, the newest wins"""
+    from .advisor import XP_TO_NEXT
+    stats = collections.Counter()
+    gold = 0
+    for c, stop, money in con.execute("SELECT character, stop, stop_money FROM addon_sessions WHERE stop IS NOT NULL AND "
+                                      "stop_money IS NOT NULL AND NOT (stop_money = 0 AND COALESCE(start_money, 0) > 0)").fetchall():
+        gold += con.execute("INSERT OR IGNORE INTO gold_observations VALUES (?,?,?,?)", (c, "goldfang", int(stop), int(money))).rowcount
+    sessions = db.get("sessions") or []
+    @each(sessions if isinstance(sessions, list) else table_of(sessions).values(), stats)
+    def _(s):
+        if not (isinstance(s, dict) and all(whole(s.get(k)) for k in ("stop", "stopLevel", "stopXP"))):
+            return
+        lv = int(s["stopLevel"])
+        if not (1 <= lv <= 60 and 0 <= s["stopXP"] <= XP_TO_NEXT.get(lv, 0)) or lv < (s.get("startLevel") or 0):
+            return   # (a session cut off as the game closed says level 1 or 0 XP: repair_session_ends)
+        if s["stopXP"] == 0 and lv == s.get("startLevel") and (s.get("startXP") or 0) > 0:
+            return
+        stats["xp"] += con.execute("INSERT OR IGNORE INTO character_xp VALUES (?,?,?,?,?,NULL)",
+                          (char(s.get("char")), int(s["stop"]), lv, int(s["stopXP"]), XP_TO_NEXT.get(lv))).rowcount
+    profs = db.get("profs") if isinstance(db.get("profs"), dict) else {}
+    for key, row in profs.items():
+        if not isinstance(row, dict):
+            continue
+        rows = []
+        for prof, v in row.items():
+            v = v if isinstance(v, list) else [v.get(1), v.get(2)] if isinstance(v, dict) else None
+            if v and len(v) == 2 and all(whole(x) for x in v):
+                rows.append((char(key), str(prof), int(v[0]), int(v[1]), int(row["t"]) if whole(row.get("t")) else 0))
+        if rows or not set(row) - {"t"}:   # (one dropped since is gone, the last one too: only the time is left)
+            con.execute("DELETE FROM addon_professions WHERE character=?", (char(key),))
+            con.executemany("INSERT OR REPLACE INTO addon_professions VALUES (?,?,?,?,?)", rows)
+    return {"own_gold": gold, "own_xp": stats["xp"], "bad": stats["bad_rows"], "why": stats["bad_row_latest"]}
 
 
 def ingest_datastore_played(con, datastore_path: Path, characters_path: Path) -> int:

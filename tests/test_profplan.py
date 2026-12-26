@@ -57,9 +57,9 @@ def test_ranks_are_trained_at_the_cap_and_stop_at_your_level(monkeypatch):
 def test_earnings_list_profit_and_how_many_the_market_takes(monkeypatch):
     _setup(monkeypatch)
     e = {x["name"]: x for x in P.plan(None, None, _chars(), "Tarn Ember", "Blacksmithing", level=28)["earn"]}
-    # Gauntlets: sells for 20s (not the 30s listings), 6 bars = 6s: +13s each; the market takes ~2.8 a week
+    # Gauntlets: sells for 20s (not the 30s listings), 6 bars = 6s, a lost deposit of 20c: +12s 80c each; the market takes ~2.8 a week
     g = e["Gauntlets"]
-    assert g["profit"] == 1300 and g["per_week"] == pytest.approx(2.8) and g["skill"] is None and g["source"] == "recipe"
+    assert g["profit"] == 1280 and g["per_week"] == pytest.approx(2.8) and g["skill"] is None and g["source"] == "recipe"
     assert "Sword" not in e                                                   # +37c a craft isn't a reason to level
 
 
@@ -418,6 +418,22 @@ def test_a_vendor_recipe_for_the_other_faction_isnt_bought(monkeypatch):
     assert pl["to"] < 180 and "no recipe" in pl["stop"]
 
 
+def test_a_recipe_on_the_ah_costs_its_cheapest_listing(monkeypatch):
+    """2026-12-24, the owner, "cost doesnt match": plans worth 19s, with 85s the cheapest on their auction house"""
+    PLANS = _scroll_setup(monkeypatch, side="A")
+    prices = A.current_prices(None)
+    prices["buy_price"] = prices["price"]
+    prices.loc[prices["item_id"] == PLANS, "buy_price"] = 1200.0
+
+    def fee():
+        pl = P.plan(None, None, _chars(140, 225), "Tarn Ember", "Blacksmithing", level=40, target=180, faction="H")
+        return next(t["fee"] for t in pl["training"] if t.get("buy"))
+    assert fee() == 1200
+    prices["api_min"] = float("nan")
+    prices.loc[prices["item_id"] == PLANS, "api_min"] = 1150.0
+    assert fee() == 1150
+
+
 def test_a_recipe_on_a_long_cooldown_isnt_a_way_to_climb(monkeypatch):
     # a transmute or Mooncloth (2 to 4 days) made the climb look like a 1,000g profit: it was crafted ~100 times
     _scroll_setup(monkeypatch)
@@ -461,3 +477,67 @@ def test_the_companion_carries_recipe_data_for_players_without_the_addon(tmp_pat
     R = skillup.recipes(T)
     assert len(R) > 2000 and T.get("TrainerRanks") and T.get("VendorPrices") and T.get("RecipeScrolls")
     assert R[2670]["output"] == (2866, 1)   # (a Blacksmithing recipe, from the real tables)
+
+
+def _bullets(monkeypatch, sword_spd=100.0):
+    """the Sword made 200 a craft, as ammunition is"""
+    _setup(monkeypatch, sword_spd=sword_spd)
+    A._skillup(None)[1][101]["output"] = (SWORD, 200)
+
+
+def test_a_batch_of_200_counts_the_market_in_items_not_crafts(monkeypatch):
+    from wowgold import advisor
+    _bullets(monkeypatch)
+    pl = P.plan(None, None, _chars(100, 110), "Tarn Ember", "Blacksmithing", level=28, target=110)
+    # 10 crafts make 2,000; the market takes 10% x 100 x 7 = 70 of them at 2s 37.5c, the other 1,930 vendor at 50c
+    assert pl["net"] == pytest.approx(2000 - 70 * 237.5 - 1930 * 50, abs=1)
+    assert pl["milestones"][0]["steps"][0]["ah"] == 1                       # one batch listed, not all ten
+    e = next(x for x in pl["earn"] if x["item"] == SWORD)
+    # a craft: 200 x (2s 37.5c less a lost deposit of 10c) - 2s of bars = 45,300c; 70 items a week are 0.35 of a craft:
+    # 15,855c, 226c an item
+    assert (e["profit"], e["per_week"], e["weekly"]) == (226, 70, 15855)
+    # 2,000 items at 10 a day: longer than the horizon (10 crafts at 10 a day read as one day)
+    assert advisor.profession_investment(None, None, _chars(100, 110), "Tarn Ember", "Blacksmithing")["sell_days"] == P.HORIZON_DAYS
+
+
+def test_a_vendor_that_pays_more_than_the_auction_house_is_the_sale(monkeypatch):
+    _setup(monkeypatch)
+    monkeypatch.setattr(A, "vendor_prices", lambda addons: ({}, {SWORD: 500}))
+    pl = P.plan(None, None, _chars(100, 110), "Tarn Ember", "Blacksmithing", level=28, target=110)
+    # 10 x 2s of bars, every Sword to a vendor at 5s (the AH would bring 2s 37c)
+    assert pl["net"] == 2000 - 10 * 500 and pl["milestones"][0]["steps"][0]["ah"] == 0
+
+
+def test_what_a_vendor_stocks_sells_for_the_auction_houses_price_when_you_make_it(monkeypatch):
+    """2026-12-23, the advice review: a climb's 54 Heavy Dynamite counted 14s each, a goblin's price for the two he has,
+    where the AH pays 4s: "+5g 78s" for a stretch that comes out about even"""
+    _setup(monkeypatch)
+    plain = P.plan(None, None, _chars(100, 110), "Tarn Ember", "Blacksmithing", level=28, target=110)
+    vsell = A.vendor_prices(None)[1]
+    monkeypatch.setattr(A, "vendor_prices", lambda addons: ({SWORD: 1400}, vsell))
+    pl = P.plan(None, None, _chars(100, 110), "Tarn Ember", "Blacksmithing", level=28, target=110)
+    assert pl["net"] == plain["net"] and pl["milestones"][0]["steps"][0]["sale"] == 250
+    # (and a vendor that asks less than the AH: nobody buys yours for more)
+    monkeypatch.setattr(A, "vendor_prices", lambda addons: ({SWORD: 200}, vsell))
+    pl = P.plan(None, None, _chars(100, 110), "Tarn Ember", "Blacksmithing", level=28, target=110)
+    assert pl["milestones"][0]["steps"][0]["sale"] == 200
+
+
+def test_what_recipes_soon_use_is_told_to_the_game(monkeypatch):
+    # (`later`: what you bought is kept for these, tests/test_keep_bought.py)
+    _setup(monkeypatch)
+    T, R = A._skillup(None)
+    R[104] = {"skill_line": BS, "reagents": [(77, 1)], "output": (40, 1)}   # learned at 151: over 50 points off
+    R[105] = {"skill_line": BS, "reagents": [(78, 1)], "output": (41, 1)}   # green in 5 points
+    R[106] = {"skill_line": BS, "reagents": [(79, 1)], "output": (42, 1)}   # learned at 150
+    R[107] = {"skill_line": BS, "reagents": [(80, 1)], "output": (43, 1)}   # no way to learn it
+    T["Thresholds"].update({104: [151, 170, 180, 190], 105: [90, 95, 105, 115], 106: [140, 170, 180, 190], 107: [100, 130, 140, 150]})
+    T["TrainerFees"].update({104: [5, 151], 105: [5, 90], 106: [5, 150]})
+    prices = A.current_prices(None)
+    more = pd.DataFrame([{"item_id": i, "price": 50.0, "DBRegionSaleAvg": 50.0, "DBRegionSoldPerDay": 9.0, "name": str(i)}
+                         for i in (40, 41, 42, 43, 77, 78, 79, 80)])
+    monkeypatch.setattr(A, "current_prices", lambda con: pd.concat([prices, more], ignore_index=True))
+    pl = P.plan(None, None, _chars(100, 150), "Tarn Ember", "Blacksmithing", level=28, target=150)
+    assert pl["later"] == {BAR: 100, 79: 150}
+    monkeypatch.setattr(A, "vendor_prices", lambda addons: ({79: 40}, {}))   # (a vendor sells it: no need to keep any)
+    assert P.plan(None, None, _chars(100, 150), "Tarn Ember", "Blacksmithing", level=28, target=150)["later"] == {BAR: 100}

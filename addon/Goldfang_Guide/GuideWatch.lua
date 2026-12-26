@@ -14,9 +14,17 @@ local parse = GS.parse
 do
 local SOON_LEVELS = 4
 local soon, soonLvl, soonDirty = nil, nil, true
--- (the route's quests that want items, once per route, as flat arrays of numbers: wq quest, wr level it's open at, wi
--- where its items start in wit; a table per quest cost ~160 KB, 2026-12-05, the memory check)
-local wq, wr, wi, wit, wantsS
+-- (the route's quests that want items, once per route, as flat arrays of numbers: wq the quest, the level it's open at
+-- and where its items start in wit, packed; a table per quest cost ~160 KB, 2026-12-05, the memory check)
+local wq, wit, wantsS
+local LVL, AT = 128, 8192
+local function want(n)   -- quest, level, its first and last item in wit
+	local v = wq[n]
+	local at = v % AT
+	v = (v - at) / AT
+	local nx = wq[n + 1]
+	return (v - v % LVL) / LVL, v % LVL, at, (nx and nx % AT or #wit + 1) - 1
+end
 do
 	local f = CreateFrame("Frame")
 	pcall(f.RegisterEvent, f, "QUEST_TURNED_IN")
@@ -27,7 +35,7 @@ function ns.GuideSoonItems()
 	local S = parse()
 	if soon and soonLvl == level and not soonDirty and wantsS == S then return soon end
 	if wantsS ~= S then
-		wq, wr, wi, wit, wantsS = {}, {}, {}, {}, S
+		wq, wit, wantsS = {}, {}, S
 		local seen = {}
 		for i = 1, (S and S.n or 0) do
 			local q = math.floor(S.kq[i] / 8192)
@@ -36,25 +44,43 @@ function ns.GuideSoonItems()
 				local Q = ns.Quest(q)
 				local o, nd = Q and Q.obj and Q.obj[3], Q and Q.need
 				if (o and #o > 0) or (nd and #nd > 0) then
-					local n = #wq + 1
-					wq[n], wr[n], wi[n] = q, Q.req or 1, #wit + 1
+					wq[#wq + 1] = (q * LVL + math.min(Q.req or 1, LVL - 1)) * AT + #wit + 1
 					for _, iid in ipairs(o or {}) do wit[#wit + 1] = iid end
 					for _, iid in ipairs(nd or {}) do wit[#wit + 1] = iid end
 				end
 			end
 		end
-		wi[#wq + 1] = #wit + 1
 		-- (each at its own size, ns.FitArray: 471 quests and 619 items had room for 512 and 1,024; 2026-12-14 memory pass)
-		local nq = #wq
-		wq, wr, wi, wit = ns.FitArray(wq, nq), ns.FitArray(wr, nq), ns.FitArray(wi, nq + 1), ns.FitArray(wit)
+		wq, wit = ns.FitArray(wq), ns.FitArray(wit)
 	end
 	soon, soonLvl, soonDirty = {}, level, false
 	for n = 1, #wq do
-		if wr[n] <= level + SOON_LEVELS and not (ns.QuestDone and ns.QuestDone(wq[n])) then
-			for k = wi[n], wi[n + 1] - 1 do soon[wit[k]] = true end
+		local q, lvl, from, last = want(n)
+		if lvl <= level + SOON_LEVELS and not (ns.QuestDone and ns.QuestDone(q)) then
+			-- (item -> the first quest that wants it, as its place in wq; minus that when more than one does)
+			for k = from, last do
+				local v = soon[wit[k]]
+				soon[wit[k]] = not v and n or math.abs(v) ~= n and -math.abs(v) or v
+			end
 		end
 	end
 	return soon
+end
+-- ...and which quests those are for one item (Bags.lua's ns.QuestKeep)
+function ns.GuideSoonFor(item)
+	local out = {}
+	local first = ns.GuideSoonItems()[item]
+	if not first then return out end
+	if first > 0 then out[1] = (want(first)) return out end   -- (one quest, the most of them: no look through the route)
+	for n = -first, #wq do
+		local q, lvl, from, last = want(n)
+		if lvl <= soonLvl + SOON_LEVELS and not (ns.QuestDone and ns.QuestDone(q)) then
+			for k = from, last do
+				if wit[k] == item then out[#out + 1] = q; break end
+			end
+		end
+	end
+	return out
 end
 end
 

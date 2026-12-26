@@ -34,6 +34,7 @@ MAX_LOGINS_HOUR = 12          # login codes an account may ask for in an hour
 MAX_SESSIONS = 20             # sessions an account may hold (the oldest go)
 SALES_DAYS = 30               # your auctions on the dashboard: the last this many days
 TOP = 12                      # rows in a list
+SALES_ALL = 2000              # items in the sales spreadsheet file
 HISTORY_DAYS = 180            # your history on the dashboard: the last this many days
 MAX_PATHS = 30_000            # stretches walked sent for one map (the most walked first)
 PATH_GRID = 200               # the addon's walked squares per map side (Paths.lua GRID)
@@ -85,6 +86,9 @@ def migrate(c) -> None:
     for t in ("logins", "sessions"):
         if "admin" not in {r[1] for r in c.execute(f"PRAGMA table_info({t})")}:
             c.execute(f"ALTER TABLE {t} ADD COLUMN admin INTEGER DEFAULT 0")
+    # (the PC that signed in with it last, to take a removed PC's own link away with it; 2026-12-22, the review)
+    if "install" not in {r[1] for r in c.execute("PRAGMA table_info(account_bnet)")}:
+        c.execute("ALTER TABLE account_bnet ADD COLUMN install TEXT")
 
 STATE_SECS = 600              # a Battle.net sign-in must come back within this long
 MAX_STATES_HOUR = 12          # Battle.net sign-ins an install, or a browser's address, may start in an hour
@@ -123,6 +127,38 @@ def account_of(c, install: str, now: int) -> str:
     c.execute("INSERT INTO accounts VALUES (?,?)", (account, now))
     c.execute("INSERT INTO account_installs VALUES (?,?,?)", (install, account, now))
     return account
+
+
+def same_account(c, a: str, b: str) -> bool:
+    """two installs in one account"""
+    return bool(c.execute("SELECT 1 FROM account_installs x JOIN account_installs y ON x.account = y.account "
+                          "WHERE x.install=? AND y.install=?", (a, b)).fetchone())
+
+
+def pass_names(c, gone: set, before: int = 1 << 40) -> None:
+    """the leaderboard names these installs used first, each to the PC of the same account that showed it last, if any (both
+    in the account since `before`). Decided as it was: a name still waiting still waits"""
+    for name, owner in c.execute("SELECT name, owner FROM names WHERE owner IS NOT NULL").fetchall():
+        if owner not in gone:
+            continue
+        for (i,) in c.execute("SELECT b.install FROM board b JOIN account_installs a ON a.install = b.install "
+                              "JOIN account_installs o ON o.account = a.account WHERE o.install=? AND b.name=? COLLATE NOCASE "
+                              "AND MAX(a.linked, o.linked) <= ? ORDER BY b.t DESC", (owner, name, before)).fetchall():
+            if i not in gone:
+                c.execute("UPDATE names SET owner=? WHERE name=?", (i, name))
+                break
+
+
+def one_an_account(c, rows: list) -> list:
+    """board rows (install first, the row's name and time last) with a name an account shows from two PCs once, the
+    newest: the old PC's row stays a week after a move (2026-12-22, the review)"""
+    acct = dict(c.execute("SELECT install, account FROM account_installs"))
+    newest = {}
+    for r in rows:
+        k = (acct.get(r[0]) or r[0], (r[-2] or "").casefold())
+        if r[-2] and k[0] != r[0]:
+            newest[k] = max(newest.get(k, (0, "")), (r[-1] or 0, r[0]))
+    return [r for r in rows if newest.get((acct.get(r[0]) or r[0], (r[-2] or "").casefold()), (0, r[0]))[1] == r[0]]
 
 
 def login_start(c, install: str, now: int, key: bytes | None = None) -> tuple[int, dict]:
@@ -185,8 +221,9 @@ def login(c, body: bytes, ip_h: str, now: int, net_h: str = "", key: bytes | Non
               (sid, row[1], now, now + life, admin))
     # (the oldest sessions go past MAX_SESSIONS; never the one just made: 2026-12-02, the security review, a tie on the
     # second took it)
-    c.execute("DELETE FROM sessions WHERE account=? AND sid_hash != ? AND sid_hash NOT IN (SELECT sid_hash FROM sessions "
-              "WHERE account=? AND sid_hash != ? ORDER BY created DESC LIMIT ?)", (row[1], sid, row[1], sid, MAX_SESSIONS - 1))
+    # (nor an admin one: a copied key's logins pushed the author's out; it ends by itself in ADMIN_SECS. 2026-12-22)
+    c.execute("DELETE FROM sessions WHERE account=? AND admin=0 AND sid_hash != ? AND sid_hash NOT IN (SELECT sid_hash FROM "
+              "sessions WHERE account=? AND admin=0 AND sid_hash != ? ORDER BY created DESC LIMIT ?)", (row[1], sid, row[1], sid, MAX_SESSIONS - 1))
     return 200, {"ok": True, "session": session, "expires": life, **({"admin": True} if admin else {})}
 
 
@@ -300,8 +337,9 @@ def _join(c, install: str, account: str, now: int, how: str = "") -> bool:
     c.execute("UPDATE account_installs SET account=?, linked=? WHERE install=?", (account, now, install))
     c.execute("INSERT INTO account_joins VALUES (?,?,?,?)", (account, install, now, how[:10]))
     if not c.execute("SELECT 1 FROM account_installs WHERE account=?", (old,)).fetchone():
-        c.execute("UPDATE account_bnet SET account=? WHERE account=?", (account, old))   # (its Battle.net comes along)
-        for t in ("sessions", "logins", "moves"):
+        # (its Battle.net doesn't come along: whoever moved a PC with a copied key kept the player's link after it left, and
+        # the player's next sign-in put the PC back in that account. Signing in again links it here; 2026-12-22, the review)
+        for t in ("account_bnet", "sessions", "logins", "moves"):
             c.execute(f"DELETE FROM {t} WHERE account=?", (old,))
         c.execute("DELETE FROM accounts WHERE account=?", (old,))
     return True
@@ -354,21 +392,65 @@ def bnet_signed_in(c, install: str, bnet_id, now: int, key: bytes | None = None)
 def _bnet_link(c, install: str, h: str, now: int) -> dict:
     mine = account_of(c, install, now)
     row = c.execute("SELECT account FROM account_bnet WHERE bnet_hash=?", (h,)).fetchone()
+    if row:
+        c.execute("UPDATE account_bnet SET install=? WHERE bnet_hash=?", (install, h))
     if row and row[0] != mine:
         _join(c, install, row[0], now, "bnet")
         return {"joined": True}
     if not row:
-        c.execute("INSERT INTO account_bnet VALUES (?,?,?)", (h, mine, now))
+        c.execute("INSERT INTO account_bnet (bnet_hash, account, linked, install) VALUES (?,?,?,?)", (h, mine, now, install))
     return {"joined": False}
+
+
+ADMIN_BNET_KEY = "admin_bnet"   # meta: the author's Battle.net account (its keyed hash), the only one the admin page takes
+
+
+def _authors_bnet(c, account: str, h: str, now: int) -> bool:
+    """the admin page's sign-in is by the author's own Battle.net account: the one --admin found linked (pin_admin), else
+    the first that signs in there for an account the author marked. 2026-12-22, the review: a copied companion key could
+    link another Battle.net account to the author's PC, or move that PC into another account, and open the page with it"""
+    got = c.execute("SELECT v FROM meta WHERE k=?", (ADMIN_BNET_KEY,)).fetchone()
+    if got:
+        if got[0] != h and is_admin(c, account):
+            admin_note(c, account, "sign-in", "refused: another Battle.net account", now)
+        return got[0] == h
+    if is_admin(c, account):
+        if h not in own_links(c, account):
+            admin_note(c, account, "sign-in", "refused: a Battle.net account linked on another PC than the author's", now)
+            return False
+        pin_admin(c, h, account, now)
+    return True
+
+
+def own_links(c, account: str) -> list[str]:
+    """the account's Battle.net links made on a PC the author marked (or before links noted their PC), oldest first: a PC
+    that joined with a copied key links its own"""
+    marked = admin_installs(c)
+    return [h for h, i in c.execute("SELECT bnet_hash, install FROM account_bnet WHERE account=? ORDER BY linked", (account,))
+            if i is None or i in marked]
+
+
+def pin_admin(c, h: str | None, account: str, now: int) -> None:
+    """the admin page is this Battle.net account's from now on (None: the next to sign in there for a marked install),
+    and every admin session and login made before ends"""
+    c.execute("DELETE FROM meta WHERE k=?", (ADMIN_BNET_KEY,))
+    if h:
+        c.execute("INSERT INTO meta (k, v) VALUES (?, ?)", (ADMIN_BNET_KEY, h))
+        admin_note(c, account, "sign-in", "the admin page now takes this account's Battle.net login only", now)
+    c.execute("DELETE FROM sessions WHERE admin=1")
+    c.execute("DELETE FROM logins WHERE admin=1")
 
 
 def bnet_dashboard(c, bnet_id, now: int, key: bytes | None = None, admin: bool = False) -> str | None:
     """the dashboard's Battle.net sign-in came back: a one-time login code for its account (the page swaps it for a
     session, as the companion's), or None when no companion has signed in with this Battle.net account yet. admin: the
     admin page's sign-in, whose session is an admin one (ADMIN_SECS)"""
-    row = c.execute("SELECT account FROM account_bnet WHERE bnet_hash=?", (bnet_hash(bnet_id, key),)).fetchone()
+    h = bnet_hash(bnet_id, key)
+    row = c.execute("SELECT account FROM account_bnet WHERE bnet_hash=?", (h,)).fetchone()
     if not row:
         return None
+    if admin:
+        admin = _authors_bnet(c, row[0], h, now)
     code = secrets.token_urlsafe(32)
     c.execute("INSERT INTO logins (code_hash, short_hash, account, made, expires, admin) VALUES (?,?,?,?,?,?)",
               (_h(code, key), None, row[0], now, now + LOGIN_SECS, 1 if admin else 0))
@@ -415,8 +497,8 @@ def joins(c, account: str, now: int, but: str = "") -> list[dict]:
     """the PCs that joined the account in the last JOINS_DAYS, newest first (not `but`, the asking PC itself): {id, t,
     how ("move", "bnet"), here (still in the account)}"""
     out = []
-    for i, t, how in c.execute("SELECT install, t, how FROM account_joins WHERE account=? AND t >= ? ORDER BY t DESC "
-                               "LIMIT 10", (account, now - JOINS_DAYS * 86400)):
+    for i, t, how in c.execute("SELECT install, t, how FROM account_joins WHERE account=? AND t >= ? AND how<>'out' "
+                               "ORDER BY t DESC LIMIT 10", (account, now - JOINS_DAYS * 86400)):
         if i == but:
             continue
         here = bool(c.execute("SELECT 1 FROM account_installs WHERE install=? AND account=?", (i, account)).fetchone())
@@ -424,14 +506,26 @@ def joins(c, account: str, now: int, but: str = "") -> list[dict]:
     return out
 
 
+def links(c, account: str, now: int) -> list[dict]:
+    """the Battle.net accounts linked to the account in the last JOINS_DAYS and still linked, newest first: [{t}]
+    (2026-12-22, the review: a link was silent, and whoever held a copied key could make one)"""
+    return [{"t": t} for (t,) in c.execute("SELECT linked FROM account_bnet WHERE account=? AND linked >= ? "
+                                           "ORDER BY linked DESC LIMIT 10", (account, now - JOINS_DAYS * 86400))]
+
+
 def account_info(c, install: str, now: int) -> dict:
     """what the companion shows of its account: signed in with Battle.net or not, how many PCs are in it, and the PCs
-    that joined it lately (2026-12-20: each companion of the account says so)"""
+    that joined it and the Battle.net accounts linked to it lately (2026-12-20: each companion of the account says so).
+    moved: {t, how} when this PC itself joined the account lately, or was taken out of one (how "out") (2026-12-22, the review: with a copied key it could be
+    moved into someone else's, and only their companion was told)"""
     account = account_of(c, install, now)
-    return {"ok": True, "bnet": bool(c.execute("SELECT 1 FROM account_bnet WHERE account=?", (account,)).fetchone()),
+    own = c.execute("SELECT t, how FROM account_joins WHERE account=? AND install=? AND t >= ? ORDER BY t DESC LIMIT 1",
+                    (account, install, now - JOINS_DAYS * 86400)).fetchone()
+    return {**({"moved": {"t": own[0], "how": own[1] or ""}} if own else {}),
+            "ok": True, "bnet": bool(c.execute("SELECT 1 FROM account_bnet WHERE account=?", (account,)).fetchone()),
             "pcs": c.execute("SELECT COUNT(*) FROM account_installs WHERE account=?", (account,)).fetchone()[0],
             "id": install[:8],   # (this PC's, as the dashboard's list of PCs shows it)
-            "joins": [j for j in joins(c, account, now, but=install) if j["here"]]}
+            "joins": [j for j in joins(c, account, now, but=install) if j["here"]], "links": links(c, account, now)}
 
 
 def remove_pc(c, account: str, pc: str, now: int, keep_sid_hash: str = "") -> tuple[int, dict]:
@@ -447,12 +541,21 @@ def remove_pc(c, account: str, pc: str, now: int, keep_sid_hash: str = "") -> tu
         return 404, {"error": "no PC in your account has that id"}
     if len(installs) < 2:
         return 400, {"error": "that's the only PC in your account"}
+    # (a leaderboard name it used first that another of your PCs shows stays with you, once both have been in the account
+    # for JOINS_DAYS, so every PC was told: 2026-12-22, the review, a PC that joined could post your name, remove yours
+    # and have the name for good)
+    pass_names(c, {hits[0]}, before=now - JOINS_DAYS * 86400)
     own = secrets.token_hex(12)
     c.execute("INSERT INTO accounts VALUES (?,?)", (own, now))
     c.execute("UPDATE account_installs SET account=?, linked=? WHERE install=?", (own, now, hits[0]))
+    # (that PC is told: moved in and out again with a copied key, nothing was left to see; 2026-12-22, the review)
+    c.execute("INSERT INTO account_joins VALUES (?,?,?,?)", (own, hits[0], now, "out"))
     c.execute("DELETE FROM sessions WHERE account=? AND sid_hash<>?", (account, keep_sid_hash))
     c.execute("DELETE FROM logins WHERE account=?", (account,))
     c.execute("DELETE FROM moves WHERE account=?", (account,))
+    # (and a Battle.net account that PC linked lately: whoever joined with a copied key logged in with theirs and came
+    # back. One linked over JOINS_DAYS ago stays, as every PC was told of it: yours, on the old PC you now remove)
+    c.execute("DELETE FROM account_bnet WHERE account=? AND install=? AND linked >= ?", (account, hits[0], now - JOINS_DAYS * 86400))
     return 200, {"ok": True, "removed": hits[0][:8], "pcs": len(installs) - 1}
 
 
@@ -473,6 +576,19 @@ def end_sessions(c, install: str) -> None:
     logins not yet used with them"""
     c.execute("DELETE FROM sessions WHERE account IN (SELECT account FROM account_installs WHERE install=?)", (install,))
     c.execute("DELETE FROM logins WHERE account IN (SELECT account FROM account_installs WHERE install=?)", (install,))
+
+
+def new_key(c, install: str) -> bool:
+    """the install's token changed (Get a new key): everything the old one could have left behind in its account ends
+    too, its sessions, unused logins and move codes, sign-ins under way and Battle.net links (2026-12-22, the review: a
+    copied key could link a Battle.net account or make a move code, and both outlived the new key). The PC with the new
+    key opens the dashboard and signs in again. True if a Battle.net link went"""
+    end_sessions(c, install)
+    acct = "(SELECT account FROM account_installs WHERE install=?)"
+    c.execute(f"DELETE FROM moves WHERE account IN {acct}", (install,))
+    c.execute(f"DELETE FROM bnet_pending WHERE install IN (SELECT install FROM account_installs WHERE account IN {acct})",
+              (install,))
+    return c.execute(f"DELETE FROM account_bnet WHERE account IN {acct}", (install,)).rowcount > 0
 
 
 def forget_empty(c) -> None:
@@ -539,7 +655,7 @@ def me(c, account: str, pub: Path, now: int) -> dict:
            "pcs": [{"id": i[:8], "first": f, "last": la} for i, f, la in c.execute(
                f"SELECT install, first, last FROM installs WHERE install IN ({q}) ORDER BY first", installs)],
            # (the PCs that joined lately: 2026-12-20, a join was silent)
-           "joins": joins(c, account, now)}
+           "joins": joins(c, account, now), "links": links(c, account, now)}
 
     # the week: each character's gold an hour out in the world, beside everyone's in its band ("How you compare")
     week = []
@@ -609,7 +725,9 @@ def me(c, account: str, pub: Path, now: int) -> dict:
             r["gold"] += unit * n
     lst = sorted(items.values(), key=lambda r: -r["gold"])
     total = {k: sum(r[k] for r in lst) for k in ("sold", "expired", "cancelled", "gold")}
-    out["sales"] = {"days": SALES_DAYS, "total": total, "items": lst[:TOP]}
+    out["sales"] = {"days": SALES_DAYS, "total": total, "items": lst[:TOP],
+                    # (every item, for the page's spreadsheet file: the list above is the first TOP. 2026-12-21)
+                    "all": [[r["item"], r["sold"], r["expired"], r["cancelled"], r["gold"]] for r in lst[:SALES_ALL]]}
 
     extra(c, installs, q, out, now)
 

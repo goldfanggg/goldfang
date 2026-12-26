@@ -1,6 +1,7 @@
 """The dry run (wowgold/dryrun.py) as a test: Goldfang loaded with the real installed data and a copy of the real
 GoldfangDB, every view opened and every row clicked, a session's events fired. Skipped without a game install."""
 import re
+import shutil
 
 import pytest
 from pathlib import Path
@@ -137,8 +138,68 @@ SCENARIOS = {
 }
 
 
+def as_this_build_writes(addon_dir, tmp):
+    """the installed folder, its Prices.lua in this build's form when an older companion wrote it (before 0.29.124: each
+    version's price as "12718=6500", every posting rule in five fields; before 0.29.126: 250000 for 25e4, versions within
+    3% together): the budget is for what this build's players load"""
+    from wowgold import addon as W
+    text = (Path(addon_dir) / "Prices.lua").read_text(encoding="utf-8")
+
+    def versions(m):
+        rows = re.findall(r'\\n(\d+)=([^\\"]*)', m.group(0))
+        return "vars = " + W.render_vars({int(i): dict(x.split("=") for x in r.split(";")) for i, r in rows})
+
+    def prices(m):
+        def row(r):
+            f = r.group(2).split(",")
+            for i in (0, 1, 2, 5):
+                if len(f) > i and f[i].isdigit():
+                    f[i] = W.short(f[i])
+            if len(f) > 3 and f[3]:
+                f[3] = W.short_sold(float(f[3]))
+            if len(f) > 6 and f[6]:
+                f[6] = W.short_share(float(f[6]))
+            return r.group(1) + ",".join(f)
+        return re.sub(r"(\\n\d+=)([^\\\"]*)", row, m.group(0))
+    if re.search(r"\\n\d+=\d{5}=\d", text):
+        text = re.sub(r"vars = ns\.Packed\(\{.*?\}\)", versions, text, flags=re.S)
+    text = re.sub(r"prices = ns\.Packed\(\{.*?\}\)", prices, text, flags=re.S)
+    head, sep, rules = text.partition("ns.postRules = ")
+    rules = re.sub(r"(?<=[=\t])\d+000(?=[\t\\])", lambda m: W.short(m.group(0)), rules)
+    out = Path(tmp) / "Goldfang"
+    shutil.copytree(addon_dir, out)
+    guide = Path(addon_dir).parent / "Goldfang_Guide"
+    if guide.is_dir():
+        shutil.copytree(guide, Path(tmp) / "Goldfang_Guide")
+    (out / "Prices.lua").write_text(head + sep + re.sub(r"\t0\t1(?=\\n)", "", rules), encoding="utf-8")
+    # (spawn coordinates two characters each since 2026-12-22: questdb._sppack)
+    q = (out / "Quests.lua").read_text(encoding="utf-8")
+    for kind in ("npcs", "objects"):
+        start = q.find(f"ns.qdb.{kind} = ns.Packed(")
+        end = q.find("\n})", start)
+        if start >= 0:
+            q = q[:start] + re.sub(r"(?<=\t)\d+:[\d.]+,[\d.,]+(?:\|\d+:[\d.,]+)*", _packed, q[start:end]) + q[end:]
+    (out / "Quests.lua").write_text(q, encoding="utf-8")
+    # (the raid week's pattern in one line since 0.29.130: pricefeed.lockout_line)
+    d = (out / "Data.lua").read_text(encoding="utf-8")
+    row = r"\[(\d+)\] = \{\s*best = (\d),\s*lift = ([\d.]+),\s*weeks = (\d+),\s*\},\s*"
+    (out / "Data.lua").write_text(re.sub(r"(?<=\titems = )\{\s*(?:" + row + r")+\}", lambda m: '"' + "".join(
+        f"|{i}={b},{round(float(x) * 100)},{w}" for i, b, x, w in re.findall(row, m.group(0))) + '"', d), encoding="utf-8")
+    return out
+
+
+def _packed(m):
+    from wowgold import questdb as Q
+    sp = {}
+    for part in m.group(0).split("|"):
+        z, pts = part.split(":")
+        v = [float(x) for x in pts.split(",")]
+        sp[int(z)] = list(zip(v[::2], v[1::2]))
+    return Q._sppack(sp)
+
+
 @pytest.mark.parametrize("name", list(SCENARIOS))
-def test_dry_run_in_situations_your_characters_never_play(request, name):
+def test_dry_run_in_situations_your_characters_never_play(request, name, tmp_path):
     s = SCENARIOS[name]
     if s["data"] == "stubs":
         addon_dir, sv = dryrun.SRC, None
@@ -147,7 +208,7 @@ def test_dry_run_in_situations_your_characters_never_play(request, name):
     else:
         addon_dir, sv = request.getfixturevalue("real")
         if s["data"] == "fresh":
-            sv = None
+            addon_dir, sv = as_this_build_writes(addon_dir, tmp_path), None
     kw = dict(s["kw"])
     if s["data"] == "main":
         kw = dict(list(dryrun.runs_for(sv).values())[0], **kw)
@@ -170,6 +231,10 @@ def test_dry_run_in_situations_your_characters_never_play(request, name):
     limit = {"stubs": OWN_KB, "shipped": FRESH_KB, "fresh": LIVE_KB}.get(s["data"], REAL_KB)
     show_memory(request, {"stubs": "no companion data", "shipped": "code and shipped data", "fresh": "live data"}.get(
         s["data"], "live data and saved data"), limit, r)
+    if r["memory_kb"]["after login"] >= limit:   # (work spread over frames, still going when measured on a busy PC: 7,362
+        # KB once for 7,296 every other time, 2026-12-23. Too much is too much twice, the second time with every search run
+        # to its end: with the whole suite going, both read 7,307 half way through one, and 7,256 with it all done)
+        r = dryrun.run(addon_dir, sv, **dict(kw, unsliced=True))
     assert r["memory_kb"]["after login"] < limit, (s["data"], limit, r["memory_kb"])
 
 

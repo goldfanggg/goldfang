@@ -96,6 +96,28 @@ curl https://share.goldfang.gg/v1/health
 
 The published files are rebuilt every hour, in `/var/lib/goldfang/published/`.
 
+### A player asks for their data to be deleted
+
+PRIVACY.md promises it. Ask for the whole install id (in the player's `share.json`): the first 8 characters show in a few
+places, so they alone don't prove it's theirs. The first command only shows what would go; the second deletes it, and
+can't be undone. `--forget-account` instead of `--forget` takes every PC in the same account.
+
+```bash
+sudo -u goldfang sh -c 'cd /opt/goldfang && python3 -m server.app --db /var/lib/goldfang/server.sqlite --forget 1a2b3c4d5e6f'
+sudo -u goldfang sh -c 'cd /opt/goldfang && python3 -m server.app --db /var/lib/goldfang/server.sqlite --forget 1a2b3c4d5e6f --yes'
+```
+
+Ask them to turn sharing off first, or their companion registers again and shares what's new. The nightly backups hold the
+deleted rows for up to 8 days. Reports they sent are also in the team's Discord channel: delete those there by hand. A
+blocked install's id and reason stay (`--unblock` removes them), and its family stays blocked with it. A leaderboard name
+another PC of the account still shows goes to that PC. Your own installs (`--admin`) are refused.
+
+The admin page takes one Battle.net account: the one linked first on the `--admin` install when that command ran (with
+none linked, the first linked on it to sign in there). Run `--admin <id>` once after deploying a version older than this rule.
+If your companion's key may have been copied: Get a new key in the companion, remove any PC you don't know
+on the dashboard, sign in with Battle.net in the companion, run
+`--admin <id>`, then log in on the admin page. Every admin login made before ends with it.
+
 ### Trust (2026-12-01)
 
 Each install's numbers are weighed: by the days it has uploaded on (full at a week) and by how well its quest money

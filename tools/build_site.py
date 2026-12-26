@@ -75,9 +75,16 @@ HOARD_DATA = ROOT / "addon" / "Goldfang" / "HoardData.lua"
 # the nav or the sitemap, and not indexed, until the owner says it's for everyone (DASHBOARD_LINKED)
 DASHBOARD = os.environ.get("GF_DASHBOARD", "1") != "0"
 DASHBOARD_LINKED = True   # (2026-12-10, the owner: "do the others", after launch: in the nav; still not indexed, a login page)
+# the public price page (2026-12-21): prices.html and prices.js, the region's figures from /v1/region-prices (served only
+# with GOLDFANG_PUBLIC_PRICES=1 on the share server). Live since 2026-12-22, the owner's decision: Blizzard's API terms allow
+# the data "to end users for their personal use via Your Application" and don't say whether anyone opening a free page
+# counts. So one page, region figures only (the addon ships those), credited to Blizzard, nothing over 29 days. To take it
+# down: GF_PRICE_PAGE=0 at the site's build (and prices.html deleted there), the server's setting removed and restarted
+PRICE_PAGE = os.environ.get("GF_PRICE_PAGE", "1") != "0"
 SITE = "https://goldfang.gg"   # (link previews need absolute URLs; 2026-11-30)
 NAV = ([("index.html", "Home"), ("guide.html", "Guide")]
        + ([("leaderboard.html", "Leaderboard")] if LEADERBOARD and LEADERBOARD_LINKED else [])
+       + ([("prices.html", "Prices")] if PRICE_PAGE else [])
        + ([("me.html", "Dashboard")] if DASHBOARD and DASHBOARD_LINKED else [])
        + [("download.html", "Download"), ("privacy.html", "Privacy")])
 
@@ -201,8 +208,8 @@ def markdown(text: str) -> str:
             if [h.lower() for h in head] == ["where", "what it's for"]:   # (the guide's map of the screen: cards)
                 def where(a):   # ("**Next box** (on screen)": the name, then where it is, small)
                     m = re.fullmatch(r"\*\*(.+?)\*\*\s*(?:\((.+)\))?", a)
-                    return (f"<h4>{inline(m.group(1))}</h4>" + (f'<span class="at">{inline(m.group(2))}</span>' if m.group(2) else "")
-                            if m else f"<h4>{inline(a)}</h4>")
+                    return (f"<h3>{inline(m.group(1))}</h3>" + (f'<span class="at">{inline(m.group(2))}</span>' if m.group(2) else "")
+                            if m else f"<h3>{inline(a)}</h3>")
                 out.append('<div class="places">' + "".join(f'<div class="place">{where(a)}<p>{inline(b)}</p></div>'
                                                             for a, b in body) + "</div>")
                 continue
@@ -236,7 +243,7 @@ def markdown(text: str) -> str:
 def page(name: str, title: str, body: str, desc: str) -> str:
     # the home page's links go to "/", its one address (2026-12-07: Google Search Console listed /index.html as an
     # "alternative page with proper canonical tag", found by following the menu's Home link)
-    nav = "".join(f'<a href="{home_href(href)}"{" class=on" if href == name else ""}>{label if (href, DOWNLOADS) != ("download.html", False) else "Beta"}</a>' for href, label in NAV)
+    nav = "".join(f'<a href="{home_href(href)}"{" class=on aria-current=page" if href == name else ""}>{label if (href, DOWNLOADS) != ("download.html", False) else "Beta"}</a>' for href, label in NAV)
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -259,11 +266,12 @@ def page(name: str, title: str, body: str, desc: str) -> str:
 <link rel="stylesheet" href="style.css?v={version()}-{css_hash()}">
 </head>
 <body>
+<a class="skip" href="#main">Skip to the page</a>
 <header class="top"><div class="in">
   <a class="brand" href="/">{img_tag("logo-mark.webp", "Goldfang", lazy=False)}</a>
-  <nav>{nav}<a href="{LINKS['discord']}">Discord</a></nav>
+  <nav aria-label="Site">{nav}<a href="{LINKS['discord']}">Discord</a></nav>
 </div></header>
-<main>
+<main id="main" tabindex="-1">
 {body}
 </main>
 <footer><div class="in">
@@ -326,12 +334,13 @@ def shots_html() -> str:
     return '<div class="shots">' + "".join(cards) + "</div>"
 
 
-def store_buttons() -> str:
-    b = []
-    for key, label in (("curseforge", "CurseForge"), ("wago", "Wago")):
-        if LINKS[key]:
-            b.append(f'<a class="btn" href="{LINKS[key]}">{label}</a>')
-    return "".join(b)
+def addon_buttons(v: str) -> str:
+    """the addon's downloads: the stores first (2026-12-22: their apps install and update it, and a store lists an addon
+    by its own downloads), the .zip after them"""
+    stores = [f'<a class="btn" href="{LINKS[key]}">{label}</a>'
+              for key, label in (("curseforge", "Get it on CurseForge"), ("wago", "Wago")) if LINKS[key]]
+    b = stores + [f'<a class="btn" href="{DL_BASE}Goldfang-{v}.zip">Download the .zip</a>']
+    return b[0].replace('class="btn"', 'class="btn primary"', 1) + "".join(b[1:])
 
 
 ROMAN = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"]
@@ -349,7 +358,7 @@ def home() -> str:
     feats = [
         ("Your next gold steps",
          "Questing, farming, gathering, crafting and the auction house are compared for your character. The best "
-         "options right now are in the Next box, with what each is worth."),
+         "options right now are in the guide box, with what each is worth."),
         ("Got an hour?",
          "Say how long you've got and it plans the session: post what's in your bags, work your flips, make your "
          "crafts, then the best farm or gathering for your level."),
@@ -360,7 +369,7 @@ def home() -> str:
          "What you need for your mount at 40 and at 60, how short you are, and the quickest way to close the gap."),
         ("Tooltips and alerts",
          "What an item sells for, how fast, its week's low and high, and who drops it. A line when loot is worth "
-         "keeping, when you're undercut, and when something you watch is cheap."),
+         "keeping, when you're undercut, and when something you watch is cheap or reaches the price you set."),
         ("Did it pay?",
          "Your week's sales, what your flips made, and a weekly review of where your gold came from."),
     ]
@@ -384,6 +393,8 @@ def home() -> str:
                                        "Gold page, flips and tooltips are never out of date, even before you scan."),
         ("A plan from your own play", "Your route with rates measured at your own pace, crafting plans, flips and snipes, "
                                       "each character's errands and the weekly review, all refreshed after you play."),
+        ("Price alerts while you're away", "A Windows notification, or a message in your own Discord channel, when an item you "
+                                           "watch is cheap or your auction is undercut. They're off until you turn them on."),
         ("Your dashboard", "Your gold, leveling and auctions over time on goldfang.gg, with a map of where you've been, "
                            "beside everyone else's. One click on My dashboard opens it, with nothing to sign up for."),
     ] + ([
@@ -571,14 +582,16 @@ def download() -> str:
   <p class="lead">Goldfang {v}. Nothing to sign up for. If something's wrong, tell us on the Discord.</p>
 </section>
 <section>
+  <h2 class="sr">The addon and the companion</h2>
   <div class="dl">
     <div class="card">
       <div class="k">The addon</div>
       <h3>Goldfang {v}</h3>
       <p>The addon, with Goldfang Guide (the leveling guide) in the same zip. It works on its own.</p>
-      <div class="buttons"><a class="btn primary" href="{DL_BASE}Goldfang-{v}.zip">Download the addon (.zip)</a>{store_buttons()}</div>
+      <div class="buttons">{addon_buttons(v)}</div>
       <ol class="steps">
-        <li>Unzip it into <code>World of Warcraft\\_forever_\\Interface\\AddOns\\</code> (you get <code>Goldfang</code> and <code>Goldfang_Guide</code> folders).</li>
+        <li>With the CurseForge or Wago app, click Install there: it goes in the right folder, and the app keeps it up to
+          date. With the .zip, unzip it into <code>World of Warcraft\\_forever_\\Interface\\AddOns\\</code> (you get <code>Goldfang</code> and <code>Goldfang_Guide</code> folders).</li>
         <li>Start the game, tick Goldfang in the AddOns list, and log in. Goldfang Guide, under it, is the leveling
           guide: untick it if you'd rather follow another guide and keep only the gold side.</li>
         <li>Type <code>/gf check</code>: one line per feature, so you can see that everything works.</li>
@@ -833,7 +846,7 @@ def dashboard() -> str:
     </ul>
     <div class="buttons left"><a class="btn primary" href="download.html#companion">Get the companion</a></div>
     <h2 class="dash-have">Already have the companion?</h2>
-    <p>In the companion, click <strong>Open my dashboard</strong>, and it opens this page logged in. On your phone, type
+    <p>In the companion, click <strong>My dashboard</strong> on the Account page, and it opens this page logged in. On your phone, type
       the code it shows here:</p>
     <form id="dash-form" class="dash-form" autocomplete="off">
       <input id="dash-code" inputmode="text" maxlength="12" placeholder="ABCD-EFGH" aria-label="Code from the companion">
@@ -854,7 +867,7 @@ def dashboard() -> str:
     <div class="dash-acct">
       <p id="dash-acct-line"></p>
       <h3>Your PCs</h3>
-      <p class="muted">Each PC by its id, which the companion shows under Settings, Your account. Remove a PC you've sold
+      <p class="muted">Each PC by its id, which the companion shows on its Account page. Remove a PC you've sold
         or lost: it can no longer see this dashboard, and every other browser logged in here is logged out.</p>
       <div id="dash-pcs"></div>
       <p class="muted" id="dash-pcs-line"></p>
@@ -869,6 +882,46 @@ def dashboard() -> str:
     return page("me.html", "Your Goldfang dashboard", body,
                 "Your Goldfang dashboard: your gold, leveling and auctions in WoW Forever, beside everyone else's.").replace(
         '<meta name="description"', '<meta name="robots" content="noindex">\n<meta name="description"', 1)
+
+
+PRICES_JS = Path(__file__).with_name("prices.js")
+
+
+def prices() -> str:
+    """the public price page (2026-12-21, PRICE_PAGE): every item's region price, filled in the browser"""
+    head = "".join(f'<th{" class=" + chr(34) + c + chr(34) if c else ""}>'
+                   + (f'<button type="button" data-v="{k}">{t}</button>' if k else t) + "</th>"
+                   for k, t, c in (("name", "Item", ""), ("price", "Price", "n"), ("", "Most auction houses", "n pr-wide"),
+                                   ("week", "This week", "n"), ("sold", "Sold a day", "n")))
+    body = f"""
+<section class="doc board prices">
+  <h1>Auction house prices</h1>
+  <p class="lead">What items go for in WoW Forever, across every Alliance and Horde auction house in the region.</p>
+  <div class="tabs" id="pr-region" role="group" aria-label="Region"><button type="button" data-v="us">US</button>
+    <button type="button" data-v="eu">EU</button></div>
+  <form id="pr-form" class="dash-form" autocomplete="off">
+    <input id="pr-find" type="search" maxlength="60" placeholder="Find an item" aria-label="Find an item by name">
+  </form>
+  <p class="muted"><span id="pr-when"></span> <span id="pr-count"></span></p>
+  <p class="lb-note" id="pr-note" role="status">Loading prices...</p>
+  <div class="dash-scroll"><table class="lb" id="pr-table" hidden>
+    <thead><tr>{head}</tr></thead>
+    <tbody id="pr-rows"></tbody>
+  </table></div>
+  <div class="buttons left"><button type="button" class="btn" id="pr-more" hidden>Show more</button>
+    <button type="button" class="btn" id="pr-all" hidden>Show every item</button></div>
+  <p class="muted">The price is the middle auction house's, each house's own price being the cheapest 15% of what's
+    listed there. "Most auction houses" leaves out the cheapest and the dearest fifth. Sold a day is an average auction house's,
+    worked out from listings that disappear before they expire. Your own auction house can differ.</p>
+  <p class="muted">Auction house data from Blizzard Entertainment's World of Warcraft API, worked out by Goldfang. Blizzard
+    doesn't endorse this page. The prices are free and provided as they are: <a href="privacy.html">privacy</a>.</p>
+</section>
+<noscript><p class="muted">The prices need JavaScript.</p></noscript>
+<script src="prices.js?v={version()}-{js_hash(PRICES_JS)}"></script>
+"""
+    return page("prices.html", "WoW Forever auction house prices, US and EU", body,
+                "What every item goes for at auction in WoW Forever: the region's price, this week's change and how many "
+                "sell a day, for US and EU.")
 
 
 ADMIN_JS = Path(__file__).with_name("admin.js")
@@ -891,7 +944,9 @@ def admin() -> str:
     <p class="err" id="admin-login-err"></p>
   </div>
   <div id="admin-no" hidden>
-    <p>This account can't open the admin page.</p>
+    <p>This Battle.net account can't open the admin page. It opens for the one linked in the companion on the author's own
+      PC. If that's you, sign in with Battle.net in that companion first, then log in here again.</p>
+    <div class="buttons left"><a class="btn primary" id="admin-again" href="#">Log in with Battle.net</a></div>
   </div>
   <div id="admin-main" hidden>
     <div class="dash-bar"><span id="admin-state">You're logged in as Goldfang's author.</span>
@@ -1063,7 +1118,7 @@ def leaderboard() -> str:
   <p class="lb-note" id="lb-note">No one yet this week.</p>
   <p class="muted"><span id="lb-when"></span> Gold per hour needs 3 hours out in the world. The bounty streak is how
     many days in a row a character has done Goldfang's daily bounty.</p>
-  <p class="muted" id="how-to-join">To join, in game on that character: <strong>Details &gt; Settings &gt; Money and AH &gt; Leaderboard on
+  <p class="muted" id="how-to-join">To join, in game on that character: <strong>Details &gt; Settings &gt; Fun and friends &gt; Leaderboard on
     goldfang.gg</strong>, then pick a name (or type <code>/gf board on</code>). The companion
     sends it with each update, and turning it off takes you off at the next one. What's sent:
     <a href="privacy.html#leaderboards-off-unless-you-turn-them-on">privacy</a>.</p>
@@ -1329,6 +1384,12 @@ def build(out: Path = OUT) -> Path:
                                             encoding="utf-8")
         if HOARD_FINDS and HOARD_DATA.is_file():
             (out / "hoard-items.json").write_text(json.dumps(hoard_names(), separators=(",", ":")), encoding="utf-8")
+    if PRICE_PAGE:   # (its names are the dashboard's: names_files)
+        pages["prices.html"] = prices()
+        (out / "prices.js").write_text(PRICES_JS.read_text(encoding="utf-8").replace("__GOLDFANG_API__", json.dumps(BOARD_API)),
+                                       encoding="utf-8")
+        if not DASHBOARD:
+            names_files(out)
     if DASHBOARD:   # (in the nav once DASHBOARD_LINKED; never in the sitemap or search: a login page)
         (out / "me.html").write_text(dashboard() if GITHUB_PUBLIC else unlink_github(dashboard()), encoding="utf-8")
         (out / "me.js").write_text(DASH_JS.read_text(encoding="utf-8").replace("__GOLDFANG_API__", json.dumps(BOARD_API)),

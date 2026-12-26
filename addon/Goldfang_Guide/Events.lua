@@ -95,11 +95,14 @@ cf:SetScript("OnEvent", function(_, event)
 			pcall(C_Calendar.OpenCalendar)
 		end
 	else
+		-- (the steps worked out again only when today's holidays aren't what they were, and a frame at a time with the
+		-- steps of now on show. It threw them away: the calendar answers a few seconds after a login, and the whole route
+		-- was then worked out in one frame, 307-329 ms in the owner's Details > Speed on three logins; 2026-12-26)
+		local was = holidays and table.concat(holidays, "|") or ""
 		holidays = nil
-		if ns.GuideInvalidate then ns.GuideInvalidate() end
+		if table.concat(todaysHolidays(), "|") ~= was and ns.GuideRedo then ns.GuideRedo() end
 	end
 end)
-ns.EventsFrame = cf   -- (tests)
 
 -- is it on? "on" (the game's calendar says so), "around" (within its usual dates), or nil
 -- (the calendar's holiday titles are in the client's language and e.cal is English: on a client in another language

@@ -112,6 +112,9 @@ def outcomes(con) -> pd.DataFrame:
 # ----------------------------------------------------------------------------- flips
 
 
+OWN_TRIES = 10   # your own auctions of an item before your record of it counts, and what the region's rate counts as
+
+
 def deposits_lost(dep: float, sale_rate) -> float:
     """Expected deposits lost before an auction sells: each try sells with the region's sale rate (TSM
     DBRegionSaleRate); unknown rate = one lost deposit, to be safe. Capped at 10 tries."""
@@ -121,9 +124,8 @@ def deposits_lost(dep: float, sale_rate) -> float:
 
 
 def _vendor_sell(con, addons):
-    _, vsell = A.vendor_prices(addons)
-    api = {int(r[0]): r[1] for r in con.execute("SELECT item_id, sell_price FROM items WHERE status=200 AND sell_price IS NOT NULL")}
-    return lambda i: vsell.get(i) or api.get(i) or 0
+    sells = A.vendor_sells(con, addons)
+    return lambda i: sells.get(i) or 0
 
 
 def _auction_dep_lost(rate_dep: float, qty: int, dep_min: int, sale_rate) -> float:
@@ -135,24 +137,76 @@ def _auction_dep_lost(rate_dep: float, qty: int, dep_min: int, sale_rate) -> flo
     return deposits_lost(max(float(dep_min or 0), rate_dep * qty), sale_rate)
 
 
+def unit_deposits_lost(con, addons, sale_rates: dict, sells: dict | None = None):
+    """f(item) -> the deposits you'd expect to lose for each one sold (deposits_lost), for what you make: by the rate alone,
+    the least an auction asks is a whole lot's. sells: what vendors pay, when the caller has it"""
+    from .addon import deposit_model
+    rate = A.cached("deposit_model", con, (addons,), lambda: deposit_model(con, addons))[0]
+    sells = A.vendor_sells(con, addons) if sells is None else sells
+    # (your own record of it beside the region's rate, as so many more tries: 15 Heavy Bronze Maces sold and 56 expired in
+    # a week, 18s of deposits lost for each sold, and the plan counted 9s. 2026-12-23, the advice review)
+    try:
+        own = {int(r.item_id): (int(r.sold), int(r.sold + r.expired)) for r in outcomes(con).itertuples() if r.sold + r.expired >= OWN_TRIES}
+    except Exception:  # noqa: BLE001  (an older database)
+        own = {}
+
+    def rate_of(i):
+        r = sale_rates.get(i)
+        if i not in own:
+            return r
+        sold, tries = own[i]
+        r = r if r is not None and r == r and r > 0 else sold / tries
+        return (sold + OWN_TRIES * r) / (tries + OWN_TRIES)
+    return lambda i: deposits_lost(rate * (sells.get(i) or 0), rate_of(i))
+
+
+def _feed_flips(con, addons, deposit_rate: float, prices, dep_min: int) -> dict:
+    """the price feed's flips for your house (pricefeed.flips_for), without items you have up for auction yourself (the
+    cheap listing may be your own). The deposit is worked out again here: the producer has no vendor prices, and counted
+    only the least an auction asks"""
+    f = getattr(A, "FEED_FLIPS", None) or {}
+    if not f:
+        return {"at": None, "list": [], "hold": []}
+    try:
+        yours = {int(i) for i, in con.execute("SELECT DISTINCT item_id FROM addon_auctions WHERE status='active' AND item_id IS NOT NULL")}
+    except Exception:  # noqa: BLE001  (an older database)
+        yours = set()
+    p = prices if prices is not None else A.current_prices(con)
+    rates = dict(zip(p["item_id"], p["DBRegionSaleRate"]))
+    vsell, out = _vendor_sell(con, addons), {"at": f["at"], "list": [], "hold": []}
+    for k in ("list", "hold"):
+        for x in f[k]:
+            lost = _auction_dep_lost(deposit_rate * vsell(x["item"]), x["qty"], dep_min, rates.get(x["item"]))
+            profit = min(x["profit"], int(round(x["qty"] * x["sell"] * (1 - A.AH_CUT) - lost - x["cost"])))
+            if x["item"] not in yours and profit >= FLIP_MIN_PROFIT:
+                out[k].append({**x, "profit": profit})
+        out[k].sort(key=lambda r: -r["profit"])
+    return out
+
+
 def flips(con, addons: str | None, deposit_rate: float, prices: pd.DataFrame | None = None, dep_min: int = 0) -> dict:
     """{"at": snapshot time, "list": [{item, qty, max, cost, sell, profit, spd}], "hold": [...same, hold = true]} from
     the latest commodity snapshot. "list" are strict flips, "hold" are hold flips (HOLD_*: priced against what it sells
     for over time, not against the listings in front of it, so they may sit until those sell).
 
-    For each liquid item: take listings cheapest first while each still clears FLIP_MIN_MARGIN against the resale
-    price. Resale = the lower of the robust market price and 1c under the next listing left after your buys, since
+    For each liquid item: take listings cheapest first, as many as clear FLIP_MIN_MARGIN (the dearest of them) against the
+    resale price. Resale = the lower of the robust market price and 1c under the next listing left after your buys, since
     that's what you'd have to beat. Deposits: the whole lot posted as one auction, at least dep_min per auction, times
     the expected tries before it sells (_auction_dep_lost)."""
     snap = con.execute("SELECT MAX(last_modified) FROM ah_snapshots WHERE house_id=? AND kind='commodities'", (A.HOUSE_ID,)).fetchone()
-    if not snap or not snap[0]:
-        return {"at": None, "list": [], "hold": []}
+    # no API keys of your own: the price feed's, worked out from every listing there. Keys you took out leave their last
+    # listings for weeks: a day past the feed's, they're as good as none (2026-12-22)
+    feed_at = (getattr(A, "FEED_FLIPS", None) or {}).get("at") or 0
+    if not snap or not snap[0] or feed_at - snap[0] > 86400:
+        return _feed_flips(con, addons, deposit_rate, prices, dep_min)
     p = GM.cap_frame(prices if prices is not None else A.current_prices(con)).set_index("item_id")
     ok = _liquid(p)
     if ok.empty:
         return {"at": int(snap[0]), "list": [], "hold": []}
-    lst = _df(con, "SELECT item_id, quantity, unit_price FROM ah_last_listings WHERE house_id=? AND kind='commodities' "
-                   "AND unit_price > 0 ORDER BY item_id, unit_price", (A.HOUSE_ID,))
+    # (a price's auctions together: the next row read as the next ask, so a price split over two lost the flip)
+    lst = _df(con, "SELECT item_id, SUM(quantity) AS quantity, unit_price FROM ah_last_listings WHERE house_id=? AND "
+                   "kind='commodities' AND unit_price > 0 GROUP BY item_id, unit_price ORDER BY item_id, unit_price",
+              (A.HOUSE_ID,))
     lst = lst[lst["item_id"].isin(ok.index)]
     # your own active listings aren't flips (the snapshot doesn't name sellers: match item and price)
     try:
@@ -166,6 +220,7 @@ def flips(con, addons: str | None, deposit_rate: float, prices: pd.DataFrame | N
     except Exception:  # noqa: BLE001  (no history: no hold flips, which need a flat or rising price)
         trends = {}
     realm = _realm_medians(con)
+    lows, falls = usual_lows(con), _falls(con)
     out, hold = [], []
     for iid, g in lst.groupby("item_id"):
         iid = int(iid)
@@ -173,6 +228,7 @@ def flips(con, addons: str | None, deposit_rate: float, prices: pd.DataFrame | N
             continue
         price, spd = _resale(ok.loc[iid], realm.get(iid)), float(ok.at[iid, "spd"])
         rate_dep, sr = deposit_rate * vsell(iid), ok.at[iid, "DBRegionSaleRate"]
+        price = _under_usual(price, lows.get(iid), 0) * falls(iid)
         cap = max(1, int(spd * FLIP_DAYS_OF_SALES))
         levels = [(float(r.unit_price), int(r.quantity)) for r in g.itertuples() if (iid, int(r.unit_price)) not in mine]
         best = None
@@ -185,9 +241,13 @@ def flips(con, addons: str | None, deposit_rate: float, prices: pd.DataFrame | N
             sell = min(price, rest - 1)
             lost = _auction_dep_lost(rate_dep, taken + q, dep_min, sr)
             net = sell * (1 - A.AH_CUT) - lost / (taken + q)
-            if net < unit * (1 + FLIP_MIN_MARGIN):
-                break
+            if price * (1 - A.AH_CUT) < unit * (1 + FLIP_MIN_MARGIN):
+                break                      # too dear whatever is listed behind it
             taken, cost = taken + q, cost + q * unit
+            # (a price with another just behind it, or a lone cheap one with a whole deposit on it, doesn't end the look: 34
+            # at 39c, one at 45c and the next at 90c is a flip of all 35. 2026-12-22, the product review)
+            if net < unit * (1 + FLIP_MIN_MARGIN):
+                continue
             profit = taken * net - cost
             if profit >= FLIP_MIN_PROFIT and (best is None or profit > best["profit"]):
                 best = {"item": iid, "qty": taken, "max": int(math.ceil(unit)), "cost": int(round(cost)),
@@ -205,9 +265,11 @@ def flips(con, addons: str | None, deposit_rate: float, prices: pd.DataFrame | N
             if q <= 0:
                 break
             net = price * (1 - A.AH_CUT) - _auction_dep_lost(rate_dep, taken + q, dep_min, sr) / (taken + q)
-            if net < unit * (1 + HOLD_MIN_MARGIN):
+            if price * (1 - A.AH_CUT) < unit * (1 + HOLD_MIN_MARGIN):
                 break
             taken, cost = taken + q, cost + q * unit
+            if net < unit * (1 + HOLD_MIN_MARGIN):
+                continue
             h = {"item": iid, "qty": taken, "max": int(math.ceil(unit)), "cost": int(round(cost)), "sell": int(price),
                  "profit": int(round(taken * net - cost)), "spd": round(spd, 1), "hold": True}
         if h and h["profit"] >= FLIP_MIN_PROFIT:
@@ -243,6 +305,45 @@ def _resale(r, realm=None) -> float:
     return out
 
 
+# A recipe any vendor sells for silver goes for a small part of the gold it's listed at, the smaller the more times
+# its cost is asked (71 of them, 2026-12-23: 0.75 at up to 5x, 0.40 at 15-50x, 0.29 over): Pattern: Raptor Hide Harness,
+# 25s at a vendor, listed at 8g 75s and sold for 2g 21s, was "+8g 04s"
+VENDOR_ASKED, VENDOR_ASKED_AT, VENDOR_ASKED_FALL = 0.75, 5.0, 0.4
+
+
+def vendor_asked(price: float, buy: float) -> float:
+    return price * VENDOR_ASKED * min(1.0, (VENDOR_ASKED_AT / max(price / max(buy, 1), 1e-9)) ** VENDOR_ASKED_FALL)
+
+
+# The bait guard (2026-12-21): a price is only a bargain if the item isn't often that cheap. Backtested on 3 weeks of the
+# owner's hourly snapshots under the flip rule, resale = what you'd have to undercut over the next 2 days: a price the item
+# was at or under in more than a quarter of the last week's hours lost money 19% of the time for trade goods and 33% for
+# the rest; rarer ones 8% and 10%. (Hiding what had been cheap 4 hours running was tried: it only told 22% from 11%.)
+USUAL_LOW = 0.25
+
+
+def usual_lows(con, days: int = 7) -> dict:
+    """{item: the price its cheapest listing was at or under in USUAL_LOW of the last `days` of hourly snapshots}, for items
+    with at least a day of them"""
+    def build():
+        rows = _df(con, "SELECT s.item_id, s.min_unit FROM ah_item_stats s JOIN ah_snapshots sn ON sn.snapshot_id = s.snapshot_id "
+                        "WHERE sn.house_id=? AND s.min_unit > 0 AND sn.last_modified >= "
+                        "(SELECT MAX(last_modified) FROM ah_snapshots WHERE house_id=?) - ?", (A.HOUSE_ID, A.HOUSE_ID, days * 86400))
+        if rows.empty:
+            return {}
+        g = rows.groupby("item_id")["min_unit"]
+        n, low = g.size(), g.quantile(USUAL_LOW)
+        return {int(i): float(low[i]) for i in low.index if n[i] >= REALM_MIN_SNAPSHOTS}
+    return A.cached(("usual_lows", days), con, (A.HOUSE_ID, USUAL_LOW), build)
+
+
+def _under_usual(price: float, low, lost: float) -> float:
+    """the resale price held so that only a listing 5%+ under the item's usual low (usual_lows) can clear the margin"""
+    if not low:
+        return price
+    return min(price, (low / 1.05 * (1 + FLIP_MIN_MARGIN) + lost) / (1 - A.AH_CUT))
+
+
 def _realm_medians(con, days: int = 7) -> dict:
     """{item: median AH market price (cheapest 15% of listings) over the last `days` of hourly snapshots}, for items
     with at least a day of them (REALM_MIN_SNAPSHOTS)."""
@@ -270,6 +371,23 @@ def _spiked(con):
     return lambda iid: (tr.get(int(iid)) or (0, 0))[0] >= SPIKE or int(iid) in up
 
 
+# A sliding price (raidprep.slide: down 5%+ a day over the week and still falling) will be lower when it's resold: FALL_DAYS
+# of the fall come off the resale. 2026-12-24, the play review: a flip of something down 17% a day. On three weeks of the
+# owner's hourly snapshots, resale = what's asked over the next 2 days, bargains on sliding items lost money 33% of the time
+# against 11% on steady ones; with this 81% of the bargains are left, and 15% of those lose instead of 19%
+FALL_DAYS = 2
+
+
+def _falls(con):
+    """f(item) -> what of its price is left after FALL_DAYS of its slide (1.0: not sliding)"""
+    from . import raidprep as RP
+    try:
+        week, late = price_trends(con), price_trends(con, RP.SLIDE_RECENT_DAYS)
+    except Exception:  # noqa: BLE001  (no snapshot history: nothing slides)
+        week, late = {}, {}
+    return lambda iid: (1 + (RP.slide(week.get(int(iid)), late.get(int(iid))) or 0.0)) ** FALL_DAYS
+
+
 def snipe_prices(con, addons: str | None, deposit_rate: float, prices: pd.DataFrame | None = None, dep_min: int = 0) -> dict:
     """The AH panel's Snipe scan: {item: {"s": sells for, "d": deposits lost per sale, "c": cap, "g": 1 if not a
     commodity}} for every liquid item (_liquid: FLIP_MIN_SOLD_PER_DAY+ sales a day, not thin, not oversupplied, not
@@ -284,6 +402,7 @@ def snipe_prices(con, addons: str | None, deposit_rate: float, prices: pd.DataFr
     vsell = _vendor_sell(con, addons)
     spiked = _spiked(con)
     realm = _realm_medians(con)
+    lows, falls = usual_lows(con), _falls(con)
     out = {}
     for iid, r in ok.iterrows():
         iid = int(iid)
@@ -291,6 +410,7 @@ def snipe_prices(con, addons: str | None, deposit_rate: float, prices: pd.DataFr
             continue
         sell, spd = _resale(r, realm.get(iid)), float(r["spd"])
         dl = _auction_dep_lost(deposit_rate * vsell(iid), 1, dep_min, r["DBRegionSaleRate"])   # often a single unit
+        sell = _under_usual(sell, lows.get(iid), dl) * falls(iid)
         if (sell * (1 - A.AH_CUT) - dl) / (1 + FLIP_MIN_MARGIN) < 1:
             continue                                     # nothing could ever be cheap enough
         row = {"s": int(sell), "d": int(math.ceil(dl)), "c": max(1, int(spd * FLIP_DAYS_OF_SALES))}
@@ -303,6 +423,37 @@ def snipe_prices(con, addons: str | None, deposit_rate: float, prices: pd.DataFr
 # ----------------------------------------------------------------------------- vendor flips
 
 
+def vendor_places(con, addons: str | None, faction: str):
+    """item -> [{map, x, y, lvl}] of the vendors your side can buy it from: the limited-stock ones' list, else Classic's
+    vendor table; [] when neither has it (2026-12-23, the advice review: "Buy Recipe: X from a vendor first", and not a
+    word of which)"""
+    from . import gamedata as G, vendorcheck
+    T, _ = A._skillup(addons) if addons else ({}, None)
+    limited = vendorcheck.limited(T.get("LimitedStock") or {}, A.VENDOR_STOCK)
+    npcs = G.npcs(addons) if addons else {}
+
+    def places(item):
+        out, who = [], list(limited.get(int(item)) or {})
+        # (one you've seen selling it first, and none whose whole list hadn't it: 2026-12-23)
+        saw = [n for n, s in A.VENDOR_STOCK.items() if int(item) in s["items"]]
+        if not who:
+            try:
+                who = [r[0] for r in con.execute("SELECT npc FROM classic_vendor WHERE item=? ORDER BY npc", (int(item),))]
+            except Exception:  # noqa: BLE001  (an older database: no table)
+                who = []
+        who = saw + [n for n in who if n not in saw and not (n in A.VENDOR_STOCK and A.VENDOR_STOCK[n]["all"])]
+        for npc in who:
+            loc = npcs.get(int(npc))
+            if loc and (faction not in ("A", "H") or loc["side"] in (faction, "B")):
+                out.append({"map": loc["map"], "x": round(loc["x"], 1), "y": round(loc["y"], 1), "lvl": ZONE_MIN_LEVEL.get(loc["map"])})
+        return out[:3]
+    return places
+
+
+# the Darkmoon Faire's, there one week a month: "Enchanted Leather, Elwynn Forest" to a Horde hunter (2026-12-23)
+FAIRE = range(14822, 14872)
+
+
 def vendor_flips(con, addons: str | None, deposit_rate: float, faction: str = "H", prices: pd.DataFrame | None = None,
                  dep_min: int = 0) -> list:
     """[{item, buy, stock, sell, profit, spd, where: [{map, x, y, lvl}]}]: limited-stock vendor items worth reselling,
@@ -310,9 +461,9 @@ def vendor_flips(con, addons: str | None, deposit_rate: float, faction: str = "H
     purchase price."""
     if not addons:
         return []
-    from . import gamedata as G
+    from . import gamedata as G, vendorcheck
     T, _ = A._skillup(addons)
-    limited = T.get("LimitedStock") or {}
+    limited = vendorcheck.limited(T.get("LimitedStock") or {}, A.VENDOR_STOCK)
     if not limited:
         return []
     vbuy, _ = A.vendor_prices(addons)
@@ -332,6 +483,8 @@ def vendor_flips(con, addons: str | None, deposit_rate: float, faction: str = "H
             realm = p.at[iid, "DBMarket"] if "DBMarket" in p.columns else None
             if spd == spd and spd < VENDOR_SLOW_PER_DAY and realm == realm and realm and realm > 0:
                 price = min(price, float(realm))
+            if str(p["sale_source"].get(iid, "tsm") if "sale_source" in p.columns else "tsm") != "tsm":
+                price = min(price, vendor_asked(price, buy))
         if price != price or not price or spd != spd or spd < VENDOR_MIN_SOLD_PER_DAY:
             continue
         profit = price * (1 - A.AH_CUT) - _auction_dep_lost(deposit_rate * vsell(iid), 1, dep_min, p.at[iid, "DBRegionSaleRate"]) - buy
@@ -340,7 +493,7 @@ def vendor_flips(con, addons: str | None, deposit_rate: float, faction: str = "H
         where, stock = [], 0
         for npc, n in (vendors or {}).items():
             loc = npcs.get(int(npc))
-            if loc and (faction == "B" or loc["side"] in (faction, "B")):
+            if loc and int(npc) not in FAIRE and (faction == "B" or loc["side"] in (faction, "B")):
                 where.append({"map": loc["map"], "x": round(loc["x"], 1), "y": round(loc["y"], 1),
                               "lvl": ZONE_MIN_LEVEL.get(loc["map"]), "npc": int(npc)})
                 stock = max(stock, int(n or 1))
@@ -360,23 +513,28 @@ RESULT_DAYS = 14
 RESOLD = ("flip", "hold", "snipe", "vendor", "reset")   # bought to sell again (plan buys are crafting mats)
 
 
-def flip_results(con, addons: str | None, dep_rate: float, dep_min: int = 0, days: int = RESULT_DAYS) -> dict:
+def flip_results(con, addons: str | None, dep_rate: float, dep_min: int = 0, days: int = RESULT_DAYS, keep=None) -> dict:
     """What your flips, snipes, vendor flips and resets made in the last `days`: each purchase is matched, oldest
     first, to the sales of that item after it (mailbox outcomes), up to the amount bought. A sale's mail money includes
-    the deposit coming back, so the deposit (rate x vendor price, at least dep_min) comes off it; an expired auction
-    of that item after a purchase loses its deposit. Returns {bought, cost, sold, revenue, profit, unsold, unsold_cost,
-    expired, by: {source: {...}}, items: [{item, bought, sold, profit}]} or {} with no purchases."""
+    the deposit coming back, so the deposit (rate x vendor price, at least dep_min) comes off it; an expired or canceled
+    auction of that item after a purchase loses its deposit. Returns {bought, cost, sold, revenue, profit, unsold, unsold_cost,
+    expired, by: {source: {...}}, items: [{item, bought, sold, profit}]} or {} with no purchases. keep: only these
+    characters' (rulesets.keeper)."""
     since = int(time.time()) - days * 86400
     q = ",".join("?" * len(RESOLD))
-    buys = _df(con, f"SELECT t, item_id, qty, unit, source FROM addon_purchases WHERE t >= ? AND source IN ({q}) ORDER BY t",
+    buys = _df(con, f"SELECT character, t, item_id, qty, unit, source FROM addon_purchases WHERE t >= ? AND source IN ({q}) ORDER BY t",
                (since, *RESOLD))
+    if keep is not None and not buys.empty:
+        buys = buys[buys["character"].map(keep)]
     if buys.empty:
         return {}
-    outs = _df(con, "SELECT t, item_id, qty, result, money FROM addon_outcomes WHERE t >= ? ORDER BY t", (since,))
+    outs = _df(con, "SELECT character, t, item_id, qty, result, money FROM addon_outcomes WHERE t >= ? ORDER BY t", (since,))
+    if keep is not None and not outs.empty:
+        outs = outs[outs["character"].map(keep)]
     vsell = _vendor_sell(con, addons)
 
     def dep(iid, qty):
-        return max(dep_min, dep_rate * vsell(iid) * qty)
+        return A.deposit(dep_rate, dep_min, vsell(iid), qty)
 
     tot = {"bought": 0, "cost": 0.0, "sold": 0, "revenue": 0.0, "profit": 0.0, "unsold": 0, "unsold_cost": 0.0, "expired": 0}
     by, items = {}, []
@@ -386,10 +544,10 @@ def flip_results(con, addons: str | None, dep_rate: float, dep_min: int = 0, day
         o = outs[(outs["item_id"] == iid) & (outs["t"] >= lots[0][0])] if not outs.empty else outs
         it = {"item": iid, "bought": int(b["qty"].sum()), "sold": 0, "profit": 0.0}
         for r in o.itertuples():
-            if r.result == "expired":
+            if r.result in ("expired", "cancelled"):   # (canceling loses the deposit too; 2026-12-22, the product review)
                 lost = dep(iid, int(r.qty or 1))
                 it["profit"] -= lost
-                tot["expired"] += 1
+                tot["expired"] += r.result == "expired"
                 # the deposit belongs to units still unsold: the oldest purchase that has some left
                 src = next((lot[3] for lot in lots if lot[1] > 0 and lot[0] <= r.t), lots[-1][3])
                 by.setdefault(src, {"profit": 0.0, "bought": 0, "sold": 0})["profit"] -= lost
@@ -422,7 +580,7 @@ def flip_results(con, addons: str | None, dep_rate: float, dep_min: int = 0, day
             tot["cost"] += int(r.qty) * float(r.unit)
             by.setdefault(r.source, {"profit": 0.0, "bought": 0, "sold": 0})["bought"] += int(r.qty)
         items.append(it)
-    tot["profit"] = sum(i["profit"] for i in items)   # sales minus cost, less deposits lost to expiries
+    tot["profit"] = sum(i["profit"] for i in items)   # sales minus cost, less deposits lost to expiries and cancels
     items.sort(key=lambda x: x["profit"])
     out = {k: (int(round(v)) if isinstance(v, float) else v) for k, v in tot.items()}
     out["by"] = {k: {kk: int(round(vv)) for kk, vv in v.items()} for k, v in by.items()}

@@ -32,10 +32,11 @@ from pathlib import Path
 from . import camps as CM
 from . import walkratio as WR
 from . import guide as G
+from . import mapworld as MW
 from . import routetime as RT
 from .advisor import XP_AT, level_of_xp as level_of   # (2026-12-08: one XP-to-level search for everything, advisor's)
 
-VERSION = 54   # bump when the journey changes (questdb's cache of the built route goes by it; the release refuses a
+VERSION = 55   # bump when the journey changes (questdb's cache of the built route goes by it; the release refuses a
                # route a planner of another version built: 2026-12-01, 0.29.9's solo route, sweep and item steps never
                # reached a game, the cached route of before still matching. 43: no_group, sweep, Quest.objstart;
                # 44: the builder's measure with mobs' levels and the guide's hold, routetime.hours;
@@ -47,6 +48,7 @@ VERSION = 54   # bump when the journey changes (questdb's cache of the built rou
                # 52: the walking map and walk ratios rebuilt with the id 0 spawns' patrols (Thousand Needles, Feralas)
                # 53: routetime pays the class trainer before the mount (TRAIN_DUE): riding from 45-49, not 40-42
                # 54: routetime holds objectives as Guide.lua's holdOf: by a fight level only, never a group quest's
+               # 55: the zones where they are and at their size (mapworld), the walk between zones over the terrain (WR.far)
 
 LOG_CAP = G.LOG_CAP
 LEVEL_AHEAD = 3      # a quest up to this many levels over you is taken (orange: guides take them)
@@ -175,29 +177,24 @@ def walk_sec(pct: float, m, level: int = 1) -> float:
     """seconds to walk pct map percent on map m at a level (guide.walk_min: the zone's own size, your mount)"""
     return G.walk_min(pct, m, level) * 60
 ZONE_SEC, FLY_SEC, BOAT_SEC, UNKNOWN_SEC = 60.0, 4.0, 420.0, 240.0
-# where each zone is (its continent and about where on it, percent of the continent map): the game's maps, by name
-GEO = {
+# where each zone's middle is, by name: its continent, and east and south of the world's middle in hundredths of
+# RT.CONTINENT_YARDS, from the game's own table (wowgold.mapworld; 2026-12-24, the play review: percents of the continent's
+# map typed in by hand, taken for a square, had put the zones 1.7 times too far apart in the middle)
+GEO = {n: MW.geo(n, RT.CONTINENT_YARDS) for n in (
     # Kalimdor
-    "Teldrassil": ("K", 42, 12), "Darnassus": ("K", 39, 12), "Darkshore": ("K", 45, 26), "Moonglade": ("K", 53, 19),
-    "Winterspring": ("K", 63, 21), "Felwood": ("K", 50, 30), "Mount Hyjal": ("K", 57, 27), "Ashenvale": ("K", 46, 38),
-    "Azshara": ("K", 69, 34), "Stonetalon Mountains": ("K", 37, 44), "Orgrimmar": ("K", 62, 42),
-    "Durotar": ("K", 63, 50), "The Barrens": ("K", 53, 55), "Mulgore": ("K", 44, 63), "Thunder Bluff": ("K", 43, 60),
-    "Desolace": ("K", 32, 56), "Dustwallow Marsh": ("K", 61, 68), "Thousand Needles": ("K", 54, 77),
-    "Feralas": ("K", 36, 72), "Shen'dralas": ("K", 34, 68), "Tanaris": ("K", 61, 86), "Un'Goro Crater": ("K", 51, 83),
-    "Silithus": ("K", 39, 86),
+    "Teldrassil", "Darnassus", "Darkshore", "Moonglade", "Winterspring", "Felwood", "Mount Hyjal", "Ashenvale",
+    "Azshara", "Stonetalon Mountains", "Orgrimmar", "Durotar", "The Barrens", "Mulgore", "Thunder Bluff",
+    "Desolace", "Dustwallow Marsh", "Thousand Needles", "Feralas", "Shen'dralas", "Tanaris", "Un'Goro Crater",
+    "Silithus",
     # the Eastern Kingdoms
-    "Tirisfal Glades": ("E", 40, 18), "Undercity": ("E", 41, 21), "Silverpine Forest": ("E", 35, 28),
-    "Western Plaguelands": ("E", 47, 20), "Eastern Plaguelands": ("E", 58, 18), "Alterac Mountains": ("E", 45, 28),
-    "Hillsbrad Foothills": ("E", 43, 34), "The Hinterlands": ("E", 56, 28), "Arathi Highlands": ("E", 52, 36),
-    "Wetlands": ("E", 50, 45), "Dun Morogh": ("E", 44, 55), "Ironforge": ("E", 47, 53), "Loch Modan": ("E", 55, 54),
-    "Badlands": ("E", 57, 62), "Searing Gorge": ("E", 48, 63), "Burning Steppes": ("E", 50, 68),
-    "Redridge Mountains": ("E", 55, 72), "Elwynn Forest": ("E", 46, 73), "Stormwind City": ("E", 41, 70),
-    "Westfall": ("E", 38, 79), "Duskwood": ("E", 45, 81), "Deadwind Pass": ("E", 52, 82),
-    "Swamp of Sorrows": ("E", 58, 78), "Blasted Lands": ("E", 58, 87), "Stranglethorn Vale": ("E", 42, 90),
-}
-# reached by boat from both sides (Forever's own: the Riverglades link to Stranglethorn and Tanaris alike); the Skyborne
-# start on their own island
-ISLANDS = {"Riverglades": 240.0, "Zephras Isle": 300.0}
+    "Tirisfal Glades", "Undercity", "Silverpine Forest", "Western Plaguelands", "Eastern Plaguelands",
+    "Alterac Mountains", "Hillsbrad Foothills", "The Hinterlands", "Arathi Highlands", "Wetlands", "Dun Morogh", "Ironforge",
+    "Loch Modan", "Badlands", "Searing Gorge", "Burning Steppes", "Redridge Mountains", "Elwynn Forest",
+    "Stormwind City", "Westfall", "Duskwood", "Deadwind Pass", "Swamp of Sorrows", "Blasted Lands", "Stranglethorn Vale",
+    "Riverglades")}
+# the Skyborne start on their own island (the Riverglades were here too till 2026-12-24: they're reached on foot from
+# Redridge and the Badlands, by both sides' flights and by boat from Tanaris)
+ISLANDS = {"Zephras Isle": 300.0}
 CAPITAL = {"H": {"Orgrimmar", "Thunder Bluff", "Undercity"}, "A": {"Stormwind City", "Ironforge", "Darnassus"}}
 # the other side's levelling lands (2026-11-23: a Horde route went to Westfall for Captain Sander's treasure and to
 # Duskwood for its missions): a quest whose giver stands only there isn't in the route
@@ -268,7 +265,7 @@ VISIT_SEC_EARLY = 600.0
 # tests/test_shared_constants.py; they had been typed in here as the same numbers, 36,000 yd, 7 and 30 yd a second,
 # 20 s and 240 s, so the values and the routes built from them are unchanged)
 RUN_PCT = RT.CONTINENT_YARDS / 100 / RT.RUN_YPS   # seconds a percent of a continent on foot (~36,000 yd, 7 yd a second)
-FLY_PCT = RT.CONTINENT_YARDS / 100 / RT.FLY_YPS   # ...on a flight (30 yd a second)
+FLY_PCT = RT.CONTINENT_YARDS / 100 / RT.FLY_YPS   # ...on a flight the game's chart hasn't (_fly)
 FLY_WAIT = RT.FLY_SECS                            # a flight's take-off and landing
 DOCK_SEC = RT.BOAT_SECS                           # a boat or zeppelin: the wait and the crossing
 # the zones with a flight master of your side (the game's, public); a capital's own or the one beside it
@@ -278,18 +275,21 @@ FLIGHTS = {
           "Stonetalon Mountains", "Desolace", "Feralas", "Dustwallow Marsh", "Tanaris", "Stranglethorn Vale",
           "The Barrens", "Searing Gorge", "Burning Steppes", "Blasted Lands", "The Hinterlands", "Western Plaguelands",
           "Eastern Plaguelands", "Winterspring", "Felwood", "Azshara", "Silithus", "Un'Goro Crater", "Moonglade",
-          "Mount Hyjal"},
+          "Mount Hyjal", "Riverglades"},
     "H": {"Orgrimmar", "Thunder Bluff", "Undercity", "The Barrens", "Silverpine Forest", "Hillsbrad Foothills",
           "Stonetalon Mountains", "Ashenvale", "Thousand Needles", "Desolace", "Feralas", "Dustwallow Marsh",
           "Tanaris", "Stranglethorn Vale", "Arathi Highlands", "Badlands", "Swamp of Sorrows", "The Hinterlands",
           "Searing Gorge", "Burning Steppes", "Felwood", "Azshara", "Winterspring", "Moonglade", "Un'Goro Crater",
-          "Silithus", "Eastern Plaguelands", "Mount Hyjal"},   # (Mount Hyjal, Forever's: both sides' flight master in
+          "Silithus", "Eastern Plaguelands", "Riverglades", "Mount Hyjal"},   # (Mount Hyjal, Forever's: both sides' flight master in
                                                                  # the shipped data, 2026-12-16)
 }
 # the boats and zeppelins between the continents, both ways: the zones their docks are in
-DOCKS = {"A": [("Wetlands", "Darkshore"), ("Wetlands", "Dustwallow Marsh"), ("Stranglethorn Vale", "The Barrens")],
-         "H": [("Durotar", "Tirisfal Glades"), ("Durotar", "Stranglethorn Vale"), ("Tirisfal Glades", "Stranglethorn Vale"),
-               ("Stranglethorn Vale", "The Barrens")]}
+DOCKS = {"A": [("Wetlands", "Darkshore"), ("Wetlands", "Dustwallow Marsh"), ("Stranglethorn Vale", "The Barrens"),
+               ("Stormwind City", "Darkshore"), ("Hillsbrad Foothills", "Darkshore"), ("Tanaris", "Riverglades")],
+         "H": [("Durotar", "Tirisfal Glades"), ("Durotar", "Stranglethorn Vale"),
+               ("Stranglethorn Vale", "The Barrens"), ("Tanaris", "Riverglades")]}
+# ...and on one continent, where there's no way on foot
+FERRIES = {"A": [("Teldrassil", "Darkshore"), ("Darnassus", "Darkshore")], "H": [("Tirisfal Glades", "Stranglethorn Vale")]}
 
 
 def _gd(a: str, b: str) -> float:
@@ -297,18 +297,40 @@ def _gd(a: str, b: str) -> float:
     return ((ga[1] - gb[1]) ** 2 + (ga[2] - gb[2]) ** 2) ** 0.5
 
 
+def _walk(a: str, b: str) -> float:
+    """the way on foot between two zones' middles, as _gd: their straight line times the walk over it (walkratio.far)"""
+    return _gd(a, b) * WR.far(MW.centre(a), MW.centre(b))
+
+
+_FLY: dict = {}
+
+
+def _fly(a: str, b: str) -> float:
+    """seconds of the flight between two zones' flight masters, by the game's own flight paths (routetime.flight_rows)"""
+    if not _FLY:
+        from .flight_data import LEGS, ZONES
+        for x, row in RT.flight_rows({i for k in LEGS for i in k}).items():
+            for y, s in row.items():
+                k = (ZONES[x], ZONES[y])
+                if x != y and s < _FLY.get(k, 1e9):
+                    _FLY[k] = s
+    beside = {"Darnassus": "Teldrassil"}   # (its flight master is Rut'theran Village's)
+    s = _FLY.get((beside.get(a, a), beside.get(b, b)))
+    return _gd(a, b) * FLY_PCT if s is None else s
+
+
 def land_sec(a: str, b: str, known) -> float:
     """Seconds from zone a to zone b on one continent: on foot, or by two flight paths you know (known: zone names)."""
-    best = _gd(a, b) * RUN_PCT
+    best = _walk(a, b) * RUN_PCT
     cont = GEO[a][0]
     ks = [k for k in known if k in GEO and GEO[k][0] == cont]
     for f in ks:
-        fa = _gd(a, f) * RUN_PCT
+        fa = _walk(a, f) * RUN_PCT
         if fa >= best:
             continue
         for t in ks:
             if t != f:
-                c = fa + _gd(f, t) * FLY_PCT + FLY_WAIT + _gd(t, b) * RUN_PCT
+                c = fa + _fly(f, t) + FLY_WAIT + _walk(t, b) * RUN_PCT
                 if c < best:
                     best = c
     return best
@@ -320,9 +342,14 @@ def trip_sec(a: str | None, b: str | None, f: str, known) -> float:
         return 0.0
     if a in ISLANDS or b in ISLANDS or a not in GEO or b not in GEO:
         return travel_sec(a, b)
-    if GEO[a][0] == GEO[b][0]:
-        return land_sec(a, b, known)
     best = None
+    if GEO[a][0] == GEO[b][0]:
+        best = land_sec(a, b, known)
+        for x, y in FERRIES.get(f, ()):
+            for p, q in ((x, y), (y, x)):
+                if GEO[p][0] == GEO[a][0]:
+                    best = min(best, land_sec(a, p, known) + DOCK_SEC + land_sec(q, b, known))
+        return best
     for x, y in DOCKS.get(f, ()):
         for p, q in ((x, y), (y, x)):
             if GEO[p][0] == GEO[a][0] and GEO[q][0] == GEO[b][0]:
@@ -336,7 +363,7 @@ class Quest:
     """What the planner needs of a quest. Spots per map, map percent."""
     __slots__ = ("id", "req", "lvl", "xp", "kxp", "gold", "coin", "mins", "timer", "escort", "grp", "pre", "pre1", "soft",
                  "give", "fin", "obj", "objmap", "item", "name", "kills", "mins0", "kxp0", "dropmap", "spread", "objstart",
-                 "olvl", "flvl", "nkills")
+                 "olvl", "flvl", "nkills", "ospot")
 
     def __init__(self, q, x, npcs, objects, items, drops=None, usual=None):
         self.id, self.name = q, x.get("name")
@@ -359,6 +386,9 @@ class Quest:
         self.fin = {m: [tuple(p) for p in pts] for m, pts in ((f or {}).get("spawns") or {}).items()} if f else {}
         self.item = g is None   # starts from an item that drops: no accept step
         self.obj, self.objmap = objective_spots(x, npcs, objects, items)
+        # (the spots, as one number: objectives_overlap's cache goes by them, not by quest ids, which another
+        # Journey's data may have elsewhere)
+        self.ospot = hash(tuple((m, tuple(p)) for m, p in sorted(self.obj.items())))
         # (the data's mark when it has one: spread and sparse, wowgold.camps.mark_sparse; else spread alone)
         self.spread = x["spread"] if "spread" in x else is_spread(x, npcs, objects, items)
         # a quest an item starts: the map its item drops on (2026-11-24 in game, the owner: "do we have this item quest
@@ -494,7 +524,7 @@ def objectives_overlap(Qa, Qb, m) -> bool:
     one step (OVERLAP_COST; steps_of merges them)"""
     if Qa is Qb or Qa.id == Qb.id or Qa.spread or Qb.spread:   # (spread: as you go, SPREAD_CELLS)
         return False
-    key = (m, Qa.id, Qb.id) if Qa.id < Qb.id else (m, Qb.id, Qa.id)
+    key = (m, Qa.ospot, Qb.ospot) if Qa.ospot < Qb.ospot else (m, Qb.ospot, Qa.ospot)
     v = _OVERLAP.get(key)
     if v is None:
         a, b = Qa.obj.get(m) or (), Qb.obj.get(m) or ()
@@ -615,6 +645,9 @@ class Journey:
         self.npcs, self.items, self.drops = npcs or {}, items or {}, drops or {}
         self.objects = objects or {}
         self.unsure, self.carrier = set(), {}   # (unsure_quests: what the levelling paths don't count on)
+        # (prerequisites met outside the pool being planned: class quests, the class legs'; have, what the starting
+        # legs hand in. stranded)
+        self.classq, self.have = set(), set()
         self.scale = 1.0   # XP counted for each quest (the completionist's pace: run(pace=True))
         self.exit = None   # where you leave the map for the next one (refine_exits; check counts the walk to it)
         self._areas = {}   # map -> its areas (_area_of)
@@ -733,6 +766,39 @@ class Journey:
             return False
         lv = s.level()
         return Q.req <= lv and Q.lvl <= lv + LEVEL_AHEAD and (self.grey or Q.lvl > G.grey_level(lv))
+
+    def stranded(self, qs, done=()) -> set:
+        """the quests of qs the game would never offer someone who does qs: a prerequisite (all of pre, one of pre1:
+        QuestDB.lua's QuestEligible) that's neither among them, nor done (done, have), nor a class quest, or is itself
+        stranded (2026-12-22: ready() takes what's outside the pool for done, so a route had the follow-ups of quests
+        no route does: Proving Allegiance without Return the Book, a solo route's after a group quest)"""
+        out, grew = set(), True
+
+        def met(p):
+            return p in done or p in self.have or p in self.classq or (p in qs and p not in out)
+        while grew:
+            grew = False
+            for q in qs:
+                Q = self.Q.get(q)
+                if q in out or Q is None:
+                    continue
+                if not all(met(p) for p in Q.pre) or (Q.pre1 and not any(met(p) for p in Q.pre1)):
+                    out.add(q)
+                    grew = True
+        return out
+
+    def discard(self, q, s: State, pool: set):
+        """q left out of the journey (too far, or over you): out of pool and your log, and with it the quests that can't
+        be had without it (ready() would take them for unlocked)"""
+        pool.discard(q)
+        s.open.pop(q, None)
+        for r in sorted(pool):
+            R = self.Q.get(r)
+            if R is None or r not in pool or r in s.done:
+                continue
+            if q in R.pre or (q in R.pre1 and not any(p in pool or p in s.done or p in self.have or p in self.classq
+                                                      for p in R.pre1)):
+                self.discard(r, s, pool)
 
     def worth_carrying(self, Q: Quest, m) -> bool:
         """Taken on map m though it's done elsewhere: its other map has enough for that level to be on the journey
@@ -1340,8 +1406,7 @@ class Journey:
                 # only trips for a step or two are left, and this one's far: those quests are left out (a journey that
                 # ends flying the world for one objective at a time isn't one; Goldfang's Quests list still has them)
                 for k, q, _ in self.actions(best, s, pool):
-                    pool.discard(q)
-                    s.open.pop(q, None)
+                    self.discard(q, s, pool)
                 continue
             if best is None:
                 # nothing for your level anywhere: you level by other means (the game's grind step) to the next quest
@@ -1393,7 +1458,7 @@ class Journey:
                 s.map = best
                 if not seq:   # (nothing came of it: its quests out, so the pass ends)
                     for _, q, _ in self.actions(best, s, pool):
-                        pool.discard(q)
+                        self.discard(q, s, pool)
                     continue
                 visits.append((best, seq))
         finally:
@@ -1407,12 +1472,11 @@ class Journey:
         lv = s.level()
         for q in [q for q, st in s.open.items() if st == "acc"]:
             Q = self.Q[q]
-            if Q.objmap != m or Q.olvl < lv + HARD_OVER:
+            if q not in s.open or Q.objmap != m or Q.olvl < lv + HARD_OVER:
                 continue
             d = self.left[m]
             if sum(d.get(x, 0) for x in range(Q.lvl - 2, Q.lvl + 4)) - 1 < CROSS_NEAR:
-                s.open.pop(q, None)
-                pool.discard(q)
+                self.discard(q, s, pool)
 
 
 def xp_at(level: int) -> float:
@@ -2034,6 +2098,7 @@ def fit_spares(J: Journey, visits: list, spare: set, start_xp: float) -> list:
     def near(spots, seq, i):
         prev = next((seq[j][2] for j in range(i - 1, -1, -1) if seq[j][2] is not None), None)
         return _near(spots, prev) if prev is not None else spots[0]
+    spare = spare - J.stranded(spare, done_at)
     todo = sorted(spare, key=lambda q: (J.Q[q].lvl, q))
     placed = True
     while todo and placed:
@@ -2140,7 +2205,7 @@ def farm_rate(db: dict, f: str):
 GATHER_PACE = 5   # skill points a level a gatherer keeps up (farm_rate: what it can gather by then)
 
 
-def after_sixty(J: Journey, visits: list, pool: set, farm, home) -> list:
+def after_sixty(J: Journey, visits: list, pool: set, farm, home, spare=()) -> list:
     """Mount money's quests after 60 (the Gold and Balanced paths' till 2026-11-25; 2026-11-24, the owner: "I would also
     expect gold to continue after level 60?"): the quests of AFTER_LEVEL or more not done yet that pay AFTER_SHARE of the
     best farm's gold a minute or more, planned as a journey by their gold (their XP no longer counts), from where the
@@ -2149,6 +2214,7 @@ def after_sixty(J: Journey, visits: list, pool: set, farm, home) -> list:
     gpm = farm(60) / 60
     left = {q for q in pool if q not in done and q not in J.unsure and J.Q[q].lvl >= AFTER_LEVEL and J.Q[q].gold > 0
             and J.Q[q].gold / max(J.Q[q].mins, 0.5) >= AFTER_SHARE * gpm}
+    left -= J.stranded(left, done - set(spare))   # (spare: only for someone who leaves others out, so not counted on)
     if not left:
         return []
     saved = {q: (J.Q[q].xp, J.Q[q].kxp) for q in left}
@@ -2156,13 +2222,15 @@ def after_sixty(J: Journey, visits: list, pool: set, farm, home) -> list:
         J.Q[q].xp, J.Q[q].kxp = float(J.Q[q].gold), 0.0
     try:
         last = visits[-1][0] if visits else home
-        out = prune(J.run(State(xp_at(60), last, None), left, stop_level=None, grey=True))
+        s = State(xp_at(60), last, None)
+        s.done = set(done)
+        out = prune(J.run(s, left, stop_level=None, grey=True))
     finally:
         for q, (x, k) in saved.items():
             J.Q[q].xp, J.Q[q].kxp = x, k
     return out
 
-def level_tail(J: Journey, visits: list, pool: set, solo: set, home) -> list:
+def level_tail(J: Journey, visits: list, pool: set, solo: set, home, spare=()) -> list:
     """The levelling route's quests after its levelling quests (Fast's till the paths collapsed; 2026-11-25, the
     play-through: Fast's route ran out at 57 or 58 and you ground the rest, where Gold, the same route to there with its
     quests after 60 behind it, did those and was 3 h quicker to 60, the Orc warlock 95.8 h and 92.8): the solo quests of
@@ -2171,10 +2239,13 @@ def level_tail(J: Journey, visits: list, pool: set, solo: set, home) -> list:
     done = {q for _, seq in visits for k, q, _ in seq if k == "t"}
     left = {q for q in pool if q in solo and q not in done and q not in J.unsure and J.Q[q].lvl >= AFTER_LEVEL
             and (J.Q[q].xp + J.Q[q].kxp) / max(J.Q[q].mins, 0.5) >= GRIND_SHARE * grind_xpm(J.Q[q].lvl)}
+    left -= J.stranded(left, done - set(spare))   # (as after_sixty's)
     if not left:
         return []
     last = visits[-1][0] if visits else home
-    return prune(J.run(State(xp_at(60), last, None), left, stop_level=None, grey=True))
+    s = State(xp_at(60), last, None)
+    s.done = done
+    return prune(J.run(s, left, stop_level=None, grey=True))
 
 
 def grind_xpm(level: int) -> float:
@@ -2234,8 +2305,11 @@ def _build(db: dict, f: str, paths=("levelling", "all"), no_group: bool = False)
     # Undead mage 164.5 -> 151.8 h (the levelling route planned round them left its spare quests short, and it ground)
     grouped = {q for q, x in pool.items() if x.get("grp")} if no_group else set()
     pool = {q: x for q, x in pool.items() if q not in grouped}
+    never = never_quests(pool, db.get("quests") or {})   # (...and what needed a group quest)
+    pool = {q: x for q, x in pool.items() if q not in never}
     J = Journey(pool, npcs, objects, items, zones, f, db.get("drops") or {})
     J.camps = {int(m): CM.parse(v) for m, v in (db.get("camps") or {}).items()}
+    J.classq = {q for q, x in (db.get("quests") or {}).items() if G.one_class(x)}
     hold_reqs(J, db, pool)
     J.unsure = unsure_quests(J, pool)   # (the completionist's only)
 
@@ -2249,11 +2323,14 @@ def _build(db: dict, f: str, paths=("levelling", "all"), no_group: bool = False)
         return next((n for n in G.STARTERS[f] if n in names), None)
     starter, ends, used, leg_races = [], [], set(), []
     starter_all = []   # (the completionist's: the legs with their sweeps)
+    have, have_all = set(), set()   # (what the legs hand in, without the sweeps and with)
     for name, races in G.STARTERS[f].items():
         z = zone_id.get(name)
         mine = {q for q, Q in J.Q.items() if start_zone(Q) == name}
         if not (z and mine):
             continue
+        J.have = set()   # (a leg is one race's: what it needs, it does itself)
+        mine -= J.stranded(mine)   # (needing what isn't the leg's: the shared journey's, if it has that)
         used |= mine
         every = set(mine)   # (the completionist's sweep of the leg: all of them, Journey.sweep)
         # (every path starts with these legs: none the levelling paths don't count on, unsure_quests; 2026-11-25)
@@ -2284,6 +2361,8 @@ def _build(db: dict, f: str, paths=("levelling", "all"), no_group: bool = False)
         extra = prune(J.sweep(sw, every - handed, maps={z} | ({cap} if cap else set())
                               | {m for q in every if q in J.Q for m in J.Q[q].give}))
         starter_all += steps_of(visits + extra, J.Q, races)
+        have |= handed
+        have_all |= handed | {q for _, seq in extra for k, q, _ in seq if k == "t"}
         leg_races += [n for n, b in RT.RACE_BITS.items() if b and b & races][:1]
         ends.append(s.xp)
     shared = set(pool) - used
@@ -2297,13 +2376,17 @@ def _build(db: dict, f: str, paths=("levelling", "all"), no_group: bool = False)
     def begin():
         return State(start_xp, home, None)
     farm = farm_rate(db, f)
+    J.have = have_all
+    all_shared = shared - J.stranded(shared)
     s_full = begin()
-    full = prune(J.run(s_full, shared, grey=True, stop_level=None))   # (every quest: past 60 too)
+    full = prune(J.run(s_full, all_shared, grey=True, stop_level=None))   # (every quest: past 60 too)
     # (the completionist's route: the journey, then the sweep of what it left, Journey.sweep; the levelling route picks
     # from the journey alone, as before)
     s_full.open = {}   # (taken and not handed in: pruned from the journey, so taken afresh in the sweep)
-    swept = prune(J.sweep(s_full, shared))
+    swept = prune(J.sweep(s_full, all_shared))
     out = {"all": starter_all + steps_of(full + swept, J.Q)}
+    J.have = have
+    shared -= J.stranded(shared)
     lvl0 = level_of(start_xp)
 
     # (the levelling ways' own: _way, here and in the build's workers)
@@ -2329,6 +2412,7 @@ def _build(db: dict, f: str, paths=("levelling", "all"), no_group: bool = False)
     # 8 races to 25 unchanged), in about half the build time (Gold's and Balanced's ways gone)
     # (the levelling route's quests: less LEVELLING_OUT and what needs them; the completionist's journey has them all)
     lshared = shared - left_out(J, shared)
+    lshared -= J.stranded(lshared)
     if LEVELLING_GOLD == "coin":
         gk, gs = select(J, full, lvl0, "gold", lshared, solo, gold_worth=GOLD_WORTH,
                         farm_gpm=lambda lv: coin_rate(lv) / 60, gold=lambda Q: Q.coin)
@@ -2394,7 +2478,7 @@ def _build(db: dict, f: str, paths=("levelling", "all"), no_group: bool = False)
     # Mount money's quests after 60 (2026-11-24, the owner: "I would also expect gold to continue after level 60?"; they
     # were the Gold and Balanced routes' end): built once, after the levelling route; the game adds them with Mount
     # money on ("H.money", wowgold.guide.build_steps)
-    out["money"] = steps_of(after_sixty(J, visits, shared, farm, home), J.Q)
+    out["money"] = steps_of(after_sixty(J, visits, shared, farm, home, spare), J.Q)
     return out
 
 
@@ -2415,13 +2499,14 @@ def _begin(c) -> "State":
 
 def _trimmed(J, c, kept0, share):
     """a selection's quests, less lone_trips' at bar share, and its journey (a levelling path: done at 60)"""
-    kept = set(kept0)
+    kept = set(kept0) - J.stranded(set(kept0))
     visits = prune(J.run(_begin(c), kept, stop_level=59))
     for _ in range(LONE_ROUNDS if share is not None else 0):
         lone = lone_trips(J, visits, kept, c["lvl0"], share)
         if not lone:
             break
         kept -= lone
+        kept -= J.stranded(kept)
         visits = prune(J.run(_begin(c), kept, stop_level=59))
     return kept, visits
 
@@ -2448,7 +2533,9 @@ def _way(J, c, pi, share) -> list:
     if early:
         band = lambda q: max(J.Q[q].lvl, c["lvl0"])
         keep = early_keep(J, kept, early[0], c["shared"], band)
+        keep -= J.stranded(keep)
         kept, spare0 = keep, (early[1] | {q for q in spare0 if band(q) >= SPLIT_LEVEL}) - keep
+        spare0 -= J.stranded(spare0, keep)
         visits = prune(J.run(_begin(c), kept, stop_level=59))
     # measured as the play-through plays it (2026-11-25): solo, the dungeon quests left out and the spare quests
     # fitted in to make up for them, with the quests after the levelling ones (level_tail) and without, the quicker
@@ -2457,7 +2544,7 @@ def _way(J, c, pi, share) -> list:
     J.share(kept)
     with_spares = fit_spares(J, visits, spare0, c["start_xp"])
     # (the kept quests the journey stopped short of too: it stops at what the planner counts as 60)
-    tails = [[], level_tail(J, with_spares, c["lshared"] - spare0, c["solo"], c["home"])]
+    tails = [[], level_tail(J, with_spares, c["lshared"] - spare0, c["solo"], c["home"], spare0)]
     for q, (mn, kx) in held.items():
         J.Q[q].mins, J.Q[q].kxp = mn, kx
     out = []

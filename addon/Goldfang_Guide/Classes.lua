@@ -62,7 +62,7 @@ function ns.ClassQuestItems()
 		sub = waitAt and "None that teaches you something is open at your level, so you follow the route until the next one opens."
 			or on and "Class quests that teach you a skill, a pet, a totem, a demon, a form, poisons or a stance come before the route as soon as they open. The rest stay in the route's order."
 			or "Class quests that teach you a skill, a pet, a totem, a demon, a form, poisons or a stance come before the route as soon as they open.",
-		pill = waitAt and "waiting" or on and "on" or nil, pillStyle = "warn",
+		pill = waitAt and "waiting" or on and "on" or nil, pillStyle = "warn", wrap = true,
 		click = on and "Click: back to the route's order." or "Click: class quests first.",
 		onClick = function() ns.SetClassFirst(not on); refresh() end,
 	}
@@ -77,20 +77,27 @@ function ns.ClassQuestItems()
 		elseif x.inLog then pill, style = "in log", "good"
 		elseif x.from > level then pill, style = "at " .. x.from, "mute"
 		else pill, style = "later", "mute" end
-		local sub = "level " .. x.lvl
+		local sub = (x.lvl or 0) > 0 and "level " .. x.lvl or "any level"
 		if x.dungeon then
 			-- (a class quest the route leaves to a dungeon's run: its part is done inside, Details > Dungeons has the run)
 			if not (x.done or x.inLog) then pill, style = "dungeon", "info" end
-			items[#items + 1] = { title = x.name, sub = sub .. " · part of it is inside " .. x.dungeon, pill = pill, pillStyle = style,
+			items[#items + 1] = { title = ns.QuestPartName(x.q, x.name), sub = sub .. " · part of it is inside " .. x.dungeon, pill = pill, pillStyle = style,
 				tip = string.format("Something this quest needs is only found inside %s, so the guide plans it with that " ..
 					"dungeon's run.", x.dungeon), click = "Click: Details > Dungeons",
 				onClick = function() if ns.ShowDetails then ns.ShowDetails("dungeons") end end }
 		else
 			if not x.done then
-				local _, s = ns.GuideText({ k = x.inLog and "c" or "a", q = x.q, leg = 0 }, nil)
+				local _, s, w = ns.GuideText({ k = x.inLog and "c" or "a", q = x.q, leg = 0, cls = true }, nil)   -- (cls: the giver nearest you, as the guide's step)
+				-- (not "Cyclonian | Auctioneer Gullem · for Cyclonian": the row's title is the quest)
+				local own = " · " .. ns.TF("for {1}", x.name)
+				local i, j = (s or ""):find(own, 1, true)
+				if i then s = s:sub(1, i - 1) .. s:sub(j + 1) end
 				if s and s ~= "" then sub = sub .. " · " .. s end
+				-- (its giver's zone far over you: later, as the guide has it. 2026-12-23, the advice review)
+				local at = x.now and w and ns.ZoneOver and ns.ZoneOver(w.area, level)
+				if at then pill, style, sub = "at " .. at, "mute", sub .. " · too dangerous there yet" end
 			end
-			items[#items + 1] = { title = x.name, sub = sub, pill = pill, pillStyle = style }
+			items[#items + 1] = { title = ns.QuestPartName(x.q, x.name), sub = sub, pill = pill, pillStyle = style }
 		end
 	end
 	return items

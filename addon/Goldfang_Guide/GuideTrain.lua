@@ -233,7 +233,6 @@ local function serviceInfo(i)
 	end
 	return name, rank > 0 and ("Rank " .. rank) or "", a
 end
-ns.TrainerServiceInfo = serviceInfo   -- (tests)
 
 -- your class trainer's window: what it lists as known ("used"), or doesn't list, is passed over from now on (Forever's
 -- spells and ids may differ from Classic's); only the spells you could learn by now, and only when its list shows
@@ -472,9 +471,14 @@ function ns.TrainDue()
 		or (missing and string.format("%d new spell%s", n, n == 1 and "" or "s")) or string.format("new spells since level %d", t[me])
 	local rest = later > 0 and string.format("; %d more for %s once you have it", later,
 		ns.UI and ns.UI.PlainShort(laterCost) or tostring(laterCost)) or ""
+	-- (none near: which one, over the sea. "your capital" alone didn't say who or where; 2026-12-23, the advice review)
+	local far, sea
+	if not where and ns.FarService then far, sea = ns.FarService(kind) end
 	-- ("Learn", not "Train": "train" reads as grinding; 2026-12-07, the text audit)
 	return { title = "Learn new spells at your class trainer", where = where,
-		sub = where and string.format("%s · %s %.1f, %.1f", where.who or "", ns.ZoneName(where.area) or "", where.x, where.y) or "your capital",
+		sub = where and string.format("%s · %s %.1f, %.1f", where.who or "", ns.ZoneName(where.area) or "", where.x, where.y)
+			or far and string.format("%s · %s %.1f, %.1f%s", far.who or "", ns.ZoneName(far.area) or "", far.x, far.y, sea and ", across the sea" or "")
+			or "your capital",
 		why = string.format("%s, about %s%s (Skip: not now)", what, money, rest),
 		here = yards ~= nil and (yards <= TRAIN_HERE or back), behind = level - oldest >= TRAIN_BEHIND, yards = yards,
 		near = yards ~= nil and yards <= TRAIN_LEAVE }

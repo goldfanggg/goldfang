@@ -35,7 +35,7 @@ def notes(v: str, since: str | None = None) -> str:
     return ("\n".join(f"- {n}" for n in lines)
             + f"\n\nInstall: unzip into `{folder}` (you get `Goldfang` and `Goldfang_Guide`), or run the optional Goldfang "
               f"companion's installer (`GoldfangCompanionSetup-{v}.exe` below, for Windows, signed), which installs Goldfang "
-              "and keeps it up to date, with your realm's prices every hour.\n\n"
+              "and keeps it up to date, with your auction house's prices after each play session.\n\n"
               "Full details: https://goldfang.gg/changelog.html")
 
 

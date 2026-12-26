@@ -117,8 +117,8 @@ def test_this_versions_addon_reads_every_format_this_versions_companion_writes()
 def test_every_companion_written_file_carries_its_stamp(monkeypatch):
     monkeypatch.setattr(QD, "writer_version", lambda: "0.29.46")
     core, guide = QD.render_parts(dict(DB, steps={"H": "a100"}), 5)
-    assert 'ns.dataFormat.quests = 1; ns.dataBy = ns.dataBy or {}; ns.dataBy.quests = "0.29.46"' in core
-    assert 'ns.dataFormat.guide = 1' in guide and 'ns.dataBy.guide = "0.29.46"' in guide
+    assert 'ns.dataFormat.quests = 3; ns.dataBy = ns.dataBy or {}; ns.dataBy.quests = "0.29.46"' in core
+    assert 'ns.dataFormat.guide = 2' in guide and 'ns.dataBy.guide = "0.29.46"' in guide
     assert "ns.dataFormat.data = 1" in AD.render_data_lua({"generated": 1794500000, "items": {}, "plan": {}})
     assert "ns.dataFormat.status = 1" in AD.render_status_lua([])
     # an addon from before (no Formats.lua): the stamps are plain assignments it never reads, the files load as before
@@ -126,7 +126,7 @@ def test_every_companion_written_file_carries_its_stamp(monkeypatch):
     ns = L.table()
     L.eval("loadstring")((ADDON / "Pack.lua").read_text(encoding="utf-8"), "@Pack.lua")("Goldfang", ns)
     L.eval("loadstring")(core, "@Quests.lua")("Goldfang", ns)
-    assert ns.qdb.quests is not None and ns.dataFormat.quests == 1
+    assert ns.qdb.quests is not None and ns.dataFormat.quests == 3
 
 
 def test_an_addon_without_formats_lua_reads_format_one(tmp_path):
@@ -152,7 +152,7 @@ def test_old_companion_new_addon_compatible_keeps_the_addons_route_and_writes_th
 
 def test_old_companion_new_addon_breaking_writes_only_what_it_reads(tmp_path):
     # the newer addon reads quests and data format 2 only: this companion's format 1 of those isn't written
-    dst = install(tmp_path, "0.30.0", reads={"quests": (2, 2), "data": (2, 2)}, shipped="0.30.0")
+    dst = install(tmp_path, "0.30.0", reads={"quests": (4, 4), "data": (2, 2)}, shipped="0.30.0")
     m = DF.plan(dst, "0.29.46")
     assert m["write"] == {"prices", "status"}
     assert m["kept"] == {"quests": "format", "guide": "format", "data": "format"} and m["mismatch"] == DF.ADDON_NEWER
@@ -168,7 +168,8 @@ def test_new_companion_old_addon_compatible_writes_its_newer_route(tmp_path):
 
 def test_new_companion_old_addon_breaking_keeps_the_addons_own(tmp_path, monkeypatch):
     # this companion writes quests format 2; the older addon (no Formats.lua) reads 1: its own quest data stays
-    monkeypatch.setitem(DF.FORMAT, "quests", 2)
+    monkeypatch.setitem(DF.FORMAT, "quests", 3)
+    monkeypatch.setitem(DF.OLDEST, "quests", 3)
     dst = install(tmp_path, "0.29.45", reads=None)
     m = DF.plan(dst, "0.29.46")
     assert m["write"] == {"data", "prices", "status"}
@@ -231,7 +232,7 @@ def test_export_old_companion_new_addon_keeps_its_quest_data_and_says_so(tmp_pat
 
 
 def test_export_old_companion_new_addon_breaking_writes_only_what_it_reads(tmp_path, monkeypatch):
-    dst, keep, calls = run_export(tmp_path, monkeypatch, "0.30.0", {"quests": (2, 2), "data": (2, 2)}, "0.30.0")
+    dst, keep, calls = run_export(tmp_path, monkeypatch, "0.30.0", {"quests": (3, 3), "data": (2, 2)}, "0.30.0")
     assert [c for c in calls if c != "migrate"] == []
     assert (dst / "Data.lua").read_text(encoding="utf-8") == keep["Data.lua"]          # (nothing over it)
     assert (dst / "Quests.lua").read_text(encoding="utf-8") == keep["Quests.lua"]
@@ -245,7 +246,8 @@ def test_export_new_companion_old_addon_compatible_writes_everything(tmp_path, m
 
 
 def test_export_new_companion_old_addon_breaking_keeps_the_addons_quests(tmp_path, monkeypatch):
-    monkeypatch.setitem(DF.FORMAT, "quests", 2)
+    monkeypatch.setitem(DF.FORMAT, "quests", 3)
+    monkeypatch.setitem(DF.OLDEST, "quests", 3)
     dst, keep, calls = run_export(tmp_path, monkeypatch, "0.29.45", None, None)
     assert not any(isinstance(c, tuple) for c in calls)
     assert (dst / "Quests.lua").read_text(encoding="utf-8") == keep["Quests.lua"]
@@ -333,7 +335,7 @@ def test_old_companion_new_addon_breaking_drops_what_it_cant_read_and_keeps_its_
     files = {"QuestsShipped.lua": core, "Quests.lua": ccore, "Status.lua": status_lua("0.29.46"),
              "Data.lua": data_lua("0.29.46")}
     L, ns = boot(files, {"GuideDataShipped.lua": guide, "GuideData.lua": cguide}, version="0.30.0",
-                 reads={"quests": (2, 2), "data": (2, 2), "guide": (2, 2)})
+                 reads={"quests": (4, 4), "data": (2, 2), "guide": (3, 3)})
     assert ns.qdbFrom == "shipped" and quest_name(ns) == "Shipped Centaur" and ns.qdb.steps.H.endswith("a101")
     assert ns.data is None                                                       # (format 1: dropped)
     text, tip, side = ns.DataMismatch()
@@ -359,7 +361,7 @@ def test_new_companion_old_addon_compatible_uses_the_newer_route_and_one_line(mo
 def test_new_companion_old_addon_breaking_keeps_the_addons_own(monkeypatch):
     # a newer companion's format 2 quest file (it wouldn't write one, but one left there): not read, the shipped data in
     core, guide = shipped_files(monkeypatch, "0.29.46", "Shipped Centaur", 100)
-    ccore, cguide = companion_files(monkeypatch, "0.30.0", "Future Centaur", 200, fmt=2)
+    ccore, cguide = companion_files(monkeypatch, "0.30.0", "Future Centaur", 200, fmt=4)
     files = {"QuestsShipped.lua": core, "Quests.lua": ccore, "Status.lua": status_lua("0.30.0"),
              "Data.lua": data_lua("0.30.0", fmt=2)}
     L, ns = boot(files, {"GuideDataShipped.lua": guide, "GuideData.lua": cguide}, version="0.29.46")
@@ -385,7 +387,7 @@ def test_the_sources_placeholder_keeps_a_readable_companion_file_and_drops_an_un
     ccore, cguide = companion_files(monkeypatch, "0.29.40", "Dev Centaur", 200)
     L, ns = boot({"Quests.lua": ccore}, {"GuideData.lua": cguide})
     assert ns.qdbFrom == "companion" and quest_name(ns) == "Dev Centaur" and ns.qdb.steps.H == "z400 a100 c100 t100"
-    ccore, cguide = companion_files(monkeypatch, "0.30.0", "Future Centaur", 200, fmt=2)
+    ccore, cguide = companion_files(monkeypatch, "0.30.0", "Future Centaur", 200, fmt=4)
     L, ns = boot({"Quests.lua": ccore}, {"GuideData.lua": cguide})
     assert ns.Quest(100) is None and ns.qdb.steps is None and ns.qdb.quests is not None   # (empty, never broken)
 
@@ -431,7 +433,7 @@ def test_a_file_this_addon_cant_read_stops_at_its_stamp_so_nothing_in_it_can_bre
     core, guide = shipped_files(monkeypatch, "0.29.46", "Shipped Centaur", 100)
 
     def future(kind):
-        return ("local _, ns = ...\n" + DF.stamp(kind, "0.31.0").replace(f"ns.dataFormat.{kind} = 1", f"ns.dataFormat.{kind} = 3")
+        return ("local _, ns = ...\n" + DF.stamp(kind, "0.31.0", fmt=9)
                 + "ns.NoSuchHelper()\n")
     files = {"QuestsShipped.lua": core, "Quests.lua": future("quests"), "Data.lua": future("data"),
              "Prices.lua": future("prices"), "Status.lua": status_lua("0.31.0")}
@@ -440,3 +442,26 @@ def test_a_file_this_addon_cant_read_stops_at_its_stamp_so_nothing_in_it_can_bre
     text, tip, side = ns.DataMismatch()
     assert side == "new" and text == ns.MISMATCH_NEWER
     assert any("Data.lua, GuideData.lua, Prices.lua, Quests.lua" in t for t in tip.values())
+
+
+def test_the_export_writes_the_format_the_installed_addon_reads(tmp_path, monkeypatch):
+    """the whole way (addon.write_quests), into an addon that reads format 1 only, then one that reads both"""
+    import sqlite3
+    from wowgold import questdb, release, routeguard
+    monkeypatch.setattr(questdb, "build", lambda *a, **k: dict(DB, steps={"H": "a100"}))
+    monkeypatch.setattr(release, "shipped_route", lambda: None)
+    monkeypatch.setattr(AD.A, "current_prices", lambda con: {"item_id": __import__("pandas").Series([2770])})
+    monkeypatch.setattr(routeguard, "available", lambda: False)
+    for k, (reads, stamped) in enumerate((((1, 1), 1), ((1, 2), 2), ((1, 3), 3))):
+        dst = install(tmp_path / str(k), "0.29.116", reads={"quests": reads})
+        AD.write_quests(sqlite3.connect(":memory:"), dst)
+        assert f"ns.dataFormat.quests = {stamped};" in (dst / "Quests.lua").read_text(encoding="utf-8")
+
+
+def test_an_addon_that_reads_only_the_format_before_gets_its_quests_in_it():
+    db = dict(DB, steps={"H": "a100"})
+    assert DF.write_format("quests", (1, 1)) == 1 and DF.write_format("quests", (1, 2)) == 2
+    assert DF.write_format("quests", (1, 3)) == 3 and DF.write_format("quests", (4, 4)) is None and DF.write_format("data", (2, 2)) is None
+    old, new = QD.render(db, 5, 1), QD.render(db, 5)
+    assert "ns.dataFormat.quests = 1;" in old and "ns.dataFormat.quests = 3;" in new
+    assert re.search(r"\d+:[\d.]+,[\d.]+", old) and "!" not in "".join(re.findall(r"^ns.qdb.npcs = .*?^}\)", old, re.M | re.S))

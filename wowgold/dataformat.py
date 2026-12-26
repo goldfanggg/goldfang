@@ -27,7 +27,10 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-FORMAT = {"data": 1, "prices": 1, "quests": 1, "guide": 1, "status": 1}   # the formats this companion writes
+FORMAT = {"data": 1, "prices": 1, "quests": 3, "guide": 2, "status": 1}   # the formats this companion writes
+# (quests 2, 2026-12-22: spawn coordinates two characters each, questdb._sppack; quests 3, 2026-12-23: a side's races as
+# its letter, questdb.SIDE_RACES; guide 2, the same day: an area's camps by name, nine characters each, camps.pack)
+OLDEST = {"quests": 1, "guide": 1}   # the oldest format it can still write of a kind, for an addon that reads no newer (else FORMAT's own)
 DEFAULT_READS = {k: (1, 1) for k in FORMAT}   # an addon without Formats.lua (from before 2026-12-07)
 FILES = {"data": "Data.lua", "prices": "Prices.lua", "quests": "Quests.lua", "guide": "GuideData.lua",
          "status": "Status.lua"}
@@ -38,7 +41,13 @@ GUIDE_ADDON = "Goldfang_Guide"
 ADDON_NEWER, ADDON_OLDER = "addon newer", "addon older"
 
 
-def stamp(kind: str, version: str | None = None) -> str:
+def write_format(kind: str, reads: tuple) -> int | None:
+    """the format to write a kind in for an addon that reads (lowest, highest): the newest both know, None without one"""
+    f = min(FORMAT[kind], reads[1])
+    return f if f >= max(OLDEST.get(kind, FORMAT[kind]), reads[0]) else None
+
+
+def stamp(kind: str, version: str | None = None, fmt: int | None = None) -> str:
     """the Lua line a companion-written file of this kind carries, right after `local _, ns = ...`: plain assignments,
     so an addon from before this (which never reads them) loads the file as before; and the file goes no further in an
     addon that can't read its format (Formats.lua's ns.DataRejected), so nothing in it can break that addon as it
@@ -47,7 +56,7 @@ def stamp(kind: str, version: str | None = None) -> str:
         from .questdb import writer_version
         version = writer_version()
     v = str(version).replace("\\", "").replace('"', "")
-    return (f"ns.dataFormat = ns.dataFormat or {{}}; ns.dataFormat.{kind} = {FORMAT[kind]}; "
+    return (f"ns.dataFormat = ns.dataFormat or {{}}; ns.dataFormat.{kind} = {fmt or FORMAT[kind]}; "
             f"ns.dataBy = ns.dataBy or {{}}; ns.dataBy.{kind} = \"{v}\"; "
             f"if ns.DataRejected and ns.DataRejected(\"{kind}\") then return end\n")
 
@@ -105,7 +114,7 @@ def plan(folder: Path, version: str | None = None) -> dict:
     older_reader = newer_reader = False
     for kind, f in FORMAT.items():
         lo, hi = r.get(kind, (1, 1))
-        if not lo <= f <= hi:
+        if write_format(kind, (lo, hi)) is None:
             out["kept"][kind] = "format"
             older_reader |= f > hi
             newer_reader |= f < lo

@@ -83,7 +83,12 @@ def test_trend_in_the_tooltip_and_on_the_post_list():
     L.execute("MOCK.money = 100000; MOCK.counts[2836] = 10; MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')")
     assert ns.TrendText(2836) == "down 18% in 2 days" and ns.Falling(2836)
     lines = {l[1]: strip(l[2]) for l in ns.TooltipLines(2836).values()}
+    # (ten of them are too little to wait for, as the Post tab has it; more, held a day: 2026-12-23)
+    assert lines["AH price"] == "down 18% in 2 days: dipped, but what you have is too little to wait for: post it"
+    L.execute("MOCK.counts[2836] = 2000")
+    lines = {l[1]: strip(l[2]) for l in ns.TooltipLines(2836).values()}
     assert lines["AH price"] == "down 18% in 2 days: dipped, tends to bounce: hold a day"
+    L.execute("MOCK.counts[2836] = 10")
     # a stack worth under ns.DIP_HOLD_VALUE (1g) posts: the bounce is a few silver (2026-12-09)
     s = strip(ns.SummaryText("Tarn Ember", 100000))
     assert "Holding a day" not in s and "Coarse Stone x10" in s
@@ -143,6 +148,7 @@ def test_flip_results_in_the_summary_and_details():
 def test_every_ah_purchase_is_logged_with_why():
     L, ns, label, calls = open_ah()
     ns.SetPlanBuy(True)   # (the plan's mats, added: 2026-12-14)
+    L.execute("local ns = ...; ns.CheckSave(10, { { 290, 50 } }); ns.CheckSave(20, {})", ns)
     ns.AHTab("buy")
     ns.AHClick()
     L.execute("MOCK.fire('COMMODITY_PRICE_UPDATED', 290, 1160)")
@@ -322,6 +328,6 @@ def test_a_rise_says_sell_now_in_the_tooltip_and_on_the_post_list():
     L.execute("MOCK.money = 100000; MOCK.counts[2836] = 10; MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')")
     assert ns.Risen(2836) and not ns.Falling(2836)
     lines = {l[1]: strip(l[2]) for l in ns.TooltipLines(2836).values()}
-    assert lines["AH price"] == "up 25% in 2 days: rises fall back, sell now"
+    assert lines["AH price"] == "up 25% in 2 days: sell now, rises fall back"
     s = strip(ns.SummaryText("Tarn Ember", 100000))
     assert "(up 25% in 2 days: post it now, rises have mostly fallen back)" in s

@@ -8,7 +8,7 @@ def test_the_site_builds_says_nothing_of_other_addons_and_links_this_version(tmp
     out = S.build(tmp_path / "site")
     pages = {p.name: p.read_text(encoding="utf-8") for p in out.glob("*.html")}
     assert set(pages) == {"index.html", "download.html", "guide.html", "privacy.html", "changelog.html", "credits.html"} | (
-        {"leaderboard.html"} if S.LEADERBOARD else set()) | ({"me.html", "admin.html"} if S.DASHBOARD else set())
+        {"leaderboard.html"} if S.LEADERBOARD else set()) | ({"prices.html"} if S.PRICE_PAGE else set()) | ({"me.html", "admin.html"} if S.DASHBOARD else set())
     if S.DASHBOARD:   # (2026-12-11: the admin page, never linked or listed)
         assert 'name="robots" content="noindex"' in pages["admin.html"] and "admin.html" not in (out / "sitemap.xml").read_text()
         assert not any('href="admin.html"' in t for n, t in pages.items())

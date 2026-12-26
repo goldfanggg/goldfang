@@ -102,3 +102,23 @@ def test_the_pre_raid_price_holds_once_raids_open_and_the_daily_medians_go_after
     assert base(after) == 100 and base(before) == 100
     PF.record_daily(con, 114, after)
     assert con.execute("SELECT COUNT(*) FROM feed_daily WHERE day='2026-10-01'").fetchone()[0] == 0
+
+
+def test_a_day_past_the_last_two_keeps_the_price_it_was_given(tmp_path):
+    """older snapshots are thinned out, so a day worked out again from what's left would read wrong"""
+    con = connect(tmp_path / "feed.sqlite")
+    _hourly(con, 114, {2589: lambda k: 50})
+    day = lambda back: time.strftime("%Y-%m-%d", time.gmtime(NOW - back * 86400))   # noqa: E731
+    PF._ensure_daily(con)
+    con.executemany("INSERT INTO feed_daily VALUES (114, 2589, ?, 77)", [(day(b),) for b in (0, 1, 2, 5)])
+    PF.record_daily(con, 114, NOW)
+    got = dict(con.execute("SELECT day, med FROM feed_daily WHERE item_id=2589"))
+    assert got == {day(0): 50, day(1): 50, day(2): 77, day(5): 77}
+
+
+def test_the_hours_an_auction_house_sells_most_go_out_as_thousandths(tmp_path, monkeypatch):
+    con = connect(tmp_path / "feed.sqlite")
+    _hourly(con, 114, {2589: lambda k: 50})
+    monkeypatch.setattr(A, "sales_hours", lambda c, house=None, **kw: [0.5, 0.0415] + [0.02] * 22)
+    h = PF.build(con, [{"id": 114, "name": "Horde"}], "us", now=NOW)["houses"]["114"]["hours"]
+    assert len(h) == 24 and h[0] == 500 and h[1] in (41, 42) and h[2] == 20

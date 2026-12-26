@@ -1,6 +1,8 @@
 """Questing by gold (wowgold.questroute): guide sections ranked by the gold they pay per level gained (2026-11-14)."""
 import json
 
+import pytest
+
 from wowgold import classicdb as C
 from wowgold import questroute as QR
 from tests.test_addon_lua import load_addon
@@ -57,8 +59,10 @@ def test_a_quest_is_its_gold_rewards_and_the_mobs_it_makes_you_kill(con, tmp_pat
     a, wtf = _setup(con, tmp_path)
     v = QR.Valuer(con, a, {700: 200}, {900: 300}, {900}, {})
     q = v.quest(101)
-    # 50s + the bound reward at its vendor price (3s) + 10 kills x (50c coin + half a 2s item) = 50s + 3s + 15s
-    assert q["money"] == 5000 and q["reward"] == 300 and q["killGold"] == 10 * (50 + 100) and q["gold"] == 5000 + 300 + 1500
+    # 50s + the bound reward at its vendor price (3s) + 10 kills x (50c coin + half a 2s item, at the 65% of Classic's drops
+    # Forever's mobs give: 65c) = 50s + 3s + 11s 50c
+    assert q["money"] == 5000 and q["reward"] == 300 and q["killGold"] == pytest.approx(10 * (50 + 65))
+    assert q["gold"] == pytest.approx(5000 + 300 + 1150)
     assert q["xp"] == 3000 + 10 * (45 + 5 * 30)
     # 5 quest items at a 50% drop: 10 kills of the dropper
     assert v.quest(102)["kills"] == 10
@@ -81,7 +85,7 @@ def test_sections_rank_by_gold_per_level_and_horde_only(con, tmp_path):  # noqa:
     assert per == sorted(per, reverse=True)
     s = by[("Zygor", "Arathi Highlands")] if HOOKS else leg
     assert s["gph"] == int(s["gold"] / (s["xp"] / 20000))
-    gpx, cover = QR.best_rate(r, 30, 33)
+    gpx, cover = QR.usual_rate(r, 30, 33)
     assert gpx > 0 and cover == 1.0
 
 

@@ -27,10 +27,14 @@ a lot more with it:
   keys.
 - **Your plans.** Your route with rates measured at your own pace, crafting, flips and snipes, each character's errands
   and the weekly review, refreshed after each play session.
+- **Price alerts.** Turn them on under **Alerts** in the companion. While the game is closed, it tells you when an item
+  you watch is 20% or more under its usual price or at the price you set for it, or when someone undercuts your auctions. Alerts come as a Windows
+  notification, and in your own Discord channel if you paste its webhook there. To watch an item, click **Watch an item**
+  under Details > Gold in the game.
 - **Your dashboard.** Click **My dashboard** in the companion to see your gold, leveling and auctions over time on
   goldfang.gg, with a map of where you've been, beside everyone else's. There's nothing to sign up for. On a phone, type
   the code it shows.
-- **The leaderboards.** Put a character on this week's goldfang.gg leaderboards (Details > Settings > Money and AH);
+- **The leaderboards.** Put a character on this week's goldfang.gg leaderboards (Details > Settings > Fun and friends);
   the companion sends it each time it runs.
 - **Updates.** It keeps itself and the addon up to date. Tick **Get beta builds** to get each new version first.
 - **Better for everyone.** With sharing on, your quest times, kill pace and prices go into everyone's routes and
@@ -54,9 +58,6 @@ them.
 
 Its data is in `%LOCALAPPDATA%\Goldfang`. If something goes wrong, `work\pipeline.log` there is the first place to look.
 Deleting the folder starts the companion over; your game files aren't touched.
-
-Developers can give their own Battle.net API keys under **Advanced** in the setup. Nobody else needs to. The keys are
-kept as Windows environment variables, never in a file.
 
 ## First run
 
@@ -113,10 +114,22 @@ A few things happen without you asking:
 - **Worth keeping**: a chat line when you loot something that sells well on the AH, so it doesn't end up at a vendor.
 - **Last session**: a line at login with what your last session earned and how much that was an hour.
 - **Undercut alerts**: a line at login when someone lists under your auctions. At the AH, the Cancel tab cancels them
-  so you can repost. It never suggests going under your floor price.
-- **Price alerts**: Details > Gold > **Watch an item** (or `/gf watch <item>`) tells you when that item is cheap.
+  so you can repost. It leaves an auction up when the few listed under it sell within a day, and it never suggests going
+  under your floor price.
+- **Craftsman's Writs**: a writ is a quest you can buy at the auction house. It asks for one crafted item and pays a coin
+  pouch and reputation, once a character. The Gold page lists the ones that cost less than they're likely to pay, writ and
+  item together, by the zone you hand them in. It leaves out the ones you've done. Click a zone to point the arrow there.
+  **Buy them at the auction house** puts each writ and its item on the AH panel's Buy tab, with the most to pay. A click
+  there searches the auction house, and you buy it yourself. Pouches vary, so Goldfang starts by counting each at 70% of
+  the most it can hold, and learns from the ones you open.
+- **Price alerts**: Details > Gold > **Watch an item** (or `/gf watch <item>`) tells you when that item is cheap: 20% or
+  more under its usual price, or at a price you set, like 30g. Click the item there to change the price, or right-click
+  it to stop.
 
-Each of these can be turned off in Details > Settings > Money and AH.
+- **Sales, mail and daily crafts**: a coin sound when an auction sells, a warning at login when gold or items in a
+  character's mail are about to expire, and a line when a daily craft like a transmute is ready again.
+
+Every one of these but the writs has its own switch in Details > Settings > Money and AH. An item you watch stops with a right-click.
 
 **For fun**:
 
@@ -142,12 +155,20 @@ gold earned out in the world counts, never trades, mail or the auction house. Na
 Turn it off there to come off. **How you compare** on the Gold page shows where your gold an hour sits among other
 Goldfang players at your level.
 
-**Tooltips** show what an item sells for, its last 7 days' low and high, and on a recipe, whether crafting it pays.
+**Say price in chat**: when someone asks what an item goes for, click its link and press the button under the item's
+window. The price goes in your chat box, and you press Enter to send it. Details > Gold > **Say a price in chat** does the
+same for an item you pick.
+
+**Tooltips** show what an item sells for, its last 7 days' low and high, and on a recipe, whether crafting it pays. They
+also say whether an item is worth more at auction, at a vendor or disenchanted, and which of your characters hold it.
 
 ![The AH panel: post, cancel, buy, flip and snipe, one click per action](../site/shots/ah-panel.png)
 
 **The AH panel** posts no more than sells in an auction's time, never posts under your floor price, and holds your
-stock through a price dip instead of selling cheap. **Flip** lists items selling under their usual price. **Snipe**
+stock through a price dip instead of selling cheap. **Buy** lists the mats of your gold plan and your crafting, once
+you've added them there. Its first click checks what they cost at your auction house now, for the amount you need, and
+keeps what's worth buying: crafts that no longer pay drop out, and a mat that costs too much says where to gather it.
+Checking only searches, and each purchase is your own click. **Flip** lists items selling under their usual price. **Snipe**
 scans the whole auction house for mistakes and keeps a list while you do other things.
 
 **Your other characters** each get their own errands (what to train, what to mail and to whom). Mark a character as
@@ -375,7 +396,7 @@ Bank characters don't get the guide.
 ## Good to know
 
 - **Other addons are optional.** If you use popular auction or quest addons, Goldfang can read their data too.
-- **Prices** come from your own AH scans in game, and with the companion, your realm's prices, refreshed after each play session.
+- **Prices** come from your own AH scans in game, and with the companion, your realm's prices, refreshed after each play session. Without the companion, the region's prices from your version's release fill the gaps.
 - **Privacy**: the addon makes no internet connections. The companion shares nothing unless you turn sharing on. The
   details are on [the privacy page](PRIVACY.md).
 

@@ -148,7 +148,6 @@ local function pockets()
 	end
 	return ppSet
 end
-ns.PickpocketSet = pockets   -- (tests)
 
 -- the step's mobs with pockets: {[npc] = true}, a key for the camp, and their names
 local function stepPockets(g, set)

@@ -156,3 +156,21 @@ def test_a_rate_that_beats_the_reports_gets_a_card_once():
     assert f is not None and str(f.title.GetText(f.title)).endswith("Your rate beats the reports|r")
     assert str(f.line).startswith("My Dire Maul North Tribute runs make about 102g an hour, measured by Goldfang")
     assert ns.FarmBeatCheck() is None                                 # (once)
+
+
+def test_last_weeks_card_has_its_first_days_with_the_companion():
+    """2026-12-22, the product review: the copied sessions and loot went after 8 days, and the card lost the week's start"""
+    L, ns = boot()
+    L.execute(WEEK, ns)
+    L.execute("""local ns = ...
+      local me = ns.CharKey()
+      ns.LootValue = function() return 100 end
+      for _, s in ipairs(GoldfangDB.sessions) do s.startMoney, s.stopMoney = 0, s.fieldMoney end
+      local first = GoldfangDB.sessions[1].start
+      GoldfangDB.loot = { (first + 60) .. ";" .. me .. ";mob;0;Durotar;2589:100" }
+      ns.data.copied = { chars = { [ns.PlayerName()] = { s = MOCK.now, l = MOCK.now } } }
+      ns.PruneCopied(GoldfangDB, MOCK.now)""", ns)
+    assert L.execute("return #GoldfangDB.sessions < 3 and #GoldfangDB.oldSessions > 0 and #GoldfangDB.loot == 0")
+    assert ns.WeekCheck() is True
+    got = dict(rows(L.execute("local ns = ...; return ns.WeekShown()", ns)))
+    assert got["Earned out in the world"] == "8g" and got["Best session"] == "6g in 1 h"   # (5g and 1g of loot; 2g)

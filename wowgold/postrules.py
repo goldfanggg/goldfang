@@ -10,6 +10,7 @@ A price that can't be evaluated (a source with no data on Forever) is left out; 
 from __future__ import annotations
 
 import collections
+import time
 from pathlib import Path
 
 from . import analytics as A
@@ -47,11 +48,25 @@ def _accounting(con) -> dict:
     return out
 
 
+RULES_FRESH = 86400   # a rule worked out from prices older than this isn't today's
+
+
+def _old_prices(con) -> bool:
+    """the prices your rules are worked out from are over a day old: their app hasn't run since. (2026-12-23, the advice
+    review: with prices two days old, a third of the owner's 5,807 rules had a min over the cheapest listing, so the AH
+    panel held them: Copper Ore not under 2s 8c at 1s 50c)"""
+    try:
+        t = con.execute("SELECT MAX(download_time) FROM apphelper_blocks").fetchone()[0]
+    except Exception:  # noqa: BLE001  (no such table: nothing to go by)
+        return False
+    return bool(t) and time.time() - int(t) > RULES_FRESH
+
+
 def rules(con, addons: str | None) -> dict:
     """{item_id: {g, op, mn, nm, mx, uc, cap}}; {} without a TSM profile copy, or when TSM's prices aren't in use (its
     rules are built from them): then the AH panel's own defaults apply (undercut 1c, never under 80% of the market,
     the market price when nobody else is selling)."""
-    if not A.USE_TSM:
+    if not A.USE_TSM or _old_prices(con):
         return {}
     from .addon import _tsm_db, _tsm_main_profile
     db = _tsm_db(con)
@@ -74,14 +89,11 @@ def rules(con, addons: str | None) -> dict:
     # from crafting, vendorbuy, smartavgbuy and item info, so nothing evaluated without them)
     buy, _ = A.vendor_prices(addons)
     info = {int(r[0]): r[1:] for r in con.execute("SELECT item_id, quality, level, required_level, sell_price FROM items WHERE status=200")}
-    sell = dict(vendor)
-    for iid, row in info.items():   # SkillUp's list misses some (Iron Ore): the item data's own vendor price
-        if row[3] and iid not in sell:
-            sell[iid] = row[3]
+    sell = A.vendor_sells(con, addons)   # (SkillUp's list alone misses some: Iron Ore)
     craft = {}
     try:
-        from .groups import characters
-        cm = A.crafting_margins(con, addons, characters(con))
+        from .addon import known_characters
+        cm = A.crafting_margins(con, addons, known_characters(con, addons))
         if not cm.empty:
             cm = cm.dropna(subset=["item_id", "cost"])
             cm = cm[cm["missing_prices"].fillna("") == ""] if "missing_prices" in cm else cm

@@ -28,7 +28,7 @@ def _dump_dir() -> Path:
 
 DUMP_DIR = _dump_dir()
 MIN_PER_KILL = 0.0005     # drops rarer than 1 in 2000 aren't kept
-VERSION = 22              # bump when the import changes (22: the ranks each profession trainer teaches, classic_prof_rank; 21: what an object summons, classic_summon; 20: the NPCs with pickpocket loot, classic_pickpocket; 19: the gathering nodes and how often each is up, classic_node; 18: an id 0 spawn's objects too, object_entries; 17: an id 0 spawn's creatures, spawn_entries; 16: quest notes, wowgold.questnotes; 15: downstairs and upstairs, and the routes NPCs walk; 11: a quest's time limit, the guide's timed quests; 12: the
+VERSION = 24              # bump when the import changes (24: no node's loot as a creature's, object_loot, and what each mob's skin gives, classic_skins; 23: what each item is, classic_item_facts; 22: the ranks each profession trainer teaches, classic_prof_rank; 21: what an object summons, classic_summon; 20: the NPCs with pickpocket loot, classic_pickpocket; 19: the gathering nodes and how often each is up, classic_node; 18: an id 0 spawn's objects too, object_entries; 17: an id 0 spawn's creatures, spawn_entries; 16: quest notes, wowgold.questnotes; 15: downstairs and upstairs, and the routes NPCs walk; 11: a quest's time limit, the guide's timed quests; 12: the
                           # lowest level of the mobs each skinned item comes from; 13, 14: cloth left out of it) (2: creature type; 3: quests; 4: items; 5: trainers, vendors;
                           # 6: quest type and suggested players, the guide's group quests; 7: a quest's classes and the
                           # profession skill it needs, for the quests the Forever data leaves unmarked; 8: the world event
@@ -47,6 +47,9 @@ CREATE TABLE IF NOT EXISTS classic_meta (k TEXT PRIMARY KEY, v TEXT);
 -- a skinned item and the lowest level of the mobs it's skinned from (2026-11-23: Brilliant Chromatic Scale, item level 1 in
 -- the item data, was suggested to skinning 27)
 CREATE TABLE IF NOT EXISTS classic_skin (item INTEGER PRIMARY KEY, level INTEGER NOT NULL);
+-- what one skin of a mob gives, on average (2026-12-23: a spider, which can't be skinned, was a farm to "kill and skin")
+CREATE TABLE IF NOT EXISTS classic_skins (npc INTEGER NOT NULL, item INTEGER NOT NULL, per_skin REAL NOT NULL,
+                                          PRIMARY KEY (npc, item)) WITHOUT ROWID;
 -- quests: gold, XP, item rewards (JSON), what they make you kill and collect (JSON [[id, count]])
 CREATE TABLE IF NOT EXISTS classic_quests (quest INTEGER PRIMARY KEY, title TEXT, level INTEGER, min INTEGER, races INTEGER,
                                            zone INTEGER, money INTEGER, xp INTEGER, choice TEXT, fixed TEXT, kills TEXT, items TEXT,
@@ -55,6 +58,9 @@ CREATE TABLE IF NOT EXISTS classic_quests (quest INTEGER PRIMARY KEY, title TEXT
 -- quest items dropped by mobs (negative chances in the loot tables: only for players on the quest)
 -- items: what a vendor pays, and whether it binds when picked up (bonding 1): quest reward gear that binds only vendors
 CREATE TABLE IF NOT EXISTS classic_items (item INTEGER PRIMARY KEY, sell INTEGER, quality INTEGER, class INTEGER, bonding INTEGER);
+-- 2026-12-22: name, kind, level and vendor prices, for players without Blizzard API keys (wowgold.itemfacts; buy: for one)
+CREATE TABLE IF NOT EXISTS classic_item_facts (item INTEGER PRIMARY KEY, name TEXT, quality INTEGER, class INTEGER,
+    subclass INTEGER, level INTEGER, req INTEGER, stack INTEGER, buy INTEGER, sell INTEGER);
 CREATE TABLE IF NOT EXISTS classic_quest_drops (item INTEGER NOT NULL, npc INTEGER NOT NULL, chance REAL NOT NULL,
                                                 PRIMARY KEY (item, npc)) WITHOUT ROWID;
 -- 2026-11-15: what class trainers teach, at what level and cost (cmangos class 1 = warrior)
@@ -190,8 +196,75 @@ def dump_path() -> Path | None:
     return files[-1] if files else None
 
 
+MIX_RATE, MIX_OBJECT = 0.1, 0.3   # object_loot: an item this often from the creature, and from the object of its number
+
+
+def object_loot(data: dict, cols: dict) -> dict:
+    """{number: {item}} what each node, herb or chest gives at least MIX_OBJECT of the time. In the dump a creature
+    with the same number as one of these has its loot mixed in: "Sickly Refugee" (2054, a Tin Vein's number) dropped Tin
+    Ore 99% of the time, a Dark Strand Cultist (3725) Silverleaf, and a hunter was sent to farm the first for ore
+    (2026-12-23, the advice review)"""
+    gt = cols.get("gameobject_template") or []
+    if not {"entry", "type", "data1"} <= set(gt) or not data.get("gameobject_loot_template"):
+        return {}
+    e, t, lid = (gt.index(c) for c in ("entry", "type", "data1"))
+    rows = {}
+    for r in data["gameobject_loot_template"]:   # (entry, item, chance; its references aside)
+        if len(r) > 4 and int(r[4]) > 0 and float(r[2]) >= 100 * MIX_OBJECT:
+            rows.setdefault(int(r[0]), set()).add(int(r[1]))
+    return {int(r[e]): rows[int(r[lid])] for r in data.get("gameobject_template", []) if int(r[t]) == 3 and int(r[lid]) in rows}
+
+
+XP_ROUNDING = 0.02   # the game's own XP table is rounded: a quest it has at 970 paid 975, Classic's figure to the point
+
+
+def forever_quests(con, rows: dict | None = None) -> int:
+    """WoW Forever's own quest facts over Classic's in classic_quests (wowgold.forever_quests_data, read from the game by
+    tools/forever_quests.py; 2026-12-23, the owner: "can we get the same kind of data but pulled from forever?": Battle of
+    Hillsbrad takes 10, 8 and 4 kills, not 8, 4 and 2, and Stone Tokens pays 35s, not 30s). Who may take it stays as it
+    was: the game's cache isn't read for that. A quest Classic hasn't is added with no zone, so what a quest pays is known
+    and no list by zone or side has it. Once for each reading; how many quests were set."""
+    import hashlib
+    import json
+    if rows is None:
+        try:
+            from .forever_quests_data import QUESTS as rows
+        except ImportError:
+            return 0
+    key = hashlib.sha1(repr(sorted(rows.items())).encode()).hexdigest()[:16]
+    if con.execute("SELECT 1 FROM classic_meta WHERE k='forever' AND v=?", (key,)).fetchone():
+        return 0
+    have = {int(q): (lv, xp) for q, lv, xp in con.execute("SELECT quest, level, xp FROM classic_quests")}
+    for q, (level, mn, money, xp, choice, fixed, kills, items) in rows.items():
+        lists = [json.dumps([list(p) for p in x]) for x in (choice, fixed, kills, items)]
+        if q not in have:
+            con.execute("INSERT INTO classic_quests (quest, title, level, min, races, zone, money, xp, choice, fixed, kills, items, "
+                        "qtype, players, classes, skill, skillv, timer) VALUES (?,'',?,?,0,0,?,?,?,?,?,?,0,0,0,0,0,0)",
+                        (q, level, mn, money, xp, *lists))
+            continue
+        old = have[q][1] or 0
+        if abs(xp - old) <= XP_ROUNDING * old or level <= 0:   # (level -1: as high as yours; its XP isn't one number)
+            xp = old
+        # (what it asks for: only where the reading has some. An objective that's a place or a talk isn't in the lists)
+        con.execute("UPDATE classic_quests SET level=?, min=?, money=?, xp=?, choice=?, fixed=? WHERE quest=?",
+                    (level if level > 0 else have[q][0], mn, money, xp, lists[0], lists[1], q))
+        if kills or items:
+            con.execute("UPDATE classic_quests SET kills=?, items=? WHERE quest=?", (lists[2], lists[3], q))
+    con.execute("INSERT OR REPLACE INTO classic_meta VALUES ('forever', ?)", (key,))
+    con.commit()
+    return len(rows)
+
+
 def ensure(con) -> bool:
-    """Import the dump once (or when a newer one is in data/cmangos). True if Classic data is available."""
+    """Import the dump once (or when a newer one is in data/cmangos), with Forever's own quest facts over it. True if
+    Classic data is available."""
+    ok = _ensure(con)
+    if ok:
+        forever_quests(con)
+    return ok
+
+
+def _ensure(con) -> bool:
     con.executescript(SCHEMA)
     path = dump_path()
     if not path:
@@ -214,6 +287,12 @@ def ensure(con) -> bool:
         con.executemany("INSERT OR REPLACE INTO classic_items VALUES (?,?,?,?,?)",
                         [(int(r[ii["entry"]]), int(r[ii["SellPrice"]]), int(r[ii["Quality"]]), int(r[ii["class"]]), int(r[ii["bonding"]]))
                          for r in data["item_template"]])
+        fi = [it.index(c) for c in ("entry", "name", "Quality", "class", "subclass", "ItemLevel", "RequiredLevel", "stackable",
+                                    "BuyPrice", "BuyCount", "SellPrice")]
+        con.execute("DELETE FROM classic_item_facts")
+        con.executemany("INSERT OR REPLACE INTO classic_item_facts VALUES (?,?,?,?,?,?,?,?,?,?)", (
+            (n[0], name, *n[1:7], round(n[7] / max(n[8], 1)), n[9]) for name, n in (
+                (r[fi[1]], [int(r[j]) for j in (fi[0], *fi[2:])]) for r in data["item_template"])))
     ct = cols["creature_template"]
     ix = {c: ct.index(c) for c in ("Entry", "Name", "MinLevel", "MaxLevel", "Rank", "MinLootGold", "MaxLootGold", "LootId",
                                    "CreatureType")}
@@ -227,7 +306,7 @@ def ensure(con) -> bool:
     creature, refs = loot(data["creature_loot_template"]), loot(data["reference_loot_template"])
     con.execute("DELETE FROM classic_npc")
     con.execute("DELETE FROM classic_drops")
-    npcs, drops = [], []
+    npcs, drops, mixed = [], [], object_loot(data, cols)
     for r in data["creature_template"]:
         npc = int(r[ix["Entry"]])
         coin = (int(r[ix["MinLootGold"]]) + int(r[ix["MaxLootGold"]])) / 2
@@ -236,7 +315,7 @@ def ensure(con) -> bool:
         lid = int(r[ix["LootId"]])
         if lid:
             for item, q in _expected(lid, creature, refs).items():
-                if q >= MIN_PER_KILL:
+                if q >= MIN_PER_KILL and not (q >= MIX_RATE and item in mixed.get(npc, ())):
                     drops.append((npc, item, round(q, 5)))
     con.executemany("INSERT OR REPLACE INTO classic_npc VALUES (?,?,?,?,?,?,?)", npcs)
     con.execute("DELETE FROM classic_pickpocket")
@@ -256,8 +335,9 @@ def ensure(con) -> bool:
             if chance < 0 and mincount > 0:
                 for npc in by_loot.get(entry, []):
                     qdrops[(item, npc)] = max(qdrops.get((item, npc), 0.0), -chance)
-    # skinned items: the lowest level of the mobs that give each one
+    # skinned items: the lowest level of the mobs that give each one, and what a skin of each mob gives
     skin_level = {}
+    con.execute("DELETE FROM classic_skins")
     if "SkinningLootId" in ct and data.get("skinning_loot_template"):
         by_skin = {}
         for r in data["creature_template"]:
@@ -275,6 +355,12 @@ def ensure(con) -> bool:
             entry, item = int(r[0]), int(r[1])
             if entry in by_skin and item > 0 and item not in cloth:
                 skin_level[item] = min(skin_level.get(item, by_skin[entry]), by_skin[entry])
+        skins, table = {}, loot(data["skinning_loot_template"])
+        for sid in by_skin:
+            skins[sid] = {i: q for i, q in _expected(sid, table, refs).items() if i not in cloth and q >= MIN_PER_KILL}
+        con.executemany("INSERT OR REPLACE INTO classic_skins VALUES (?,?,?)",
+                        [(int(r[ix["Entry"]]), i, round(q, 4)) for r in data["creature_template"]
+                         for i, q in skins.get(int(r[ct.index("SkinningLootId")]), {}).items()])
     con.execute("DELETE FROM classic_skin")
     con.executemany("INSERT OR REPLACE INTO classic_skin VALUES (?,?)", sorted(skin_level.items()))
     con.execute("DELETE FROM classic_quest_drops")
@@ -321,6 +407,7 @@ def ensure(con) -> bool:
     con.execute("DELETE FROM classic_summon")
     con.executemany("INSERT OR IGNORE INTO classic_summon VALUES (?,?)",
                     [(n, g) for n, gs in summon_objects(data, cols).items() for g in gs])
+    con.execute("DELETE FROM classic_meta WHERE k='forever'")   # (a new import: Forever's facts go over it again)
     con.execute("INSERT OR REPLACE INTO classic_meta VALUES ('dump', ?)", (f"{path.name} v{VERSION}",))
     # (when: what's kept from this import knows it's this one, gamedata.gather_nodes)
     con.execute("INSERT OR REPLACE INTO classic_meta VALUES ('imported', ?)", (str(time.time_ns()),))
@@ -805,10 +892,23 @@ def trainer_learns(path: Path, spells: set) -> dict:
 SHARED_PRIOR = 20      # with other players' Forever kills (wowgold.share), Classic counts as this many kills of evidence
 
 
+# how much of Classic's drops WoW Forever's mobs really give, by kind (2026-12-23, the owner: "a lot of our data was based
+# on classic"): players' 2,976 shared kills of 326 mobs against what Classic's rates expect of them: cloth 745 of 882, grey,
+# white and trade goods 0.62-0.70 of theirs, green or better 8 of 52. The two players with most of the kills say the same.
+# Mobs under level 40 only, so a careful start, not a fact: real kills take a mob's place as they come (rates, below)
+FOREVER_CLOTH, FOREVER_COMMON, FOREVER_GREEN = 0.85, 0.65, 0.2
+CLOTH = frozenset({2589, 2592, 4306, 4338, 14047})   # Linen, Wool, Silk, Mageweave, Runecloth
+QUEST_ITEM = 12   # (item class: only drops while you're on its quest, so nobody's kills say how often)
+# (an item Classic hasn't facts for counts as common)
+DROPS_NOW = f"""d.per_kill * CASE WHEN f.class = {QUEST_ITEM} THEN 1.0 WHEN d.item IN ({','.join(map(str, sorted(CLOTH)))}) THEN {FOREVER_CLOTH}
+    WHEN f.quality >= 2 THEN {FOREVER_GREEN} ELSE {FOREVER_COMMON} END FROM classic_drops d LEFT JOIN classic_item_facts f ON f.item = d.item"""
+
+
 def rates(con, npc: int) -> dict:
-    """{item: expected per kill} for one mob: the Classic estimate, blended with other players' Forever kills from the
-    shared database when it has this mob ((shared x corpses + Classic x SHARED_PRIOR) / (corpses + SHARED_PRIOR))."""
-    classic = {int(i): float(q) for i, q in con.execute("SELECT item, per_kill FROM classic_drops WHERE npc=?", (npc,))}
+    """{item: expected per kill} for one mob: the Classic estimate at what Forever's mobs give of it (DROPS_NOW), blended
+    with other players' Forever kills from the shared database when it has this mob ((shared x corpses + Classic x
+    SHARED_PRIOR) / (corpses + SHARED_PRIOR))."""
+    classic = {int(i): float(q) for i, q in con.execute(f"SELECT d.item, {DROPS_NOW} WHERE d.npc=?", (npc,))}
     from .share import CURRENT
     sh = (CURRENT.get("drops") or {}).get(str(npc))
     if not sh or not sh.get("corpses"):

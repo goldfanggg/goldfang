@@ -219,6 +219,8 @@ def test_the_quest_data_writes_nodes_up_at_once_as_whole_numbers():
     assert QD.node_row("M", 75, per) == "M:75|20:9:40,40.5;10:1:50,50"
     many = {z: [float(z), 1.0, 1.0] for z in range(1, 10)}
     assert QD.node_row("H", 1, many).count(";") == QD.NODE_ZONES - 1 and QD.node_row("H", 1, many).startswith("H:1|9:9:")
+    few = {z: [z / 4, 1.0, 1.0] for z in range(1, 10)}
+    assert QD.node_row("H", 1, few).count(";") == QD.NODE_ZONES - 1 and QD.node_row("H", 1, few).endswith("|3,2")
 
 
 def test_gather_nodes_are_read_again_after_a_new_import(monkeypatch):

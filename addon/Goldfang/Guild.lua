@@ -7,7 +7,7 @@
 local _, ns = ...
 
 local PREFIX = "Goldfang"
-local GUILD_SEND, STALE = 300, 8 * 86400
+local GUILD_SEND = 300
 local WEEK = 7 * 86400
 local WEEK_START = 1767571200   -- 2026-01-05, a Monday 00:00 UTC: weeks counted from here
 local ICON = "Interface\\Icons\\INV_Shirt_GuildTabard_01"
@@ -19,7 +19,7 @@ local KINDS = {
 }
 local ORDER = { "earn", "gather", "sell" }
 
-local parts = {}        -- sender -> { amount, at }
+local parts = {}        -- sender -> { amount, week, guild }
 local lastSent, lastAmount = 0, nil
 
 local known = ns.Known or function(v) return v end
@@ -102,7 +102,7 @@ function ns.GuildReceive(prefix, msg, channel, sender)
 	if not who or (ns.IsMe and ns.IsMe(who)) then return end
 	-- (a part no bigger than one member could plausibly make in a week: two shares. 2026-12-20, the security review's
 	-- L5: ten let one edited copy finish the goal alone for a guild of up to about nine)
-	parts[who] = { amount = math.min(tonumber(amount), KINDS[kind].share * 2), at = now() }
+	parts[who] = { amount = math.min(tonumber(amount), KINDS[kind].share * 2), week = g.week, guild = guildName() }
 end
 
 -- this week's goal with the guild's progress, or nil out of a guild
@@ -111,12 +111,21 @@ function ns.GuildProgress()
 	if not g then return nil end
 	local mine = ns.GuildMine(g.kind, g.week)
 	local members, total = 1, mine
+	local guild = guildName()
 	for who, p in pairs(parts) do
-		if now() - p.at <= STALE then members, total = members + 1, total + p.amount else parts[who] = nil end
+		-- (heard before the week turned, or in another guild: not this goal's, and maybe not even its kind)
+		if p.week == g.week and p.guild == guild then members, total = members + 1, total + p.amount else parts[who] = nil end
 	end
 	local target = g.def.share * math.max(2, members)
 	return { kind = g.kind, week = g.week, mine = mine, total = total, target = target, members = members,
 		words = string.format(g.def.words, g.def.coin and plain(target) or tostring(target)) }
+end
+
+-- at login: only this week's and last week's "done" marks are ever looked at
+function ns.PruneGuild(db)
+	for week in pairs(db.guildDone or {}) do
+		if type(week) ~= "number" or week < ns.GuildWeek() - 1 then db.guildDone[week] = nil end
+	end
 end
 
 -- done this week: once, in chat and a card

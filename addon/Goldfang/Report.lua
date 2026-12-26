@@ -5,6 +5,8 @@
 -- /reload, and the companion's next run sends the ones ticked (wowgold.share.send_reports). What it adds for us is
 -- shown before you save: the version, where you are, your guide steps, /gf check's problems, recent errors. No names.
 -- /gf bug, /gf report, /gf idea; Details' title bar "Report".
+local _, core = ...
+core.LaterFile("Report", "ReportContext ReportText ReportSave ReportCopy CopyWindow ReportOpen", [==[
 local addonName, ns = ...
 
 local MAX_KEEP = 30   -- reports kept in the save file (the oldest go)
@@ -24,6 +26,13 @@ local function safe(v)
 	if v == nil then return "?" end
 	if issecretvalue and issecretvalue(v) then return "?" end
 	return tostring(v)
+end
+
+-- s in at most n bytes, never part of a letter (a Russian report was cut mid-character)
+local function cut(s, n)
+	if #s <= n then return s end
+	while n > 0 and s:byte(n + 1) >= 128 and s:byte(n + 1) < 192 do n = n - 1 end
+	return s:sub(1, n)
 end
 
 local function version()
@@ -66,7 +75,7 @@ function ns.ReportContext(kind)
 				local line = (i == 1 and "Step now: " or ("Then: ")) .. safe(st.title)
 				if st.sub and st.sub ~= "" then line = line .. " · " .. safe(st.sub) end
 				if i == 1 and st.why and st.why ~= "" then line = line .. " (why: " .. safe(st.why) .. ")" end
-				add(line:sub(1, 290))
+				add(cut(line, 290))
 			end
 		end
 	else
@@ -83,15 +92,15 @@ function ns.ReportContext(kind)
 		local ok, list = pcall(ns.SelfCheck)
 		for _, c in ipairs(ok and list or {}) do
 			if not tostring(c.st):find("+", 1, true) then
-				add(("Check: " .. tostring(c.st):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "") .. " " .. safe(c.what) .. ": "
-					.. safe(c.detail)):sub(1, 290))
+				add(cut("Check: " .. tostring(c.st):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "") .. " " .. safe(c.what) .. ": "
+					.. safe(c.detail), 290))
 			end
 		end
 	end
 	local errs = ns.RecentErrors and ns.RecentErrors() or {}
 	for i = #errs, math.max(1, #errs - 2), -1 do
 		local e = errs[i]
-		add(string.format("Error (x%d): %s", e.n or 1, tostring(e.m or ""):gsub("\n", " ")):sub(1, 290))
+		add(cut(string.format("Error (x%d): %s", e.n or 1, (tostring(e.m or ""):gsub("\n", " "))), 290))
 	end
 	-- no one else's name either: your party's, which the guide's steps can carry ("Ayla hasn't got it: share it";
 	-- 2026-11-29, the security pass). The companion takes your own characters' names out
@@ -104,7 +113,10 @@ function ns.ReportContext(kind)
 	for k, line in ipairs(out) do
 		for _, n in ipairs(others) do
 			local first = n:match("^([^%s%-]+)")
-			if first and #first >= 2 then line = line:gsub(first:gsub("%W", "%%%0"), "<party member>") end
+			-- (whole words only, any alphabet: "Al" is not in "Alliance")
+			if first and #first >= 2 then
+				line = line:gsub("%f[%w\128-\255]" .. first:gsub("%W", "%%%0") .. "%f[^%w\128-\255]", "<party member>")
+			end
 		end
 		out[k] = line
 	end
@@ -129,7 +141,7 @@ function ns.ReportSave(kind, what, expected, send)
 	local r = {
 		id = string.format("%x%05x", time and time() or 0, math.random(0, 0xFFFFF)),
 		t = time and time() or 0, kind = KIND[kind] and kind or "bug", v = version(),
-		what = tostring(what or ""):sub(1, 2000), expected = tostring(expected or ""):sub(1, 1000),
+		what = cut(tostring(what or ""), 4000), expected = cut(tostring(expected or ""), 2000),
 		ctx = ns.ReportContext(kind), send = send and true or false,
 	}
 	table.insert(ns.db.reports, r)
@@ -304,8 +316,8 @@ local function build()
 	added:SetPoint("TOPLEFT", 12, -272)
 	added:SetPoint("TOPRIGHT", -12, -272)
 	added:SetJustifyH("LEFT")
-	added:SetText("Added for us: the version, where you are, your level, class and race, your guide steps, /gf check's "
-		.. "problems and Goldfang's recent errors. No names. See all of it with Copy text.")
+	added:SetText("Added for us: the version, where you are, your level, class and race, your guide steps, the problems "
+		.. "Goldfang's own check finds and its recent errors. No names. See all of it with Copy text.")
 	frame.added = added
 	local send = CreateFrame("CheckButton", nil, frame, "UICheckButtonTemplate")
 	send:SetPoint("TOPLEFT", 8, -310)
@@ -379,3 +391,4 @@ function ns.ReportOpen(kind)
 	frame:Show()
 	frame.what.edit:SetFocus()
 end
+]==])

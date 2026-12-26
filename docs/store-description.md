@@ -8,6 +8,7 @@ Goldfang works on its own with your region's auction prices from when it was rel
 
 - Your auction house's prices arrive after each play session, with no account or API keys needed, so tooltips, posting and flips are fresh when you log in.
 - Your plan is built from your own play: the best gold an hour for your level, your mount money, a crafting plan at today's prices, and a weekly review of what actually paid.
+- It can tell you while you're away when an item you watch gets cheap or your auction is undercut.
 - Flips and market moves (what's rising, what's falling, what to sell before raids) are found for you in the price data.
 - It keeps Goldfang up to date by itself, and opens your dashboard on goldfang.gg with your gold and leveling over time.
 
@@ -63,6 +64,6 @@ Goldfang Guide comes in the same download. It follows a route built from Forever
 
 The addon itself never connects to the internet. Sharing from the companion is off unless you turn it on, and you choose what to share. You can see exactly what's sent here: [https://goldfang.gg/privacy.html](https://goldfang.gg/privacy.html)
 
-Goldfang works on English, German, French, Spanish and Russian game clients, though its own text is in English. It's licensed under GPLv3 and isn't affiliated with Blizzard Entertainment.
+Goldfang works on English, German, French, Spanish, Russian and Brazilian Portuguese game clients. On those, the leveling guide's steps and the first screens are in your language (machine translated for now, and corrections are welcome on the Discord), and the rest is in English. It's licensed under GPLv3 and isn't affiliated with Blizzard Entertainment.
 
 Need help? In game, open **Details > Settings > Help**. For questions and bug reports, join the Goldfang Discord: [https://discord.gg/FWYU4E5hZf](https://discord.gg/FWYU4E5hZf)

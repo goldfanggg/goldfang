@@ -73,6 +73,13 @@ def open_ah(setup=AH, money=100000, counts="MOCK.counts[2771] = 29; MOCK.counts[
     return L, ns, label, calls
 
 
+def priced(L, ns, **levels):
+    """the Buy tab's price check done (tests/test_check_prices.py has the check itself): item = [(price, how many), ...]"""
+    for item, l in levels.items():
+        t = ", ".join("{ %d, %d }" % x for x in l)
+        L.execute("local ns = ...; ns.CheckSave(%s, { %s })" % (item.strip("i"), t), ns)
+
+
 def test_post_takes_one_click_per_step_and_holds_under_the_floor():
     L, ns, label, calls = open_ah()
     assert L.execute("return GoldfangAHFrame:IsShown()") is True
@@ -143,6 +150,7 @@ def test_undercut_below_the_floor_is_left_alone():
 def test_buy_gets_a_price_then_buys_on_the_second_click():
     L, ns, label, calls = open_ah()
     ns.SetPlanBuy(True)   # (the plan's mats, added: Today's "Buy on the AH", 2026-12-14)
+    priced(L, ns, i10=[(300, 50)], i20=[])
     ns.AHTab("buy")
     assert label() == "Get a price for Bar x4 (max 3s 60c each)"   # plan price 3s, max 120%
     ns.AHClick()
@@ -158,6 +166,7 @@ def test_buy_gets_a_price_then_buys_on_the_second_click():
 def test_buy_skips_a_price_over_the_max():
     L, ns, label, calls = open_ah()
     ns.SetPlanBuy(True)   # (the plan's mats, added: Today's "Buy on the AH", 2026-12-14)
+    priced(L, ns, i10=[(300, 50)], i20=[])
     ns.AHTab("buy")
     ns.AHClick()
     L.execute("MOCK.fire('COMMODITY_PRICE_UPDATED', 400, 1600)")
@@ -205,7 +214,7 @@ def test_crafting_mats_go_on_the_buy_tab_when_you_add_them():
     # the Crafting tab: Bronze Bar the cheapest way (ore + smelting), Tin Ore for both crafts, minus the 29 you have
     L.execute("SlashCmdList.GOLDFANG('crafting')")
     rows = [dict(r) for r in L.execute("return GoldfangCurrentItems()").values()]
-    add = next(r for r in rows if r.get("title") == "1. Buy on the AH")
+    add = next(r for r in rows if r.get("title") == "1. Check prices, then buy on the AH")
     assert strip(add["sub"]) == "Copper Ore x10, Tin Ore x21" and add["pill"] == "add to Buy tab"
     smelt = next(r for r in rows if r.get("title") == "2. Smelt")
     assert strip(smelt["sub"]) == "Copper Bar x10, then Tin Bar x10, then Bronze Bar: 10 smelts, makes 20"
@@ -218,7 +227,7 @@ def test_crafting_mats_go_on_the_buy_tab_when_you_add_them():
     # added, then the milestone is done (the game says 125): they come off by themselves
     add["onClick"](add)
     L.execute("GetProfessions = function() return 1, nil end; GetProfessionInfo = function() return 'Blacksmithing', 0, 125, 150 end")
-    assert len(list(ns.CraftBuys("Tarn Ember").values())) == 0
+    assert len(list(ns.CraftBuys("Tarn Ember")[0].values())) == 0
 
 
 def test_bars_already_smelted_and_ore_in_the_bank_are_counted_and_not_sold():
@@ -307,13 +316,17 @@ def test_the_buy_tab_holds_only_what_you_added():
     blacksmithing right now, but it's showing me mats for other professions I've not even opened yet\""""
     L, ns, label, calls = open_ah()
     ns.AHTab("buy")
-    assert label() == "Nothing left to do here"                     # (the gold plan's Bar: not added)
+    # (the gold plan's Bar: not added, so not listed; one line offers it. 2026-12-23, the advice review: the Gold page
+    # said to buy it here, and here there was nothing)
+    assert label() == "Pick what to buy for, below"
+    assert [(o.title, o.sub) for o in ns.BuyOffers(ns.PlayerName()).values()] == [("Mats for today's crafts", "Bar x4")]
+    priced(L, ns, i10=[(300, 50)], i20=[])
     ns.SetPlanBuy(True)
     ns.AHTab("buy")
     assert label() == "Get a price for Bar x4 (max 3s 60c each)"
     ns.SetPlanBuy(False)
     ns.AHTab("buy")
-    assert label() == "Nothing left to do here"
+    assert label() == "Pick what to buy for, below"
 
 
 def test_your_crafting_climb_keeps_its_mats_off_the_post_tab_and_says_so():
@@ -344,6 +357,41 @@ def test_your_crafting_climb_keeps_its_mats_off_the_post_tab_and_says_so():
     L.execute("GoldfangDB.settings.keepCraftMats = false")
     ns.CraftKeepReset()
     assert ns.CraftKeep(ns.PlayerName())[0][2836] is None
+
+
+def test_the_post_tab_says_what_waits_for_gold_for_its_deposit():
+    """2026-12-24, the play review: "Nothing left to do here" beside the Gold tab's "Post Golden Rod x8", to a player whose
+    gold didn't cover a deposit till a vendor had paid for their silk"""
+    L, ns = load_addon(DATA, setup=AH)
+    L.execute("MOCK.money = 100000; MOCK.counts[2771] = 29; MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')")
+    L.eval("function(ns) ns.Deposit = function(_, q) return q * 10, true end end")(ns)
+    L.execute("""MOCK.fire('PLAYER_INTERACTION_MANAGER_FRAME_SHOW', 21)
+      local real = GoldfangAHFrame.rows.Set
+      GoldfangAHFrame.rows.Set = function(self, items) MOCK.ahRows = items; return real(self, items) end""")
+
+    def look(money):
+        L.execute(f"MOCK.money = {money}")
+        ns.AHRebuild()
+        rows = [dict(r) for r in L.execute("return MOCK.ahRows").values()]
+        i = next((i for i, r in enumerate(rows) if r.get("header") == "Waiting for gold"), None)
+        return L.execute("return GoldfangAHFrame.actionText"), strip(rows[i + 1]["text"]) if i is not None else None, strip(rows[0].get("text") or "")
+    assert look(100000)[:2] == ("Check the AH price for Tin Ore x29", None)
+    assert look(5) == ("Not enough gold to post yet", "Tin Ore 29", "Your gold doesn't cover a deposit yet: these are next once it does.")
+    assert look(100)[:2] == ("Check the AH price for Tin Ore x10", "Tin Ore 19")       # (part of them)
+
+
+def test_the_vendor_panel_sells_what_the_gold_page_says_it_does():
+    """2026-12-24, the play review: "Vendor instead: Shadow Silk x20 ... the merchant panel sells them", and the panel kept
+    back the mats of every craft there is, known or not: 42 of 91 such things on the test characters"""
+    L, ns, label, calls = open_ah()
+    L.execute("C_Item.GetItemInfo = function(id) return 'x', nil, 1, 1, nil, nil, nil, 20, '', nil, 150, 7 end; MOCK.counts[2836] = 30")
+    stone, part = L.eval("{ itemID = 2836, quality = 1, stackCount = 20 }"), L.eval("{ itemID = 2836, quality = 1, stackCount = 10 }")
+    L.eval("function(ns) ns.PlanMats = function() return { [2836] = true } end end")(ns)      # (some craft takes it: none of today's)
+    assert ns.VendorReason(stone) and ns.VendorReason(part)
+    L.execute("MOCK.gametime = (MOCK.gametime or 0) + 1")
+    L.eval("function(ns) ns.CraftKeep = function() return { [2836] = 15 }, {} end end")(ns)
+    assert ns.VendorReason(stone) is None and ns.VendorReason(part)                            # (15 spare: the 10, not the 20)
+    assert ns.VendorReason(part, L.eval("{ [2836] = 10 }")) is None                            # (ten of the 15 sold before it)
 
 
 GEAR = AH + """
@@ -391,3 +439,179 @@ def test_a_post_of_gear_is_named_by_the_version_in_your_bags():
     row = next(dict(r) for r in L.execute("return MOCK.ahRows").values() if "Bracers" in strip(dict(r).get("title") or ""))
     assert strip(row["title"]) == "Bracers of the Eagle x1" and "12735" in row["itemLink"]
     assert L.eval("function(ns) return ns.AHPostName({ kind = 'buy', item = 20 }) end")(ns) != "Bracers of the Eagle"
+
+
+# ------------------------------------------------------------- 2026-12-22, the product review: gear in versions
+
+TWO_VERSIONS = GEAR + """
+MOCK.slots = { [1] = 12735, [2] = 12747 }
+C_Container.GetContainerNumSlots = function(b) return b == 0 and 2 or 0 end
+C_Container.GetContainerItemInfo = function(b, s)
+  local v = b == 0 and MOCK.slots[s]
+  if v then return { itemID = 20, stackCount = 1, quality = 2, isBound = false,
+    hyperlink = "|Hitem:20::::::::17:1491:::1:" .. v .. "::::::|h[Bracers " .. v .. "]|h" } end
+end
+C_AuctionHouse.GetItemKeyFromItem = function(loc) return { itemID = 20, itemSuffix = MOCK.slots[loc.slot] } end
+C_AuctionHouse.PostItem = function(loc, d, q, bid, buyout) table.insert(MOCK.calls, "postitem " .. MOCK.slots[loc.slot] .. " " .. buyout) end
+"""
+
+
+def test_a_scan_never_prices_gear_that_comes_in_versions():
+    """the scan holds one price for an item, the cheapest of any version: a version worth 2g was ready to post at 16s"""
+    L, ns = load_addon(DATA, setup=GEAR)
+    L.execute("MOCK.money = 100000; MOCK.counts[20] = 1; MOCK.bonus = 12735; MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')")
+    L.eval('function(ns) ns.priceVars = { [20] = "12735=20000;12747=1000" } end')(ns)
+    ns.SetLive(20, 1600, L.eval("os.time()"))
+    L.execute("MOCK.fire('PLAYER_INTERACTION_MANAGER_FRAME_SHOW', 21)")
+    assert L.execute("return GoldfangAHFrame.actionText") == "Check the AH price for Bracers x1"
+
+
+def test_each_version_is_posted_at_its_own_price():
+    """two of an item in two versions: the second was posted at the first one's price without a search"""
+    L, ns, label, calls = open_ah(setup=TWO_VERSIONS, counts="MOCK.counts[20] = 2; MOCK.bonus = 12735")
+    L.eval('function(ns) ns.priceVars = { [20] = "12735=4000;12747=20000" } end')(ns)
+    ns.AHClick()
+    L.execute("MOCK.items = { { buyoutAmount = 3500 } }; MOCK.fire('ITEM_SEARCH_RESULTS_UPDATED', { itemID = 20, itemSuffix = 12735 })")
+    assert label() == "Post Bracers 12735 x1 at 34s 99c"
+    ns.AHClick()
+    L.execute("MOCK.slots[1] = nil; MOCK.counts[20] = 1; MOCK.fire('AUCTION_HOUSE_AUCTION_CREATED', 1)")
+    assert label() == "Check the AH price for Bracers 12747 x1"
+    ns.AHClick()
+    assert calls()[-2:] == ["postitem 12735 3499", "search 20 12747"]
+    # the bags not caught up when the post went through: the click finds only the other version left, and searches for it
+    L, ns, label, calls = open_ah(setup=TWO_VERSIONS, counts="MOCK.counts[20] = 2; MOCK.bonus = 12735")
+    ns.AHClick()
+    L.execute("MOCK.items = { { buyoutAmount = 3500 } }; MOCK.fire('ITEM_SEARCH_RESULTS_UPDATED', { itemID = 20, itemSuffix = 12735 })")
+    ns.AHClick()
+    L.execute("MOCK.counts[20] = 1; MOCK.fire('AUCTION_HOUSE_AUCTION_CREATED', 1); MOCK.slots[1] = nil")
+    ns.AHClick()
+    assert [c for c in calls() if c.startswith("postitem")] == ["postitem 12735 3499"] and calls()[-1] == "search 20 12747"
+
+
+def test_a_cheaper_version_posts_under_the_items_own_min():
+    """ready at 11s 99c (its version's min is 7s 50c), then refused at the click by the item's 15s"""
+    L, ns, label, calls = open_ah(setup=GEAR, counts="MOCK.counts[20] = 1; MOCK.bonus = 12747")
+    L.eval('function(ns) ns.priceVars = { [20] = "12735=4000;12747=1000" } end')(ns)
+    ns.AHClick()
+    L.execute("MOCK.items = { { buyoutAmount = 1200 } }; MOCK.fire('ITEM_SEARCH_RESULTS_UPDATED', { itemID = 20, itemSuffix = 12747 })")
+    ns.AHClick()
+    assert calls()[-1] == "postitem 1 1199"
+
+
+def test_cancel_looks_at_each_version_by_itself():
+    """a 90s listing of one version was offered for cancel over a 19s one of another, its deposit lost"""
+    L, ns, label, calls = open_ah(setup=GEAR, counts="MOCK.counts[20] = 0; MOCK.bonus = 1")
+    L.execute("""MOCK.owned = {
+      { auctionID = 1, itemKey = { itemID = 20, itemSuffix = 12747 }, buyoutAmount = 2000, quantity = 1, status = 0 },
+      { auctionID = 2, itemKey = { itemID = 20, itemSuffix = 12735 }, buyoutAmount = 9000, quantity = 1, status = 0 } }""")
+    ns.AHTab("cancel")
+    ns.AHClick()
+    L.execute("MOCK.fire('OWNED_AUCTIONS_UPDATED')")
+    ns.AHClick()
+    L.execute("MOCK.items = { { buyoutAmount = 1900 } }; MOCK.fire('ITEM_SEARCH_RESULTS_UPDATED', { itemID = 20, itemSuffix = 12747 })")
+    ns.AHClick()
+    L.execute("MOCK.fire('AUCTION_CANCELED', 1)")
+    ns.AHClick()
+    assert calls()[-2:] == ["cancel 1", "search 20 12735"]
+
+
+def test_the_vendor_is_never_offered_a_dear_version_or_what_your_crafting_needs():
+    L, ns, label, calls = open_ah()
+    L.execute("C_Item.GetItemInfo = function(id) return 'x', nil, 1, 1, nil, nil, nil, 20, '', nil, id == 20 and 1950 or 150, 7 end")
+    dear = L.eval("{ itemID = 20, quality = 2, hyperlink = '|Hitem:20::::::::17:1491:::1:12735::::::|h[Bracers]|h' }")
+    stone = L.eval("{ itemID = 2836, quality = 1 }")
+    L.execute("MOCK.counts[20] = 1; MOCK.counts[2836] = 1")
+    assert ns.VendorReason(dear) and ns.VendorReason(stone)      # (the vendor beats what the item's price nets)
+    L.execute("MOCK.gametime = (MOCK.gametime or 0) + 1")
+    L.eval("function(ns) ns.CraftKeep = function() return { [2836] = 10 }, {} end; ns.priceVars = { [20] = '12735=200000' } end")(ns)
+    assert ns.VendorReason(dear) is None and ns.VendorReason(stone) is None
+
+
+def test_what_is_kept_stays_kept_when_the_item_sold_badly_before():
+    """2026-12-22, the product review: three unsold auctions of an item, and the vendor panel offered a climb's mats, a
+    20g version and a green worth more disenchanted, for the vendor's price"""
+    L, ns, label, calls = open_ah()
+    L.execute("C_Item.GetItemInfo = function(id) return 'x', nil, 1, 1, nil, nil, nil, 20, '', nil, id == 20 and 1950 or 150, 7 end")
+    L.eval("function(ns) ns.PostVerdict = function() return 'vendor', 0.25 end; ns.SellStats = function() return 4, 1 end end")(ns)
+    dear = L.eval("{ itemID = 20, quality = 2, hyperlink = '|Hitem:20::::::::17:1491:::1:12735::::::|h[Bracers]|h' }")
+    stone = L.eval("{ itemID = 2836, quality = 1 }")
+    L.execute("MOCK.counts[20] = 1; MOCK.counts[2836] = 1")
+    assert ns.VendorReason(dear) == "sold 1 of 4 on the AH" == ns.VendorReason(stone)
+    L.execute("MOCK.gametime = (MOCK.gametime or 0) + 1")
+    L.eval("function(ns) ns.CraftKeep = function() return { [2836] = 10 }, {} end; ns.priceVars = { [20] = '12735=200000' } end")(ns)
+    assert ns.VendorReason(dear) is None and ns.VendorReason(stone) is None
+    L.eval("function(ns) ns.priceVars = { [20] = '12735=300' } end")(ns)       # (a version worth less than the vendor pays)
+    assert ns.VendorReason(dear) == "sold 1 of 4 on the AH"
+    L.eval("function(ns) ns.HasEnchanter = function() return true end; ns.DisenchantValue = function() return 5000 end end")(ns)
+    assert ns.VendorReason(dear) is None
+
+
+def test_two_climbs_using_one_mat_keep_both_lots():
+    """2026-12-22, the product review: 200 Linen for Tailoring and 100 for First Aid kept 200"""
+    L, ns = load_addon(DATA, setup=AH)
+    L.execute("MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')")
+    L.eval("""function(ns)
+      local function climb(qty) return { from = 1, milestones = { { skill = 75,
+        steps = { { item = 1, n = qty, from = 1, to = 75, reagents = { { item = 2589, qty = 1 } } } } } } } end
+      ns.LiveProfessions = function() return {} end
+      ns.data.plan.profPlans = { [ns.PlayerName()] = { Tailoring = climb(200), ["First Aid"] = climb(100) } }
+      ns.CraftKeepReset()
+    end""")(ns)
+    assert ns.CraftKeep(ns.PlayerName())[0][2589] == 300
+
+
+def test_buying_shows_the_price_you_pay_and_never_the_same_mats_twice():
+    """2026-12-22, the product review of the clicks that spend gold"""
+    L, ns, label, calls = open_ah()
+    priced(L, ns, i10=[(300, 50)], i20=[])
+    ns.SetPlanBuy(True)
+    ns.AHTab("buy")
+    ns.AHClick()
+    ns.AHSkip()                                                 # (the price on its way doesn't say whose it is)
+    L.execute("MOCK.fire('COMMODITY_PRICE_UPDATED', 320, 1280)")
+    assert strip(label()) == "Buy Bar x4 for 12s 80c (3s 20c each)"
+    L.execute("MOCK.fire('COMMODITY_PRICE_UPDATED', 340, 1360)")   # (it changed before the click)
+    assert strip(label()).startswith("Get a price for Bar x4") and "cancelquote" not in calls()   # (it may be another window's)
+    ns.AHClick()
+    L.execute("MOCK.fire('COMMODITY_PRICE_UPDATED', 340, 1360)")
+    assert strip(label()) == "Buy Bar x4 for 13s 60c (3s 40c each)"
+    ns.AHTab("post")                                            # (changed while another tab shows)
+    L.execute("MOCK.fire('COMMODITY_PRICE_UPDATED', 900, 3600)")
+    ns.AHTab("buy")
+    assert strip(label()).startswith("Get a price for Bar x4") and "buy 10 4" not in calls()
+    ns.AHClick()
+    L.execute("MOCK.fire('COMMODITY_PRICE_UPDATED', 320, 1280)")
+    ns.AHClick()
+    ns.AHRebuild()                                              # (Refresh before the auction house has answered)
+    L.execute("MOCK.fire('COMMODITY_PURCHASE_SUCCEEDED')")
+    assert "Bar" not in strip(label() or "")
+    again = "MOCK.fire('PLAYER_INTERACTION_MANAGER_FRAME_HIDE', 21); MOCK.fire('PLAYER_INTERACTION_MANAGER_FRAME_SHOW', 21)"
+    L.execute(again)
+    ns.AHTab("buy")
+    assert "Bar" not in strip(label() or ""), "still in the mail"
+    L.execute("Enum.PlayerInteractionType.MailInfo = 17; MOCK.fire('PLAYER_INTERACTION_MANAGER_FRAME_SHOW', 17); MOCK.fire('PLAYER_INTERACTION_MANAGER_FRAME_HIDE', 17); " + again)
+    ns.AHTab("buy")
+    assert strip(label()).startswith("Get a price for Bar x4")   # (the mailbox opened and none came: needed again)
+
+
+def test_no_reset_into_a_bait_listing():
+    L, ns, label, calls = open_ah()
+    ns.AHClick()
+    L.execute("MOCK.ah[2771] = { { unitPrice = 250, quantity = 1 }, { unitPrice = 5000, quantity = 1 }, { unitPrice = 900000, quantity = 1 } }; "
+              "MOCK.fire('COMMODITY_SEARCH_RESULTS_UPDATED', 2771)")
+    assert strip(label()) == "Post Tin Ore x29 at 2s 49c each"
+
+
+def test_never_posted_under_what_a_vendor_pays():
+    L, ns, label, calls = open_ah()
+    L.execute("C_Item.GetItemInfo = function() return 'x', nil, 1, 1, 1, '', '', 20, '', 1, 95 end")
+    assert ns.AHPostPrice(9999, 2) is None and ns.AHPostPrice(9999, 101) == 100
+    assert ns.AHPostPrice(2771, 251) == 250                      # (its own min is higher)
+    assert ns.AHPostPrice(9999, None) is None                    # (no other seller, no price known: held, not at the vendor's)
+
+
+def test_your_other_characters_listings_arent_competitors():
+    L, ns, label, calls = open_ah()
+    L.execute("""MOCK.ah[2771] = { { unitPrice = 210, quantity = 5, containsAccountItem = true, totalNumberOfOwners = 1 },
+      { unitPrice = 230, quantity = 5, containsAccountItem = true, totalNumberOfOwners = 2 }, { unitPrice = 250, quantity = 9 } }""")
+    assert ns.LowestCommodity(2771) == 230                       # (one shared with another seller still counts)

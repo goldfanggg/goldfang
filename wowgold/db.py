@@ -1,7 +1,9 @@
 """SQLite storage. All money values are copper (integers or REAL for averages)."""
 from __future__ import annotations
 
+import datetime as dt
 import sqlite3
+import time
 from pathlib import Path
 
 SCHEMA = """
@@ -14,6 +16,9 @@ CREATE TABLE IF NOT EXISTS runs (
     status       TEXT,
     notes        TEXT
 );
+
+-- how far thin_history has got: the last local day (days since 1970) thinned of each history
+CREATE TABLE IF NOT EXISTS thinned (name TEXT PRIMARY KEY, day INTEGER NOT NULL) WITHOUT ROWID;
 
 -- Copies of source files taken by a run (only when the file changed).
 CREATE TABLE IF NOT EXISTS source_files (
@@ -203,6 +208,10 @@ CREATE TABLE IF NOT EXISTS addon_characters (
     character TEXT PRIMARY KEY, faction TEXT, race INTEGER, class TEXT, realm TEXT, level INTEGER, t INTEGER,
     region TEXT
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS addon_professions (     -- each character's profession ranks, from Goldfang (GoldfangDB.profs)
+    character TEXT NOT NULL, profession TEXT NOT NULL, rank INTEGER NOT NULL, max INTEGER NOT NULL, t INTEGER,
+    PRIMARY KEY (character, profession)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS addon_vendor_sales (
     character TEXT NOT NULL, t INTEGER NOT NULL, item_id INTEGER NOT NULL, qty INTEGER NOT NULL, money INTEGER NOT NULL,
     PRIMARY KEY (character, t, item_id)
@@ -235,6 +244,12 @@ CREATE TABLE IF NOT EXISTS auctionator_posts (
 ) WITHOUT ROWID;
 
 -- ---------------------------------------------------------------- Battle.net API auction snapshots
+-- An auction answer far shorter than the last one, not taken as read until others agree (bnet.snapshot_house)
+CREATE TABLE IF NOT EXISTS ah_short_answers (
+    house_id INTEGER NOT NULL, kind TEXT NOT NULL, last_modified INTEGER NOT NULL,
+    n_auctions INTEGER NOT NULL, streak INTEGER NOT NULL,
+    PRIMARY KEY (house_id, kind)
+);
 CREATE TABLE IF NOT EXISTS ah_snapshots (
     snapshot_id   INTEGER PRIMARY KEY,
     house_id      INTEGER NOT NULL,
@@ -339,6 +354,7 @@ MIGRATIONS = [
     # Ledgerwright 0.5.1+: time out in the world (not resting, not AFK) and the money earned there vs at the market
     ("addon_sessions", "field_seconds", "INTEGER"), ("addon_sessions", "field_money", "INTEGER"),
     ("addon_sessions", "market_money", "INTEGER"),   # quantity when posted (a partly sold listing shrinks)
+    ("addon_sessions", "own_money", "INTEGER"),      # moved from (+) or to (-) your own characters: not made or lost
     # Ledgerwright 0.8.0+: the zone of each loot window and minute (best gathering zone per character)
     ("addon_loot", "zone", "TEXT"), ("addon_minutes", "zone", "TEXT"), ("addon_minutes", "dungeon", "INTEGER DEFAULT 0"),
     # Ledgerwright 0.13+: the mob a loot window came from (one kind of mob in it), and item_id -1 rows = corpses looted
@@ -360,6 +376,14 @@ MIGRATIONS = [
 def connect(path: str | Path) -> sqlite3.Connection:
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(str(path))
+    try:
+        return _set_up(con)
+    except BaseException:
+        con.close()   # (left open, Windows wouldn't let a damaged file be moved aside for its backup)
+        raise
+
+
+def _set_up(con: sqlite3.Connection) -> sqlite3.Connection:
     con.execute("PRAGMA foreign_keys = ON")
     con.executescript(SCHEMA)
     # 2026-11-22 review: learn_places was keyed on the NPC or object (one place each); it keeps the last few now. It's the
@@ -374,6 +398,48 @@ def connect(path: str | Path) -> sqlite3.Connection:
             con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
     con.commit()
     return con
+
+
+KEEP_ALL_DAYS = 30
+
+
+def thin_history(con, now: float | None = None, seconds: float = 10.0) -> dict:
+    """Your AH scans (addon_scans) and what your characters held (inventory_snapshots): every row of the last
+    KEEP_ALL_DAYS days, and before that one a day (each item's last price of the day; each character's last look of the
+    day, whole). They grew by 100 to 300 MB a year of daily play (2026-12-22). What reads older rows gets the same from
+    this: the addon's scans list takes the newest, a share upload what's new since the last, and day-to-day changes in
+    what you held add up the same. A day at a time, each its own transaction, for `seconds` at most: the next run goes
+    on from there. Returns the rows removed {"scans", "inventory"}"""
+    now = time.time() if now is None else now
+    off = int(dt.datetime.fromtimestamp(now).astimezone().utcoffset().total_seconds())   # (local days, as analytics)
+    cut = (int(now) + off) // 86400 - KEEP_ALL_DAYS
+    end, out = time.monotonic() + seconds, {"scans": 0, "inventory": 0}
+    con.commit()
+
+    def walk(name: str, kind: str, first_sql: str, delete_sql: str, key: tuple):
+        row = con.execute("SELECT day FROM thinned WHERE name = ?", (name,)).fetchone()
+        done = row[0] if row else -1
+        while time.monotonic() < end:
+            first = con.execute(first_sql, (*key, (done + 1) * 86400 - off)).fetchone()[0]
+            if first is None or (first + off) // 86400 >= cut:
+                return
+            done = (first + off) // 86400
+            span = (*key, done * 86400 - off, (done + 1) * 86400 - off)
+            out[kind] += con.execute(delete_sql, span + span).rowcount
+            con.execute("INSERT OR REPLACE INTO thinned VALUES (?, ?)", (name, done))
+            con.commit()
+
+    walk("scans", "scans", "SELECT MIN(t) FROM addon_scans WHERE t >= ?",
+         # (one number a row: SQLite compared a pair against the whole list, 0.2 s a day of scans)
+         "DELETE FROM addon_scans WHERE t >= ? AND t < ? AND t * 10000000 + item_id NOT IN "
+         "(SELECT MAX(t) * 10000000 + item_id FROM addon_scans WHERE t >= ? AND t < ? GROUP BY item_id, ruleset)", ())
+    for (who,) in con.execute("SELECT DISTINCT character FROM inventory_snapshots").fetchall():
+        walk("inventory:" + who, "inventory",
+             "SELECT MIN(observed_at) FROM inventory_snapshots WHERE character = ? AND observed_at >= ?",
+             "DELETE FROM inventory_snapshots WHERE character = ? AND observed_at >= ? AND observed_at < ? AND observed_at < "
+             "(SELECT MAX(observed_at) FROM inventory_snapshots WHERE character = ? AND observed_at >= ? AND observed_at < ?)",
+             (who,))
+    return out
 
 
 def connect_ro(path: str | Path, timeout: float | None = None, immutable: bool = False) -> sqlite3.Connection:

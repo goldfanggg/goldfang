@@ -126,6 +126,19 @@ def current(ns):
     return [(x.title, x.sub) for x in s.values()]
 
 
+def test_the_guide_page_keeps_its_zones_while_the_list_is_worked_out_again():
+    # 2026-12-24, the play review: a death (or a flight path learned, a stop done) has the steps worked out again a frame
+    # at a time, and the page asked meanwhile had lost "The route" and the zone's steps
+    L, ns = boot()
+    page = lambda: [str(i.header or i.title) for i in ns.GuideItems().values()]
+    before = page()
+    assert any(t.startswith("The route") for t in before)
+    ns.GuideRedo()
+    assert ns.GuideRefreshBusy() and page() == before
+    settle(ns)
+    assert page() == before
+
+
 def test_the_current_step_follows_your_quest_log():
     L, ns = boot()
     steps = current(ns)
@@ -379,6 +392,31 @@ def test_a_zone_over_the_sea_with_a_quest_or_two_open_waits_for_the_routes_next_
     ns.WorldReset()
     ns.GuideInvalidate()
     assert ns.GuideSteps(2)[1].title == "Accept Over the Sea"
+
+
+def test_a_zone_over_the_sea_youve_outgrown_waits_too():
+    # 2026-12-23, the advice review: an undead of 14 in Orgrimmar who starts the guide there was sent by zeppelin to
+    # Tirisfal's quests of 8 to 12, never begun, with 22 open in the Barrens next door
+    def first(lvl, log=""):
+        behind = {q: _q(f"Behind {q}", lvl, 10) for q in range(700, 704)}
+        here = {q: _q(f"This Side {q}", 25, 11, zone=17) for q in range(711, 720)}
+        steps = ("z400 " + " ".join(f"a{q} t{q}" for q in behind) + " z17 " + " ".join(f"a{q} t{q}" for q in here))
+        db = dict(DB, quests={**DB["quests"], **behind, **here}, maps={400: 1441, 17: 1413, 14: 1411},
+                  zones={**DB["zones"], 14: "Durotar"}, steps={"H": steps})
+        L, ns = load_addon(DATA, setup=OPP_SETUP + SETUP)
+        L.eval("loadstring")(QD.render(db, 0), "@Quests.lua")("Goldfang", ns)
+        L.execute("MOCK.fire('ADDON_LOADED', 'Goldfang')")
+        asked(L, ns)
+        L.execute("MOCK.fire('PLAYER_LOGIN')")
+        L.execute("MOCK.lvl = 25; C_Map.GetBestMapForUnit = function() return 1411 end; "
+                  "C_Map.GetWorldPosFromMapPos = function(map, v) return map == 1441 and 2 or 1, "
+                  "{ x = (1 - v.y) * 1000, y = (1 - v.x) * 1000 } end; " + log)
+        ns.WorldReset()
+        ns.GuideInvalidate()
+        return ns.GuideSteps(2)[1].why
+    assert "this side of the sea" in first(21) and "is for lower levels" in first(21)
+    assert "this side of the sea" not in first(23)                             # (still for you: the route's order)
+    assert "this side of the sea" not in first(21, "MOCK.log = { { id = 700, title = 'Behind 700', complete = true, objs = {} } }")
 
 
 # ---------------------------------------------------------------- 2026-11-17, the whole route: overlapping objectives
@@ -883,7 +921,7 @@ def test_the_reward_that_sells_for_most_is_marked_never_chosen():
     # a reward you can auction (bound when equipped) that the AH pays more for wins
     ns.prices = L.table_from({9003: "900,900,900,5,,,"})
     marks = list(ns.RewardMarks().values())
-    assert marks[2].value == 900 and marks[2].where == "AH" and marks[2].best
+    assert marks[2].value == 855 and marks[2].where == "AH" and marks[2].best
     ns.prices = L.table_from({9002: "5000,5000,5000,5,,,"})                 # bound on pickup: no auction for it
     assert list(ns.RewardMarks().values())[1].where == "vendor"
 
@@ -1469,7 +1507,7 @@ def test_flight_paths_learned_then_flown_and_the_hearth_when_home_is_near():
     ns.GuideInvalidate()
     first = ns.GuideSteps(3)[1]
     # (the why: each way's time, the flight first; 2026-12-05, the travel clock)
-    assert first.title.startswith("Fly to The Barrens") and first.why.startswith("Fly ~") and " · walk ~" in first.why
+    assert first.title.startswith("Fly to The Barrens") and first.why.startswith("Fly ~") and " · or walk ~" in first.why
     # named by its flight point when the game gives one, and marked on the flight map (2026-12-05 in game, the owner:
     # "This says fly to the barrens but there are multiple paths"; "other addons highlight ... the right point")
     to = first.special.to
@@ -1904,6 +1942,19 @@ def test_a_reputation_plan_puts_its_quests_first():
     assert ns.RepPlanned() is None
 
 
+def test_a_reputation_counts_only_quests_your_class_and_race_can_take():
+    quests = {**DB["quests"], 170: _q("Anyone's", 25, 10), 171: _q("Warlocks'", 25, 10), 172: _q("Undead's", 25, 10),
+              173: _q("Later Part", 25, 10, pre=[170])}
+    quests[171]["cls"], quests[172]["races"] = 256, 16                              # warlock; Undead
+    db = dict(DB, quests=quests, maps={400: 1441, 17: 1413}, reps={"H": {576: "170:100,171x:100,172x:100,173:100"}})
+    L, ns = load_addon(DATA, setup=OPP_SETUP + SETUP)
+    L.eval("loadstring")(QD.render(db, 0), "@Quests.lua")("Goldfang", ns)
+    L.execute("UnitClass = function() return 'Warrior', 'WARRIOR', 1 end; UnitRace = function() return 'Orc', 'Orc', 2 end")
+    L.execute("MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')")
+    row = next(i for i in ns.RepItems().values() if i.title == "Timbermaw Hold")
+    assert "2 quests left · 200 reputation" in row.sub
+
+
 def test_professions_say_when_a_rank_is_due_and_where_to_gather():
     db = dict(DB, maps={400: 1441, 17: 1413}, steps={"H": "z400 a100 c100 t100"},
               nodes={"Copper Vein": "M:1|400:120:30,40;17:80:50,50", "Tin Vein": "M:65|17:200:60,60"})
@@ -2194,6 +2245,10 @@ def test_a_farm_stop_lasts_about_an_hour_and_one_a_day_at_60():
     L.execute("MOCK.lvl = 60")
     f = ns.FarmDue(60, True)
     assert f and f.title == "Farm Whirlwind Shredder for your mount (about an hour)"
+    # (its shortfall is the Gold tab's, on a character with no pace measured yet too: "~32g short" beside "~26g short", 2026-12-24)
+    L.eval("function(ns) local was = ns.MountProgress; ns.MountProgressWas = was; ns.MountProgress = function() local m = {} for k, v in pairs(was()) do m[k] = v end m.plan, m.measured, m.level, m.short = true, false, 60, 260300 return m end end")(ns)
+    assert "~26g 03s short for your level 60 mount" in ns.FarmDue(60, True).why
+    L.execute("local ns = ...; ns.MountProgress = ns.MountProgressWas", ns)
     # at the spot: the clock starts
     L.execute("C_Map.GetBestMapForUnit = function() return 1441 end")
     ns.session.farmRun = None
@@ -2214,7 +2269,7 @@ def test_the_mount_line_takes_the_companions_figures_and_what_you_made_since():
     ns.session.startMoney = 1000000
     me = ns.PlayerName()
     L.eval("function(ns, me) ns.data.plan = ns.data.plan or {}; ns.data.plan.advice = { [me] = { goal = { goalLevel = 40, "
-           "target = 1340000, total = 1000000, projected = 1100000, short = 150000 } } } end")(ns, me)
+           "target = 1340000, total = 1000000, projected = 1190000, short = 150000 } } } end")(ns, me)
     L.execute("MOCK.lvl = 37; GetMoney = function() return 1100000 end")
     m = ns.MountProgress()
     assert m.have == 1100000 and m.short == 50000
@@ -2504,7 +2559,7 @@ def test_the_horde_takes_the_undercity_zeppelin_to_stranglethorn_when_its_quicke
     # lands at Grom'gol, both docks on the one continent, so the "another continent" dock step never offered it
     L, ns = _down_south(monkeypatch)
     first = ns.GuideSteps(3)[1]
-    assert first.title == "Take the zeppelin to Grom'gol" and first.why.startswith("Zeppelin ~4 min (to Grom'gol) · walk ~")
+    assert first.title == "Take the zeppelin to Grom'gol" and first.why.startswith("Zeppelin ~4 min (to Grom'gol) · or walk ~")
     assert first.where.area == 85
     # a step the walk gets to sooner: no zeppelin
     L, ns = _down_south(monkeypatch, stv_off=-300)
@@ -3130,3 +3185,111 @@ def test_an_item_started_quest_waits_for_the_quest_its_item_needs():
     assert QD.pre_lists(1148, {1: "Parts of the Swarm", 11: 5877, 34: 1147}, row) == ([], [1147])
     assert QD.pre_lists(1184, {1: "Parts of the Swarm"}, row) == ([], [1148])
     assert QD.pre_lists(1184, {34: 1148}, row) == ([], [1148])          # (not twice)
+
+
+def _failed_quest_boot():
+    L, ns = boot()
+    L.execute("table.insert(MOCK.log, { id = 100, title = 'Tarn', complete = false, objs = {{text='a: 0/1', finished=false}} })")
+    L.execute("MOCK.gametime = 100; MOCK.fire('QUEST_ACCEPTED', 1, 100); MOCK.fire('QUEST_LOG_UPDATE')")
+    return L, ns
+
+
+def test_skip_on_a_failed_quest_skips_it_until_undo_or_you_take_it_again():
+    # 2026-12-22, the product review: "Take X again" stayed on the arrow after Skip
+    L, ns = _failed_quest_boot()
+    L.execute("C_QuestLog.IsFailed = function(id) return id == 100 end")
+    redo = lambda: (ns.GuideInvalidate(), any(s.st.k == "redo" for s in ns.GuideSteps(3).values()))[1]
+    skipped = lambda: L.eval("function(ns) return rawget(ns.db.guideSkip[ns.PlayerName()], 100) ~= nil end")(ns)
+    assert redo()
+    ns.GuideSkip()
+    assert skipped() and not redo()
+    ns.GuideUnskip()
+    assert not skipped() and redo()                                     # (Undo: the step's back)
+    ns.GuideSkip()
+    L.execute("MOCK.log = {}; C_QuestLog.IsFailed = nil; MOCK.fire('QUEST_REMOVED', 100)")
+    assert skipped()                                                    # (abandoned: still not sent back to it)
+    L.execute("table.insert(MOCK.log, { id = 100, title = 'Tarn', complete = false, objs = {} })")
+    L.execute("MOCK.fire('QUEST_ACCEPTED', 1, 100)")
+    assert not skipped()                                                # (taken again: the guide's once more)
+
+
+def test_a_quest_that_fails_with_no_count_moved_runs_a_pass():
+    # 2026-12-22, the product review: standing still, the old objective stayed the step
+    L, ns = _failed_quest_boot()
+    def tick(a, b):
+        t = a
+        while t < b:
+            L.execute(f"MOCK.gametime = {t}")
+            ns.GuideTick(t)
+            t += 0.05
+    first = lambda: ns.GuidePlan().steps[1].st.k
+    tick(100, 105)
+    assert first() == "c"
+    L.execute("C_QuestLog.IsFailed = function(id) return id == 100 end; MOCK.fire('QUEST_LOG_UPDATE')")
+    tick(105, 110)
+    assert first() == "redo"
+
+
+def test_a_ghost_without_the_guide_is_told_the_spirit_healer_once():
+    L, ns = _svc_boot({"spirit": [11]})
+    ns.HasGuide = False
+    L.execute("UnitIsGhost = function() return true end; C_DeathInfo = { GetCorpseMapPosition = function() end }")
+    for _ in range(4):
+        ns.DeathCheck()
+    assert sum("Spirit Healer" in m for m in L.execute("return MOCK.chat").values()) == 1
+
+
+def test_dropped_professions_are_cleared_and_a_bank_and_the_languages():
+    L, ns = _svc_boot({})
+    L.execute("""MOCK.skills = { { 'Mining', false, false, 75, 0, 0, 75 } }
+      GetNumSkillLines = function() return #MOCK.skills end
+      GetSkillLineInfo = function(i) return unpack(MOCK.skills[i]) end
+      GetProfessions = function() end""")
+    ns.NoteProfessions()
+    key = ns.CharKey()
+    L.execute("MOCK.skills = {}")
+    ns.NoteProfessions()                       # (nothing read, perhaps not loaded: kept)
+    assert L.eval("GoldfangDB").profs[key].Mining is not None
+    ns.NoteProfessions(True)                   # (a skill change that left none: dropped)
+    assert L.eval("GoldfangDB").profs[key].Mining is None
+    L.execute("MOCK.skills = { { 'Mining', false, false, 75, 0, 0, 75 } }")
+    ns.TF = L.eval("function(s) return 'T:' .. s end")
+    assert "T:Train {1} {2} ({3}/{4})" in ns.ProfessionLine()
+    L.execute("GetInventoryItemDurability = function() return 30, 100 end; "
+              "C_Container.GetContainerNumFreeSlots = function() return 10 end")
+    ns.NearestService = L.eval("function() return { who = 'Smith' }, 20 end")
+    assert ns.RestockLine()[0].startswith("T:Repair")
+    ns.IsBank = L.eval("function() return true end")
+    assert ns.ProfessionLine() is None
+
+
+def test_a_choice_of_several_counts_them_all_and_the_ah_price_counts_after_the_cut():
+    L, ns = boot()
+    L.execute("""
+      MOCK.items = { [9001] = { sell = 100, bind = 1 }, [9002] = { sell = 400, bind = 1 }, [9003] = { sell = 97, bind = 2 } }
+      GetNumQuestChoices = function() return 3 end
+      GetQuestItemLink = function(kind, i) return '|Hitem:' .. (9000 + i) .. '::|h[x]|h' end
+      GetQuestItemInfo = function(kind, i) return 'x', 1, i == 1 and 5 or 1 end
+      GetItemInfo = function(link) local it = MOCK.items[tonumber(link:match('item:(%d+)'))]
+        return 'x', link, 2, 20, 18, 'Armor', 'Mail', 1, 'INVTYPE_CHEST', 0, it.sell, 4, 1, it.bind end""")
+    ns.prices = L.table_from({9003: "100,100,100,5,,,"})       # 100 on the AH leaves 95: the vendor's 97 is more
+    marks = list(ns.RewardMarks().values())
+    assert [m.value for m in marks] == [500, 400, 97] and marks[0].best
+    assert marks[2].where == "vendor"
+
+
+def test_the_dungeons_you_have_outgrown_come_last():
+    """2026-12-22, the product review: at 60 the page opened with 17 dungeons marked "past", and gave XP nobody at 60 gains"""
+    L, ns = load_addon(None)
+    L.execute("""local ns = ...; local list = {}
+      for i, r in ipairs({ { 12, 22 }, { 18, 28 }, { 30, 37 }, { 56, 60 }, { 58, 60 } }) do
+        list[i] = { id = i, name = "D" .. i, lo = r[1], hi = r[2], best = r[1], n = 3, xp = 1000, gold = 50, entrances = {} }
+      end
+      ns.DungeonList = function() return list end; ns.db = ns.db or {}; ns.DungeonPlanned = function() return ns.planned end""", ns)
+    names = lambda: [i.title for i in ns.DungeonItems().values() if i.title]   # noqa: E731
+    for level, want in ((12, "D1 D2 D3 D4 D5"), (30, "D3 D4 D5 D1 D2"), (60, "D4 D5 D1 D2 D3")):
+        L.execute(f"UnitLevel = function() return {level} end")
+        assert names() == want.split()
+        assert all(("XP" in i.sub) == (level < 60) for i in ns.DungeonItems().values() if i.title)
+    L.execute("local ns = ...; ns.planned = ns.DungeonList()[2]", ns)   # (one you planned is never put away)
+    assert names() == ["D2", "D4", "D5", "D1", "D3"]

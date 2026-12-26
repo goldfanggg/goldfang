@@ -21,7 +21,7 @@ def test_supply_says_who_from_your_professions():
     chars = {"Tarn Ember": {"Mining": {"rank": 134}}, "Lira Ember": {"Skinning": {"rank": 93}}}
     assert RP.supply_who("Mining", 125, "mines", "", chars) == "Tarn mines it"
     assert RP.supply_who("Mining", 175, "smelts", "Goblin Sapper and dense stones need it", chars) == \
-        "Tarn at Mining 175: Goblin Sapper and dense stones need it"
+        "Tarn from Mining 175: Goblin Sapper and dense stones need it"
     assert RP.supply_who("Skinning", 150, "skins", "", {}) == "Skinning 150"       # none of yours has it
     assert RP.supply_who(None, None, None, "drops at 50+", chars) == "drops at 50+"
 

@@ -61,8 +61,7 @@ def _field(con, addons, since: int, keep=None, cache=None) -> dict:
         loot = O._df(con, "SELECT t, item_id, qty FROM addon_loot WHERE character=? AND item_id > 0 AND t >= ?", (char, since))
         if not loot.empty:
             loot["value"] = [q * values.get(int(i), 0) for i, q in zip(loot["item_id"], loot["qty"])]
-            lv = loot.groupby("t", as_index=False)["value"].sum().sort_values("t")
-            lv = pd.merge_asof(lv, m[["t", "mode"]].rename(columns={"t": "bt"}), left_on="t", right_on="bt", direction="forward")
+            lv = ACT.in_minute(loot.groupby("t", as_index=False)["value"].sum(), m[["t", "mode"]])
             loot_by = lv.dropna(subset=["mode"]).groupby("mode")["value"].sum().to_dict()
         else:
             loot_by = {}
@@ -92,8 +91,7 @@ def spots(con, addons, since: int, keep=None, cache=None) -> list[dict]:
         if not loot.empty:
             loot["ah"] = [q * values[int(i)][0] if values.get(int(i), (0, False))[1] else 0 for i, q in zip(loot["item_id"], loot["qty"])]
             loot["vendor"] = [q * values[int(i)][0] if not values.get(int(i), (0, True))[1] else 0 for i, q in zip(loot["item_id"], loot["qty"])]
-            lv = loot.groupby("t", as_index=False)[["ah", "vendor"]].sum().sort_values("t")
-            lv = pd.merge_asof(lv, m[["t"]].rename(columns={"t": "bt"}), left_on="t", right_on="bt", direction="forward")
+            lv = ACT.in_minute(loot.groupby("t", as_index=False)[["ah", "vendor"]].sum(), m[["t"]])
             for bt, g in lv.dropna(subset=["bt"]).groupby("bt"):
                 by_minute[int(bt)] = (float(g["ah"].sum()), float(g["vendor"].sum()))
         w = m[(m["t"] >= since) & m["mode"].notna() & m["zone"].notna()]
@@ -122,33 +120,19 @@ def spots(con, addons, since: int, keep=None, cache=None) -> list[dict]:
 COSTED = {"ah_resale", "ah_crafted"}
 
 
-def _sale_costs(con, crafted: set, craft_cost: dict) -> dict:
-    """{(time, item_id): cost} for every AH sale: your purchases of that item first, oldest first (TSM's buys: the AH
-    and vendors), then the mats at today's prices if one of you crafts it. Sales of things you neither bought nor
-    crafted cost nothing (loot)."""
-    tx = A.tsm_transactions(con)
-    buys = tx["tsm_buys"]
-    lots = {}
-    if not buys.empty:
-        for b in buys.dropna(subset=["item_id"]).sort_values("time").itertuples():
-            lots.setdefault(int(b.item_id), []).append([int(b.time), int(b.quantity), float(b.price)])
+def _sale_costs(con, addons, crafted: set) -> dict:
+    """{(time, item_id): [cost, how many you neither bought nor crafted]} for every AH sale (analytics.realized_profit:
+    your purchases of that item first, oldest first, then the mats at today's prices if one of you crafts it)"""
+    try:
+        p = A.realized_profit(con, addons, crafted)
+    except Exception:  # noqa: BLE001  (no mat prices: the craft's cost stays unknown)
+        p = A.realized_profit(con)
     out = {}
-    sales = tx["tsm_sales"]
-    if sales.empty:
-        return out
-    for r in sales[sales["source"] == "Auction"].dropna(subset=["item_id"]).sort_values("time").itertuples():
-        iid, need, cost = int(r.item_id), int(r.quantity), 0.0
-        for lot in lots.get(iid, []):
-            if need <= 0:
-                break
-            if lot[0] <= r.time and lot[1] > 0:
-                take = min(lot[1], need)
-                cost += take * lot[2]
-                lot[1] -= take
-                need -= take
-        if need > 0 and iid in crafted and craft_cost.get(iid):
-            cost += need * craft_cost[iid]
-        out[(int(r.time), iid)] = out.get((int(r.time), iid), 0.0) + cost
+    for r in p.itertuples():
+        if pd.isna(r.item_id):
+            continue
+        c = out.setdefault((int(r.time), int(r.item_id)), [0.0, 0.0])
+        c[0], c[1] = c[0] + r.cost, c[1] + r.unknown_cost_qty
     return out
 
 
@@ -161,7 +145,7 @@ def _sales(con, addons, chars: dict, since: int, keep=None) -> dict:
     if s.empty:
         return out
     s = s[(s["time"] >= since) & s["item_id"].notna()]
-    if keep is not None and "player" in s:
+    if keep is not None and "player" in s and not s.empty:
         s = s[s["player"].map(keep)]
     resold = {}
     try:
@@ -193,18 +177,10 @@ def _sales(con, addons, chars: dict, since: int, keep=None) -> dict:
         for iid, t in b[(b["source"] == "Auction") & b["item_id"].notna()].groupby("item_id")["time"].min().items():
             if int(iid) not in reagents:
                 bought[int(iid)] = int(t)
-    craft_cost = {}
-    if addons and crafted:
-        try:
-            m = A.crafting_margins(con, addons)
-            mm = m[m["item_id"].isin(crafted)].dropna(subset=["cost"])
-            craft_cost = {int(k): float(v) for k, v in (mm["cost"] / mm["output_qty"]).groupby(mm["item_id"]).min().items()}
-        except Exception:  # noqa: BLE001  (no mat prices: the craft's cost stays unknown)
-            craft_cost = {}
-    costs = _sale_costs(con, crafted, craft_cost)
-    seen_cost = set()
+    costs = _sale_costs(con, addons, crafted)
     for r in s.itertuples():
-        iid, gold = int(r.item_id), float(r.price) * int(r.quantity)
+        iid, qty = int(r.item_id), int(r.quantity)
+        paid = costs.setdefault((int(r.time), iid), [0.0, qty])
         if r.source == "Vendor":
             key = "vendor"
         elif r.source != "Auction":
@@ -219,16 +195,22 @@ def _sales(con, addons, chars: dict, since: int, keep=None) -> dict:
             key = "ah_gathered"
         else:
             key = "ah_other"
-        o = out.setdefault(key, {"gold": 0.0, "n": 0})
-        o["gold"] += gold
-        o["n"] += int(r.quantity)
-        if key in COSTED:
-            k = (int(r.time), iid)
-            cost = costs.get(k, 0.0) if k not in seen_cost else 0.0
-            seen_cost.add(k)
-            o["takings"] = o.get("takings", 0.0) + gold
-            o["cost"] = o.get("cost", 0.0) + cost
-            o["gold"] -= cost
+        # more of it sold than you ever bought: the rest came from play (2026-12-22, "resold buys: 2 sold for 30c, cost 0c";
+        # in the same sale too: 1 bought and 20 looted, sold together, were 21 resold)
+        loot = min(qty, int(round(paid[1]))) if key == "ah_resale" else 0
+        paid[1] -= loot
+        for key, n in ((key, qty - loot), ("ah_gathered" if iid in gathered else "ah_other", loot)):
+            if n <= 0:
+                continue
+            o = out.setdefault(key, {"gold": 0.0, "n": 0})
+            gold = float(r.price) * n
+            o["gold"] += gold
+            o["n"] += n
+            if key in COSTED:
+                cost, paid[0] = paid[0], 0.0
+                o["takings"] = o.get("takings", 0.0) + gold
+                o["cost"] = o.get("cost", 0.0) + cost
+                o["gold"] -= cost
     return out
 
 
@@ -269,7 +251,7 @@ def week(con, addons: str | None, chars: dict, dep_rate: float, dep_min: int = 0
                         **({"takings": int(o.get("takings", 0)), "cost": int(o.get("cost", 0)), "profit": True} if key in COSTED else {})})
     sources.sort(key=lambda x: (bool(x.get("loot")), -x["gold"]))
 
-    res = O.flip_results(con, addons, dep_rate, dep_min, days=days)
+    res = O.flip_results(con, addons, dep_rate, dep_min, days=days, keep=keep)
     resale = []
     for src, v in sorted((res.get("by") or {}).items()):
         n = v.get("sold", 0)

@@ -1,10 +1,10 @@
-## Interface: 16001
+## Interface: 16001, 16002
 ## Title: Goldfang
-## Notes: Gold planner for WoW Forever: your next steps to a goal from questing, grinding, crafting and the AH; quest database, map pins and tracker; AH, mail and vendor panels (one click = one action). Works on its own; the optional Goldfang companion adds hourly AH data and your history. No automation, no network.
+## Notes: Gold planner for WoW Forever: your next steps to a goal from questing, grinding, crafting and the AH; quest database, map pins and tracker; AH, mail and vendor panels (one click = one action). Works on its own; the optional Goldfang companion adds your auction house's prices and your history. No automation, no network.
 ## Author: Vzi
 ## X-License: GPLv3
 ## X-Website: https://goldfang.gg
-## Version: 0.29.116
+## Version: 0.29.138
 ## X-Curse-Project-ID: 1863799
 ## X-Wago-ID: rNkg43Na
 ## Category-enUS: Auctions
@@ -40,6 +40,9 @@ Auctions.lua
 Outcomes.lua
 Accounting.lua
 Activity.lua
+Kills.lua
+Farm.lua
+CheckPrices.lua
 Plan.lua
 Today.lua
 Route.lua
@@ -47,6 +50,8 @@ Crafting.lua
 MarketView.lua
 Characters.lua
 Review.lua
+FarmPage.lua
+Owned.lua
 Settings.lua
 AddonOnly.lua
 Window.lua
@@ -57,6 +62,14 @@ Learn.lua
 Services.lua
 Professions.lua
 Rewards.lua
+Cooldowns.lua
+Holdings.lua
+Sales.lua
+Disenchant.lua
+SayPrice.lua
+# the Craftsman's Writs that pay (WritData.lua is generated: wowgold/writs.py)
+WritData.lua
+Writs.lua
 Pace.lua
 Details.lua
 MinimapButton.lua

@@ -117,11 +117,12 @@ def test_mount_level_and_speed():
 
 
 def test_flight_speed_and_takeoff():
-    """A flight: 30 yards a second, and 20 s for the takeoff and landing. routetime.FLY_YPS, FLY_SECS (the
+    """A flight the game's chart hasn't: 23 yards of straight line a second (30 till 2026-12-24: a flight's path, 32 yards
+    a second, is 1.4 times its line), and 20 s for the takeoff and landing. routetime.FLY_YPS, FLY_SECS (the
     play-through's FLY_YPS, FLY_SECS are them), journey.FLY_PCT and FLY_WAIT, and Travel.lua's FLY and FLY_OVER."""
-    assert lua_const(TRAVEL, "FLY") == RT.FLY_YPS == PT.FLY_YPS == 30
+    assert lua_const(TRAVEL, "FLY") == RT.FLY_YPS == PT.FLY_YPS == 23
     assert lua_const(TRAVEL, "FLY_OVER") == RT.FLY_SECS == PT.FLY_SECS == J.FLY_WAIT == 20
-    assert J.FLY_PCT == 36000.0 / 100 / 30 == RT.CONTINENT_YARDS / 100 / RT.FLY_YPS
+    assert J.FLY_PCT == 36000.0 / 100 / 23 == RT.CONTINENT_YARDS / 100 / RT.FLY_YPS
 
 
 def test_boat_crossing():
@@ -195,7 +196,12 @@ def test_docks_journey_and_travel_lua():
     assert rows
     for f in ("A", "H"):
         lua = {frozenset((zn[int(a)], zn[int(b)])) for side, a, b in rows if side in (f, "B")}
-        assert lua == {frozenset(p) for p in J.DOCKS[f]}, f
+        lua = {p for p in lua if len(p) == 2 and p <= set(J.GEO)}   # (within one zone, or to Zephras Isle, off its map)
+        # (a crossing on one continent is the journey's only where there's no way on foot: Teldrassil's. The Menethil
+        # ship's stop at Southshore isn't)
+        over = {p for p in lua if len({J.GEO[z][0] for z in p}) == 2}
+        assert over == {frozenset(p) for p in J.DOCKS[f]}, f
+        assert {frozenset(p) for p in J.FERRIES[f]} - {frozenset(("Darnassus", "Darkshore"))} <= lua - over, f
 
 
 def _flight_zones(f: str) -> set:

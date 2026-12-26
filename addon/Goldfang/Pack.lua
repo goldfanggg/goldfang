@@ -56,7 +56,15 @@ end
 -- kind: "data" (Data.lua's ns.data) | "prices" (Prices.lua's ns.prices, pricesAt, pricesSource, pricesFeed, pricesHouse)
 -- whose totals these are: "all characters" with one ruleset, else "your PvP characters" (2026-11-27: the companion
 -- counts each ruleset's characters only: its goal gold, Stats and the week's review)
-function ns.CharactersLabel()
+-- (owner: the goal's character: with characters of the other faction, who can't mail it, "your Horde characters")
+function ns.CharactersLabel(owner)
+	local side = owner and ns.CharFaction(owner)
+	for who in pairs(side and ns.data and ns.data.copied and ns.data.copied.chars or {}) do
+		local s = ns.CharFaction(who)
+		if s and s ~= side and ns.SameRuleset(who) and not ns.Gone(who) then
+			return "your " .. ((side == "H" or side == "Horde") and "Horde" or "Alliance") .. " characters"
+		end
+	end
 	local rs = ns.Ruleset() or ns.dataRuleset or "Normal"
 	local plan = ns.data and ns.data.plan
 	local others = plan and plan.rulesets and next(plan.rulesets) ~= nil
@@ -85,6 +93,63 @@ function ns.PickRulesetSets()
 	for kind, sets in pairs(p) do
 		if chosen[kind] ~= now then apply(kind, now, sets[now]) end
 	end
+end
+
+-- An account with characters of both factions on one ruleset: the companion prices one auction house, and the other
+-- faction's characters can't buy or sell there. For them no flips and no deals from it (Snipe goes by the region's sale
+-- prices), and Today says whose prices these are (2026-12-22, the product review: a Human was told to buy a flip listed
+-- at the Horde's). At login, once the game says your side
+function ns.NoteOtherHouse()
+	local plan, me = ns.data and ns.data.plan, ns.Side and ns.Side()
+	if not (plan and plan.side and me) or plan.side == me then ns.otherHouse = nil return end
+	ns.otherHouse = plan.side == "H" and "Horde" or "Alliance"
+	plan.flips, plan.vendorFlips, plan.snipe = nil, nil, nil
+end
+-- Your own scans, by faction too: a ruleset's prices (ns.LiveTable) are of one auction house, the companion's plan's
+-- (else your highest character's side), and what a character of the other side sees goes under "Normal:A", which the
+-- companion leaves out (2026-12-22, the product review: each side's scan wrote over the other's prices, and was shared as
+-- its house's). At login, once this character is noted
+function ns.SettleHouse()
+	local db, rs, me = ns.db, ns.Ruleset() or "Normal", ns.Side()
+	ns.aside = nil
+	if not (db and me) then return end
+	local top, best = {}, me
+	for key, r in pairs(db.chars or {}) do
+		local name = type(key) == "string" and key:match("^(.-) %- ")
+		local side = type(r) == "table" and ({ Horde = "H", Alliance = "A" })[r.faction or ""]
+		if name and side and not ns.Gone(name) and ns.CharRuleset(name) == rs then
+			top[side] = math.max(top[side] or 0, tonumber(r.level) or 0)
+		end
+	end
+	db.ahSide = db.ahSide or { t = time() }   -- (t: a buy from before isn't told apart by side, ns.Bought)
+	local was, plan = db.ahSide[rs], ns.data and ns.data.plan
+	local H, A = top.H or -1, top.A or -1
+	if H ~= A then best = H > A and "H" or "A" elseif was then best = was end
+	if plan and plan.side and top[plan.side] then best = plan.side end
+	if was and was ~= best then
+		local sets = db.liveSets or {}
+		db.liveSets = sets
+		local old, new = rs .. ":" .. was, rs .. ":" .. best
+		if rs == "Normal" then sets[old], db.live = db.live, sets[new] else sets[old], sets[rs] = sets[rs], sets[new] end
+		sets[new] = nil
+		-- (and what you paid and what's been cheap there, by the keys of ns.HouseKey)
+		local base, b, c = rs == "Normal" and "" or rs .. ":", {}, db.snipeCheap or {}
+		for k, v in pairs(db.bought or {}) do
+			local id, plain = tostring(k):match("^" .. new .. ":(%d+)$"), tostring(k):match("^" .. base .. "(%d+)$")
+			k = id and base .. id or plain and old .. ":" .. plain or k
+			b[tonumber(k) or k] = v
+		end
+		c[old], c[rs], c[new] = c[rs], c[new], nil
+		db.bought, db.snipeCheap = b, c
+	end
+	db.ahSide[rs] = best
+	if best ~= me then ns.aside = ":" .. me end
+end
+-- the auction house you're at, as your scans are saved: the ruleset, and the side when it isn't the ruleset's own
+function ns.HouseKey() return (ns.Ruleset and ns.Ruleset() or "Normal") .. (ns.aside or "") end
+function ns.NoFlipsHere()
+	return "Goldfang's flips are listed at the " .. ns.otherHouse .. " auction house, where this character can't buy. " ..
+		"The Snipe tab looks through this one."
 end
 
 -- t[id] works as on a plain table (reads only); ns.Rows(t) goes through every row

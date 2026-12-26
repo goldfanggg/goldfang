@@ -79,7 +79,7 @@ def ours(url: str) -> bool:
 def _get(url: str, timeout=60) -> bytes:
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Cache-Control": "no-cache"})
     with net.urlopen(req, timeout=timeout) as r:
-        return r.read(MAX_SIZE + 1)
+        return net.read(r, MAX_SIZE)   # (a dropped connection is a ConnectionError, never short data: 2026-12-22)
 
 
 MANIFEST_DAYS = 90             # a manifest's life: each release (or --resign) signs a new one
@@ -187,7 +187,7 @@ def state_path(root: Path) -> Path:
 def save_state(root: Path, **kw) -> dict:
     p = state_path(root)
     try:
-        s = json.loads(p.read_text(encoding="utf-8"))
+        s = net.read_dict(p)
     except (OSError, ValueError):
         s = {}
     s.update(kw, at=int(time.time()))
@@ -198,6 +198,6 @@ def save_state(root: Path, **kw) -> dict:
 
 def load_state(root: Path) -> dict:
     try:
-        return json.loads(state_path(root).read_text(encoding="utf-8"))
+        return net.read_dict(state_path(root))
     except (OSError, ValueError):
         return {}

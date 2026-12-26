@@ -298,7 +298,6 @@ end
 -- place with an auctioneer of yours adds a stop there when your bags hold enough that sells on the AH (Bags.lua's
 -- BagsForAH, AH_STOP_MIN): the AH panel's Post tab has them when you open it. Done when the auction house closes.
 local function ahStopMin(level) return math.max(3000, (level or 1) * 500) end   -- 30s, or 5s a level (50s at 10, 2g 50s at 50)
-ns.AHStopMin = ahStopMin
 local function ahNeed()
 	if not (ns.MountMoney and ns.MountMoney() and ns.BagsForAH) then return false end
 	local _, total = ns.BagsForAH()
@@ -382,7 +381,7 @@ local function profWanted()
 				if profAsked()["learn:" .. g.name] then return nil end
 				return { prof = g.name, key = "learn:" .. g.name, title = "Learn " .. g.name,
 					why = string.format("for gold while you level: ~%s an hour of %s in the levels ahead",
-						ns.UI and ns.UI.PlainShort(g.gph) or tostring(g.gph), g.what or g.name:lower()) }
+						ns.MoneyAbout(g.gph), g.what or g.name:lower()) }
 			end
 		end
 	end
@@ -694,7 +693,10 @@ local function visitOrder(order, log, here, px, py, zoneKey)
 			end
 			if list[1].kind == "s" then
 				stop.what = list[1].t.special.title
-				list[1].t.special.why = head .. " · " .. (list[1].t.special.why or "")
+				-- (from its own words: the inn step's kept between passes, and "stop 1 of 7" went in front each time. 2026-12-23)
+				local sp = list[1].t.special
+				sp.why0 = sp.why0 or sp.why or ""
+				sp.why = head .. " · " .. sp.why0
 			end
 		end
 		stops[#stops + 1] = stop
@@ -760,7 +762,6 @@ function ns.VisitSkipProf()   -- (the trainer stop: not again for this rank or p
 end
 
 function ns.VisitReset() visit, info = nil, nil end   -- (tests)
-ns.VisitShortest = shortest   -- (tests)
 
 -- a stop's words for the Next box's list: "Hand in and accept at Gorn", "Accept 2 quests at Gorn", as the guide's own
 -- stops say it (GuideTalkText; 2026-12-07, the owner: the action first, then who)

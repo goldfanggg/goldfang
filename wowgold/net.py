@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import json
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -37,6 +38,10 @@ def read(resp, limit: int = MAX_READ) -> bytes:
     data = resp.read(limit + 1)
     if len(data) > limit:
         raise ValueError(f"answer too big (over {limit // 1_000_000} MB)")
+    # (http.client says nothing when a sized read is cut short: 2026-12-22, the product review)
+    left = getattr(resp, "length", None)
+    if isinstance(left, int) and left > 0:
+        raise ConnectionError(f"the connection dropped with {left} bytes to go")   # (tried again: bnet.Client.get)
     return data
 
 
@@ -46,4 +51,16 @@ def gunzip(data: bytes, limit: int = MAX_UNPACKED) -> bytes:
     out = d.decompress(data, limit + 1)
     if len(out) > limit or d.unconsumed_tail:
         raise ValueError(f"unpacked too big (over {limit // 1_000_000} MB)")
-    return out + d.flush()
+    out += d.flush()
+    if not d.eof:
+        raise ValueError("cut short")
+    return out
+
+
+def read_dict(path) -> dict:
+    """a small state file's fields. ValueError when it holds anything but a set of fields, as when it can't be read: the
+    callers start over from none (a list or a number there stopped the companion's window; 2026-12-22, the review)"""
+    got = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(got, dict):
+        raise ValueError(f"{path.name}: not a set of fields")
+    return got

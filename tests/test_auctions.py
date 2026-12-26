@@ -134,3 +134,21 @@ def test_mail_counts_from_goldfangs_mailbox_record_not_the_inventory_addons(con)
     inv = A.inventory_value(con, mailboxes=mb)
     got = {(r.character, r.location, int(r.item_id)): int(r.quantity) for r in inv.itertuples()}
     assert got == {("Bank Ember", "bags", BAR): 1, ("Bank Ember", "mail", BAR): 5, ("Tarn Ember", "mail", ORE): 4}
+
+
+def test_bags_arent_counted_on_every_change_after_leaving_the_auction_house():
+    L, ns = load_addon(DATA, setup=SETUP + """
+      MOCK.counted = 0
+      local slots = C_Container.GetContainerNumSlots
+      C_Container.GetContainerNumSlots = function(bag) MOCK.counted = MOCK.counted + 1; return slots(bag) end""")
+    L.execute("MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')")
+
+    def bag_change():
+        L.execute("MOCK.counted = 0; MOCK.fire('BAG_UPDATE_DELAYED')")
+        return L.eval("MOCK.counted")
+
+    never = bag_change()
+    L.execute("MOCK.fire('PLAYER_INTERACTION_MANAGER_FRAME_SHOW', 21)")
+    assert bag_change() > never
+    L.execute("MOCK.fire('PLAYER_INTERACTION_MANAGER_FRAME_HIDE', 21)")
+    assert bag_change() == never

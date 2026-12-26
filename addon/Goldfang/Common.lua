@@ -254,7 +254,6 @@ local function recordMapYards()
 		end
 	end
 end
-ns.RecordMapYards = recordMapYards   -- (tests)
 
 -- the area a UI map is: several share one (the Barrens' map is also Razorfen Kraul's entrance, 2026-11-17: a level 13
 -- at the Crossroads was sent to Thunder Bluff), so the one the guide's route has a leg on, else the lowest id
@@ -402,6 +401,81 @@ end
 -- (2026-12-08, the owner: "yes do both"): a Paladin's or Warlock's level 40 mount comes free from its class quest, so
 -- there's no mount money at 40; at 60 it's the class mount quest chain's cost, not the riding's (ns.ClassMountCost).
 -- what: the mount a class quest gives, for the words ("the Charger quest's costs").
+-- whether you can ride (2026-12-06: riding at 40 costs 100 g with the first mount, so not every 40 rides; the
+-- play-through and the route builder ride once the money covers it): from 40, once you've been seen mounted or the game
+-- says you know a riding spell (Apprentice Riding and up), kept per character in the travel store. Can't tell: on foot
+local RIDING_SPELLS = { 33388, 33389, 33391, 33392, 34090, 34091 }
+function ns.CanRide()
+	local lvl = UnitLevel and UnitLevel("player")
+	if type(lvl) ~= "number" or lvl < 40 then return false end
+	local who, all = ns.PlayerName and ns.PlayerName() or "?", ns.db and ns.db.travel
+	local t = all and all[who]
+	if t and t.rides then return true end
+	local yes = IsMounted and IsMounted() == true
+	for _, id in ipairs(RIDING_SPELLS) do yes = yes or IsPlayerSpell and IsPlayerSpell(id) == true end
+	if yes and ns.db then
+		ns.db.travel = all or {}
+		t = t or { fp = {}, nodes = {} }
+		ns.db.travel[who], t.rides = t, true
+	end
+	return yes or false
+end
+
+-- whether a character of yours has the epic mount's riding: the game says it knows the spell, or it's been seen riding at
+-- full speed (14 yards a second; a first mount does 11.2). Kept with CanRide's. (2026-12-24, the play review: the epic
+-- bought, 1,050g gone, and every screen asked for another 1,000g, for good)
+local EPIC_SPELLS, EPIC_SPEED = { 33391, 33392, 34090, 34091 }, 13.5
+function ns.HasEpic(who)
+	local me = ns.PlayerName and ns.PlayerName() or "?"
+	who = who or me
+	local t = ns.db and ns.db.travel and ns.db.travel[who]
+	if t and t.epic then return true end
+	local lvl = UnitLevel and UnitLevel("player")
+	if who ~= me or type(lvl) ~= "number" or lvl < 60 then return false end
+	local yes = false
+	for _, id in ipairs(EPIC_SPELLS) do yes = yes or IsPlayerSpell and IsPlayerSpell(id) == true end
+	if not yes and IsMounted and IsMounted() == true and not (UnitOnTaxi and UnitOnTaxi("player")) and GetUnitSpeed then
+		local ok, s = pcall(GetUnitSpeed, "player")
+		yes = ok and type(s) == "number" and not (issecretvalue and issecretvalue(s)) and s >= EPIC_SPEED
+	end
+	if yes and ns.db then
+		ns.db.travel = ns.db.travel or {}
+		t = t or { fp = {}, nodes = {} }
+		ns.db.travel[who], t.epic, t.rides = t, true, true
+	end
+	return yes
+end
+-- a goal for a mount its owner has bought: reached, whatever gold is left
+function ns.GoalBought(g, me)
+	-- (an item saved for: one more of it than you had then, ns.SaveFor. The companion's goal is known by its name)
+	local own = ns.MyGoal and ns.MyGoal()
+	if own and own.item and type(g) == "table" and g.name == own.name then return ns.HeldNow(own.item) > (own.had or 0) end
+	if type(g) ~= "table" or not (g.classQuest or tostring(g.name or ""):lower():find("mount", 1, true)) then return false end
+	if g.bought then return true end
+	local who = g.owner or me or (ns.PlayerName and ns.PlayerName())
+	if (g.goalLevel or 0) >= 60 then return ns.HasEpic(who) end
+	local t = ns.db and ns.db.travel and ns.db.travel[who]
+	return g.goalLevel == 40 and (t and t.rides or who == (ns.PlayerName and ns.PlayerName()) and ns.CanRide()) or false
+end
+
+-- 40 or over and still on foot: riding comes before the epic mount (2026-12-23, the advice review: a 40 with 60g was
+-- told to save 1,046g for 60, never that 100g now buys the mount that makes the next twenty levels quicker). What it
+-- costs and where your race learns it (a riding guide for Forever, 2026-12-23: by race id); nil once you ride, or when a class quest gives it
+local RIDING_AT = { [1] = "Elwynn Forest 84.3, 64.9", [2] = "Orgrimmar 69.3, 13.2", [3] = "Dun Morogh 63.7, 50.1", [4] = "Darnassus 38.2, 15.9",
+	[5] = "Tirisfal Glades 60.2, 52.5", [6] = "Mulgore 46.8, 61.9", [7] = "Dun Morogh 49.1, 48.2", [8] = "Durotar 55.3, 75.5" }
+function ns.RidingDue()
+	local lvl = UnitLevel and UnitLevel("player") or 1
+	-- (one at 60 rides, near enough always: not seen mounted yet, it isn't told to buy riding)
+	if lvl < 40 or lvl >= 60 or ns.ClassQuestRides(40) or ns.CanRide() then return nil end
+	local m = ns.MountTargets()[1]
+	return m and m.level == 40 and m.gold or 1000000, RIDING_AT[UnitRace and select(3, UnitRace("player")) or 0]
+end
+
+function ns.RidingWhere()
+	local at = RIDING_AT[UnitRace and select(3, UnitRace("player")) or 0]
+	return at and "the riding trainer is at " .. at or "see your riding trainer"
+end
+
 function ns.MountTargets()
 	local g = ns.GoalSetting and ns.GoalSetting() or {}
 	local out = {}

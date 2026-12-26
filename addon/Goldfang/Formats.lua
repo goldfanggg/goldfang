@@ -18,8 +18,8 @@ local addonName, ns = ...
 ns.DATA_READS = {
 	data = { 1, 1 },     -- Data.lua
 	prices = { 1, 1 },   -- Prices.lua
-	quests = { 1, 1 },   -- Quests.lua
-	guide = { 1, 1 },    -- Goldfang_Guide/GuideData.lua
+	quests = { 1, 3 },   -- Quests.lua
+	guide = { 1, 2 },    -- Goldfang_Guide/GuideData.lua
 	status = { 1, 1 },   -- Status.lua
 }
 

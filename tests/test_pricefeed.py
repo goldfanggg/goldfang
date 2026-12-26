@@ -284,3 +284,19 @@ def test_an_unchanged_feed_isnt_downloaded_again(server, tmp_path, monkeypatch):
     os.utime(out, (old, old))
     PF.fetch("us", url, root)
     assert seen[-1][1] == 200 and PF.load("us", root)["houses"]
+
+
+def test_your_auction_house_is_named_only_on_a_clear_match(tmp_path):
+    """5 prices that match at least, and half as many again as the next house (2026-12-22: no test noticed either go)"""
+    con = connect(tmp_path / "p.sqlite")
+    now = int(time.time())
+
+    def ask(seen, *matches):
+        con.execute("DELETE FROM addon_live")
+        con.executemany("INSERT INTO addon_live (item_id, t, price) VALUES (?,?,?)", [(100 + i, now, 1000) for i in range(seen)])
+        houses = {str(110 + k): {"name": "Horde Auction House", "items": {str(100 + i): [1, 1000 if i < n else 5000] for i in range(seen)}}
+                  for k, n in enumerate(matches)}
+        return PF.detect(con, {"houses": houses})["house"]
+    assert ask(12, 5) == 110 and ask(12, 4) is None               # (one house: enough prices, or not)
+    assert ask(12, 6, 4) == 110 and ask(12, 6, 5) is None and ask(12, 4, 9) == 111
+    assert ask(12, 5, 0) == 110 and ask(12) is None and ask(0, 5) is None

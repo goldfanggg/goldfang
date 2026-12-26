@@ -51,7 +51,7 @@ def test_a_timed_plan_counts_what_you_make_and_says_whether_it_paid():
     f = card(L, ns)
     assert f is not None and "Your hour paid" in str(f.title.GetText(f.title))
     text = " ".join(str(x) for x in f.lines.values())
-    assert "in coin, " in text and "in loot and " in text and "in auction sales" in text, text
+    assert "in coin and " in text and "in loot." in text and "Your auctions brought in 4s 00c meanwhile, beside the plan." in text, text
     assert "You posted 1 auction, which pays as it sells. The plan put its posting, flips and crafts at about" in text, text
     assert str(f.line).startswith("My hour with Goldfang: the plan said") and str(f.line).endswith("goldfang.gg")
     runs = L.execute("return GoldfangDB.hourRuns")
@@ -61,6 +61,8 @@ def test_a_timed_plan_counts_what_you_make_and_says_whether_it_paid():
     L.execute("local ns = ...; ns.FunCardShown():Hide(); MOCK.lootNow = 0; GoldfangDB.outcomes = {}; MOCK.chat = {}", ns)
     ns.HourStart(60)
     ns.OnFieldMoney(100)
+    # (6g of auctions posted before it don't make it pay: 2026-12-22, the product review)
+    L.execute("local ns = ...; GoldfangDB.outcomes = { { t = MOCK.now + 60, c = ns.CharKey(), r = 'sold', m = 60000 } }", ns)
     later(L, 1200)
     items = L.eval("{}")
     ns.HourRows(items, ns.HourPlan(60))
@@ -85,7 +87,6 @@ def test_a_run_too_short_isnt_counted_and_one_at_logout_shows_at_the_next_login(
     ns.OnFieldMoney(5000)
     later(L, 1500)
     L.execute("MOCK.fire('PLAYER_LOGOUT')")
-    assert L.execute("return GoldfangDB.hourRun") is None and L.execute("return GoldfangDB.hourShow") is not None
     assert card(L, ns) is None
     L.execute("MOCK.chat = {}; MOCK.fire('PLAYER_ENTERING_WORLD', true, false)")
     f = card(L, ns)
@@ -230,3 +231,43 @@ def test_under_leveling_the_bounty_takes_a_spare_row_until_its_done():
     t = titles(L, ns)
     assert not any(x.startswith("Today's bounty") for x in t), t
     assert "Today's bounty: Sell 3 auctions (1/3)" in rows(L, ns)[-1].tip
+
+
+def test_your_pace_leaves_out_gold_moved_between_your_own_characters():
+    """2026-12-22, the product review: 90g mailed over from your bank read as 30g an hour"""
+    L, ns = boot()
+    L.execute("""local ns = ...
+      GoldfangDB.sessions = { { char = ns.CharKey(), start = MOCK.now - 20000, stop = MOCK.now - 9200,
+        startMoney = 10000, stopMoney = 940000, ownMoney = 900000 } }""", ns)
+    ns.GoldTabRowsReset()
+    assert ns.GoldPace().gph == 10000
+
+
+def test_a_reload_leaves_the_timed_plan_running_and_the_next_login_ends_it_where_you_left():
+    """2026-12-22, the product review: the game sends PLAYER_LOGOUT for a /reload too, and the run ended there"""
+    L, ns = boot()
+    L.execute(PLAN, ns)
+    ns.HourStart(60)
+    later(L, 600)
+    L.execute("MOCK.fire('PLAYER_LOGOUT'); MOCK.fire('PLAYER_ENTERING_WORLD', false, true)")
+    later(L, 600)
+    assert card(L, ns) is None and L.execute("return GoldfangDB.hourRun ~= nil and GoldfangDB.hourRun.made == nil")
+    L.execute("MOCK.fire('PLAYER_LOGOUT')")
+    later(L, 3 * 86400)                                             # (days later: the run ended at the logout)
+    L.execute("MOCK.fire('PLAYER_ENTERING_WORLD', true, false)")
+    assert L.execute("return GoldfangDB.hourRun") is None and card(L, ns) is not None
+    assert L.execute("return GoldfangDB.hourRuns[1].secs") == 1200
+
+
+def test_a_run_the_game_closed_on_ends_where_it_was_last_seen():
+    """2026-12-22, the second review: no logout after a crash, so the run ended at the next login, the time away in it"""
+    L, ns = boot()
+    L.execute(PLAN, ns)
+    ns.HourStart(60)
+    L.execute("""local ns = ...
+      ns.session.stop, ns.session.start = MOCK.now + 900, MOCK.now - 60
+      ns.session = nil""", ns)                                      # (as the next login closes a crashed session)
+    later(L, 86400)
+    L.execute("MOCK.fire('PLAYER_ENTERING_WORLD', true, false)")
+    ns.HourTick()
+    assert L.execute("return GoldfangDB.hourRuns[1].secs") == 900

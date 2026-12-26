@@ -319,14 +319,16 @@ function ns.GuideSteps(n)
 	end
 	-- the zone you're in has nothing left but quests held for a camp over you: those within HOLDS.release levels of being
 	-- clear of it, now, before the route moves on (their step says what's there)
-	if here and HOLDS.release >= 0 then
+	-- (and the zone you're on a flight or the hearth's trip to: ns.GuideTripFor)
+	local there = ns.GuideTripFor and ns.GuideTripFor() or here
+	if there and HOLDS.release >= 0 then
 		local any = false
-		for _, t in ipairs(todo) do if t.key == here then any = true; break end end
+		for _, t in ipairs(todo) do if t.key == there then any = true; break end end
 		if not any then
 			local keep = {}
 			for _, h in ipairs(held) do
 				-- (not one held for your deaths there: those mobs have already beaten you twice, 2026-12-08)
-				if h.key == here and h.lift - level <= HOLDS.release and not (h.camp and h.camp.died) then
+				if h.key == there and h.lift - level <= HOLDS.release and not (h.camp and h.camp.died) then
 					todo[#todo + 1] = { st = h.st, i = h.i, key = h.key, released = h }
 				else
 					keep[#keep + 1] = h
@@ -735,6 +737,11 @@ function ns.GuideSteps(n)
 		end
 		if not skipped[s.q] and (GS.InGuide(s.q) or handedInHere) and not (lvl and grey(lvl, level)) and ns.GuideCanTake(Q, level) then
 			local item = ns.ItemInfo(s.item) or "the item"
+			-- (in place of the route's own step for it, "Use ... to start ...": it was listed twice; 2026-12-22, a review)
+			for i = #order, 1, -1 do
+				local o = order[i]
+				if o.st and o.st.q == s.q and not o.special and GS.startItemStep(o.st, nil) then table.remove(order, i) end
+			end
 			table.insert(order, 1, { st = { k = "use", q = s.q }, key = "use", special = {
 				title = "Start " .. (Q and Q.name or "a quest") .. ": use " .. item,
 				sub = "in your bags: it starts the quest", why = "an item you've picked up starts this quest",
@@ -846,17 +853,24 @@ function ns.GuideSteps(n)
 			if t.replanned and #list == 0 then w = (w and (w .. " · ") or "") .. "the shortest way round from where you are" end
 			if t.placed == "handinHere" and #list == 0 then w = "ready to hand in, right here" end
 			if t.placed == "handinWay" and #list == 0 then w = "ready to hand in, on your way" end
-			if t.takeNear and #list == 0 then w = "right here: take it before you head out" end
+			if t.takeNear and #list == 0 then 
+				w = (t.takeCount or 1) > 1 and string.format("right here: the first of %d to take before you head out", t.takeCount)
+					or "right here: take it before you head out"
+			end
 			if t.campTake and #list == 0 then w = "take it first: its mobs are the ones you're about to fight" end
 			if t.held and t.heldWhy and #list == 0 then w = t.heldWhy end   -- (held first: why it was put first)
 			if t.hearthFirst and #list == 0 then w = t.hearthFirst end
 			if t.leaveFirst and #list == 0 then w = ns.GuideLeaveWords(t) end
 			-- (a hold lifted before the route moves on: HOLDS.release)
-			if t.released and t.released.camp then w = "last here, careful: " .. ns.DangerCampWords(t.released.camp) end
+			if t.released and t.released.camp and not (where and where.buy) then w = "last here, careful: " .. ns.DangerCampWords(t.released.camp) end
 			if t.visitHead then w = (#list == 0) and t.visitHead or ("then, " .. (t.visitHead:gsub("^In ", "in "))) end
 			-- (a gray quest's objectives, kept: why, 2026-12-08 in game, the owner: "why am I doing quests with mobs that give
 			-- no exp?")
 			if t.st.k == "c" and #list == 0 and ns.GuideLowWords then w = ns.GuideLowWords(t.st.q, level) or w end
+		end
+		-- (2026-12-23, the advice review: a paladin of 40 wasn't told which of the class quests was the mount)
+		if t.key == "class" and level >= 40 and level < 60 and t.st and GS.IsMountStep(t.st) then
+			w = (#list == 0 and "your class quest" or "then your class quest") .. ": it gives you your mount, free"
 		end
 		if t.catchUp then   -- (starting from here: CatchUp.lua)
 			w = (#list == 0) and "catching up: finish what you carry, nearest first, then the route" or "then, catching up"
@@ -917,6 +931,7 @@ function ns.GuideSteps(n)
 	cache = { n = n, list = list, nearby = nearby, todo = todo, legs = legs, chosen = chosen, best = best,
 		cls = { clsHere, clsAway, clsLater }, visit = order.visit, held = held, modes = modes }
 	GS.planId = (GS.planId or 0) + 1
+	if ns.GuideTripNote then ns.GuideTripNote(list[1], chosen.key, here) end
 	GS.Past60Now(list, level)   -- (where you'll be 60: the next pass leaves out what's handed in after it)
 	keptPass()
 	sayHeld(held, chosen)
@@ -1156,6 +1171,9 @@ function ns.GuideClassQuests()
 				if ns.QuestDone(a) then done = true end
 				if log[a] then inLog = true end
 				if now[a] then isNow = true end
+				-- (of a quest each giver has a copy of, the one you have or the guide's on: this page said Innkeeper Pala in
+				-- Thunder Bluff, the arrow Gennia Runetotem next door. 2026-12-24, the play review)
+				if a ~= q and (log[a] or now[a] and not log[q]) and ns.Quest(a) then q, Q = a, ns.Quest(a) end
 			end
 			out[#out + 1] = { q = q, name = Q and Q.name or ("Quest " .. q), lvl = lvl, from = from, done = done,
 				inLog = inLog, now = isNow, key = key }
@@ -1317,12 +1335,14 @@ function ns.GuideUnneeded(entries)
 			out[#out + 1] = { e = e, why = "you skipped it: the guide won't send you to it" }
 		elseif lvl and grey(lvl, level) and ns.GuidePath() ~= "all" then   -- (the completionist keeps them)
 			local ga = areaOf(e.complete and "t" or "c", e)
-			if not (ga and here and ga == here) then
+			if neededLater(level)[e.id] or GS.inClass[e.id] or sending()[e.id] then
+				-- (wherever it is, never one a quest to come needs, a class quest or one the guide sends you to: its giver
+				-- isn't on the route again once it's gray, so dropped it was gone, and what follows it too. 2026-12-22, a review)
+			elseif not (ga and here and ga == here) then
 				out[#out + 1] = { e = e, why = "gray: no XP left in it, and it's elsewhere" }
-			elseif not ns.ReadyToHandIn(e) and not neededLater(level)[e.id] and not GS.inClass[e.id] and not sending()[e.id]
-				and not ns.GuideLowPays(e.id, level) then
-				-- (on this map too, once the guide no longer sends you to it: its objectives aren't right here, LOW_NEAR;
-				-- never one a quest to come needs. 2026-11-27, the owner, as for the levelling route above)
+			elseif not ns.ReadyToHandIn(e) and not ns.GuideLowPays(e.id, level) then
+				-- (on this map too, once the guide no longer sends you to it: its objectives aren't right here, LOW_NEAR.
+				-- 2026-11-27, the owner, as for the levelling route above)
 				local w = ns.GuideWhere({ k = e.complete and "t" or "c", q = e.id }, e)   -- (where on it: how far you are)
 				local y = w and ns.ArrowBearing and ns.ArrowBearing(w)
 				if not (y and y <= LOW_NEAR) then
@@ -1351,7 +1371,8 @@ function ns.GuideUnneeded(entries)
 		end
 		local grey_, far, farAt = nil, nil, -1
 		for _, e in ipairs(entries) do
-			if not e.complete and not needed[e.id] and not GS.inPlan(e.id) then
+			-- (nor a class quest or one the guide sends you to, as above: 2026-12-22, a review)
+			if not e.complete and not needed[e.id] and not GS.inPlan(e.id) and not GS.inClass[e.id] and not sending()[e.id] then
 				local lvl = ns.QuestLevelOf(e.id) or e.level
 				if lvl and grey(lvl, level) then grey_ = grey_ or e end
 				local at = ns.GuideOrder and ns.GuideOrder(e.id) or math.huge
@@ -1426,7 +1447,7 @@ function ns.GuideItems()
 			" (no guide at 60 or on a bank character)" } }
 	end
 	local list = ns.GuideSteps(3)
-	local c = cache or {}
+	local c = cache or showing or {}   -- (a pass on its way: the last one's zones stay. 2026-12-24: after a death the page lost them)
 	local items = { { header = "Next" } }
 	for i, l in ipairs(list) do
 		-- (the why only when it says something, as the arrow's hover has it: the route's own order isn't news;
@@ -1529,11 +1550,12 @@ function ns.GuideItems()
 	for _, L in pairs(c.legs or {}) do zones[#zones + 1] = L end
 	table.sort(zones, function(a, b) return a.first < b.first end)
 	if #zones > 0 then
-		items[#items + 1] = { header = "The route  " .. GREY .. #zones .. (#zones == 1 and " zone|r" or " zones|r") }
+		items[#items + 1] = { header = "The route  " .. GREY .. #zones .. (#zones == 1 and " zone|r" or " zones|r"),
+			note = "the quests open to you now: more open as you level" }
 		for _, L in ipairs(zones) do
 			local mark = (chosen and L.key == chosen.key) and "now" or (c.best and L.key == c.best.key and "best") or nil
-			items[#items + 1] = { title = (ns.ZoneName(L.area) or "?"), sub = string.format("%d %s · %s", L.n, L.n == 1 and "quest" or "quests",
-				ns.UI and ns.UI.PlainShort(L.gold) or tostring(L.gold)), pill = mark, pillStyle = mark == "now" and "warn" or "good",
+			items[#items + 1] = { title = (ns.ZoneName(L.area) or "?"), sub = string.format("%d %s%s", L.n, L.n == 1 and "quest" or "quests",
+				L.gold > 0 and (" · " .. ns.UI.PlainShort(L.gold)) or ""), pill = mark, pillStyle = mark == "now" and "warn" or "good",
 				click = "Click: go there next.", onClick = function() ns.GuideFocus(L.area); refresh() end }
 		end
 	end
@@ -1563,6 +1585,15 @@ function ns.GuideHeld(all)
 	local out = {}
 	for _, h in ipairs(c and c.held or {}) do if all or h.key == key then out[#out + 1] = h end end
 	return #out > 0 and out or nil
+end
+
+-- the zones with quests open to you now, { [area] = true }, or nil before the guide's first pass (Writs.lua)
+function ns.GuideZonesLeft()
+	local c = cache or showing
+	if not (c and c.legs) then return nil end
+	local out = {}
+	for _, L in pairs(c.legs) do if L.area then out[L.area] = true end end
+	return out
 end
 
 -- the step right beside you that isn't next (nil if none): { st, title, sub, where, yards }
@@ -1619,7 +1650,11 @@ local function changedRest()
 	if ns.PartySend then ns.PartySend() end                          -- your group's Goldfang (Party.lua)
 	-- the Next box opened out into the window shows the guide too (2026-11-22 in game: three Training Weapons looted, the
 	-- window still said 2/6: only the folded box, hidden then, was redrawn)
-	if GoldfangDetailsFrame and GoldfangDetailsFrame:IsShown() and ns.RefreshPlan then pcall(ns.RefreshPlan) end   -- (Today shows the guide's step)
+	if GoldfangDetailsFrame and GoldfangDetailsFrame:IsShown() and ns.RefreshPlan then   -- (Today shows the guide's step)
+		ns.detailsKeep = true   -- (the gold plan as it is: Details.lua)
+		pcall(ns.RefreshPlan)
+		ns.detailsKeep = nil
+	end
 end
 changed = function()
 	changedBox()
@@ -1652,7 +1687,9 @@ local logSig
 local function logState()
 	local parts = {}
 	for _, e in ipairs(ns.QuestLogEntries and ns.QuestLogEntries() or {}) do
-		local p = tostring(e.id) .. (e.complete and "!" or ":")
+		-- (failed too: a quest failing with no count moved retitled the old step and ran no pass. 2026-12-22, the product
+		-- review)
+		local p = tostring(e.id) .. (e.complete and "!" or ":") .. (e.failed and "x" or "")
 		for _, o in ipairs(e.objectives or {}) do p = p .. (o.done and "1" or "0") end
 		parts[#parts + 1] = p
 	end
@@ -1734,7 +1771,10 @@ function ns.GuideRefreshLater()
 	-- one frame, 155-225 ms in Details > Speed: then a pass once it's over, as for any event)
 	if not cache and not showing then
 		if busy() then held = true; return end
-		ns.GuideInvalidate(true); ns.GuideChanged(); return
+		-- (a frame at a time then too, as after a login: GuideWarm. 2026-12-26)
+		ns.GuideInvalidate(true)
+		if not ns.GuideWarm() then ns.GuideChanged() end
+		return
 	end
 	-- (a pass on its way: finished, then another, not thrown away and begun again. Each MOVE_YARDS on the move and each
 	-- of the guide's events began one afresh, wasted work, 2026-12-12. GuideInvalidate still drops it at once)
@@ -1811,7 +1851,7 @@ function ns.GuidePassStep(ms)
 	if movedAgain then movedAgain = false; due = due or ((GetTime and GetTime() or 0)) end   -- (asked again meanwhile)
 	if not ok then
 		cache, holdAgain = nil, false
-		error(err)
+		error(err, 0)   -- (as it was said: this line's number put before it made it another error, reported again)
 	end
 	-- (the redraw it brings, the Next box, the arrow and the buttons, on the next frame: not on top of this frame's share of
 	-- the pass. 2026-12-05, the owner's profiler while questing in a camp: the two together were the guide's biggest

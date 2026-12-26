@@ -18,6 +18,7 @@ _TOKEN_RE = re.compile(
     (?P<ws>\s+|--\[\[.*?\]\]|--[^\n]*)
   | (?P<str>"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')
   | (?P<lstr>\[(?P<eq>=*)\[.*?\](?P=eq)\])
+  | (?P<nonfinite>(?:-(?:inf|nan)(?:\(ind\))?|nan\(ind\)|-?1\.\#(?:INF|IND|QNAN|SNAN))(?![A-Za-z_0-9.]))
   | (?P<num>-?(?:0[xX][0-9a-fA-F]+|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)(?![A-Za-z_0-9.]))
   | (?P<word>[A-Za-z_0-9][A-Za-z_0-9#.]*)
   | (?P<punct>[{}\[\]=,;])
@@ -30,6 +31,10 @@ _ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\", '"': '"', "'": "'", "\n
 
 class LuaParseError(ValueError):
     pass
+
+
+MAX_DEPTH = 200                          # tables inside tables (saved data nests a handful)
+_LONG_OPEN = re.compile(r"=*\[")         # after a "[": a long string's opening
 
 
 def _unescape(body: str) -> str:
@@ -64,6 +69,7 @@ class _Parser:
         self.pos = 0
         self.barewords = barewords
         self.raw_numbers = raw_numbers
+        self.depth = 0
 
     @staticmethod
     def _tokenize(text: str) -> list[tuple[str, str]]:
@@ -77,6 +83,10 @@ class _Parser:
                 raise LuaParseError(f"unexpected character {text[pos]!r} at offset {pos}")
             pos = m.end()
             kind = m.lastgroup
+            # an opening with no end is refused at once: tried again at each later one, it took quadratic time
+            v = m.group()
+            if (v == "[" and _LONG_OPEN.match(text, pos)) or (v.startswith("--[[") and not v.endswith("]]")):
+                raise LuaParseError(f"unterminated long bracket at offset {m.start()}")
             if kind == "ws":
                 continue
             if kind == "eq":
@@ -115,7 +125,11 @@ class _Parser:
             if re.fullmatch(r"-?\d+", v):
                 return int(v)
             return float(v)
+        if kind == "nonfinite":   # (inf and not-a-number, as the game writes them: no value)
+            return None
         if kind == "word":
+            if v in ("inf", "nan") and not self.barewords:
+                return None
             if v == "true":
                 return True
             if v == "false":
@@ -126,7 +140,12 @@ class _Parser:
                 return v
             raise LuaParseError(f"unexpected bareword {v!r}")
         if v == "{":
-            return self.table()
+            self.depth += 1
+            if self.depth > MAX_DEPTH:
+                raise LuaParseError(f"tables nested over {MAX_DEPTH} deep")
+            t = self.table()
+            self.depth -= 1
+            return t
         raise LuaParseError(f"unexpected token {v!r}")
 
     def table(self) -> dict | list:

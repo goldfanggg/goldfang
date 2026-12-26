@@ -20,28 +20,41 @@ local function routeItems(me)
 	local itemsW = ns.GoalItemsWords and ns.GoalItemsWords(n)
 	items[#items + 1] = { part = "goal", lead = "How you get to your goal: the gold, the levels and the quickest route there.", tiles = {
 		{ label = g.name or "Goal", value = P.goalWords(n),
-			tip = string.format("Your gold %s%s, %s.", ns.UI.PlainShort(n.gold), itemsW and (", " .. itemsW) or "", ns.CharactersLabel()) },
+			tip = string.format("Your gold %s%s, %s.", ns.UI.PlainShort(n.gold), itemsW and (", " .. itemsW) or "", ns.CharactersLabel(g.owner)) },
 		{ label = "Done", value = math.floor(n.pct * 100 + 0.5) .. "%", tip = "Counting the items you'd sell." },
-		{ label = "Play left", value = (g.route and g.route.hours) and string.format("~%d h", math.floor(g.route.hours + 0.5))
-			or (g.hours and g.hours > 0) and string.format("~%d h", math.floor(g.hours + 0.5)) or "-", tip = "Hours of play, not counting breaks." },
+		{ label = "Play left", value = (g.route and g.route.hours and ns.RouteMeasured(g)) and string.format("~%d h", math.floor(g.route.hours + 0.5))
+			or (g.hours and g.hours > 0) and string.format("~%d h", math.floor(g.hours + 0.5)) or "-",
+			tip = "Hours of play, not counting breaks. Goldfang works it out once it has timed some of your play." },
 	} }
 	items[#items + 1] = { progress = n.pct }
-	items[#items + 1] = { header = g.name or "Goal", part = "goal" }
+	-- (on foot past 40: riding first, as the Gold page and the Next box have it. 2026-12-23, the advice review: a 40 with
+	-- 60g read "Epic mount at 60: 6%" here and "60g of 100g" there)
+	local ride, rideAt = nil, nil
+	if me == ns.PlayerName() and (g.goalLevel or 0) > 40 then ride, rideAt = ns.RidingDue() end
+	if ride then
+		local have = GetMoney and GetMoney() or 0
+		items[#items + 1] = { header = "First: riding, at 40", part = "goal" }
+		items[#items + 1] = { title = have >= ride and "Buy riding and your mount now" or string.format("%s of %s", ns.UI.PlainShort(have), ns.UI.PlainShort(ride)),
+			sub = (rideAt and ("Riding trainer: " .. rideAt .. ". ") or "") .. "Every level after goes quicker with a mount, so it comes before the goal below.",
+			value = ns.UI.Coin(ride, true), pill = have >= ride and "now" or ns.UI.PlainShort(ride - have) .. " short", pillStyle = have >= ride and "good" or "warn",
+			icon = "Interface\\Icons\\Ability_Mount_Raptor" }
+	end
+	items[#items + 1] = { header = (g.name or "Goal") .. ((g.owner and g.owner ~= me) and (" (" .. g.owner .. ")") or ""), part = "goal" }
 	items[#items + 1] = { title = "Gold toward it", sub = string.format("Gold %s + goods you can sell %s, %s",
-		ns.UI.PlainShort(n.gold), ns.UI.PlainShort(n.goods), ns.CharactersLabel()), value = ns.UI.Coin(n.total, true),
+		ns.UI.PlainShort(n.gold), ns.UI.PlainShort(n.goods), ns.CharactersLabel(g.owner)), value = ns.UI.Coin(n.total, true),
 		pill = math.floor(n.pct * 100 + 0.5) .. "%", pillStyle = "warn", icon = "Interface\\Icons\\INV_Misc_Coin_01" }
 	if g.training and g.training > 0 then
-		items[#items + 1] = { title = "Target", sub = string.format("Mount %s + class spells %s%s", ns.UI.PlainShort(g.mount or 0),
+		items[#items + 1] = { title = "Target", sub = string.format("%s + class spells %s%s", (g.mount or 0) > 0 and ("Mount " .. ns.UI.PlainShort(g.mount)) or "The mount is free, from a class quest",
 			ns.UI.PlainShort(g.training), (g.trainingOptional or 0) > 0 and string.format(" (optional ones ~%s more)",
 			ns.UI.PlainShort(g.trainingOptional)) or ""), value = ns.UI.Coin(g.target, true), icon = "Interface\\Icons\\Ability_Mount_Raptor" }
 	end
 	if g.hours and g.hours > 0 then
-		items[#items + 1] = { title = string.format("Level %d to %d", g.level or 0, g.goalLevel or 0), sub = g.xpSource,
+		items[#items + 1] = { title = string.format("Level %d to %d", g.level or 0, g.goalLevel or 0), sub = "At your pace so far, everything you do: " .. (g.xpSource or "an estimate"),
 			pill = string.format("~%d h of play", math.floor(g.hours + 0.5)), pillStyle = "info", icon = "Interface\\Icons\\INV_Misc_Book_09",
 			tip = "Hours of play, not counting breaks" }
 	end
-	if g.route and g.route.segments and #g.route.segments > 0 then
-		items[#items + 1] = { header = "Route", part = "goal", note = string.format("~%d h of play, not counting breaks: the fewest from your data", math.floor((g.route.hours or 0) + 0.5)) }
+	if ns.RouteMeasured(g) then
+		items[#items + 1] = { header = "Route", part = "goal", note = string.format("~%d h of play if you do only this, not counting breaks: the fewest from your data", math.floor((g.route.hours or 0) + 0.5)) }
 		local rows = {}
 		for i, sgm in ipairs(g.route.segments) do
 			local label = sgm.label .. (sgm.skill and (" at Mining " .. sgm.skill) or "")
@@ -66,7 +79,7 @@ local function routeItems(me)
 			for _, i in ipairs(x.instances or {}) do
 				rows[#rows + 1] = { cells = { "   " .. i.zone, ns.UI.Coin(i.gph or 0, true) .. "/h", string.format("%d run%s", i.runs, i.runs == 1 and "" or "s") },
 					sort = { x.label .. " " .. i.zone, i.gph or 0, "" },
-					tip = { i.zone, string.format("%d run%s, %.1f h, %d XP an hour", i.runs, i.runs == 1 and "" or "s", i.hours, i.xph or 0) } }
+					tip = { i.zone, string.format("%d run%s, %.1f h, %s XP an hour", i.runs, i.runs == 1 and "" or "s", i.hours, ns.Commas(i.xph or 0)) } }
 			end
 		end
 		items[#items + 1] = { table = { cols = { { label = "Way of playing", w = 7 }, { label = "Gold an hour", w = 3, right = true },
@@ -106,7 +119,9 @@ function ns.QuestRouteItems(items, me)
 		return
 	end
 	local cal = qr.calibration
-	local note = "zones and guide sections near your level, most gold per level first"
+	-- (at 60 there are no more levels: "Silithus (60-60) | 71g 26s a level". 2026-12-24, the play review)
+	local top = (UnitLevel and UnitLevel("player") or 1) >= 60
+	local note = "zones and guide sections near your level, most gold " .. (top and "for the time first" or "per level first")
 	if cal and cal.hours and cal.hours > 0 and cal.factor and cal.factor ~= 1 then
 		-- 2026-11-14: quest + kill gold scaled by how the model did against what you earned in zones you've quested in
 		note = note .. string.format("; scaled x%.2f to match your %.1f h of questing", cal.factor, cal.hours)
@@ -147,7 +162,7 @@ function ns.QuestRouteItems(items, me)
 			s.quests, s.own or 0, ns.UI.Plain(ns.Money(s.perLevel or 0)), ns.UI.Plain(ns.Money(s.questGold or 0)),
 			ns.UI.Plain(ns.Money(s.rewardGold or 0)), ns.UI.Plain(ns.Money(s.killGold or 0)), s.kills or 0, qr.xph or "?")
 		items[#items + 1] = { title = string.format("%s (%d-%d)", s.name, s.lo, s.hi),
-			sub = string.format("%s a level · %d quests · %d kills", ns.UI.PlainShort(s.perLevel or 0), s.quests, s.kills or 0),
+			sub = (top and "" or ns.UI.PlainShort(s.perLevel or 0) .. " a level · ") .. string.format("%d quests · %d kills", s.quests, s.kills or 0),
 			value = s.gph and (ns.UI.Coin(s.gph, true) .. "/h") or nil, pill = SRC_PILL[s.source] or s.source,
 			pillStyle = s.source == "Zone" and "mute" or "info", dim = s.source == "Zone", icon = "Interface\\Icons\\INV_Misc_Note_01",
 			tip = tip }
@@ -261,7 +276,9 @@ end
 -- the farm's main drop on the AH: is everyone farming it?
 local function marketNote(m)
 	if not m then return "" end
-	local t = m.trend and string.format("%s %+d%%", name(m.item), math.floor(m.trend * 100 + 0.5)) or nil
+	-- ("Bristly Whisker +0%" said nothing: a real move only, in words. 2026-12-23, the advice review)
+	local pct = m.trend and math.floor(m.trend * 100 + 0.5) or 0
+	local t = (math.abs(pct) >= 5 or m.saturated and m.trend) and string.format("%s %s %d%%", name(m.item), pct < 0 and "down" or "up", math.abs(pct)) or nil
 	if m.saturated then
 		return " · |cffe0a040" .. (t or name(m.item)) .. (m.oversupplied and ", oversupplied" or "") .. "|r"
 	end
@@ -321,7 +338,7 @@ function ns.MobFarmItems(items, me)
 		-- (how busy each was; the gold an hour you made there is Review's, "Which spot pays best": 2026-12-11, the cross-check)
 		items[#items + 1] = { header = "How busy your zones are", note = "last 14 days, in your copy of each zone" }
 		for _, z in ipairs(mf.zones) do
-			local parts = { string.format("%.1f h", z.hours), string.format("%d XP/h", z.xph or 0) }
+			local parts = { string.format("%.1f h", z.hours), ns.Commas(z.xph or 0) .. " XP/h" }
 			if z.crowd then parts[#parts + 1] = string.format("%d%% tagged by others", math.floor(z.crowd * 100 + 0.5)) end
 			if z.density then parts[#parts + 1] = string.format("~%s mobs in view", z.density) end
 			if z.players then parts[#parts + 1] = string.format("~%s other players fighting nearby", z.players) end

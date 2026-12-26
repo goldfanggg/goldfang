@@ -49,6 +49,10 @@ def sword(aid, buyout, tl, bonus=None):
     return {"id": aid, "item": item, "quantity": 1, "buyout": buyout, "time_left": tl}
 
 
+# another item's listing that stays up: an answer with nothing in it isn't taken as a snapshot (bnet.doubt)
+LEFT = {"id": 99, "item": {"id": TIN}, "quantity": 1, "unit_price": 500, "time_left": "VERY_LONG"}
+
+
 def run(con, client, raw, n):
     for _ in range(n):
         bnet.snapshot_house(con, client, 1, raw)
@@ -110,7 +114,7 @@ def test_listings_kept_before_the_bounds_still_classify(tmp_path):
     con = connect(tmp_path / "db.sqlite")
     c = FakeClient()
     c.push(T, commodities=[ore(1, 5, 100, "SHORT"), ore(2, 4, 110, "LONG")])
-    c.push(T + H, commodities=[])
+    c.push(T + H, commodities=[LEFT])
     run(con, c, tmp_path / "raw", 1)
     con.execute("DELETE FROM ah_last_bounds")
     run(con, c, tmp_path / "raw", 1)
@@ -137,7 +141,7 @@ def test_backfill_fills_the_history_once_and_can_run_again(tmp_path):
     c = FakeClient()
     c.push(T, commodities=[ore(1, 5, 100, "SHORT"), ore(2, 4, 110, "LONG"), ore(3, 2, 130, "LONG")])
     c.push(T + H, commodities=[ore(3, 2, 130, "LONG")])
-    c.push(T + 2 * H, commodities=[])
+    c.push(T + 2 * H, commodities=[LEFT])
     run(con, c, tmp_path / "raw", 2)
     live = fates(con, ORE)
     for t in ("ah_item_fates", "ah_fate_snapshots", "ah_last_bounds"):
@@ -157,7 +161,7 @@ def test_the_api_ttl_prune_takes_the_realm_sales_with_the_snapshots(tmp_path):
     con = connect(tmp_path / "db.sqlite")
     c = FakeClient()
     c.push(T, commodities=[ore(2, 4, 110, "LONG")])
-    c.push(T + H, commodities=[])
+    c.push(T + H, commodities=[LEFT])
     run(con, c, tmp_path / "raw", 2)
     assert con.execute("SELECT COUNT(*) FROM ah_item_fates").fetchone()[0] > 0
     con.execute("UPDATE ah_snapshots SET fetched_at = 0")
@@ -269,7 +273,7 @@ def test_the_warning_reaches_the_tooltip_in_plain_words():
     prices = pd.DataFrame([{"item_id": 1274, "price": 40.0, "DBRegionSoldPerDay": 188.8, "listed_qty": 48.0, "mostly_expires": True},
                            {"item_id": 2589, "price": 10.0, "DBRegionSoldPerDay": 9000.0, "mostly_expires": False}])
     text = W.render_prices_lua(prices, {})
-    assert "1274=40,,,188.8,48,,,1" in text and "2589=10,,,9000\\n" in text
+    assert "1274=40,,,189,48,,,1" in text and "2589=10,,,9000\\n" in text
     data = W.render_data_lua({"generated": 1, "items": {732: {"p": 30, "s": 84.1, "xp": 1}, 2592: {"p": 50, "s": 9935.5}},
                               "names": {}, "plan": {}})
     L, ns = load_addon(data)
@@ -319,3 +323,54 @@ def test_each_version_of_an_item_gets_its_own_price_once_seen_enough(tmp_path):
     assert PF.vars_for({"houses": {}}, 114) == {}
     assert bnet.prune_api_data(con, now=T + 400 * 86400)["snapshots"] == 6
     assert con.execute("SELECT COUNT(*) FROM ah_variant_stats").fetchone()[0] == 0
+
+
+def listed(n, first=1):
+    return [ore(i, 20, 100, "VERY_LONG") for i in range(first, first + n)]
+
+
+def answers(tmp_path, *counts):
+    """one commodities answer an hour, of so many listings (None: cut off on the way); the connection and the notes"""
+    con = connect(tmp_path / "db.sqlite")
+    c = FakeClient()
+    notes = []
+    for h, n in enumerate(counts):
+        c.push(T + h * H, commodities=listed(n or 0))
+        if n is None:
+            real, c.get = c.get, lambda path, ns, real=c.get: (lambda s, b, hd: (s, b[:-9], hd))(*real(path, ns))
+        notes.append(bnet.snapshot_house(con, c, 1, tmp_path / "raw")["commodities"])
+        if n is None:
+            c.get = real
+        con.commit()
+    return con, notes
+
+
+def kept(con):
+    return (con.execute("SELECT COUNT(*) FROM ah_snapshots WHERE kind='commodities'").fetchone()[0],
+            con.execute("SELECT COUNT(*) FROM ah_last_listings WHERE kind='commodities'").fetchone()[0],
+            con.execute("SELECT COALESCE(SUM(gone_quantity), 0) FROM ah_item_stats").fetchone()[0],
+            con.execute("SELECT COALESCE(SUM(sold_quantity), 0) FROM ah_item_fates").fetchone()[0])
+
+
+@pytest.mark.parametrize("bad", [0, 3, 24, None])
+def test_an_empty_or_cut_short_answer_is_not_a_snapshot(tmp_path, bad):
+    con, notes = answers(tmp_path, 50, 50, bad, 50)
+    assert notes[2].startswith("skipped:")
+    assert kept(con) == (3, 50, 0, 0)          # nothing "sold", and the hour isn't counted
+    assert not (tmp_path / "raw" / f"house114_commodities_{T + 2 * H}.json.gz").exists()
+
+
+def test_a_market_that_really_emptied_is_taken_after_a_few_answers_that_agree(tmp_path):
+    con, notes = answers(tmp_path, 50, 5, 6, 4)
+    assert [n.startswith("skipped") for n in notes] == [False, True, True, False]
+    assert kept(con) == (2, 4, 0, 0)           # taken, and what went unseen isn't counted as sold
+
+
+def test_short_answers_that_disagree_or_repeat_confirm_nothing(tmp_path):
+    con, notes = answers(tmp_path, 100, 0, 40, 0, 40, 100)
+    assert [n.startswith("skipped") for n in notes] == [False, True, True, True, True, False]
+    assert kept(con)[:2] == (2, 100)
+    c = FakeClient()                           # the same answer asked for again counts once
+    for _ in range(4):
+        c.push(T + 9 * H)
+        assert bnet.snapshot_house(con, c, 1, tmp_path / "raw")["commodities"].startswith("skipped")

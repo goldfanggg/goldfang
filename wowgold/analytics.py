@@ -63,6 +63,7 @@ def load_house(ruleset: str = "Normal") -> int | None:
 _raids = event("raids")
 RAID_UNLOCK = dt.date.fromisoformat(_raids["date"]) if _raids else dt.date(2026, 12, 9)
 HOUSE_ID = load_house()
+HOUSE_SIDE = None   # the faction HOUSE_ID belongs to, "H" or "A", when it's known (pipeline._house_side)
 EVENTS = [(dt.date.fromisoformat(e["date"]), e["name"]) for e in load_events() if e.get("kind") == "raids"]
 
 
@@ -74,6 +75,18 @@ def money(c) -> str:
     c = abs(c)
     g, s, cc = c // 10000, (c // 100) % 100, c % 100
     return sign + (f"{g}g {s:02d}s {cc:02d}c" if g else f"{s}s {cc:02d}c" if s else f"{cc}c")
+
+
+def net_sale(price, vendor=0, lost=0) -> float:
+    """what one item brings in: the better of the AH after its cut (and the deposits it loses on the way to a sale: lost,
+    opportunities.unit_deposits_lost) and a vendor (no price: the vendor's)"""
+    ah = price * (1 - AH_CUT) - lost if price is not None and price == price else 0.0
+    return float(max(ah, vendor if vendor is not None and vendor == vendor else 0))
+
+
+def deposit(rate: float, dep_min: int, vendor_unit, qty: int) -> float:
+    """an auction's deposit (addon.deposit_model's rate and minimum)"""
+    return max(float(dep_min or 0), rate * (vendor_unit or 0) * qty)
 
 
 def _df(con, sql, params=()):
@@ -95,11 +108,11 @@ def run_cache():
     if getattr(_RUN, "entries", None) is not None:      # (inside one already: that one's)
         yield
         return
-    _RUN.entries = []
+    _RUN.entries, _RUN.saved = [], {}
     try:
         yield
     finally:
-        _RUN.entries = None
+        _RUN.entries = _RUN.saved = None
 
 
 def _same(a, b) -> bool:
@@ -123,6 +136,20 @@ def cached(name, con, deps: tuple, build):
     run[:] = [e for e in run if not (e[0] == name and e[1] is con and e[2] != state)]   # (the database moved on)
     run.append((name, con, state, deps, value))
     return value
+
+
+def saved_file(path) -> dict:
+    """a SavedVariables file read (luasv.load_savedvariables), once a run cache while it's the same on disk: one update
+    read the same megabyte 30 times, a third of its time (2026-12-22). Shared: read it, never change it"""
+    from .luasv import load_savedvariables
+    kept = getattr(_RUN, "saved", None)
+    if kept is None:
+        return load_savedvariables(path)
+    st = Path(path).stat()
+    key = (str(path), st.st_mtime_ns, st.st_size)
+    if key not in kept:
+        kept[key] = load_savedvariables(path)
+    return kept[key]
 
 
 def _local_day(ts: pd.Series) -> pd.Series:
@@ -155,6 +182,8 @@ NOT_SOLD_BY_VENDORS = {
 # what merchants in the game charge now where it differs from the recipe data (wowgold.vendorcheck, set each run from
 # your saved data): {item: copper a unit, no discount}. Blizzard changes vendor prices without notes (2026-12-07)
 VENDOR_SEEN: dict[int, int] = {}
+# what the vendors you've visited have (wowgold.vendorcheck.stock, set the same way): {npc: {t, all, items}}
+VENDOR_STOCK: dict[int, dict] = {}
 
 
 def vendor_prices(addons: str | None, seen_prices: bool = True) -> tuple[dict[int, int], dict[int, int]]:
@@ -170,6 +199,22 @@ def vendor_prices(addons: str | None, seen_prices: bool = True) -> tuple[dict[in
     return buy, sell
 
 
+def vendor_sells(con, addons: str | None = None) -> dict[int, int]:
+    """{item: what a vendor pays for one}, the one lookup for it: the recipe data (the installed SkillUpForever's, else
+    the companion's copy), then the item API's, then the quest data's. The API's alone is empty without Blizzard keys,
+    as most players are."""
+    _, data = vendor_prices(addons or "-")   # ("-": no AddOns folder here, so the companion's copy)
+    known: dict = {}
+    for sql in ("SELECT item, sell FROM classic_items WHERE sell > 0",
+                "SELECT item_id, sell_price FROM items WHERE status=200 AND sell_price > 0"):
+        try:
+            known.update((int(i), v) for i, v in con.execute(sql))
+        except sqlite3.OperationalError:   # (no quest data yet)
+            pass
+    known.update((i, v) for i, v in data.items() if v)
+    return known
+
+
 # ----------------------------------------------------------------------------- prices
 
 
@@ -177,6 +222,10 @@ RESET_CAP = 1.5
 
 
 # ---------------------------------------------------------------------------- without TSM (release plan section 5)
+# nothing of an item sold lately: what you hold of it is worth no more than this, or NO_SALE_VENDOR_X times its vendor
+# price (one asking price of 99,999g made 5 junk items worth 500,000g; a thin market's plausible price stays)
+NO_SALE_MAX = 100_000
+NO_SALE_VENDOR_X = 100
 OWN_DAYS = 7              # the window Goldfang's own sale estimates look at
 # the price feed for your house (wowgold.pricefeed; the pipeline sets it when you have no Battle.net API keys):
 # {item: [market, min, listed, auctions, sold a day, sale price, sale rate]} worked out from Blizzard's API by the author's
@@ -196,6 +245,7 @@ FEED_LOCKOUT: dict = {}
 # each version's price from the feed (pricefeed.vars_for: {item: {variant: {market, listed, seen}}}): an item with random
 # suffixes priced per suffix (2026-12-19)
 FEED_VARS: dict = {}
+FEED_FLIPS: dict = {}   # the house's flips from the price feed (pricefeed.flips_for): for a PC without listings of its own
 
 
 def feed_frame() -> pd.DataFrame:
@@ -218,6 +268,20 @@ USE_TSM = True            # pipeline sets it from wowgold.toml's tsm ("auto": wh
 # 9.5x the region's sold per day (cancels and reposts count), and their early share 1.8x the region's sale rate.
 OWN_SPD_SCALE = 9.5
 OWN_RATE_SCALE = 1.8
+
+
+# Those estimates' sale average is the usual asking price, and what seldom sells goes for less than it's listed at.
+# Measured 2026-12-23 on 7,800 items of a house with both figures: TSM's sale average over it is 0.41 (median) under 0.3
+# sold a day, 0.81 under 1, and 0.94 to 0.99 from there (left as it is).
+ASKED_SHARE = ((0.3, 0.41), (1.0, 0.81))
+
+
+def asked_share(spd: pd.Series) -> pd.Series:
+    """the share of its asking price an item that seldom sells really brings, by its region sales a day"""
+    spd, out = pd.to_numeric(spd, errors="coerce"), pd.Series(1.0, index=spd.index)
+    for under, share in reversed(ASKED_SHARE):
+        out = out.where(~(spd < under), share)
+    return out
 
 
 def own_market(con, days: int = OWN_DAYS) -> pd.DataFrame:
@@ -486,8 +550,9 @@ def _current_prices(con) -> pd.DataFrame:
             # And your house alongside it as TSM's region and your realm figures go (with_realm_sales)
             reg = pd.DataFrame([(int(i), *(list(v) + [None] * 3)[:3]) for i, v in FEED_REGION.items()],
                                columns=["item_id", "reg_spd", "reg_sale", "reg_rate"])
-            # (nothing of your house's at all: the region's alone, 2026-11-27, another ruleset whose house isn't found yet)
-            df = df.merge(reg, on="item_id", how="outer" if df.empty else "left")
+            # (no listing of your whole house: the region's for everything you haven't scanned. 2026-11-27, another ruleset
+            # whose house isn't found yet; 2026-12-22, a new player's, whose few scans left every other item without a price)
+            df = df.merge(reg, on="item_id", how="outer" if scanned else "left")
             for col, est in (("DBRegionSoldPerDay", "reg_spd"), ("DBRegionSaleAvg", "reg_sale"), ("DBRegionSaleRate", "reg_rate")):
                 df[col] = pd.to_numeric(df[col], errors="coerce").fillna(pd.to_numeric(df[est], errors="coerce"))
             df["sale_source"] = df["reg_spd"].notna().map({True: "goldfang_region", False: "goldfang"})
@@ -509,6 +574,7 @@ def _current_prices(con) -> pd.DataFrame:
                          ("DBMinBuyout", "api_min"), ("DBMarket", "api_market")):
             df[col] = pd.to_numeric(df[col], errors="coerce").fillna(pd.to_numeric(df[est], errors="coerce"))
         df = df.drop(columns=["own_spd", "own_sale", "own_rate"])
+        df["DBRegionSaleAvg"] = df["DBRegionSaleAvg"] * asked_share(df["DBRegionSoldPerDay"])
     # your realm's own sold per day, alongside the region's (with_realm_sales: plan_sold_per_day, mostly_expires)
     df = with_realm_sales(df, region, realm)
     # Robust price: median of what's listed now (the live AH market, TSM's realm min buyout) and what actually sells
@@ -524,6 +590,16 @@ def _current_prices(con) -> pd.DataFrame:
     # So the price never goes over RESET_CAP x what it sells for, where the item sells daily.
     sale = df["DBRegionSaleAvg"].where(df["DBRegionSoldPerDay"].fillna(0) >= 1)
     df["price"] = df["price"].where(sale.isna() | (df["price"] <= RESET_CAP * sale), RESET_CAP * sale)
+    # What buying costs today: the mean of the cheapest 15% listed on your AH now (api_market), else its cheapest
+    # listing, else the price. Not held to RESET_CAP: that's a value for what you hold or sell, and you can't buy under
+    # the cheapest listing (2026-12-20, the owner: Copper Bar valued at 2s 55c, 1.5 x its 1s 70c region sale, with 3s
+    # 45c the cheapest on the PvP AH, so the Buy tab's max skipped every mat of the crafts the plan said paid: "Why
+    # does this say to do this in the gold tab if it's not going to let me buy the mats?"; "yes switch the plan to
+    # today's AH prices"). Crafts and climbs cost what they buy at this (crafting_margins, profplan, the export)
+    # (your own scans' api_market is a 7-day median, not today's: the newest scan's cheapest first there)
+    now_cols = ["api_min", "api_market"] if scanned else ["api_market", "api_min"]
+    df["buy_price"] = (pd.to_numeric(df[now_cols[0]], errors="coerce").fillna(pd.to_numeric(df[now_cols[1]], errors="coerce"))
+                       .fillna(pd.to_numeric(df["DBMinBuyout"], errors="coerce")).fillna(df["price"]))
     df["price_source"] = df["api_market"].notna().map({True: "scan" if scanned else ("feed" if fed else "api+tsm")}).fillna(
         df["DBMarket"].notna().map({True: "tsm_realm"})).fillna("tsm_region")
     # Thin market: little trades (region-wide, or by your realm's figure where there's no region one), or almost
@@ -642,10 +718,13 @@ def crafting_margins(con, addons: str, characters: dict | None = None) -> pd.Dat
     prices = current_prices(con).set_index("item_id")
     from .goldmethods import capped_prices   # (a mat a vendor sells costs no more than that: Black Lotus at 50g)
     price = capped_prices(prices["price"].to_dict())
+    buy = capped_prices(prices["buy_price"].to_dict())   # (a mat costs what buying it costs today: _current_prices)
     thin = prices["thin_market"].to_dict()
     names = prices["name"].to_dict()
     sold_pd = prices["DBRegionSoldPerDay"].to_dict()
     rate = prices["DBRegionSaleRate"].to_dict()
+    from .opportunities import unit_deposits_lost
+    lost = unit_deposits_lost(con, addons, rate, vsell)
     learned, ranks = {}, {}
     for char, per in (characters or {}).items():
         for prof, info in per.items():
@@ -660,13 +739,19 @@ def crafting_margins(con, addons: str, characters: dict | None = None) -> pd.Dat
         out_item, out_qty = r["output"]
         cost, missing = 0.0, []
         for item, qty in r["reagents"]:
-            p = vbuy.get(item) or price.get(item)
+            p = vbuy.get(item) or buy.get(item)
             if p is None or (isinstance(p, float) and math.isnan(p)):
                 missing.append(item)
             else:
                 cost += p * qty
         sale = price.get(out_item)
-        revenue = sale * out_qty * (1 - AH_CUT) if sale is not None and not math.isnan(sale) else None
+        revenue, deposits = None, 0.0
+        if sale is not None and not math.isnan(sale):
+            # (the deposits of the auctions that run out first come off, down to what a vendor pays; 2026-12-22, the
+            # product review: a flip's profit had them off, a craft's not)
+            ah = sale * (1 - AH_CUT)
+            revenue = min(ah, net_sale(sale, vsell.get(out_item), lost(out_item))) * out_qty
+            deposits = ah * out_qty - revenue
         th = thresholds.get(spell)
         yellow = th[1] if isinstance(th, list) and len(th) > 1 else None
         orange = th[0] if isinstance(th, list) and th else None
@@ -682,12 +767,12 @@ def crafting_margins(con, addons: str, characters: dict | None = None) -> pd.Dat
         profit = (revenue - cost) if revenue is not None and not missing else None
         rows.append({"spell": spell, "profession": r["profession"], "item_id": out_item, "name": names.get(out_item),
                      "output_qty": out_qty, "cost": cost if not missing else None, "missing_prices": len(missing),
-                     "revenue_net": revenue, "profit": profit,
+                     "revenue_net": revenue, "profit": profit, "deposits_lost": deposits,
                      "margin": (profit / cost) if profit is not None and cost else None,
                      "region_sold_per_day": sold_pd.get(out_item), "region_sale_rate": rate.get(out_item),
                      "vendor_sell": vsell.get(out_item), "orange": orange, "yellow": yellow,
                      "required_skill": req, "learn_from": how, "recipe_item": recipe_item,
-                     "recipe_item_price": price.get(recipe_item) if recipe_item else None,
+                     "recipe_item_price": buy.get(recipe_item) if recipe_item else None,   # (what buying it costs today)
                      "thin_market": bool(thin.get(out_item, True)),
                      "learned_by": ", ".join(learned.get(spell, [])), "learnable_by": ", ".join(can_learn)})
     df = pd.DataFrame(rows)
@@ -699,13 +784,15 @@ def crafting_margins(con, addons: str, characters: dict | None = None) -> pd.Dat
 def crafting_margin_history(con, addons: str, days: int = 14) -> pd.DataFrame:
     """Daily profit per recipe from daily median prices (API history only)."""
     T, recipes = _skillup(addons)
-    vbuy, _ = vendor_prices(addons)
+    vbuy, vsell = vendor_prices(addons)
     d = daily_history(con)
     if d.empty:
         return pd.DataFrame(columns=["spell", "day", "profit"])
     cutoff = max(d["day"]) - dt.timedelta(days=days)
     d = d[d["day"] >= cutoff]
     piv = d.pivot_table(index="day", columns="item_id", values="market")
+    from .opportunities import unit_deposits_lost
+    lost = unit_deposits_lost(con, addons, current_prices(con).set_index("item_id")["DBRegionSaleRate"].to_dict(), vsell)
     rows = []
     for spell, r in recipes.items():
         if not r["output"] or r["output"][0] not in piv:
@@ -718,7 +805,8 @@ def crafting_margin_history(con, addons: str, days: int = 14) -> pd.DataFrame:
             sale = piv.at[day, out_item]
             cost = sum((vbuy.get(i) if i in vbuy else piv.at[day, i]) * q for i, q in r["reagents"])
             if pd.notna(sale) and pd.notna(cost):
-                rows.append({"spell": spell, "day": day, "profit": sale * out_qty * (1 - AH_CUT) - cost})
+                net = min(sale * (1 - AH_CUT), net_sale(sale, vsell.get(out_item), lost(out_item)))   # (as crafting_margins)
+                rows.append({"spell": spell, "day": day, "profit": net * out_qty - cost})
     return pd.DataFrame(rows)
 
 
@@ -737,7 +825,22 @@ def newly_profitable(history: pd.DataFrame, lookback: int = 3) -> set[int]:
 # ----------------------------------------------------------------------------- accounting
 
 
-def tsm_transactions(con, goldfang: bool = True) -> dict[str, pd.DataFrame]:
+def sale_takings(con, addons: str | None = None):
+    """f(item, qty, money) -> what a sold auction earned: its mail hands the deposit back with the takings, your own
+    money, not revenue (TSM's records are without it already)"""
+    model = []
+
+    def takings(iid, qty, money) -> float:
+        if not model:
+            from .addon import deposit_model
+            rate, low, _ = cached("deposit_model", con, (addons,), lambda: deposit_model(con, addons))
+            model.append((rate, low, vendor_sells(con, addons)))
+        rate, low, sells = model[0]
+        return max((money or 0) - deposit(rate, low, sells.get(iid), int(qty or 1)), 0)
+    return takings
+
+
+def tsm_transactions(con, goldfang: bool = True, addons: str | None = None) -> dict[str, pd.DataFrame]:
     """Your AH and vendor transactions, in TSM's accounting shape. TSM's records, then (2026-11-15, Goldfang's own
     accounting) Goldfang's for everything after TSM's last record: its purchases from any window, the auction results
     from your mailbox and vendor sales. While TSM is loaded it sees every purchase too, so only what comes after it
@@ -748,6 +851,7 @@ def tsm_transactions(con, goldfang: bool = True) -> dict[str, pd.DataFrame]:
                  if not q[t].empty and q[t]["time"].notna().any()]
         cutoff = max(times) if times else -1
         add = {"tsm_sales": [], "tsm_buys": [], "tsm_expired": [], "tsm_cancelled": []}
+        takings = sale_takings(con, addons)
         row = lambda ch, t, iid, qty, **kw: dict(realm="Goldfang", item=f"i:{iid}", stack_size=1, quantity=int(qty), player=ch,
                                                  time=int(t), dup_index=0, first_run=0, **kw)
         try:
@@ -760,7 +864,8 @@ def tsm_transactions(con, goldfang: bool = True) -> dict[str, pd.DataFrame]:
                     (cutoff,)):
                 qty = int(qty or 1)
                 if res == "sold" and money:
-                    add["tsm_sales"].append(row(ch, t, iid, qty, price=int(round(money / qty)), other_player=None, source="Auction"))
+                    add["tsm_sales"].append(row(ch, t, iid, qty, price=int(round(takings(iid, qty, money) / qty)),
+                                                 other_player=None, source="Auction"))
                 elif res in ("expired", "cancelled"):
                     add["tsm_" + res].append(row(ch, t, iid, qty))
             for ch, t, iid, qty, money in con.execute(
@@ -780,7 +885,7 @@ def tsm_transactions(con, goldfang: bool = True) -> dict[str, pd.DataFrame]:
 def realized_profit(con, addons: str | None = None, crafted_items: set[int] | None = None,
                     deposit_rate: float = DEPOSIT_RATE) -> pd.DataFrame:
     """Per AH/COD sale: net revenue minus cost basis (FIFO purchases > craft cost > none)."""
-    tx = tsm_transactions(con)
+    tx = tsm_transactions(con, addons=addons)
     sales = tx["tsm_sales"]
     if sales.empty:
         return pd.DataFrame()
@@ -791,33 +896,47 @@ def realized_profit(con, addons: str | None = None, crafted_items: set[int] | No
     lots: dict = {}
     for b in buys.itertuples():
         lots.setdefault(b.item_id, []).append([b.time, b.quantity, b.price])
-    craft = {}
+    craft, mats = {}, {}
     if addons and crafted_items:
         m = crafting_margins(con, addons)
         mm = m[m["item_id"].isin(crafted_items)].dropna(subset=["cost"])
-        craft = (mm["cost"] / mm["output_qty"]).groupby(mm["item_id"]).min().to_dict()
-    rows = []
-    for s in sales.sort_values("time").itertuples():
-        need, cost, basis = s.quantity, 0.0, []
-        for lot in lots.get(s.item_id, []):
-            if need == 0:
+        each = mm["cost"] / mm["output_qty"]
+        craft = each.groupby(mm["item_id"]).min().to_dict()
+        recipes = _skillup(addons)[1]
+        for i in each.groupby(mm["item_id"]).idxmin():
+            uses = (recipes.get(mm.at[i, "spell"]) or {}).get("reagents", ())
+            mats[mm.at[i, "item_id"]] = [(int(r), q / mm.at[i, "output_qty"]) for r, q in uses]
+
+    def take_lots(item, need, t):
+        """(what `need` of it, bought by time t, cost; how many weren't bought), oldest bought first, each used once"""
+        cost = 0.0
+        for lot in lots.get(item, []):
+            if need <= 0:
                 break
-            if lot[0] <= s.time and lot[1] > 0:
+            if lot[0] <= t and lot[1] > 0:
                 take = min(lot[1], need)
-                cost += take * lot[2]
+                cost, need = cost + take * lot[2], need - take
                 lot[1] -= take
-                need -= take
-                basis.append("bought")
+        return cost, need
+    rows = []
+    # (your crafts first: the mats they used are gone from what you bought, or ore bought for bars that sold was charged
+    # again to ore you mined; 2026-12-22, the product review)
+    sales["made"] = sales["item_id"].isin(list(craft))
+    for s in sales.sort_values(["made", "time"], ascending=[False, True]).itertuples():
+        cost, need = take_lots(s.item_id, s.quantity, s.time)
+        basis = ["bought"] if need < s.quantity else []
         if need and s.item_id in craft:
             cost += need * craft[s.item_id]
+            for r, q in mats.get(s.item_id, ()):
+                take_lots(r, need * q, s.time)
             need = 0
             basis.append("crafted")
         rows.append({"time": s.time, "item_id": s.item_id, "quantity": s.quantity, "revenue_net": s.price * s.quantity,
                      "cost": cost, "basis": "+".join(sorted(set(basis))) or "gathered/looted (no cost)",
                      "unknown_cost_qty": need, "player": s.player})
-    df = pd.DataFrame(rows)
+    df = pd.DataFrame(rows).sort_values("time", kind="stable", ignore_index=True)
     df["profit"] = df["revenue_net"] - df["cost"]
-    _, vsell = vendor_prices(addons)
+    vsell = vendor_sells(con, addons)
     lost = []
     for t in ("tsm_expired", "tsm_cancelled"):
         e = tx[t]
@@ -830,6 +949,20 @@ def realized_profit(con, addons: str | None = None, crafted_items: set[int] | No
     else:
         df["est_lost_deposits_item"] = 0.0
     return df.merge(item_names(con)[["item_id", "name"]], on="item_id", how="left")
+
+
+def deposits_gone(con, addons: str | None, since: float, until: float | None = None, keep=None) -> dict:
+    """{item: deposits lost to your auctions of it that ran out or were canceled from `since` up to `until`}. keep: only
+    these characters' (rulesets.keeper)"""
+    from .addon import deposit_model
+    rate, low, _ = deposit_model(con, addons)
+    sells, tx, lost = vendor_sells(con, addons), tsm_transactions(con, addons=addons), {}
+    for t in ("tsm_expired", "tsm_cancelled"):
+        for r in tx[t].dropna(subset=["item_id"]).itertuples() if not tx[t].empty else ():
+            iid, mine = int(r.item_id), keep is None or keep(str(r.player or "").split(" - ")[0])
+            if mine and r.time >= since and (until is None or r.time < until):
+                lost[iid] = lost.get(iid, 0) + deposit(rate, low, sells.get(iid), int(r.quantity))
+    return lost
 
 
 def sell_through(con) -> pd.DataFrame:
@@ -902,21 +1035,30 @@ def goldfang_mailboxes(db: dict | None, now: float | None = None) -> dict:
     the owner: the inventory addon's mail record for his bank listed 210 Coarse Stone after he'd opened its empty
     mailbox and logged out (it adds what's sent and never takes out what's collected), and his warrior's crafting plan
     counted on it: "we should still count mailbox, but figure out a way for it to be correct"."""
+    from .ingest import each, table_of   # (a bad value left out, not the whole plan stopped)
     now = time.time() if now is None else now
     out = {}
-    for name, b in ((db or {}).get("mailbox") or {}).items():
+
+    def add(got: dict, items) -> None:
+        @each(table_of(items).items())
+        def _(x):
+            got[int(x[0])] = got.get(int(x[0]), 0) + int(x[1] or 0)
+
+    @each(table_of((db or {}).get("mailbox")).items())
+    def _(x):
+        name, b = x
         if not isinstance(b, dict):
-            continue
+            return
         t0 = float(b.get("t") or 0)
         got: dict = {}
-        for iid, q in (b.get("items") or {}).items():
-            got[int(iid)] = got.get(int(iid), 0) + int(q or 0)
+        add(got, b.get("items"))
         sent = b.get("sent") or []
-        for x in (sent.values() if isinstance(sent, dict) else sent):
-            t = float((x or {}).get("t") or 0)
+
+        @each(sent.values() if isinstance(sent, dict) else sent)
+        def _(m):
+            t = float((m or {}).get("t") or 0)
             if t > t0 and now - t < MAIL_SENT_DAYS * 86400:
-                for iid, q in ((x or {}).get("items") or {}).items():
-                    got[int(iid)] = got.get(int(iid), 0) + int(q or 0)
+                add(got, (m or {}).get("items"))
         if t0 or got:
             out[str(name)] = {i: q for i, q in got.items() if q > 0}
     return out
@@ -925,11 +1067,41 @@ def goldfang_mailboxes(db: dict | None, now: float | None = None) -> dict:
 def _goldfang_db(con) -> dict | None:
     try:
         from .pipeline import latest_copy
-        from .luasv import load_savedvariables
         sv = latest_copy(con, "Goldfang.lua")
-        return (load_savedvariables(sv).get("GoldfangDB") or {}) if sv else None
+        return (saved_file(sv).get("GoldfangDB") or {}) if sv else None
     except Exception:  # noqa: BLE001  (a save file mid-write: the inventory addon's mail as before)
         return None
+
+
+def gone(con) -> set[str]:
+    """the characters forgotten in game (Settings > Bank and alts, GoldfangDB.gone: name -> when), for ones you deleted:
+    nothing else says one is gone, and its last gold and bags counted for good (2026-12-22, the product review). Left out
+    of gold, holdings, levels and professions; logging in on it brings it back"""
+    g = (_goldfang_db(con) or {}).get("gone")
+    return {str(n) for n in g} if isinstance(g, dict) else set()
+
+
+def goldfang_held(db: dict | None) -> list[dict]:
+    """What each character holds in its bags and bank by Goldfang's own count (GoldfangDB.held, Holdings.lua): rows as
+    inventory_snapshots has them, less what is soulbound (bagsBound, bankBound). "told" False: a save from before it
+    noted that, so inventory_value leaves gear out of it"""
+    out = []
+    held = (db or {}).get("held")
+    for key, h in held.items() if isinstance(held, dict) else []:
+        if not isinstance(h, dict):
+            continue
+        at = h.get("at") or h.get("bankAt")
+        for part in ("bags", "bank"):
+            counts, bound = h.get(part), h.get(part + "Bound")   # (item ids from 1 up without a gap would read as a list: none are)
+            told, bound = bound is not None, bound if isinstance(bound, dict) else {}
+            for iid, q in counts.items() if isinstance(counts, dict) else []:
+                n = bound.get(iid)
+                if isinstance(q, (int, float)) and isinstance(n, (int, float)):
+                    q -= n
+                if isinstance(iid, int) and isinstance(q, (int, float)) and q > 0:
+                    out.append({"character": str(key).rsplit(" - ", 1)[0], "observed_at": int(at or time.time()),
+                                "location": part, "item_id": iid, "quantity": int(q), "told": told})
+    return out
 
 
 def inventory_value(con, mailboxes: dict | None = None) -> pd.DataFrame:
@@ -937,7 +1109,25 @@ def inventory_value(con, mailboxes: dict | None = None) -> pd.DataFrame:
                       JOIN (SELECT character, MAX(observed_at) m FROM inventory_snapshots GROUP BY character) l
                         ON i.character=l.character AND i.observed_at=l.m""")
     # each character's mail from Goldfang's own record where it has one (goldfang_mailboxes), not the inventory addon's
-    mb = goldfang_mailboxes(_goldfang_db(con)) if mailboxes is None else mailboxes
+    gdb = _goldfang_db(con)
+    # a character no inventory addon has recorded: Goldfang's own count (2026-12-22, the product review: without one the
+    # companion thought every character held nothing, so plans bought mats you had), or one whose own count is over a day
+    # newer: that addon was removed, and its last look stays for good
+    own = pd.DataFrame(goldfang_held(gdb))
+    if not own.empty:
+        seen = inv.groupby("character")["observed_at"].max().to_dict() if not inv.empty else {}
+        newer = own["observed_at"] > own["character"].map(seen).fillna(0) + 86400
+        gear = {r[0] for r in con.execute("SELECT item_id FROM items WHERE item_class IN ('Weapon', 'Armor')")}
+        if not inv.empty:
+            # (its bank rows stay where Goldfang has never seen that bank: there's nothing newer to put in their place)
+            banked = {str(k).rsplit(" - ", 1)[0] for k, h in (gdb.get("held") or {}).items()
+                      if isinstance(h, dict) and h.get("bank") is not None}
+            replaced = inv["character"].isin(set(own[newer]["character"]))
+            inv = inv[~(replaced & ((inv["location"] != "bank") | inv["character"].isin(banked)))].reset_index(drop=True)
+        own = own[newer & (own["told"].astype(bool) | ~own["item_id"].isin(gear))].drop(columns="told")
+        if not own.empty:
+            inv = pd.concat([inv, own], ignore_index=True) if not inv.empty else own.reset_index(drop=True)
+    mb = goldfang_mailboxes(gdb) if mailboxes is None else mailboxes
     if mb and not inv.empty:
         obs = inv.groupby("character")["observed_at"].max().to_dict()
         inv = inv[~((inv["location"] == "mail") & inv["character"].isin(set(mb)))]
@@ -959,11 +1149,17 @@ def inventory_value(con, mailboxes: dict | None = None) -> pd.DataFrame:
         if not inv.empty:
             inv = inv[~((inv["location"] == "auctions") & inv["character"].isin(set(la["character"])))]
         inv = pd.concat([inv, la[["character", "observed_at", "location", "item_id", "quantity"]]], ignore_index=True)
+    if not inv.empty:
+        inv = inv[~inv["character"].isin(gone(con))].reset_index(drop=True)
     if inv.empty:
         return inv
-    p = current_prices(con)[["item_id", "price", "name", "DBRegionSoldPerDay"]]
+    p = current_prices(con).reindex(columns=["item_id", "price", "name", "DBRegionSoldPerDay", "realm_sold_per_day"])
     inv = inv.merge(p, on="item_id", how="left")
-    inv["value"] = inv["quantity"] * inv["price"].fillna(0)
+    cap = (inv["item_id"].map(vendor_sells(con)).fillna(0).astype(float) * NO_SALE_VENDOR_X).clip(lower=NO_SALE_MAX)
+    # (capped only where no sale of it is known: none in the region, and none your own house's listings showed)
+    unsold = (inv["DBRegionSoldPerDay"] == 0) & ~(pd.to_numeric(inv.pop("realm_sold_per_day"), errors="coerce") > 0)
+    each = inv["price"].where(~(unsold & (inv["price"] > cap)), cap)
+    inv["value"] = inv["quantity"] * each.fillna(0)
     return inv
 
 
@@ -973,6 +1169,7 @@ def gold_history(con) -> pd.DataFrame:
     df = pd.concat([log, obs], ignore_index=True)
     if df.empty:
         return df
+    df = df[~df["character"].isin(gone(con))]
     df = df.sort_values("ts").drop_duplicates(["character", "ts"], keep="first")
     df["time"] = pd.to_datetime(df["ts"], unit="s", utc=True).dt.tz_convert(dt.datetime.now().astimezone().tzinfo)
     return df
@@ -1093,12 +1290,14 @@ def group_audit(con, item_groups: dict[int, str], depth: int = 4) -> pd.DataFram
 
 
 def sessions(con) -> pd.DataFrame:
-    """Play sessions logged by the addon: duration, gold change, gold/hour (includes mail transfers)."""
+    """Play sessions logged by the addon: duration, gold change, gold/hour (mail transfers included, but not moves between
+    your own characters: own_money)."""
     s = _df(con, "SELECT * FROM addon_sessions WHERE stop IS NOT NULL ORDER BY start")
     if s.empty:
         return s
     s["hours"] = (s["stop"] - s["start"]) / 3600
-    s["gold_change"] = s["stop_money"] - s["start_money"]
+    own = pd.to_numeric(s["own_money"], errors="coerce").fillna(0) if "own_money" in s else 0
+    s["gold_change"] = s["stop_money"] - s["start_money"] - own
     s["gold_per_hour"] = s["gold_change"] / s["hours"].where(s["hours"] > 1 / 60)
     s["started"] = pd.to_datetime(s["start"], unit="s", utc=True).dt.tz_convert(dt.datetime.now().astimezone().tzinfo)
     return s
@@ -1141,7 +1340,7 @@ def deposit_calibration(con, addons: str | None, window: int = 10) -> pd.DataFra
         return pd.DataFrame()
     if not h.empty:
         h["item_id"] = h["item"].str.extract(r"^i:(\d+)", expand=False).astype("Int64")
-    _, vsell = vendor_prices(addons)
+    vsell = vendor_sells(con, addons)
     names = item_names(con).set_index("item_id")
     rows = []
     for x in d.itertuples():
@@ -1153,7 +1352,7 @@ def deposit_calibration(con, addons: str | None, window: int = 10) -> pd.DataFra
             if len(c) != 1:   # ambiguous or unmatched
                 continue
             iid, qty = int(c.iloc[0]["item_id"]), int(c.iloc[0]["quantity"])
-        vs = vsell.get(iid) or (names["sell_price"].get(iid) if iid in names.index else None)
+        vs = vsell.get(iid)
         rows.append({"time": x.t, "item_id": iid, "name": names["name"].get(iid) if iid in names.index else None,
                      "quantity": qty, "deposit": x.copper, "vendor_sell": vs,
                      "rate": x.copper / (vs * qty) if vs else None, "matched": "auction id" if exact else "TSM post time"})

@@ -124,6 +124,8 @@ local ROUND_OVER, ROUND_MIN, ROUND_LOOK, ROUND_CELL, ROUND_EVERY = 1.25, 120, 15
 -- that far took 180 ms in one go (a frame at a time since): the Barrens to Sun Rock, 3,260 yd, was drawn straight over
 -- the hills. And no way found isn't looked for again for ROUND_NONE seconds)
 local ROUND_MAX, ROUND_NONE = 6000, 30
+local GRID_OVER = 1.0824   -- eight directions only: at worst 1 / cos(22.5 degrees) of the straight line
+local ROUND_SAME = 8    -- yards: a target farther than this from the one a way was searched for is another one
 local ROUND_NEAR = 15   -- yards: closer, straight at it whatever (ARRIVED is 10)
 local WAY_UP_OVER, WAY_UP_MIN = 3, 40   -- the way round this many times the line or more, the line this long: "a cliff is in the way"
 local ROUND_STALE = 20   -- seconds: a target's way older than this isn't followed while its new one's searched (2026-12-05)
@@ -136,9 +138,61 @@ local ROUND_BACK = 30   -- yards: what's left of a way you're on may grow this m
 -- yards from where it was searched: kept till then, then searched again from you (the last one shown meanwhile): a
 -- shortcut you took, down a drop, is somewhere the old way doesn't know
 local ROUND_AGAIN = 150
+local ROUND_BEND, ROUND_OFF = 10, 8   -- yards: at a bend, the next one's shown; this far off the way you're not on it
 -- what's left of a way ({ {n, w}, ... }) from you, along it from its piece nearest you
-local function restOf(path, pn, pw)
+-- the piece of a way you're on (c: its cache entry, c.k the last one): the nearest, but not one behind a wall. Where the
+-- way turns back round a cliff, the piece on its far side is nearer than the one you're on, and the arrow turned into
+-- the cliff (Azshara 31,41: back and forth 210 yards short, for good; 2026-12-24, tools/arrow_walk.py). And while
+-- you're on your piece you stay on it, till its end: where the way doubles back over itself two pieces are as near
+local function onPiece(a, b, pn, pw)   -- (the point of a line nearest you, and how far, squared)
+	local dn, dw = b[1] - a[1], b[2] - a[2]
+	local len2 = dn * dn + dw * dw
+	local s = len2 > 0 and math.max(0, math.min(1, ((pn - a[1]) * dn + (pw - a[2]) * dw) / len2)) or 0
+	local n, w = a[1] + dn * s, a[2] + dw * s
+	return n, w, (n - pn) ^ 2 + (w - pw) ^ 2
+end
+-- (a wall between you and a point of the way? Asked again once you've moved LOOK_STEP yards: the arrow looks every frame,
+-- and a line over the walking map at each was a third of a walk's work, tools/speedcheck.py)
+local LOOK_STEP = 5
+local function shut(c, slot, piece, pn, pw, n, w)
+	if not ns.WalkLineOpen then return false end
+	local s = c[slot]
+	if not (s and s.piece == piece and (s.n - pn) ^ 2 + (s.w - pw) ^ 2 < LOOK_STEP * LOOK_STEP) then
+		if not s then s = {}; c[slot] = s end
+		s.piece, s.n, s.w, s.shut = piece, pn, pw, ns.WalkLineOpen(c.cont, pn, pw, n, w) == false
+	end
+	return s.shut
+end
+function ns.WayPiece(c, pn, pw)
+	local path = c.path
 	local bk = ns.WalkNearestPiece and ns.WalkNearestPiece(path, pn, pw)
+	local was = c.k or 1
+	if not bk or was >= #path then return bk end
+	-- (at its end: the next, and the one after when that's as short)
+	while was < #path and (path[was + 1][1] - pn) ^ 2 + (path[was + 1][2] - pw) ^ 2 <= ROUND_BEND * ROUND_BEND do was = was + 1 end
+	if bk ~= was and was < #path then
+		local _, _, off = onPiece(path[was], path[was + 1], pn, pw)
+		-- (back to one you've done only when you've left the way)
+		local near = bk > was and ROUND_OFF or ROUND_ON
+		if off <= near * near then bk = was
+		else
+			local at = math.min(bk, #path - 1)
+			local n, w = onPiece(path[at], path[at + 1], pn, pw)
+			if shut(c, "side", at, pn, pw, n, w) then bk = was end
+		end
+	end
+	c.k = bk
+	return bk
+end
+-- (the yards a way of this length by the search and this one drawn is said to be: terrainVia)
+local function said(len, geom, yards) return yards * math.max(1, (len or 0) / geom / GRID_OVER) end
+local function drawn(path)
+	local g = 0
+	for k = 2, #path do g = g + math.sqrt((path[k][1] - path[k - 1][1]) ^ 2 + (path[k][2] - path[k - 1][2]) ^ 2) end
+	return math.max(g, 1)
+end
+local function restOf(c, pn, pw)
+	local path, bk = c.path, ns.WayPiece(c, pn, pw)
 	if not bk then return nil end
 	local rest, x, y = 0, pn, pw
 	for k = bk + 1, #path do
@@ -159,39 +213,85 @@ function ns.WayTerrain(t)
 	local tc, tn, tw = ns.WorldPos(t)
 	if not (pc and tc) or pc ~= tc then return nil end
 	local straight = math.sqrt((tn - pn) ^ 2 + (tw - pw) ^ 2)
-	if straight < ROUND_NEAR or straight > ROUND_MAX then return nil end
+	if straight > ROUND_MAX then return nil end
 	-- (closer than ROUND_MIN: the way round only when the straight line crosses a cliff or a ridge, so the arrow and the
 	-- map's line agree at any distance. 2026-12-13 in game, the owner 66 yards under a vial spot on a Hillsbrad hilltop,
 	-- the arrow straight up the cliff and the line round it: "I cant scale this hill, I thought we fixed this?")
-	if straight < ROUND_MIN and not (ns.WalkLineOpen and ns.WalkLineOpen(tc, pn, pw, tn, tw) == false) then return nil end
+	-- (or a camp well over you)
+	local m1, m2 = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player") or nil, t.map or (ns.qdb and ns.qdb.maps and ns.qdb.maps[t.area])
+	if IsIndoors and IsIndoors() then m1, m2 = nil, nil end   -- (inside: no camp to go round, Paths.lua's too)
+	-- (nor on the way round to it: the line opens and closes by the yard near a wall, and the arrow turned back and forth
+	-- with it. 2026-12-24)
 	local now = GetTime and GetTime() or 0
 	-- (by the target's 50-yard square: a walked route's nearest point moves as you do, and a key to the yard ran the
 	-- search several times a second)
 	local key = string.format("%d:%d:%d", tc, math.floor(tn / ROUND_CELL), math.floor(tw / ROUND_CELL))
-	local cell = math.floor(pn / ROUND_CELL) .. ":" .. math.floor(pw / ROUND_CELL)
 	-- (each target's way, the last ROUND_KEEP of them: back to one a moment later, its way's still there)
 	local c = roundCache[key]
+	-- (someone else in the same square: a way of their own, the last one's followed only while it's searched. 2026-12-24,
+	-- the Undercity: the arrow kept the way to the last one asked for, and stood at the wall between them)
+	local same = c and (c.toN - tn) ^ 2 + (c.toW - tw) ^ 2 <= ROUND_SAME * ROUND_SAME
+	local on = c and c.path and c.used and now - c.used <= ROUND_STALE and ns.WalkOffPath and ns.WalkOffPath(c.path, pn, pw) or nil
+	local following = on and c.blocked and on <= ROUND_ON
+	if straight < ROUND_NEAR and not following then return nil end
+	if straight < ROUND_MIN and not following and not (ns.WalkLineOpen and ns.WalkLineOpen(tc, pn, pw, tn, tw) == false)
+			and not (ns.CampAcross and ns.CampAcross(tc, pn, pw, tn, tw, m1, m2)) then return nil end
+	-- (a wall ahead now, though there was none from where the way was searched: followed for that from here on. 2026-12-24,
+	-- Thunder Bluff's rises: the way and the line in turns, 99 and 137 yards, for good)
+	if straight < ROUND_MIN and on and on <= ROUND_ON then c.blocked = true end
+	local cell = math.floor(pn / ROUND_CELL) .. ":" .. math.floor(pw / ROUND_CELL)
 	-- (on it: within ROUND_ON of it, followed in the last ROUND_STALE seconds, and what's left of it no more than when
 	-- last looked (ROUND_BACK for a bend): a way you're walking. 2026-12-16 in game, the owner in Thousand Needles, the
 	-- arrow "pointing backwards" at 2,030 yards the way around, the walk from there 791: a way searched from elsewhere
 	-- went past him heading round a mesa, and was kept for being near)
 	local onIt = false
-	if c and c.path and ns.WalkOffPath and now - (c.used or c.at) <= ROUND_STALE and c.fromN
-			and (pn - c.fromN) ^ 2 + (pw - c.fromW) ^ 2 <= ROUND_AGAIN * ROUND_AGAIN and ns.WalkOffPath(c.path, pn, pw) <= ROUND_ON then
-		local rest = restOf(c.path, pn, pw)
+	if same and c.path and ns.WalkOffPath and now - (c.used or c.at) <= ROUND_STALE and c.fromN
+			and (pn - c.fromN) ^ 2 + (pw - c.fromW) ^ 2 <= ROUND_AGAIN * ROUND_AGAIN and (on or ns.WalkOffPath(c.path, pn, pw)) <= ROUND_ON then
+		local rest = restOf(c, pn, pw)
 		onIt = rest ~= nil and rest <= (c.rest or c.len or math.huge) + ROUND_BACK
 		if onIt then c.rest = rest end
 	end
-	local fresh = c and (c.cell == cell or now - c.at < ROUND_EVERY or (not c.path and now - c.at < ROUND_NONE) or onIt)
-	if c and not fresh and now - c.at > ROUND_STALE then c = nil end   -- (searched from somewhere else: straight meanwhile)
+	local fresh = c and (now - c.at < ROUND_EVERY or same and (c.cell == cell or (not c.path and now - c.at < ROUND_NONE) or onIt))
+	-- (searched from somewhere else, long ago: straight meanwhile. Not the way you're following: every ROUND_AGAIN yards
+	-- the arrow turned straight at the step, over the cliff, till the new search was done, and all through a fight, when
+	-- none runs. 2026-12-24, tools/arrow_walk.py with searches that end late: one walk in eight)
+	if c and not fresh and not on and now - c.at > ROUND_STALE then c = nil end
 	if not fresh then
+		local function search()
+			return (ns.WalkPathOut or ns.WalkPath)(tc, pn, pw, tn, tw, true, ns.CampsOnWay and ns.CampsOnWay(tc, pn, pw, tn, tw, m1, m2) or nil)
+		end
 		local function keep(path, len)
+			-- (on the way you were given and nearer by it, and the new one isn't clearly shorter, or there's none: halfway up a
+			-- lift or over a bridge the map, seen from above, has you at its foot, and the way from there went all the way
+			-- round, or back to the foot first. The one you're on stays; no nearer since the last look, the new one is taken.
+			-- 2026-12-24, tools/arrow_walk.py)
+			-- (both by the yards they're said to be: by the search's cells, 150 in the Undercity, drawn round its walls 511,
+			-- it was taken for the 256 left of the one before)
+			local old = roundCache[key]
+			local geom = path and drawn(path) or nil
+			-- (followed a moment ago, that is: a way there from minutes back, its end 21 yards off across a cliff in the Burning
+			-- Steppes, was kept over the 3,194 yards there are to walk. 2026-12-24)
+			if old and old.path and same and now - (old.used or 0) <= ROUND_STALE and ns.WalkOffPath and ns.WalkOffPath(old.path, pn, pw) <= ROUND_ON then
+				local rest = restOf(old, pn, pw)
+				if rest and rest < old.left - ROUND_BACK and (not len or said(len, geom, geom) > said(old.len, old.geom, rest) - ROUND_BACK) then
+					old.at, old.cell, old.fromN, old.fromW = GetTime and GetTime() or 0, cell, pn, pw
+					old.left, old.rest = rest, rest
+					return old
+				end
+			end
 			if roundN >= ROUND_KEEP then roundCache, roundN = {}, 0 end
 			if not roundCache[key] then roundN = roundN + 1 end
 			-- (the straight line crosses a ridge or a cliff: the way round however little longer, Walk.lua's WalkLineOpen)
 			local blocked = path and ns.WalkLineOpen and ns.WalkLineOpen(tc, pn, pw, tn, tw) == false
-			roundCache[key] = { cell = cell, at = GetTime and GetTime() or 0, path = path, len = len, cont = tc, blocked = blocked,
-				fromN = pn, fromW = pw }
+			-- (camp: what the way goes round when the ground's open: the arrow says so)
+			local camp = path and not blocked and ns.CampAcross and ns.CampAcross(tc, pn, pw, tn, tw, m1, m2) or nil
+			roundCache[key] = { cell = cell, at = GetTime and GetTime() or 0, path = path, len = len, cont = tc,
+				blocked = blocked or camp ~= nil, camp = camp, fromN = pn, fromW = pw, toN = tn, toW = tw,
+				round = len ~= nil and len >= straight * ROUND_OVER }
+			-- (geom: the drawn line's own length, a little shorter than the search's, or longer over a mesa's bridges; what's
+			-- left of it is measured against it. Against the search's, a way up a mesa was never "still on it": searched
+			-- again every ROUND_EVERY seconds, back to its foot each time)
+			if path then roundCache[key].geom, roundCache[key].left, roundCache[key].rest = geom, geom, geom end
 			if ns.WayFound then ns.WayFound() end   -- (the map draws it: Pins.lua)
 			return roundCache[key]
 		end
@@ -199,13 +299,16 @@ function ns.WayTerrain(t)
 			-- (a frame at a time, Walk.lua, 2026-12-02, the stutter; one at a time, so never more than one search
 			-- running however often the target changes: this target's last way meanwhile, else straight at it)
 			-- (first in the queue: the way you're following, before the lines and the map's later legs)
-			ns.WalkLater("arrow", function() return ns.WalkPath(tc, pn, pw, tn, tw, true) end, keep, true)
+			ns.WalkLater("arrow", search, keep, true)
 			if not c then return nil, true end
 		else
-			c = keep(ns.WalkPath(tc, pn, pw, tn, tw, true))
+			c = keep(search())
 		end
 	end
-	if not (c.path and c.len and (c.len >= straight * ROUND_OVER or c.blocked)) then return nil end
+	-- (a way round by its length against the line from where it was searched: against the line from here, shorter as you
+	-- walk, every way was one sooner or later, and the arrow turned back to it. 2026-12-24, Ironforge: 441 yards for 410,
+	-- then for 353)
+	if not (c.path and c.len and (c.round or c.blocked)) then return nil end
 	c.used = now
 	return c
 end
@@ -215,37 +318,41 @@ local function terrainVia(t)
 	if not c then return nil end
 	local _, pn, pw = ns.PlayerWorld()
 	local tc = c.cont
-	-- (the point ROUND_LOOK along it from its piece nearest you: the way's points are where it bends, Walk.lua's smooth
-	-- way, so the nearest point can be well behind you while you're on the line to the next)
-	local bk = ns.WalkNearestPiece and ns.WalkNearestPiece(c.path, pn, pw)
+	-- (its next bend, or ROUND_LOOK along the straight to it: the way's points are where it bends, Walk.lua's smooth way,
+	-- so the nearest point can be well behind you while you're on the line to the next. Never past a bend you haven't
+	-- reached (ROUND_BEND yards): ROUND_LOOK along the way whatever its bends pointed over the corner the way goes round,
+	-- into the cliff. 2026-12-24, the play review, each walk followed where the arrow points, tools/arrow_walk.py)
+	local bk = ns.WayPiece(c, pn, pw)
 	if not bk or bk >= #c.path then return nil end   -- (at its end: straight at it, not at yourself)
-	local left, x, y = ROUND_LOOK, pn, pw
 	local aimX, aimY
+	-- (off the line, and what's between you and its next bend can't be walked: back to it first)
+	local b = c.path[bk + 1]
+	local ln, lw, off = onPiece(c.path[bk], b, pn, pw)
+	if off > ROUND_OFF * ROUND_OFF and shut(c, "ahead", bk, pn, pw, b[1], b[2]) then
+		aimX, aimY = ln, lw
+	end
 	-- (and what's left of the walk from you along it: the distance shrinks as you go, where c.len was the length from
 	-- where the search began, which stood still for 50 yards at a time; the pathing review, 2026-12-15)
 	local rest, rx, ry = 0, pn, pw
 	for k = bk + 1, #c.path do
 		local p = c.path[k]
-		local d = math.sqrt((p[1] - x) ^ 2 + (p[2] - y) ^ 2)
+		local d = math.sqrt((p[1] - pn) ^ 2 + (p[2] - pw) ^ 2)
 		if not aimX then
-			if d >= left then
-				aimX, aimY = x + (p[1] - x) * left / d, y + (p[2] - y) * left / d
-			else
-				x, y, left = p[1], p[2], left - d
+			if d >= ROUND_LOOK then
+				aimX, aimY = pn + (p[1] - pn) * ROUND_LOOK / d, pw + (p[2] - pw) * ROUND_LOOK / d
+			elseif d >= ROUND_BEND or k == #c.path then
+				aimX, aimY = p[1], p[2]
 			end
 		end
 		rest = rest + math.sqrt((p[1] - rx) ^ 2 + (p[2] - ry) ^ 2)
 		rx, ry = p[1], p[2]
 	end
-	-- (as a share of the search's own length, which the travel times are worked out in: the drawn line is the smoothed
-	-- way, a little shorter)
-	if not c.geom then
-		local g = 0
-		for k = 2, #c.path do g = g + math.sqrt((c.path[k][1] - c.path[k - 1][1]) ^ 2 + (c.path[k][2] - c.path[k - 1][2]) ^ 2) end
-		c.geom = g
-	end
-	local total = (c.len and c.geom > 0) and math.min(c.len, c.len * rest / c.geom) or rest
-	return { world = { tc, aimX or x, aimY or y }, kind = "terrain", total = total }
+	-- (the drawn line's own yards. The search counts from cell to cell, up to GRID_OVER times what's walked: by its
+	-- length the number jumped up by 150 yards and more when a line turned into the same line as a way, and the arrow
+	-- said 9.5% more than was walked over 5,084 walks. 2026-12-24. Over that it's water, counted for the slower going:
+	-- in slow, for the minutes, not the yards. "750 yd" on the line over it, then "936" with 736 to go, in the Wetlands)
+	return { world = { tc, aimX, aimY }, kind = c.camp and "danger" or "terrain", camp = c.camp, total = rest,
+		slow = said(c.len, c.geom, rest) }
 end
 ns.ArrowTerrainVia = terrainVia   -- (tests)
 
@@ -453,11 +560,12 @@ local campFor, campAt, campNow
 -- the walk the arrow shows when it goes a way round (a door, a camp, the terrain): the target it was for and its yards.
 -- The guide box's place line says the same (2026-12-12 in game, the owner at Shadowfang Keep: the box "728 yd · ~1 min
 -- 40 s", the straight line, under the arrow's "1,000 yd · ~2 min 20 s the way around": "Is this right?")
-local walkFor, walkYards
+local walkFor, walkYards, walkSlow
+-- (... and the yards its minutes are worked out from: more where you swim)
 function ns.ArrowWalkYards(w)
 	if not (w and walkFor and frame and frame:IsShown()) then return nil end
 	if walkFor == w or (walkFor.x == w.x and walkFor.y == w.y and walkFor.area == w.area and walkFor.map == w.map) then
-		return walkYards
+		return walkYards, walkSlow
 	end
 	return nil
 end
@@ -559,7 +667,7 @@ function ns.ArrowUpdate()
 			local tc, tn, tw = ns.WorldPos(aimAt)
 			total = (vc and tc and vc == tc) and (yards + math.sqrt((vn - tn) ^ 2 + (vw - tw) ^ 2)) or yards
 		end
-		walkFor, walkYards = target, total
+		walkFor, walkYards, walkSlow = target, total, via.slow or total
 		local ry = roundYards(total)
 		if ry ~= shown.ry or how ~= shown.how or tail ~= shown.tail or shown.mode ~= "via" then
 			shown.ry, shown.how, shown.tail, shown.mode = ry, how, tail, "via"

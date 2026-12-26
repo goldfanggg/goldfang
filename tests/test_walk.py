@@ -166,14 +166,15 @@ def test_a_long_search_runs_a_frame_at_a_time():
     assert not ns.WalkBusy("t")
     ns.WalkFieldsDrop()                                              # (a fresh one: the whole way, a frame at a time)
     assert ns.WalkLater("t", run, None) and not ns.WalkLater("t", run, None)   # (one at a time a key)
-    frames = 0
+    took, clock = [], L.eval("os.clock")
     while ns.WalkBusy("t"):
-        clock = L.eval("os.clock")
         t0 = clock()
         ns.WalkPump(2)
-        assert (clock() - t0) * 1000 < 15                              # (a frame's share, and a little over at most)
-        frames += 1
-    assert frames > 5 and len(whole) == 0
+        took.append((clock() - t0) * 1000)
+    # (a frame's share, and a little over at most. The clock is the wall's: on a busy PC another program can hold up a
+    # frame or two, 2026-12-22, so nine in ten are judged)
+    assert len(took) > 5 and len(whole) == 0
+    assert sorted(took)[len(took) * 9 // 10] < 15
 
 
 
@@ -246,7 +247,8 @@ def test_a_straight_line_over_a_ridge_is_not_open_and_the_arrow_takes_the_way_ro
     ns.ArrowTerrainVia(L.table_from({"n": 0}))
     ns.WalkPump(math.inf)
     via = ns.ArrowTerrainVia(L.table_from({"n": 0}))
-    assert via is not None and via.kind == "terrain" and abs(via.total - walked) < 60
+    # (the drawn line's own yards, up to 8% under the search's count from cell to cell: tests/test_arrow_walk.py)
+    assert via is not None and via.kind == "terrain" and straight < via.total <= walked and walked / via.total < 1.0825
 
 
 def _mulgore(x, y):   # (Mulgore's map percent to world yards)
@@ -345,6 +347,19 @@ def test_the_ways_the_slope_was_calibrated_on(way):
         assert line is False and (walked is None or walked >= times * straight), (walked, straight)
 
 
+def test_a_way_that_crosses_itself_has_its_loops_cut():
+    """2026-12-24, the play review: round one rock into the next and back, 135 of 7,563 drawn ways crossed themselves"""
+    L, ns = lua()
+    def cut(*pts):
+        got = ns.WalkUntied(L.table(*(L.table(*p) for p in pts)))
+        return [tuple(round(v, 1) for v in got[i].values()) for i in range(1, len(got) + 1)]
+    assert cut((0, 0), (10, 0), (10, 10), (5, 10), (5, -5)) == [(0, 0), (5, 0), (5, -5)]
+    assert cut((0, 0), (10, 0), (10, 10), (0, 10)) == [(0, 0), (10, 0), (10, 10), (0, 10)]        # (none: as it was)
+    # two loops one after the other: both
+    assert cut((0, 0), (10, 0), (10, 9), (5, 9), (5, -9), (20, -9), (20, 5), (15, 5), (15, -20)) == [
+        (0, 0), (5, 0), (5, -9), (15, -9), (15, -20)]
+
+
 def _corners(pts, deg=20):
     """bends sharper than deg degrees along a line of points"""
     n = 0
@@ -371,7 +386,10 @@ def test_the_way_drawn_bends_where_its_walked_not_at_every_cell(a, b):
     assert same == length and way[0] == cells[0] == a and way[-1] == cells[-1] == b
     # (Frang: 34 cells, 11 corners -> 14, 4; 2026-12-14, the map with the models' rocks: 33 cells, 8 corners -> 13, 7,
     # two of them where a line would go by a rock's disc, 5 without the discs)
-    assert len(way) * 2 < len(cells) and _corners(way) < _corners(cells)
+    # (2026-12-24: the points round a rock or a building's walls aren't stair steps; Orgrimmar's buildings are discs now)
+    rocks = T.read_discs()[1]
+    plain = [p for p in way if not any(math.dist(p, k[:2]) < (k[2] + T.DISC_CLEAR) * 1.16 + 3 for k in rocks)]
+    assert len(plain) * 2 < len(cells) and _corners(way) < _corners(cells)
     g = T.read_walkdata()[1]
     n, w, R, C, cell, _, links = g
     at = lambda pt: int((n - pt[0]) // cell) * C + int((w - pt[1]) // cell)
@@ -379,7 +397,10 @@ def test_the_way_drawn_bends_where_its_walked_not_at_every_cell(a, b):
         if any(j == at(q) for j, _ in links.get(at(p), ())):
             continue   # (a link, a bridge or a lift: drawn straight from end to end, over what it spans; 2026-12-11, the
             # Southfury's south bridge on the way to Frang once the map closed the ridges' gaps)
-        assert ns.WalkLineClear(1, *p, *q) is True and ns.WalkLineOpen(1, *p, *q) is True
+        assert ns.WalkLineClear(1, *p, *q) is True
+        # (between buildings closer together than their discs the way stays as the cells have it: a point in a disc)
+        if not any(math.dist(e, k[:2]) < k[2] + T.DISC_CLEAR for e in (p, q) for k in rocks):
+            assert ns.WalkLineOpen(1, *p, *q) is True
     walls = [w for _, m, w in T.WALLS if m == 1]
     assert not any(T._crosses(p, q, u, v) for p, q in zip(way, way[1:]) for w in walls for u, v in zip(w, w[1:]))
     assert 0.85 * length < sum(math.dist(p, q) for p, q in zip(way, way[1:])) <= length + 1

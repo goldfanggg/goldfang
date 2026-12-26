@@ -85,13 +85,13 @@ def test_the_release_ships_the_pattern_for_players_without_the_companion():
     feed = {"at": 1, "houses": {"1": {"name": "Horde", "items": {"13510": [400000, 1, 5, 5, 20.0, 400000, 0.5]}}},
             "lockout": {"resetDay": 1, "weeks": 2, "items": {"13510": [1, 0.25, 2]}}}
     text = PS.render({"us": feed})
-    assert "lockout = { us = { r = 1, w = 2, i = { [13510] = { 1, 0.250, 2 } } } }," in text
+    assert 'lockout = { us = { r = 1, w = 2, i = "|13510=1,25,2" } },' in text
     assert PS.read  # (the rows' reader is untouched by it)
     import lupa.lua51 as lupa
     L = lupa.LuaRuntime()
     ns = L.eval("{}")
     L.execute(text.replace("local _, ns = ...", "local ns = ..."), ns)
-    assert ns.pricesShipped.lockout.us.i[13510][1] == 1
+    assert ns.pricesShipped.lockout.us.i == "|13510=1,25,2"
 
 
 # ------------------------------------------------------------------------------------------------ the guide box row
@@ -115,16 +115,29 @@ ns.LockoutRowReset()
 """
 
 
-def test_the_gold_tab_says_what_you_hold_that_sells_best_today():
+@pytest.mark.parametrize("packed", (True, False))
+def test_the_gold_tab_says_what_you_hold_that_sells_best_today(packed):
     L, ns = boot()
     L.execute(f"MOCK.now = {WEDNESDAY}")
     L.execute(PLAN, ns)
+    if packed:   # (a companion before 0.29.130 wrote a table per item)
+        from wowgold.pricefeed import lockout_line
+        ns.data.plan.lockout["items"] = lockout_line({13510: (1, 0.25, 2), 13463: (6, 0.12, 2), 13444: (1, 0.31, 2)})
+        ns.LockoutRowReset()
     assert ns.LockoutDay(ns.Lockout()) == 1
     r = ns.LockoutRow()
     assert r.text == "Sells best today: Flask of the Titans x5"           # (bags and bank; Dreamfoil's day is Monday)
     tip = [str(x) for x in r.tip.values()]
     assert "In each of the last 2 weeks since raids opened, these sold best on Wednesdays" in tip[1]
     assert "Flask of the Titans x5: about 25% over its usual price that week." in tip
+    # (nor a tool, nor what your crafts keep: 2026-12-24, "Sells best today: Flint and Tinder x1" to a cook)
+    if not packed:
+        ns.data.plan.lockout["items"][4471] = L.eval("{ best = 1, lift = 0.9, weeks = 2 }")
+        L.execute("MOCK.counts[4471] = 1; GOLDFANG_NS = ...; KEEP = GOLDFANG_NS.CraftKeep; GOLDFANG_NS.CraftKeep = function() return { [13510] = 2 } end", ns)
+        ns.LockoutRowReset()
+        assert ns.LockoutRow().text == "Sells best today: Flask of the Titans x3"
+        L.execute("GOLDFANG_NS.CraftKeep = KEEP"); ns.LockoutRowReset()
+        r = ns.LockoutRow()
     opened = []
     ns.ShowDetails = lambda k: opened.append(k)
     r.onClick()
@@ -142,7 +155,7 @@ def test_without_the_companion_the_release_s_pattern_is_used():
     L.execute(f"MOCK.now = {WEDNESDAY}")
     L.execute("""local ns = ...
       ns.data.plan = ns.data.plan or {}; ns.data.plan.lockout = nil; ns.pricesAt = nil
-      ns.pricesShipped = { at = 1, us = function() return {} end, lockout = { us = { r = 1, w = 2, i = { [13510] = { 1, 0.25, 2 } } } } }
+      ns.pricesShipped = { at = 1, us = function() return {} end, lockout = { us = { r = 1, w = 2, i = "|13510=1,25,2|13444=3,40,2" } } }
       GetCurrentRegion = function() return 1 end
       MOCK.counts[13510] = 1""", ns)
     ns.UseShippedPrices()

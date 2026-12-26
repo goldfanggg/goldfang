@@ -1,6 +1,433 @@
 # Changelog
 
-## 0.29.116 (unreleased)
+## 0.29.138 (2026-12-26)
+
+### Added
+- Mob tooltips: what you've looted from that kind of mob, its worth each and its best drops with your own chances
+- Item tooltips: your own drop chances with the count ("10% yours, 5 of 50"); few corpses are marked rough and rank lower
+- Farm sessions: loot value and gold an hour, against your earlier sessions and what Goldfang said the farm pays. Time away, in cities and logged out is left out, and a session carries on after a relog
+- Details > Your farming: the mobs you've looted, what each item came from, and your sessions, sortable, with details beside the list
+- Settings > Goal > Save for an item: shift-click an item and its price is your goal
+- Characters: what your characters own together, and a search for who has an item
+
+### Changed
+- Check, Report a problem, Review and Market are compiled when first opened (70 KB less from the login)
+
+### Fixed
+- The game's calendar loading a few seconds after a login made the guide work out its whole route in one frame (~0.3 s)
+- The map pins' first look after a login or a new level read every quest in one frame (0.2-0.3 s); a few ms a frame now
+- An error in a guide pass worked out over frames was reported twice
+
+## 0.29.137 (2026-12-26)
+
+### Changed
+- The disenchant table and the companion's page previews are read when they're shown, not kept from the login (18 KB less)
+
+### Fixed
+- Off the planned way, the line on the map and the minimap ran back to where it had started, while the arrow pointed right
+
+## 0.29.136 (2026-12-24)
+
+### Changed
+- The walking map is made from the game's latest build with every building in it: 506 of them, Blackrock Mountain among them, were read as nothing before
+- Ways inside: through Blackrock Mountain between Searing Gorge and Burning Steppes, to the tomb in it, into Hive'Regal, up to Roguefeather Den and over the bridges to the Sacred Fire of Life
+- The arrow aims at the next bend of its way, never past it, goes round camps and cliffs in one way, and stays on it over lifts, bridges and hairpins
+- The arrow's yards are those you'll walk; they were about 9% too many, and jumped when a straight line turned into a way
+- Zones, boats, zeppelins and flights are placed by the game's own tables
+- The Horde's route, and the Alliance's with Group quests off, are planned again from level 50 on
+- An opportunity to resell something whose price is falling counts two more days of the fall
+- A plan you've begun keeps to buying or making a part, unless the other is a tenth cheaper
+- A part you can make from what you hold is made, and bought only when that's a tenth cheaper
+- Text in the panels and on the pages wraps instead of ending in dots, and lists say how many more there are
+- About 50 KB less memory after login
+- What a profession earns counts one transmute, the best: they share one cooldown in the game's own data. Learning another counts only what it brings over the best you know
+- Flips: the Gold tab's step and the Flip tab use one rule, with your reserve left alone and the plan's own profit
+- The guide says how many quests there are to take around you before a long trip
+- At level 60 quests are sorted by their gold, not gold per XP, and zones no longer say "a level"
+- Price movers are items still moving over the last 3 days
+- The Buy tab without the companion points to Craftsman's Writs, which work without it
+
+### Fixed
+- The arrow led 4,680 yards round by the Barrens from Gloomrise to Muln Earthfury, 600 yards south: a line meant to keep routes off Mulgore's rim cut through the Skywatcher Plateau, which is new in Forever
+- The roads into the Hinterlands from Hillsbrad and eight other passes were shut on the walking map, Mount Hyjal's valleys were cut off, and a ledge you can drop from hid the way up to it
+- The arrow kept the way to the last person you asked for when the next one stood nearby, and stopped at the wall between them
+- Partway through a mountain or a hive the arrow turned back round it
+- The arrow pointed straight at the step, over any cliff, while its next way was searched, and all through a fight
+- The arrow turned back to a way it had passed over once you were nearer
+- A way round several rocks could be drawn over itself in loops
+- The guide flew between Booty Bay and Duskwood several times running: a quest's flight is now for that quest until you've done something in its zone
+- Mages were told to teleport to the city they stood in
+- Crafts to sell, the mats to make for them and a bank trip went from the Gold tab once some of it was done, or after a /reload
+- Mats bought for a craft were offered for sale, or counted for another recipe
+- A vendor's list counted items a craft would have made, though the craft wasn't shown
+- A craft with mats in your bags, and a climb whose mats you hold, weren't said when they paid little
+- Mats another of your characters uses later were sold
+- Letters you mailed by hand were asked for again
+- The mount goal stayed after the mount was bought, had two shortfalls, and left out the spells due by then
+- The vendor panel kept back mats of crafts you can't make, which the Gold tab said to sell there
+- The Post tab said nothing was left when goods waited for gold for their deposit
+- Goods for a vendor come first when they pay your deposits, and the bank or the mail when your bags are full
+- Herbs and ore were suggested in the other side's lands, and fishing on another continent
+- Item names that load late are filled in on every page
+- The tooltip says why a vendor is best when the auction house pays more
+- Mats that a craft and a climb both use were still offered for sale when you had bought enough for both, also the ore for bars that today's crafts take
+- A letter from another character didn't cost its time for a craft that also buys mats
+- A craft paid less on the page once its ore was in your bags
+- The arrow's yards went from 750 to 936 where a straight line turned into a way
+- Back at a spot you'd walked to minutes before, the arrow could take up the old way and point across a cliff
+- The tooltip could say a price was rising and down 55% at once
+- A product was listed twice in the crafting margins, and the mount's price read 521g in one place and 522g in another
+- A poster was named as the giver of the quest of the same name
+
+## 0.29.134 (2026-12-24)
+
+### Changed
+- Mats you bought to craft with are kept, and suggested for the bank, while a recipe within the next 50 skill points uses them; they're for sale again when that pays more than you paid, after the auction house's cut. At most 1g or a tenth of your gold is held back this way
+- An item's tooltip says when it's kept because you bought it, what you paid and which skill it's for
+
+### Fixed
+- Mats you hold were counted for a profession's next batch and again for the crafts to sell, so making what both steps said left you short
+- A craft whose auctions keep coming back unsold was still counted at the auction house's price, then sent to a vendor for less than its mats
+- A profession's page said to sell mats that the Gold tab said to bank for a later step
+- A recipe the game hadn't loaded yet showed as "item" and a number on the Buy tab
+- The auction house, mail, vendor and profession panels weren't redrawn when the game loaded an item's name
+
+## 0.29.133 (2026-12-23)
+
+### Changed
+- The Buy tab's price check looks up the recipes a crafting stretch buys on the auction house, and lists each with its price; a click searches for it in Browse
+- A recipe's price also follows what you see when you search for it yourself
+
+### Fixed
+- Recipes bought on the auction house were counted at their estimated value, not the cheapest listing: 13s 94c for plans listed from 75s
+- A crafting stretch kept the recipe price from the day it was set, and its profit with it
+- A recipe already in your bags or bank was still a recipe to buy
+
+## 0.29.132 (2026-12-23)
+
+### Added
+- Take out and Put in buttons on the Gold tab's two bank steps while the bank is open: move a step's items to your bags or your bank, splitting a stack when only part of it is needed
+- Settings > Display > Items on the Gold tab: a step's items as icons, or as a list with each item's name and count
+
+### Changed
+- The Gold tab's craft step shows what to make as items, as the other steps do; its names ran out of the line
+- Crafts to sell that together earn less than your time for them is worth are left out of the plan
+- Rows in the guide box take two lines when their text needs them
+- The dungeon that suits you now and an event that's on are rows of their own on the Gold tab; a click opens the Dungeons or Events page
+- Settings show the whole description of each setting, on as many lines as it needs, and five of them are shorter
+
+### Fixed
+- Food, potions, campfire kits and other things you'd use that the plan had you craft to sell left the post step and the Post tab once they were made; they stay until they're sold
+- The Gold tab said to post items you hadn't crafted yet: a craft whose items get posted is now its own step before the post step
+- A row whose text is cut off with "...", in the guide box, in Details and its tables, or in the mail, vendor and auction house panels, shows all of it when you point at the row
+
+## 0.29.131 (2026-12-23)
+
+### Added
+- The vendor panel offers what today's crafts on the Gold page need from a vendor, such as Salt and Simple Wood
+- The mail panel splits a stack, so only what a character needs is sent
+
+### Changed
+- Quest levels, gold, XP, rewards and goals come from WoW Forever itself for 5,282 quests, in place of Classic's figures
+- With Group quests off, the route from 20 to 60 is planned on those figures: 11 to 28 hours quicker to 60 over 14 characters played through on the test client
+- The Gold tab shows a step's items as icons with counts, grouped by what they are for, in place of a paragraph
+- Flips, snipes, resets and undercut auctions worth less than half a minute of your time are left alone, and the panel says so
+- The Post tab shows the minimum it posts by, with a vendor's price and a gear version's own price counted
+- 117 KB less memory on a new install
+
+### Fixed
+- The vendor panel offered vendor flips at whatever the vendor asked, even at a loss; the profit now goes by the price asked
+- With less gold than a full stack costs, the vendor panel offered none of a mat; now as many as you can pay for
+- The mail panel promised the same goods to two characters, and said goods in your bags were in the bank
+- The mail panel's list for the auction house could hold goods a vendor pays more for, or that a climb or quest needs
+- The Gold tab said to mail goods to your bank character with an auctioneer close by
+- An item nobody else is selling, with no known price, said "cheapest is -, under your min"
+- After a buy, the panel says to take the goods out of the mailbox before posting them
+
+## 0.29.130 (2026-12-23)
+
+### Added
+- Craftsman's Writs that pay are one step on the Gold page, by the zones your route goes through
+- A recipe worth learning is a step when its first week pays for it
+- Spare gold goes to the character closest to its mount; what each character needs comes as one letter
+- The Gold page says when a vendor's limited stock may be sold out
+- When a recipe worth reselling costs more than you carry, another of your characters is asked to mail the gold, on both characters' lists
+- A quest in your zone that raises a profession's cap is a step
+
+### Changed
+- The Gold page lists the best eight steps; the rest fold under "More"
+- Mats kept for a profession's later steps: the plan says to bank them, right after a bank trip it already has, or once they'd free three bag slots
+- One rule for vendor or auction house on every page, the vendor panel and tooltips: posting has to bring more than the quarter minute it takes
+- Farms and gathering runs count what the auction house can take in a day, how many nodes are up, the sea between and your level
+- A drop you cook or craft with costs the plan what it would sell for, not nothing
+- What a climb still uses is kept off every sell list, with the reason said
+- A profession short of its cap waits until you pass a trainer; one at its cap comes first
+- An hour's plan leaves out farms, flips and crafts that bring less than the time they take
+- Price movers lists only items with 1g or more changing hands a day
+- Drop rates from Classic are scaled to what WoW Forever's mobs have really given players (cloth 85%, common drops 65%, green or better 20%), so farms are worth about a third less than before; real kills still replace them
+- Vendor flips and "where to buy" go by what the vendors you've visited really have; Goldfang notes it when you open one
+- Quest gold, XP, rewards and kill counts can come from WoW Forever's own quest data in place of Classic's (32 quests so far)
+
+### Fixed
+- The mount goal says it's reached when your characters have the gold between them, and one shortfall is used everywhere
+- Mining and herb runs were picked by skill alone, in zones over your level
+- The City of Dalaran was listed at 56-60 for the Alliance; now from 29, as for the Horde
+- The quest data mixed node and creature numbers in places, so a vein's ore could be shown on a mob
+- A climb's crafts were valued at a vendor's asking price when a vendor stocks them (Heavy Dynamite), so some Engineering plans promised gold they don't make
+- A trainer's rank you can't pay for is no longer a step
+- The raid week price pattern takes 310 KB less memory with the companion
+- Flips too old to buy by say so, instead of "you've checked them"
+- Farm rates, ranks, trainers and drop lists agree between the Gold page, the guide, tooltips and the companion window
+
+## 0.29.129 (2026-12-22, came out in 0.29.130)
+
+### Added
+- The gold plan weighs buying a mat against buying what goes into it, for every mat you know how to make (bars, grinding stones, bolts), and takes the cheaper way. The Buy tab says what a bought mat is for, and Make your mats comes before the craft
+- The price check looks up both the mat and what goes into it, and the choice goes by those prices. Leveling plans do the same, once it saves 5% or more, so a few copper don't change the list under you
+- A fish you can catch at your skill says where on the Buy tab ("fish them instead"), as ore, herbs and leather say where to gather them
+
+### Changed
+- The gold plan no longer has you buy mats for crafts that would bring in very little in all: under 10c a level, twice that at the auction house. What you can make from your own mats stays
+- "Mail to" yourself reads "Have your alts mail you mats", "Vendor instead" names the items with the real reason, and a profession step with nothing to buy says so
+- Ore that sells for more than its bar is still weighed at the prices you check, but what you hold of it is never used up for the bar
+
+### Fixed
+- The gold plan bought Copper Bars and Coarse Grinding Stones when the ore or stone was cheaper and you knew how to make them: it only made a mat from what you already held
+- A crafting stretch set in an earlier version could buy finished mats at twice the price of making them
+- The Gold page said to post items a vendor pays as much for once the auction house's cut and deposit are off; the vendor panel already said to sell them
+- Crafting mats on the Buy tab stay on it when the plans aren't loaded yet
+- Coal was listed as something to fish for; what vendors sell is left out of the gathering advice
+- A character no longer gets a letter of a few copper for a training fee: under 5s short isn't worth one
+- "Level up" says where, for every character, instead of nothing at all
+
+## 0.29.128 (2026-12-22)
+
+### Added
+- The Buy tab checks its prices first: one click looks up every mat on the list, and what the plan's crafts would sell, at the auction house. It only searches; each purchase is still your click
+- The check prices the amount you need, not the cheapest listing. Crafts that don't pay at those prices drop out with their mats, others take their place, and the tab says what changed and why
+- A crafting stretch's mat over your max, or not listed, shows as waiting, with where to gather it. When only part of what you need is within your max, that part is on the list
+- A mat you skip on the Buy tab is left out of the gold plan for six hours, with the crafts that need it; a click on its row puts it back
+- Collect your mail is a step of the crafting checklist and the Gold page when mats you bought are waiting there
+
+### Changed
+- The Gold page and the crafting checklist say "Check prices, then buy on the AH" until the prices are checked, and use the checked prices after that
+- A whole-market Scan prices counts as the check
+
+### Fixed
+- A crafting stretch kept the prices of the day it was set, so its mats could read as over your max for up to a week; its recipes stay as set, its prices are today's
+- The Gold page told you to buy mats you had just bought and not yet collected from the mail; the Buy tab did too after a /reload
+- The Gold page says to take a craft's mats from the bank when they're there; it only said to craft
+- One very cheap listing of something you craft no longer stops the plan from making it, once its listings are checked
+
+## 0.29.127 (2026-12-22)
+
+A review of the whole product: addon, companion, server, site and text.
+
+### Added
+- The companion works for a player with no other addon: gold, level, professions and what each character holds come from Goldfang's own saved data. Before, it gave no goal advice, showed 0 gold and made no crafting plans
+- The Account page and the dashboard show a Battle.net account that was linked to yours, and say when this PC was moved into or out of an account
+- The companion window follows Windows' contrast and reduced motion settings, and its charts have values a screen reader can say
+- Forget a character you deleted (Settings, Bank and alts): its gold, bags and professions stop counting. Logging in on it brings it back
+- Flips come with the price feed, so players without Battle.net keys of their own have them; there were none for them before
+- Item names, kinds and levels come from the companion's own files for players without Battle.net keys: the raid list was empty for them, and advice could read "item 25054"
+
+### Changed
+- Spawn points take two characters a coordinate: about 245 KB less memory in game with live data. The companion still writes the older form for an addon that reads no newer one
+- Big numbers in the addon have commas (1,240g, 17,122 XP), as on the site and in the companion; a dungeon or zone whose quests pay no gold no longer reads "0c"
+- Hourly estimates are rounded: "about 13g an hour", not 12g 86s
+- Each version of a piece of gear ("of the Bear", "of the Eagle") is posted, undercut and canceled by its own price
+- Income from crafting is worked out per item sold, not per craft, in the profession comparison and the climb: a recipe that makes 200 at a time read up to 200 times too high
+- What you paid for an item is kept per ruleset, as each has its own auction house
+- The default goal counts only the gold of characters who can mail each other
+- An update reads each saved file once: 16 s instead of 21 s on a large database
+
+### Fixed
+- With no other addon installed, Today says when to train your class's spells and what they cost; the companion didn't know your class
+- A training step says where the nearest trainer who teaches that rank is; with no quest addon installed it named none
+- Snipe finds trade goods for players on the price feed; every item was marked as gear, which it leaves out
+- Flips and Snipe no longer miss a deal because the next listing is only slightly dearer
+- A Craftsman's Writ you've bought stays listed until you hand it in, whatever the next one costs
+- When two of your characters can make a craft, only one is mailed the materials; each was sent the whole lot
+- A new player's goal counts what the route's quests pay until some play is measured; it said "on track" with 52s of 152g
+- With no list of flips for your auction house, the Gold page says so instead of calling your prices too old
+- The Plan page shows the goal for a character the companion hasn't planned yet, instead of "Nothing here yet"
+- The companion's plan no longer comes out empty for a character with nothing to sell in its bags
+- When a part of the plan can't be worked out, the rest is kept and the companion's log says which part failed
+- The vendor panel no longer offers mats your crafting needs, or gear worth more, because the item sold badly before
+- Once you reach the goal's level, the plan says to quest toward 60, not toward the level you already have
+- The gold plan makes a craft's bars, bolts and stones from your own ore and cloth when that's cheaper than buying them
+- Your goal keeps what you made before a /reload, where it dropped out until the companion's next prices were loaded
+- Sales, buys and expired auctions from before an hourly price update count at once, not after your next session
+- The Market page says when its prices are over three days old, and gives no advice to buy or sell by them
+- A character of the other faction isn't offered flips and deals from an auction house it can't use, and the goal says which characters' gold it counts
+- With characters of both factions, what you scan at one faction's auction house no longer replaces the other's prices
+- The Dungeons page lists the dungeons for your level first; at 60 it opened with 17 you had outgrown
+- Miners and herbalists are sent to train Expert from level 10 and Artisan from 25, not 20 and 35
+- Your own character on the Characters page shows its level, gold and skills as they are now
+- Once the companion's prices are over 3 days old, the gold plan stops saying what to buy and craft, and says why
+- The Market page's raid notes read right after the raids have opened
+- Before your first visit to an auction house, the companion gives you your region's prices; its empty price file hid the
+  ones the addon came with
+- The weekly report takes the mats off what a craft made, and has the week's last day in it
+- Your week in the companion lists the best sellers of the last 7 days, as it does the gold; the list was empty every Monday
+- Selling more of an item than you ever bought counts the rest as loot, not as a resale that cost nothing
+- After you move to the other faction, your auction house is found again; prices stayed on the old one
+- Saved game data cut short by a crash no longer keeps new prices out of the game
+- The advice scorecard judges a flip by its own sales, not by the same item you farmed later, and counts only the characters on your ruleset
+- An update whose download is cut off is tried again; three dropped connections made the companion stop trying that version
+- When Windows keeps the companion out of the AddOns folder, or the game has moved, the window says so and what to do; it only said the update didn't finish
+- The game is found by itself when its folder has accented letters
+- "Start with Windows" works when your Windows user folder has characters from another language or a curly apostrophe; before, nothing happened and nothing said so
+- After a power cut during an update, the companion updates again at once; it could refuse for up to 3 hours
+- With no other addon installed, your crafts are planned from the recipes you know; there were none, and recipes you know were listed as worth learning
+- "Don't smelt" shows only when the ore brings in more than the bar after the auction house cut on both
+- How many to make is right for crafts that make many at a time, such as arrows
+- The companion's "flips waiting" counts your flips; it always said 3
+- Your week's auction gold and the sale prices you share leave out the deposit that comes back with a sale
+- An update that never downloads correctly is tried three times, not every hour
+- Gold figures: a deposit that comes back with a sale isn't income; flips see one price split over two auctions; raid stock-ups stay within what's listed; a drop is never worth less than a vendor pays; an item nothing sells of isn't worth its asking price; vendor prices are known without API keys
+- Price alerts: no false undercut just after the game closes or from the other faction's auction house, and a find a message had no room for is named in the next one
+- Craftsman's Writs: the most to pay stays safe once you own half of a pair, the bank counts, and a pair isn't listed when nobody sells one of the two
+- Selling: a mail already sent is never offered again after another addon's error, a stack sold in parts counts once, and the vendor panel keeps what your crafting needs
+- Money: your own gold in the mail counts toward the goal, moves between your characters aren't income, "1,000g" can be typed, and a Paladin's or Warlock's goal below 40 asks no mount gold
+- Guide: a gray quest that a later one needs, or a class quest, is never offered to drop; Skip works on a failed quest; a click on a travel or training step opens the guide; no walked path is learned aboard a boat
+- Screens: guild goals across the weekly reset, cooldowns of a dropped profession, "1 left" of five dungeon entries, and the Keep mats switch
+- Companion: every button says so when it couldn't do its job; settings survive a power cut and a full disk; an upload whose answer was lost is sent once; a feed cut short never replaces the last good one
+- Companion: a save file it can't read, a full drive and an update that didn't work are each said in plain words, with what to do; an installer that doesn't finish is tried three times, not forever
+- Companion: a damaged database goes back to its newest good backup by itself, and a restored backup no longer takes in what was left of the damaged one. When the drive is full or a file is in use, it says so and keeps the newest backup for the next try
+- Companion: one bad value in the addon's save file leaves out its own row; the read stopped there, so nothing after it came in
+- Prices: an empty or cut-short answer from the auction house is skipped; it would have counted every listing as sold
+- Quest rewards: the best one to sell counts the whole stack and what the auction house keeps
+- Reputation: only quests your class and race can take are counted
+- Map: deliveries, and quests an object gives or takes, have their pins; an objective you've finished leaves the map
+- At 60 with Mount money off, a reputation or a dungeon you choose keeps the guide on; the click did nothing
+- A quest an item in your bags starts is listed once, not twice
+- Size: scans and bag counts over 30 days old are kept one a day, and the addon saves at most 3,000 auction results
+- Server: the admin page opens only for the author's own Battle.net account
+- Server: a new install's id must be of the kind companions make, so every PC in an account can be removed; a removed PC takes a Battle.net account it linked in the last 30 days with it
+- The bars and crafts of a plan are listed in an order they can be made in
+- AH panel, posting: it never offers to buy listings up to a price far over what the item sells for, never posts under what a vendor pays, and leaves your other characters' listings out of the competition
+- AH panel, buying: a price that changes before you click is shown and checked again, Skip waits for a price that's on its way, and mats still in your mail aren't bought twice
+- Your goal counts an auction's gold once when you collect it; it counted twice until the companion's next update
+- "Got an hour?" plans your gold once: the mats for your crafts first, then flips from what's left
+- A timed plan is judged by what you made out in the world; older auctions that sold meanwhile are named beside it
+- A craft's profit is said for one craft, not "each", when it makes several
+- Gold figures in the companion: loot from an hour in a city isn't the next minute's questing, a craft's profit has the deposits lost on unsold auctions off, canceled auctions count against a flip, and mats you bought are paid for once
+- The advice's flips are the ones on the Flip tab, as many as really sell, and no longer said as gold an hour
+- Sharing works for players with no other addon: an hour of play without a known level made the server refuse everything they sent
+- The companion's Sharing page says when your data was last sent; it only said "On"
+- One number out of range, such as a scanned price of 0, no longer refuses everything you shared that hour: the server leaves that row out
+- A stack listed at under a copper each is scanned as 1 copper, not 0
+- A first upload with weeks of scans fits: the newest 100,000 prices go
+- A Hoard find made while the PC's clock was ahead no longer stops later finds from being sent
+- A bug report the server won't take no longer holds up the ones after it
+- Server: an upload it can't store is said in its log, and the admin page counts installs none of whose data was kept that day
+- Server: stalled uploads no longer keep others out; a new key also ends unused move codes and links; a player's data can be deleted on request; a leaderboard name follows its player to a new PC
+- Site: a skip link, one heading order, a visible keyboard ring, readable small text and larger tap targets
+
+## 0.29.126 (2026-12-22, came out in 0.29.127)
+
+### Added
+- Craftsman's Writs on Details > Gold: the writs that cost less than their coin pouch is likely to pay, writ and item together at today's prices, by the zone they're handed in, best first. It leaves out the ones this character has done, and those above its level. A click points the arrow to who takes them
+- The writs that pay can go on the AH panel's Buy tab: each writ and its item, by zone, with the most to pay for the pair to still make gold. A click searches the auction house for it, and you buy it there
+- Goldfang measures the coin pouches you open, and counts them more with each one instead of its 70% estimate
+- Gear and single items found by Snipe: a click searches the auction house for the item
+- A Craftsman's Writ's tooltip says if this character has already done it, who takes it, what the item it asks for costs and what the pouch pays
+- Mount Hyjal's Heavy Thorium Vein, Demonsage and Marefoil in the gathering advice and on their tooltips
+- A price of your own on a watched item: Goldfang asks for one when you add the item, and a click on its row under Details > Gold changes it. The alert then comes at that price or less, in game and from the companion, instead of at 20% under the usual
+
+### Changed
+- Under Details > Gold, a watched item's row stops watching it with a right-click (it was a click)
+- With the companion, prices, posting rules and gear version prices take about 30 KB less memory in game. Gear versions within 5% of each other now share a price (was 3%)
+
+### Fixed
+- Alchemy costs used the ingredients from before Blizzard's changes of December 11: the four big flasks take 20 of their main herb now (was 30), and 21 other elixirs and potions take fewer herbs or a cheaper vial
+- Herb nodes were counted at half of what they give since Blizzard doubled herbs on December 17. Black Lotus, Demonsage, Marefoil, Grave Moss, Stranglekelp and Wintersbite are still counted as before, and high-level herbs now include their small chance of a Black Lotus
+
+## 0.29.125 (2026-12-22, came out in 0.29.127)
+
+### Added
+- Price alerts in the companion, off until you turn them on (its Alerts page): a watched item listed at 80% of its usual price or less, or an auction of yours undercut, checked every half hour while the game is closed. They come as a Windows notification and, if you add a webhook, in your own Discord channel
+
+## 0.29.124 (2026-12-22)
+
+### Added
+- "Say price in chat" under the window of a clicked item link: it puts the item's price, how many sell a day and how old the price is in your chat box, and you press Enter to send it. Details > Gold > "Say a price in chat" does it for an item you pick. Goldfang never posts anything itself
+
+### Changed
+- With the companion, gear version prices ("of the Bear", "of the Eagle") and posting rules take about 300 KB less memory in game. Versions within 3% of each other share a price
+
+## 0.29.123 (2026-12-21)
+
+### Added
+- A bait guard on Flip and Snipe (with the companion's hourly prices): a listing counts as a bargain only when it's under what the item has been listed at for a quarter of the past week, so a price that keeps coming back is no longer offered as a rare find. On three weeks of hourly data that takes buys that would have lost money from 11% to 8% for trade goods and from 23% to 10% for everything else
+- Snipe says when your own scans have already seen an item this cheap for 4 hours or more: most real price errors are gone within the hour
+- Flip and Snipe say how old the prices behind them are. When the companion's prices are over a day old, Snipe asks for 40% or more under what an item sells for instead of 15%
+
+### Changed
+- Snipe without the companion suggests buying at most a tenth of a day's region-wide sales of an item, as it does with the companion (was half a day's), and holds Black Lotus and Arcane Crystal to the vendor's price
+
+### Fixed
+- With a cooldown craft ready, the chat could say so again every minute while you cast other spells
+- A cooldown craft could show as weeks away after the PC was restarted, and a craft with a mat that has no price showed too high a worth
+- Your characters' bank tabs weren't counted in the tooltip's holdings, and closing the bank could empty the count
+- A recipe the game hadn't loaded yet was left out of "can craft it" until you opened the profession again
+- The value of a sold stack counted one item instead of the stack
+- One sale mail could clear several sales of the same item from Today, and a mail from another player with the same subject could too
+- A sale the game announced twice was listed twice
+- Opening a mailbox before its mail had loaded cleared the warning about mail that's about to expire
+- The disenchant line could count an enchanter of yours on another ruleset
+
+## 0.29.122 (2026-12-21)
+
+### Added
+- Item tooltips have a Best line for gear you could disenchant: the auction house after its 5% cut, the vendor's price and what disenchanting gives on average at the AH (the original game's disenchant table, by item level and quality), the best first. Also for an item a vendor pays more for than the AH. The vendor panel keeps a green that's worth more disenchanted when one of your characters is an enchanter
+- Item tooltips say how many of the item each of your characters holds (bags and bank, as each was last seen) and which of them can craft it. Each character's bags are noted as they change, its bank when you open it, and its recipes in the profession window. Your characters on this ruleset only
+- Cooldown crafts (the transmutes, Mooncloth, Forever's own transmute and the Salt Shaker) are tracked on every character from the game's own cooldown: Details > Characters lists them with when each is ready and what it's worth over its mats, Today has a line when one is ready, and the chat says each one once when it's ready again (Settings: Cooldowns ready). Crafts whose timers end together are shown as one
+- A coin sound when the game says one of your auctions has sold (Settings: Sound when an auction sells), and Today lists the sales whose gold is on its way to your mail, with their value and when it should arrive
+- At login, a chat line and a Today line when one of your characters has gold or items in its mail that expire within 3 days (Settings: Mail about to expire)
+
+### Changed
+- The bug report's "Added for us" line no longer names a slash command
+- Lighter after login (a fresh install 7,148 KB, was 7,292 before this version's additions): the quest level and "done" answers the guide keeps during a pass are packed several quests to a number, the route's quest gold is one packed list of the quests that pay, and What's new keeps 0.29.100 onward (older lines are on goldfang.gg's changelog)
+
+### Fixed
+- Another addon on Forever also uses /gf, and with both installed the chat box gave it to whichever it read last. Goldfang now takes /gf only when no other addon has it; otherwise it keeps /goldfang, says so once, and its chat lines name /goldfang. The minimap button opens Goldfang either way
+
+## 0.29.121 (2026-12-21)
+
+### Changed
+- At level 60 the route question (the guide box, Today and the welcome) says what each route does there: Fastest takes the quests that pay best for your time, toward your epic mount (or the best quests left, with Mount money off), and Every quest goes zone by zone, for reputation and finishing zones. Below 60 it reads as before
+- With no goal set in Goldfang or the config, the companion's default goal follows the goal character's level as the addon's does since 0.29.120: riding at 40 below 40, the epic mount at 60 (your Gold at 60 setting) from 40. A goal you've set is kept
+
+## 0.29.120 (2026-12-21)
+
+### Fixed
+- With no goal set, a character of 40 or over was offered "Mount at 40, 100g" (a level 60 with 600g; Plan then called the goal done while Mount money said 232g short of the epic mount). From level 40 the default goal is now "Epic mount at 60" at Mount money's gold for 60 (your Gold at 60 setting, or the class mount quest chain's cost); below 40 it's riding at 40 as before
+- Plan's goal line at 60 counted the route's quest gold only up to level 60, so it said 400g to go beside Mount money's 232g short; it now counts the route's level 60 quests as Mount money does. A level 60 short of the epic mount is no longer told the farm "speeds up as you level"
+
+## 0.29.119 (2026-12-21)
+
+### Added
+- The AH panel's Snipe tab works without the companion: the whole-AH scan flags listings at least 40% under your region's sale price from the prices your version came with, for items that sell 5 or more a day region-wide (the companion's 15% margin against your realm's prices stays when it's running). Commodities get the usual live check and buy clicks; other items are listed for you to check, as gear is. The tab says which prices it used and how old they are
+
+### Fixed
+- The Reputation page listed every faction in the quest data, 34 rows for a new character, Forever's own as "Faction 2827" and one as "0 quests left, 0 reputation". It now lists the factions with reputation still to gain and a name (the game's, or the addon's own list); a faction you've planned stays listed
+
+## 0.29.118 (2026-12-20)
+
+### Fixed
+- The Post tab priced a version of gear worth more than the item (a random suffix: Pathfinder Footpads of the Bandit, 1g 02s against 24s 94c for all versions) at its own minimum: the minimum was scaled to the version (x4.1) but your posting rule's normal and max were not, so with nobody else selling it posted at 81s 63c, under the 35s normal scaled. The rule's normal and max now scale with the version like its minimum (alone: about 1g 43s; a dear listing capped at the version's max), and the Post tab shows the version's min, price and rule ("x4.1 for this version")
+
+## 0.29.117 (2026-12-20)
+
+### Fixed
+- Today's plan priced the mats it buys at their value (the median of today's AH, the region's sale price and what sells, held to 1.5x the sale price), not what buying them costs: Copper Bar at 2s 55c with 3s 45c the cheapest on the PvP AH, so the plan picked crafts that only paid on paper and the AH Buy tab, at 120% of that, skipped their mats as over your max. Mats you buy are now costed at today's AH (analytics buy_price: the cheapest 15% listed now; the newest scan's cheapest for your own scans) in the craft list, the profession climbs and the mats sent to the game; what you hold and sell keeps its value. On the PvP house's prices of 2026-12-20, 129 of 528 crafts that paid no longer do
+
+### Added
+- The Gold tab's "Buy on the AH" step names a mat the Buy tab found over your max since ("1 over your max", wait or raise your max) and one well up on its usual value (25%+, "up 35% on its usual 2s 55c"), on hover
+
+## 0.29.116 (2026-12-20)
 
 ### Changed
 - Crafting Make steps count to a skill target: "Make Heavy Bronze Mace until 147 (about 6)", done when your skill gets there. The "about" is the average from each point's chance at the recipe's color (orange a point a craft, yellow less as it nears gray), from the yellow and gray levels the companion now sends with each step; past it, "1 more, a chance each time" and the mats of one more craft at a time. The skill-up header and the "with more gold" rows say the same

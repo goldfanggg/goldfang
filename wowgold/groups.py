@@ -62,6 +62,22 @@ FALLBACK_COPIES = 30   # earlier DataStore_Crafts.lua copies to look back throug
 
 
 def characters(con: sqlite3.Connection) -> dict[str, dict]:
+    """each character's professions {name: {rank, max, spells}}: DataStore's (from_datastore), with Goldfang's own record
+    (GoldfangDB.profs, ingest.own_characters) for whoever or whatever isn't in it, and the higher rank of the two. The
+    recipes known come from addon.with_known"""
+    chars = from_datastore(con)
+    try:
+        rows = con.execute("SELECT character, profession, rank, max FROM addon_professions").fetchall()
+    except sqlite3.OperationalError:   # (a database from before the table, opened read-only)
+        rows = []
+    for c, prof, rank, cap in rows:
+        have = chars.setdefault(c, {}).setdefault(prof, {"rank": None, "max": None, "spells": set()})
+        if have.get("rank") is None or rank > have["rank"]:
+            have["rank"], have["max"] = rank, max(cap, have.get("max") or 0)
+    return chars
+
+
+def from_datastore(con: sqlite3.Connection) -> dict[str, dict]:
     """learned_by_character from the newest DataStore copies, with any profession whose rank is missing there taken
     from the most recent earlier copy that has it. DataStore sometimes saves a profession without its rank (seen
     2026-11-13: Tarn Ember's Mining came through as None, and the route lost Iron and Mithril)."""

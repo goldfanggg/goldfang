@@ -98,7 +98,22 @@ end
 
 -- the companion's default goal (wowgold.advisor.GOAL_DEFAULT)
 local DEFAULT_GOAL = { name = "Mount at 40", gold = 1000000, level = 40 }
-ns.DEFAULT_GOAL = DEFAULT_GOAL   -- the setup's suggestion (AddonOnly.lua)
+ns.DEFAULT_GOAL = DEFAULT_GOAL
+-- The default goal for your level (2026-12-21, the addon-only review at 52 and 60: a level 60 with 600g was offered
+-- "Mount at 40, 100g", and Plan then called the goal done while Mount money said 232g short of the epic mount; the
+-- owner: "do what you can without me"): below 40, riding at 40; from 40, the epic mount at 60, Mount money's gold at
+-- 60 (settings.goal60, or the class mount quest chain's cost: ns.MountTargets). The setup's suggestion (AddonOnly.lua)
+local EPIC_LEVEL = 40
+function ns.DefaultGoal()
+	local level = UnitLevel and UnitLevel("player") or 1
+	if level < EPIC_LEVEL then
+		-- (a class quest gives the mount: no gold for it, only training, as the companion's class_goal)
+		if ns.ClassQuestRides and ns.ClassQuestRides(40) then return { name = DEFAULT_GOAL.name, gold = 0, level = 40 } end
+		return DEFAULT_GOAL
+	end
+	local cost = ns.ClassMountCost and ns.ClassMountCost()
+	return { name = "Epic mount at 60", gold = cost or (ns.db and ns.db.settings.goal60) or 10000000, level = 60 }
+end
 
 -- The goal to show: the one set here; after "Back to the default", the default (until the companion's next run says
 -- which goal it went back to, then that one); else the goal the companion planned for.
@@ -107,7 +122,8 @@ function ns.GoalSetting()
 	if g and not g.reset then return g end
 	local u = ns.GoalInUse()
 	if not u.name or (g and g.reset and u.source == "game") then
-		return { name = DEFAULT_GOAL.name, gold = DEFAULT_GOAL.gold, level = DEFAULT_GOAL.level, reset = g and g.reset }
+		local d = ns.DefaultGoal()
+		return { name = d.name, gold = d.gold, level = d.level, reset = g and g.reset }
 	end
 	return { name = u.name, character = u.character, gold = u.gold, level = u.level, reset = g and g.reset }
 end
@@ -136,6 +152,36 @@ function ns.SetGoal(i)
 	if ns.RefreshPlan then ns.RefreshPlan() end
 end
 
+-- Save for an item (2026-12-26, the owner: "do them all"): an item by shift-click or name is the goal, its gold what it
+-- costs now (seen in the last day, else the prices Goldfang has; none: you're asked). The companion plans for the gold
+-- as for any goal; had = how many you had then, so one more of it is it bought (ns.GoalBought)
+function ns.ItemCost(id) return ns.LivePrice(id) or ns.Price(id) end
+function ns.HeldNow(id)
+	local f = C_Item and C_Item.GetItemCount
+	return f and tonumber(ns.Known(f(id, true))) or 0
+end
+function ns.SaveFor(id, price)
+	if not (ns.db and id and price and price > 0) then return end
+	local name = ns.ItemName(id) or ("item " .. id)
+	ns.SetMyGoal({ name = name, character = ns.PlayerName(), gold = math.floor(price), level = false, item = id, had = ns.HeldNow(id), at = time() })
+	ns.Print("Your goal is now " .. name .. ", at " .. ns.Money(math.floor(price)) .. ".")
+	if ns.RefreshPlan then ns.RefreshPlan() end
+	if ns.RefreshDetails then ns.RefreshDetails() end
+end
+function ns.SaveForAsk()
+	ns.Prompt("Item to save for (type its name, or shift-click it in your bags or a chat link):", "", function(t)
+		if (t or "") == "" then return end
+		local id = ns.ItemFromText(t)
+		if not id then return ns.Print("Goldfang doesn't know that item yet: shift-click it in your bags or a chat link.") end
+		local price = ns.VariantPrice(id, t) or ns.ItemCost(id)
+		if price then return ns.SaveFor(id, price) end
+		ns.Prompt("Goldfang has no price for that item. What does it cost? (e.g. 30g)", "", function(p)
+			local v = ns.ParseMoney(p)
+			if v and v > 0 then ns.SaveFor(id, v) else ns.Print("Goldfang couldn't read that price, so your goal hasn't changed.") end
+		end)
+	end)
+end
+
 -- the goal in use is done: its gold reached and its character at its level
 function ns.GoalReached(me)
 	local adv = ns.data and ns.data.plan and ns.data.plan.advice
@@ -145,6 +191,7 @@ function ns.GoalReached(me)
 		if type(a) == "table" and a.goal and (a.goal.owner == name or name == me) and ns.SameRuleset(name) then g = g or a.goal end
 	end
 	if not g then return false end
+	if ns.GoalBought(g, me) then return true end
 	return (g.pct or 0) >= 1 and (not g.goalLevel or (g.level or 0) >= g.goalLevel)
 end
 
@@ -225,7 +272,7 @@ local function goalItems(me)
 	end
 	-- 2026-11-22: with no goal set anywhere this is the default, so it says it's a suggestion (the setup offers it too)
 	local suggested = not (ns.MyGoal() and ns.MyGoal().name) and not ns.GoalInUse().name
-	items[#items + 1] = { title = "Name", sub = (g.name or DEFAULT_GOAL.name) .. (suggested and ". This is a suggestion: change any part to make it your own." or ""),
+	items[#items + 1] = { title = "Name", sub = (g.name or ns.DefaultGoal().name) .. (suggested and ". This is a suggestion: change any part to make it your own." or ""),
 		icon = "Interface\\Icons\\INV_Misc_Note_01", click = "Click: rename it.",
 		onClick = function() ns.Prompt("Goal name (e.g. Epic mount at 60):", g.name or "", function(t)
 			if t and t ~= "" then ns.SetGoalField("name", t) end end) end }
@@ -233,25 +280,35 @@ local function goalItems(me)
 	-- and only this ruleset's gold counts, ns.Ruleset)
 	local goalChar = g.character and ns.SameRuleset(g.character) and g.character or nil
 	items[#items + 1] = { title = "Character", sub = (goalChar or "your highest-level character") ..
-		". Its level is the one that counts, and gold on all your characters on this ruleset counts toward the goal.", icon = "Interface\\Icons\\INV_Misc_GroupNeedMore",
+		". Its level is the one that counts. Gold counts from your characters that can mail each other: the same ruleset and faction.", icon = "Interface\\Icons\\INV_Misc_GroupNeedMore",
 		click = "Click: the next of your characters.", onClick = function()
 			local list, cur, nxt = characters(), g.character, nil
 			for i, n in ipairs(list) do if n == cur then nxt = list[i % #list + 1] end end
 			ns.SetGoalField("character", nxt or list[1])
 		end }
-	items[#items + 1] = { title = "Gold", sub = plain(g.gold or DEFAULT_GOAL.gold) .. ". Class training up to the level is added for you.",
+	items[#items + 1] = { title = "Gold", sub = plain(g.gold or ns.DefaultGoal().gold) .. ". Class training up to the level is added for you.",
 		icon = "Interface\\Icons\\INV_Misc_Coin_02", click = "Click: set it (e.g. 1000g).",
 		onClick = function() ns.Prompt("Gold to reach (e.g. 100g, 1000g, 50g 50s):", g.gold and ns.UI.PlainShort(g.gold) or "100g",
 			function(t) local v = ns.ParseMoney(t); if v and v > 0 then ns.SetGoalField("gold", v) end end) end }
+	local now = g.item and ns.ItemCost(g.item)
+	if now and math.abs(now - (g.gold or 0)) >= (g.gold or 0) * 0.05 then
+		items[#items + 1] = { title = "Its price has changed", sub = (ns.ItemName(g.item) or "It") .. " costs about " .. plain(now) .. " now.", item = g.item,
+			click = "Click: use today's price.", onClick = function() ns.SetGoalField("gold", math.floor(now)) end }
+	end
+	items[#items + 1] = { title = "Save for an item", sub = "Shift-click an item or type its name, and what it costs becomes your goal.",
+		icon = "Interface\\Icons\\INV_Misc_Gem_01", click = "Click: pick the item.", onClick = ns.SaveForAsk }
 	items[#items + 1] = { title = "Level", sub = g.level and tostring(g.level) or "None: gold only, no leveling.",
 		icon = "Interface\\Icons\\Spell_Holy_SurgeOfLight", click = "Click: set it (empty = gold only).",
 		onClick = function() ns.Prompt("Level the character needs (empty for none):", g.level and tostring(g.level) or "", function(t)
 			local v = tonumber(t)
-			ns.SetGoalField("level", (v and v >= 1 and v <= 60) and math.floor(v) or false)
+			if t == "" then ns.SetGoalField("level", false)
+			elseif v and v >= 1 and v <= 60 then ns.SetGoalField("level", math.floor(v))
+			else ns.Print("The level must be from 1 to 60.") end
 		end) end }
 	if ns.MyGoal() and not ns.MyGoal().reset then
-		items[#items + 1] = { title = "Back to the default", sub = string.format("%s: %s, level %d", DEFAULT_GOAL.name,
-			plain(DEFAULT_GOAL.gold), DEFAULT_GOAL.level), dim = true,
+		local d = ns.DefaultGoal()
+		items[#items + 1] = { title = "Back to the default", sub = string.format("%s: %s, level %d", d.name, plain(d.gold), d.level),
+			dim = true,
 			click = "Click: forget the goal set here.", onClick = function() ns.ResetGoal() end }
 	end
 	-- Mount money, here since 2026-12-10 (it was on the guide's page): the gold for riding, with or without the guide
@@ -422,16 +479,16 @@ local function moneyItems()
 			if ns.RefreshDetails then ns.RefreshDetails() end
 		end }
 	items[#items + 1] = toggleRow("Keep mats for my professions", ns.CraftKeepOn(), "The Post tab and the sell lists " ..
-		"leave out what your profession climbs still need, and what those are made from. Off: only the stretch you've " ..
+		"leave out what your profession climbs still need, and what those are made from; the plan says which to bank. Off: only the stretch you've " ..
 		"added to the Buy tab.", function()
-			s.keepCraftMats = not ns.CraftKeepOn() and nil or false
+			if ns.CraftKeepOn() then s.keepCraftMats = false else s.keepCraftMats = nil end
 			if ns.CraftKeepReset then ns.CraftKeepReset() end
 			if ns.RefreshPlan then ns.RefreshPlan() end
 			if ns.AHInvalidate then ns.AHInvalidate("post") end
 		end)
 	-- (the Buy tab and flips work from the companion's plan and hourly prices: said so without it, 2026-12-13)
 	local needs = not (ns.HasCompanion and ns.HasCompanion()) and " It needs the Goldfang companion." or ""
-	items[#items + 1] = { title = "Max AH price", sub = string.format("The Buy tab pays up to %d%% of the plan's price.", ns.MaxPricePct()) .. needs,
+	items[#items + 1] = { title = "Max AH price", sub = string.format("The Buy tab pays up to %d%% of the plan's price, a little more when a profession plan still pays for itself.", ns.MaxPricePct()) .. needs,
 		icon = "Interface\\Icons\\INV_Misc_Coin_01", click = "Click: set it.",
 		onClick = function()
 			local range = ns.MAX_PRICE_RANGE[1] .. "-" .. ns.MAX_PRICE_RANGE[2]
@@ -452,7 +509,7 @@ local function moneyItems()
 	-- (ProfCoach.lua, 2026-12-07)
 	items[#items + 1] = toggleRow("Profession panel", s.profCoach ~= false, "Opens beside a profession window and shows what to make next.",
 		function() s.profCoach = s.profCoach == false; if ns.ProfCoachRefresh then ns.ProfCoachRefresh() end end)
-	items[#items + 1] = toggleRow("Tooltip lines", s.tooltip ~= false, "Adds the market price, the lowest price worth posting at and your sales to item tooltips.",
+	items[#items + 1] = toggleRow("Tooltip lines", s.tooltip ~= false, "Adds prices, your sales and who dropped it to item tooltips, and what you've looted to a mob's.",
 		function() s.tooltip = not (s.tooltip ~= false) end)
 	-- (Gold.lua's chat lines, 2026-11-29)
 	items[#items + 1] = { header = "Chat lines" }
@@ -465,6 +522,17 @@ local function moneyItems()
 	items[#items + 1] = toggleRow("Undercut alerts", s.undercutAlerts ~= false, "A chat line at login when someone has " ..
 		"listed under your auctions, from your scans or the companion's hourly prices.",
 		function() s.undercutAlerts = s.undercutAlerts == false end)
+	-- (Sales.lua, 2026-12-21)
+	items[#items + 1] = toggleRow("Sound when an auction sells", s.saleSound ~= false, "A coin sound when the game says " ..
+		"one of your auctions has sold. Today shows the sales on the way until their gold reaches your mail.",
+		function() s.saleSound = s.saleSound == false end)
+	items[#items + 1] = toggleRow("Mail about to expire", s.mailExpiry ~= false, "A chat line at login when one of your " ..
+		"characters has gold or items in its mail that expire within 3 days.",
+		function() s.mailExpiry = s.mailExpiry == false end)
+	-- (Cooldowns.lua, 2026-12-21)
+	items[#items + 1] = toggleRow("Cooldowns ready", s.cooldownNotes ~= false, "A chat line when a transmute, Mooncloth " ..
+		"or another craft you can make once a day or more is ready again, on any of your characters.",
+		function() s.cooldownNotes = s.cooldownNotes == false end)
 	return items
 end
 
@@ -477,10 +545,10 @@ local function funItems()
 	items[#items + 1] = toggleRow("Daily bounty", s.bounty ~= false, "A small gold challenge each day, with a streak to keep.",
 		function() s.bounty = s.bounty == false end)
 	items[#items + 1] = toggleRow("Weekly card", s.weekCard ~= false, "A card on your first login after the weekly " ..
-		"reset with your last week: gold earned, sales, your best session, levels, gold plans, Hoard finds and trophies.",
+		"reset, with last week's gold, sales, levels, Hoard finds and trophies.",
 		function() s.weekCard = s.weekCard == false end)
-	items[#items + 1] = toggleRow("Trophies and jackpots", s.fun ~= false, "A card at the top of the screen when you earn " ..
-		"a trophy, finish a bounty or loot something worth a lot. The chat line shows either way.",
+	items[#items + 1] = toggleRow("Trophies and jackpots", s.fun ~= false, "A card on screen when you earn a trophy, finish " ..
+		"a bounty or loot something worth a lot. Chat tells you either way.",
 		function() s.fun = s.fun == false end)
 	items[#items + 1] = { header = "With friends", note = "sent through the game's addon messages" }
 	items[#items + 1] = toggleRow("Gold race in a party", s.goldRace ~= false, "In a party, each of you sees what the " ..
@@ -489,18 +557,16 @@ local function funItems()
 	items[#items + 1] = toggleRow("Show my title to the party", s.partyTitle ~= false, "Party members with Goldfang see " ..
 		"your merchant title and ranked tier on your tooltip, and you see theirs.",
 		function() s.partyTitle = s.partyTitle == false end)
-	items[#items + 1] = toggleRow("Guild goals", s.guildGoals ~= false, "One shared goal a week for your guild. Your part " ..
-		"(gold earned out in the world, things gathered or auctions sold) goes to guild members with Goldfang, and " ..
-		"theirs comes to you.", function() s.guildGoals = s.guildGoals == false end)
+	items[#items + 1] = toggleRow("Guild goals", s.guildGoals ~= false, "One shared goal a week for your guild. Members " ..
+		"with Goldfang see your part (gold earned, things gathered or auctions sold), and you see theirs.", function() s.guildGoals = s.guildGoals == false end)
 	-- (ranked, How you compare and the guild goal, shown only once there's a crowd: Fun.lua's SocialCrowd, 2026-12-18)
-	items[#items + 1] = toggleRow("Show rankings before there's a crowd", s.socialAlways == true, "Ranked, How you " ..
-		"compare and the guild goal show once enough players use Goldfang to make them worth reading. Turn this on to " ..
-		"see them now.", function() s.socialAlways = not s.socialAlways end)
+	items[#items + 1] = toggleRow("Show rankings before there's a crowd", s.socialAlways == true, "Shows the rankings " ..
+		"and the guild goal now, instead of once more players use Goldfang.", function() s.socialAlways = not s.socialAlways end)
 	-- (the leaderboard on goldfang.gg, Fun.lua: opt in, per character, 2026-11-30)
 	local board = ns.Board and ns.Board() or nil
-	items[#items + 1] = toggleRow("Leaderboard on goldfang.gg", board and board.on or false, "Puts this character's week " ..
-		"(gold earned out in the world, gold an hour and bounty streak) on the goldfang.gg leaderboard under a name you " ..
-		"pick. It needs the companion, and names are checked before they show.", function()
+	items[#items + 1] = toggleRow("Leaderboard on goldfang.gg", board and board.on or false, "Puts this character's " ..
+		"weekly gold, gold an hour and bounty streak on goldfang.gg, under a name you pick. It needs the companion, and " ..
+		"names are checked before they show.", function()
 			local on = not (board and board.on)
 			ns.SetBoard(on)
 			if on and not (board and board.name) then
@@ -521,7 +587,8 @@ local function funItems()
 	return items
 end
 
--- Characters: which of yours are banks
+-- Characters: which of yours are banks, and which you've deleted
+local forgetting = false
 local function characterItems()
 	local items = {}
 	items[#items + 1] = { header = "Bank and alts", note = "a bank character gets no leveling or training steps" }
@@ -530,6 +597,29 @@ local function characterItems()
 		items[#items + 1] = { title = name, sub = bank and "A bank." or "Plays and levels.", pill = bank and "bank" or "player",
 			pillStyle = bank and "info" or "mute", click = "Click: make it " .. (bank and "a playing character." or "a bank."),
 			onClick = function() ns.SetBank(name, not bank) end }
+	end
+	local me, others, gone = ns.PlayerName(), {}, {}
+	for _, name in ipairs(characters()) do if name ~= me then others[#others + 1] = name end end
+	for name in pairs(ns.db.gone or {}) do gone[#gone + 1] = name end
+	table.sort(gone)
+	if #others + #gone == 0 then return items end
+	items[#items + 1] = { header = "Deleted characters" }
+	if #others > 0 then
+		items[#items + 1] = { title = "Forget a character", sub = "For one you've deleted. Goldfang stops counting its gold, bags and professions.",
+			click = forgetting and "Click: close the list." or "Click: choose which one.", onClick = function()
+				forgetting = not forgetting
+				if ns.RefreshPlan then ns.RefreshPlan() end
+			end }
+	else
+		forgetting = false
+	end
+	for _, name in ipairs(forgetting and others or {}) do
+		items[#items + 1] = { title = name, sub = "Still counted.", pill = "forget", pillStyle = "mute",
+			click = "Click: forget " .. name .. ". You can bring it back here.", onClick = function() ns.SetGone(name, true) end }
+	end
+	for _, name in ipairs(gone) do
+		items[#items + 1] = { title = name, sub = "Forgotten. Logging in on it brings it back too.", pill = "bring back", pillStyle = "info",
+			click = "Click: count " .. name .. " again.", onClick = function() ns.SetGone(name, false) end }
 	end
 	return items
 end
@@ -541,6 +631,13 @@ local function displayItems()
 	items[#items + 1] = toggleRow("Guide box", s.questTracker ~= false, "Your current step, what comes next, your level " ..
 		"and your quest log, always on screen.",
 		function() s.questTracker = s.questTracker == false; if ns.RefreshTracker then ns.RefreshTracker() end end)
+	-- (2026-12-23, the owner: "some people will prefer the text name of the item than the icon")
+	items[#items + 1] = { title = "Items on the Gold tab", sub = "Each step's items as icons with counts, or as a list with their names.",
+		pill = s.goldList and "list" or "icons", pillStyle = "info", onClick = function()
+			s.goldList = not s.goldList or nil
+			if ns.RefreshTracker then ns.RefreshTracker() end
+			if ns.RefreshPlan then ns.RefreshPlan() end
+		end }
 	items[#items + 1] = toggleRow("Fade the guide box in combat", s.nextFade ~= false, "The guide box fades while you fight " ..
 		"and comes back when the fight ends or you point at it. It stays when the item button is glowing.",
 		function() s.nextFade = s.nextFade == false; if ns.NextFadeUpdate then ns.NextFadeUpdate() end end)
@@ -620,10 +717,14 @@ local BUILD = { goal = goalItems, guide = guideItems, quests = questItems, money
 
 -- one category's rows (cat: a key of ns.SETTINGS), or every category's in order (nil)
 local function settingsItems(me, cat)
-	if cat then return BUILD[cat] and BUILD[cat](me) or {} end
 	local items = {}
 	for _, c in ipairs(ns.SETTINGS) do
-		for _, d in ipairs(BUILD[c.key](me)) do items[#items + 1] = d end
+		if not cat or c.key == cat then
+			for _, d in ipairs(BUILD[c.key](me)) do
+				if d.title then d.wrap = true end   -- (what a setting does, all of it: UI.lua's layoutRow, 2026-12-23)
+				items[#items + 1] = d
+			end
+		end
 	end
 	return items
 end

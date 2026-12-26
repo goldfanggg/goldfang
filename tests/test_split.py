@@ -55,9 +55,16 @@ def test_without_the_guide_a_new_character_is_welcomed_about_mount_money():
     assert L.execute("return GoldfangWelcomeFrame and GoldfangWelcomeFrame:IsShown()")
 
 
+def test_both_tocs_name_the_same_game_versions():
+    # 2026-12-22: 1.60.2 is on the test realm; an addon that names only 1.60.1 reads "out of date" the day it goes live
+    root = Path(__file__).resolve().parents[1] / "addon"
+    first = [(root / n / f"{n}.toc").read_text(encoding="utf-8").splitlines()[0] for n in ("Goldfang", "Goldfang_Guide")]
+    assert first[0] == first[1] == "## Interface: 16001, 16002"
+
+
 def test_the_guides_toc_groups_it_under_goldfang():
     toc = (Path(__file__).resolve().parents[1] / "addon" / "Goldfang_Guide" / "Goldfang_Guide.toc").read_text(encoding="utf-8")
-    assert "## Group: Goldfang" in toc and "## Dependencies: Goldfang" in toc and "## Interface: 16001" in toc
+    assert "## Group: Goldfang" in toc and "## Dependencies: Goldfang" in toc and "## Interface: 16001, 16002" in toc
 
 
 def test_the_guides_part_of_the_quest_data_is_its_own_file_and_loads_back_the_same():
@@ -77,7 +84,7 @@ def test_the_guides_part_of_the_quest_data_is_its_own_file_and_loads_back_the_sa
     L.eval("loadstring")((Path(__file__).resolve().parents[1] / "addon" / "Goldfang_Guide" / "Link.lua").read_text(encoding="utf-8"),
                          "@Link.lua")("Goldfang_Guide", gns)
     L.eval("loadstring")(guide, "@GuideData.lua")("Goldfang_Guide", gns)
-    assert ns.qdb.steps.H == "z400 a100 c100 t100" and ns.qdb.camps[400].startswith("33.5") and ns.qdb.rep.H[576] == "100:25"
+    assert ns.qdb.steps.H == "z400 a100 c100 t100" and ns.qdb.camps[400].startswith("!Galak Scout,") and ns.qdb.rep.H[576] == "100:25"
     assert ns.qdb.nodes["Iron Deposit"] and ns.qdbGuideAt == 123
     # (Goldfang alone: none of the guide's)
     L2, ns2 = load_addon(None, guide=False)

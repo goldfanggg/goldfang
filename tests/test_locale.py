@@ -78,6 +78,11 @@ def test_a_german_log_points_at_the_open_objectives_mob_not_the_done_one():
     # the tracker's "where next" and the map pins go by it too: no pin for the striders already done
     entry = ns.QuestLogEntries()[1]
     assert ns.QuestNext(entry)[0].startswith("Prairie Wolf")
+    entry.failed = True                              # (its mobs don't count any more: 2026-12-22, the product review)
+    assert ns.QuestNext(entry)[0] .startswith("Fehlgeschlagen")
+    entry["id"] = 99999999   # (a quest the data doesn't have, too)
+    assert ns.QuestNext(entry)[0].startswith("Fehlgeschlagen")
+    entry.failed = None
     subs = [p.sub for p in ns.BuildPins().values() if p.kind == "obj"]
     assert "Prairie Wolf" in subs and "Plainstrider" not in subs
 
@@ -172,7 +177,7 @@ def test_professions_by_skill_line_in_german():
     assert live["Mining"].max == 150 and live["Skinning"].rank == 60
     titles = [i.title for i in ns.ProfessionItems().values() if i.title]
     assert "Mining  150/150" in titles and "Skinning  60/75" in titles
-    assert "Train Expert Mining (150/150)" in ns.ProfessionLine()
+    assert "Lerne Expert Mining (150/150)" in ns.ProfessionLine()
     ns.GuideInvalidate()
     assert ns.GuideSteps(1)[1].st.q == 100                       # the miners' quest yours, the enchanters' not
 

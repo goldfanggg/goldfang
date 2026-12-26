@@ -101,6 +101,16 @@ local FIRST_PATHS = {
 	{ "levelling", "the best quests for your time, to 60" },
 	{ "all", "zone by zone, and it keeps going after 60" },
 }
+-- At 60 (2026-12-21, the addon-only review past 40: a level 60 was asked "Fastest: ... to 60"; the owner: "yes do both
+-- and build it"): what each route does once there's no leveling left. Fastest with Mount money on takes the quests
+-- that pay, toward the epic mount; Every quest goes on zone by zone
+local function pathHint(p)
+	if not (UnitLevel and UnitLevel("player") >= 60) then return p[2] end
+	if p[1] == "all" then return "zone by zone, for reputation and finishing zones" end
+	return (ns.MountMoney and ns.MountMoney()) and "the quests that pay best for your time, toward your epic mount"
+		or "the best quests left for your time"
+end
+ns.GuidePathHint = function(key) for _, p in ipairs(FIRST_PATHS) do if p[1] == key then return pathHint(p) end end end
 local function moneyQuestion()
 	return { kind = "money", title = "Help with mount money?",
 		sub = "For this character. " .. ns.SettingPath("goal", "Mount money") .. " changes it.",
@@ -134,7 +144,7 @@ function ns.GuideFirstAsk()
 	if not saved then
 		local answers = {}
 		for _, p in ipairs(FIRST_PATHS) do
-			answers[#answers + 1] = { text = PATH_NAMES[p[1]], hint = p[2], path = p[1],
+			answers[#answers + 1] = { text = PATH_NAMES[p[1]], hint = pathHint(p), path = p[1],
 				choose = function() ns.SetGuidePath(p[1]) end }
 		end
 		return { kind = "path", title = "Which route?", answers = answers,
@@ -369,6 +379,7 @@ function ns.GuideSkip()
 	else
 		for _, q in ipairs(cur.quests or { cur.st.q }) do
 			skips()[q] = at   -- (a step in one spot: all of it; when, to undo)
+			if cur.st.k == "redo" and ns.GuideFailSkipped then ns.GuideFailSkipped(q) end   -- (gone when you take it again)
 			local L = leftOut()   -- (before Learn.lua's count: a first look starts from it)
 			L.n[q] = (L.n[q] or 0) + 1
 			if ns.LearnSkip then ns.LearnSkip(q) end   -- (Learn.lua: steps often skipped)

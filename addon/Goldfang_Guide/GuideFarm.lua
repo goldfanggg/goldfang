@@ -15,11 +15,14 @@ local RED_GAP, parse, myArea = GS.RED_GAP, GS.parse, GS.myArea
 -- (each hand-in's quest, its level and its gold, once per route read: the Next box's mount line asked after every guide
 -- pass, and each time this went through all the route's steps unpacking each quest, 528 of the 1,190 samples of a pass's
 -- end in the dry run with the owner's data; 2026-12-04, the owner's profiler, Goldfang Guide spikes to 232 ms)
-local goldFor, goldQ, goldLvl, goldGv, goldSum
+-- (2026-12-21, the owner: "find ways to optimize it again": one list, each hand-in packed in a number, (gold x 64 +
+-- level) x Q_SPAN + quest, and only those that pay; was three lists of every hand-in, ~96 KB at login)
+local Q_SPAN, LVL_SPAN, GOLD_MAX = 4194304, 64, 16777215   -- (quest ids under 2^22; gold under 2^24 copper, ~1,677g)
+local goldFor, goldRows, goldSum
 local function goldToCome(before)
 	local S = parse()
 	if goldFor ~= S then
-		goldFor, goldQ, goldLvl, goldGv = S, {}, {}, {}
+		goldFor, goldRows = S, {}
 		local seen = {}
 		for i = 1, S.n do
 			local kl = S.kq[i] % 8192
@@ -30,10 +33,13 @@ local function goldToCome(before)
 				and not (GS.legClass[leg] and ns.ClassIn and not ns.ClassIn(GS.legClass[leg])) then
 				seen[q] = true
 				local Q = ns.Quest(q)
-				local k = #goldQ + 1
-				goldQ[k], goldLvl[k], goldGv[k] = q, ns.QuestLevelOf(q) or false, Q and (Q.gv or Q.money) or 0
+				local lvl, gv = ns.QuestLevelOf(q), Q and (Q.gv or Q.money) or 0
+				if lvl and gv > 0 and q < Q_SPAN then
+					goldRows[#goldRows + 1] = (math.min(math.floor(gv), GOLD_MAX) * LVL_SPAN + math.min(lvl, LVL_SPAN - 1)) * Q_SPAN + q
+				end
 			end
 		end
+		goldRows = ns.FitArray(goldRows)
 	end
 	-- (the sum kept while the quests you've done (GS.doneGen: a quest handed in, taken or dropped, Guide.lua), the spare
 	-- quests on and the level are as they were: the Next box's mount line asks each redraw, and each time went through
@@ -48,10 +54,13 @@ local function goldToCome(before)
 	local key = ns.KeptKey and ns.KeptKey() and (tostring(GS.doneGen) .. ":" .. before) or nil
 	if key and goldSum and goldSum.key == key and goldSum.spare == spare and goldSum.S == S then return goldSum.v end
 	local sum = 0
-	for k = 1, #goldQ do
-		local q, lvl = goldQ[k], goldLvl[k]
-		if lvl and lvl < before and goldGv[k] > 0 and not (S.spare[q] and not GS.spareOn[q]) and not ns.QuestDone(q) then
-			sum = sum + goldGv[k]
+	for k = 1, #goldRows do
+		local v = goldRows[k]
+		local q = v % Q_SPAN
+		local rest = (v - q) / Q_SPAN
+		local lvl = rest % LVL_SPAN
+		if lvl < before and not (S.spare[q] and not GS.spareOn[q]) and not ns.QuestDone(q) then
+			sum = sum + (rest - lvl) / LVL_SPAN
 		end
 	end
 	goldSum = key and { key = key, spare = spare, S = S, v = sum } or nil
@@ -91,17 +100,18 @@ function ns.FarmDue(level, money_on)
 		-- the time to 60 for a mount bought after it)
 		if m.level == 60 and level >= 60 then
 			local mp = ns.MountProgress and ns.MountProgress()
-			local short
-			if mp and mp.measured and mp.level == m.level then short = mp.short
+			local short, bagsToo
+			-- (its figure measured or not: "~32g short" here beside "~26g short" on the Gold tab. 2026-12-24)
+			if mp and mp.plan and mp.level == m.level then short = mp.short
 			else
 				-- (what your bags would fetch on the auction house is yours too: posting it, not farming, closes most of
 				-- the gap. 2026-12-14, the play-through: posted loot alone has the Horde riding at 40, the Alliance at 42)
 				local _, bags = 0, 0
 				if ns.BagsForAH then _, bags = ns.BagsForAH() end
-				short = m.gold - have - (bags or 0) - goldToCome(61)
+				short, bagsToo = m.gold - have - (bags or 0) - goldToCome(61), (bags or 0) > 0
 			end
 			if short <= 0 then return nil end
-			local f = ns.FarmFor(level)
+			local f = (ns.MountFarm or ns.FarmFor)(level, true)
 			if not (f and f.gph and f.gph > 0) then return nil end
 			-- the hour's clock: from when you're at the spot (anywhere, if it has none), this session
 			local s = ns.session
@@ -139,12 +149,14 @@ function ns.FarmDue(level, money_on)
 			local left = math.max(1, math.floor((FARM_SECS - secs) / 60 + 0.5))
 			return { title = verb .. what .. " for your mount" .. (goal < f.gph and "" or " (about an hour)"),
 				sub = string.format("%s %.1f, %.1f", zone, f.x or 0, f.y or 0)
-					.. (run and string.format(" · %d min left · +%s of ~%s", left, money(made), money(goal)) or ""),
+					.. (run and (made > 0 and string.format(" · %d min left · +%s of ~%s", left, money(made), money(goal))
+						or string.format(" · %d min left · about %s to make", left, money(goal))) or ""),
 				where = f.x and { area = f.area, x = f.x, y = f.y, who = f.kind == "mob" and f.name or nil,
 					npc = f.kind == "mob" or nil } or nil,
 				-- (2026-12-07, the text audit: ~40 words cut to the two that matter, the rest on another line)
-				why = string.format("~%s short for your level %d mount · an hour here makes ~%s · %s here in all, a stop "
-					.. "is about an hour, the next %s", money(short), m.level, money(f.gph),
+				why = string.format("~%s short for your level %d mount%s · an hour here makes ~%s · %s here in all, a stop "
+					.. "is about an hour, the next %s", money(short), m.level,
+					bagsToo and " once your bags are sold" or "", money(f.gph),
 					hrs >= 1 and string.format("~%.1f h", hrs) or string.format("~%d min", math.floor(hrs * 60 + 0.5)),
 					level >= 60 and "tomorrow" or "at your next level"),
 				skipKey = "farm" .. level }
@@ -177,7 +189,7 @@ function ns.GrindDue(level, here, held)
 	local farm = ns.BestFarm and ns.BestFarm(me)
 	local where, what
 	if farm and farm.name then
-		what = string.format("%s in %s, ~%s an hour", farm.name, farm.zone or "?", ns.UI and ns.UI.PlainShort(farm.gph or 0) or "")
+		what = string.format("%s in %s, ~%s an hour", farm.name, farm.zone or "?", ns.MoneyAbout(farm.gph))
 		local n = farm.npc and ns.QNpc(farm.npc)
 		if n then
 			for area, pts in pairs(n.spawns or {}) do where = where or { area = area, x = pts[1], y = pts[2], who = n.name, npc = true, whoId = n.id } end

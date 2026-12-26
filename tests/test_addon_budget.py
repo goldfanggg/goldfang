@@ -72,6 +72,11 @@ def test_parse_money_and_reserve_command():
     L.execute("MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')")
     assert ns.ParseMoney("1g 20s") == 12000 and ns.ParseMoney("50s") == 5000 and ns.ParseMoney("75c") == 75
     assert ns.ParseMoney("2") == 20000 and ns.ParseMoney("abc") is None
+    # thousands marks (2026-12-22, the second review: "1,000g" changed nothing); decimals unreadable as before
+    for s in ("1,000g", "1.000g", "1 000g", "1\u202f000g", "1\u00a0000", "1,000"):
+        assert ns.ParseMoney(s) == 10000000, s
+    assert ns.ParseMoney("1,000,000g 5s") == 10000000500
+    assert all(ns.ParseMoney(s) is None for s in ("1.5g", "0,500g", "1,0000g", "12,34g"))
     L.execute("SlashCmdList.GOLDFANG('reserve 25s')")
     assert L.globals().GoldfangDB.settings.reserve == 2500
 
@@ -222,7 +227,7 @@ def test_stock_you_hold_or_have_listed_counts_toward_the_craft_amount():
     bracers, bar = p.crafts[1], p.crafts[2]
     assert bracers.n == 1 and bar.n == 0 and bar.skip == "you already have 3 to sell"
     text = ns.PlanText("Tarn Ember", 10000)
-    assert "Bar  +2s 12c each, skip: you already have 3 to sell" in text.replace("|r", "").replace("|cff9d9d9d", "")
+    assert "Bar  +2s 12c a craft, skip: you already have 3 to sell" in text.replace("|r", "").replace("|cff9d9d9d", "")
 
 
 def test_no_crafting_while_the_ah_is_under_break_even():
@@ -271,7 +276,7 @@ def test_summary_names_what_to_buy_and_where():
     import re
     t = re.sub(r"\|c[0-9a-f]{8}|\|r", "", ns.SummaryText("Tarn Ember", 10000))
     assert "1. Buy from a trade supplies vendor: Thread x2 (~20c)" in t
-    assert "2. Buy on the AH: Bar x4 (~12s 00c; Goldfang AH panel > Buy)" in t
+    assert "2. Check prices, then buy on the AH: Bar x4 (~12s 00c; Goldfang AH panel > Buy)" in t
     assert "Craft 2 Bracers" in t and "with the mats from above" in t
 
 
@@ -329,3 +334,118 @@ def test_a_trivial_mail_run_is_left_out():
     assert len(list(ns.BuildPlan(100000, "Tarn Ember", have).mail.values())) == 0
     ns.MinMailValue = 0
     assert len(list(ns.BuildPlan(100000, "Tarn Ember", have).mail.values())) > 0
+
+
+def test_a_buy_step_says_what_is_over_your_max_and_what_is_up_on_its_usual():
+    # 2026-12-20, the owner: "Why does this say to do this in the gold tab if it's not going to let me buy the mats?"
+    # The plan's mats are priced at today's AH (the companion's buy price), the usual value beside it when it's well up;
+    # and a mat the Buy tab found over your max since is named on the step, its pill saying how many
+    data = BUDGET_DATA.replace("{ item = 10, qty = 2, price = 300 }", "{ item = 10, qty = 2, price = 300, usual = 200 }")
+    L, ns = load_addon(data)
+    L.execute("MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')")
+    ns.SummaryText("Tarn Ember", 10000)
+    model = L.eval("function(ns) return ns.summaryModel end")(ns)
+    step = next(s for s in model.steps.values() if s.meta.title == "Check prices, then buy on the AH")
+    assert step.meta.pill == "on Buy tab" or step.meta.pill == "add to Buy tab"
+    assert "Bar is up 50% on its usual 2s 00c: the crafts pay at today's price." in ns.UI.Plain(step.meta.extra)
+    ns.NotePricey(10, 340, 330)
+    ns.SummaryText("Tarn Ember", 10000)
+    model = L.eval("function(ns) return ns.summaryModel end")(ns)
+    step = next(s for s in model.steps.values() if s.meta.title == "Check prices, then buy on the AH")
+    assert step.meta.pill == "1 over your max" and step.meta.pillStyle == "warn"
+    assert "Over your max on the AH just now: Bar. Wait for it, or raise your max" in step.meta.extra
+
+
+def test_what_you_hold_counts_in_crafts_when_one_craft_makes_many():
+    """200 arrows a craft: "make 2" is 2 crafts, and 150 arrows held aren't one yet (2026-12-22, the product review)"""
+    many = BUDGET_DATA.replace("suggest = 2", "suggest = 2, out = 200", 1)
+    assert many != BUDGET_DATA
+    for held, target in ((0, 2), (150, 2), (200, 1), (399, 1), (400, 0)):
+        L, ns = load_addon(many)
+        L.execute("MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')")
+        have = L.eval("function(t) return function(item) return t[item] or 0 end end")(L.table_from({10: 40, 11: 10, 12: 50, 20: held}))
+        assert ns.BuildPlan(100000, "Tarn Ember", have).crafts[1].target == target, held
+
+
+def test_nothing_is_bought_or_crafted_at_prices_over_three_days_old():
+    """2026-12-22, the product review: the companion off for 40 days, and the plan still said what mats to buy"""
+    L, ns, p = budget_plan(5000, {10: 4, 11: 1})
+    assert len(list(p.crafts.values())) == 2 and ns.PlanOld() is None
+    L.execute("MOCK.now = (MOCK.now or os.time()) ; local ns = ...; ns.data.generated = time() - 2 * 86400", ns)
+    assert ns.PlanOld() is None
+    L.execute("local ns = ...; ns.data.generated = time() - 40 * 86400 - 60", ns)
+    have = L.eval("function() return 0 end")
+    p = ns.BuildPlan(5000, "Tarn Ember", have)
+    assert ns.PlanOld() == 40 and not list(p.crafts.values()) and not list(p.buy.values())
+    # what the crafts would use is still kept, as on fresh prices (the vendor and mail panels keep it too)
+    held = L.eval("function(item) return ({ [10] = 40, [11] = 10, [12] = 50 })[item] or 0 end")
+    old = [ns.BuildPlan(100000, "Tarn Ember", held).left(i) for i in (10, 11, 12)]
+    L.execute("local ns = ...; ns.data.generated = time()", ns)
+    assert old == [ns.BuildPlan(100000, "Tarn Ember", held).left(i) for i in (10, 11, 12)] != [40, 10, 50]
+    # the Gold page, logging in on data that old
+    L, ns = load_addon(BUDGET_DATA.replace("os.time()", "time() - 40 * 86400 - 60"))
+    L.execute("MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')")
+    L.execute("SlashCmdList.GOLDFANG('gold')")
+    shown = " ".join(f"{d['title'] or ''} {d['sub'] or ''} {d['text'] or ''}" for d in L.execute("return GoldfangCurrentItems()").values())
+    assert ns.PlanOld() == 40
+    L.execute("local ns = ...; ns.data.plan.vendorFlips = { { item = 10, buy = 100, sell = 900, profit = 700, where = {} } }", ns)
+    assert len(ns.VendorFlipList()) == 0
+    L.execute("SlashCmdList.GOLDFANG('flips')")
+    flips = " ".join(d["text"] or "" for d in L.execute("return GoldfangCurrentItems()").values())
+    assert "40 days old: too old to buy by" in flips
+    L.execute("local ns = ...; ns.data.generated = time()", ns)
+    assert len(ns.VendorFlipList()) == 1
+    assert "Start the companion for newer ones" in shown and "/reload loads newer" not in shown
+    assert "The gold plan is out of date" in shown and "40 days old" in shown and "Buy on the AH" not in shown
+
+
+def test_no_flip_list_is_not_an_old_one():
+    """2026-12-22, the product review: a player whose prices come without flips was told "your AH data is too old: log
+    out and back in", on every page and every day"""
+    L, ns = load_addon(BUDGET_DATA)
+    L.execute("MOCK.level = 10; MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')")   # (its crafts no small stuff)
+
+    def row(flips):
+        L.execute(f"local ns = ...; ns.data.plan.flips = {flips}; ns.data.plan.vendorFlips = {{}}", ns)
+        ns.SummaryText("Tarn Ember", 5000000)
+        model = L.eval("function(ns) return ns.summaryModel end")(ns)
+        return next(((s.meta.title, s.meta.sub, s.meta.action) for s in model.steps.values() if "lip" in (s.meta.title or "")), None)
+    for none in ("nil", "{ list = {}, hold = {} }"):
+        title, sub, action = row(none)
+        assert title == "No flip list yet" and "Log out" not in sub and action == "snipe"
+    title, sub, action = row("{ list = {}, at = time() - 5 * 3600 }")
+    assert title == "No safe flips right now" and "too old" in sub and action is None
+    title, sub, action = row("{ list = {}, at = time() - 60 }")
+    assert title == "No safe flips right now" and "Nothing on the AH" in sub and action == "snipe"
+
+
+def _plan_page(L, me="Tarn Ember"):
+    L.execute(f"UnitName = function() return '{me.split()[0]}' end; UnitFullName = UnitName; local ns = ...; "
+              f"ns.PlayerName = function() return '{me}' end; SlashCmdList.GOLDFANG('plan')", L.globals().NS)
+    return list(L.execute("return GoldfangCurrentItems()").values())
+
+
+def test_a_character_not_planned_yet_has_its_goal_on_the_plan_page():
+    """2026-12-22, the product review: a second character's Plan was one line, "Nothing here yet." """
+    L, ns = load_addon(BUDGET_DATA)
+    L.globals().NS = ns
+    L.execute("MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')")
+    text = " ".join(f"{d['header'] or ''} {d['title'] or ''} {d['text'] or ''}" for d in _plan_page(L, "Lira Ember"))
+    assert "Your goal" in text and "hasn't planned this character yet" in text
+    # (a bank character has no goal of its own to show)
+    L.execute("local ns = ...; ns.IsBank = function() return true end", ns)
+    text = " ".join(f"{d['title'] or ''} {d['text'] or ''}" for d in _plan_page(L, "Lira Ember"))
+    assert "hasn't planned" not in text
+
+
+def test_play_left_waits_for_play_of_your_own():
+    """2026-12-22, the product review: "~302 h" of play left, from general figures, called your own"""
+    for source, want in (("estimate", "-"), ("your pace", "~302 h")):
+        L, ns = load_addon(BUDGET_DATA)
+        L.globals().NS = ns
+        L.execute("local ns = ...; ns.data.plan.advice = { ['Tarn Ember'] = { goal = { name = 'Mount at 40', owner = 'Tarn Ember', goalLevel = 40,"
+                  " target = 1515000, total = 5000, gold = 5000, route = { hours = 302, segments = { { label = 'Quest', hours = 302, gold = 1, "
+                  f"source = '{source}' }} }} }} }} }} }}", ns)
+        L.execute("MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')")
+        tiles = next(d["tiles"] for d in _plan_page(L) if d["tiles"])
+        assert next(t.value for t in tiles.values() if t.label == "Play left") == want

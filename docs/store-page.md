@@ -88,7 +88,7 @@ your usual guide; the gold side works the same.
 The addon makes no internet connections. Sharing from the companion is off unless you turn it on, and you choose what
 to share. Exactly what's sent: https://goldfang.gg/privacy.html
 
-Works on English, German, French, Spanish and Russian game clients (Goldfang's own text is in English). GPLv3. Not
+Works on English, German, French, Spanish, Russian and Brazilian Portuguese game clients (the guide's steps and first screens translated; the rest in English). GPLv3. Not
 affiliated with Blizzard Entertainment.
 
 Help: in game, **Details > Settings > Help > Check everything works**. Questions and bugs: the Goldfang Discord,

@@ -94,3 +94,45 @@ def test_publishing_refuses_an_unsigned_installer_once_signing_is_set_up(tmp_pat
     assert P.signed_ok(tmp_path / "GoldfangCompanionSetup-9.9.9.exe") is True
     monkeypatch.setattr(build_companion, "SIGN_CONFIG", tmp_path / "none.json")
     assert P.signed_ok(tmp_path / "GoldfangCompanionSetup-9.9.9.exe") is True   # (not set up: as before, warned)
+
+
+def test_a_version_already_live_is_never_published_again(tmp_path, monkeypatch):
+    """2026-12-22, the product review: a rebuild under a live number replaced the file Stable's manifest vouches for"""
+    import hashlib
+    P = load("publish_companion")
+    setup = tmp_path / "GoldfangCompanionSetup-0.30.1.exe"
+    setup.write_bytes(b"rebuilt")
+    live = {P.STABLE: {"version": "0.30.0", "sha256": "x"}, P.EARLY: {"version": "0.30.1", "sha256": "y"}}
+    monkeypatch.setattr(P, "live", live.get)
+    assert "Early has 0.30.1 already" in P.already_out("0.30.1", setup)
+    assert P.already_out("0.30.2", setup) == ""
+    assert "Early has 0.30.1" in P.already_out("0.30.0", setup) or "Stable has 0.30.0" in P.already_out("0.30.0", setup)
+    live[P.EARLY]["sha256"] = hashlib.sha256(b"rebuilt").hexdigest()
+    assert P.already_out("0.30.1", setup) == ""                          # (a publish that stopped partway, again)
+    # the site can't be reached: not known, so nothing goes out. No Early build there yet is fine
+    import urllib.error
+    live[P.EARLY] = None
+
+    def down(url):
+        raise urllib.error.URLError("no internet")
+    monkeypatch.setattr(P.U, "_get", down)
+    assert "couldn't read which version Early has" in P.already_out("0.30.2", setup)
+
+    def none(url):
+        raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+    monkeypatch.setattr(P.U, "_get", none)
+    assert P.already_out("0.30.2", setup) == ""
+
+
+def test_publishing_refuses_an_option_it_doesnt_know(monkeypatch):
+    """2026-12-24: "--help" went on to publish, and only the key's passphrase stopped it"""
+    P = load("publish_companion")
+
+    def never(*a, **k):
+        raise AssertionError("went on to publish")
+    for f in ("load_key", "version", "resign", "promote", "protect", "keygen"):
+        monkeypatch.setattr(P, f, never)
+    for argv, code in ((["--help"], 0), (["--promot"], None), (["--stable", "--dryrun"], None)):
+        with pytest.raises(SystemExit) as e:
+            P.main(argv)
+        assert e.value.code == code if code == 0 else "doesn't know" in str(e.value.code)

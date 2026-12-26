@@ -23,6 +23,7 @@ import time
 from pathlib import Path
 
 from . import pricefeed as PF
+from .analytics import ASKED_SHARE
 from .luapack import packed
 from .paths import project_root
 
@@ -70,18 +71,20 @@ def rows_of(feed: dict) -> dict[int, str]:
         price = sale or (int(round(statistics.median(m))) if m else None)
         if not price:
             continue
+        # (what seldom sells goes for less than it's listed at, as the companion's figures have it: analytics.ASKED_SHARE)
+        share = next((s for under, s in ASKED_SHARE if spd < under), 1.0)
+        price, sale = price * share, sale and sale * share
         out[int(i)] = f"{int(price)},,{int(sale) if sale else ''},{spd:.1f}"
     return out
 
 
 def lockout_lua(feed: dict) -> str | None:
-    """the region's raid lockout pattern (pricefeed.lockout) as Lua: { r = reset weekday, w = lockouts, i = { [item] =
-    { best day, lift, lockouts } } }, or None when no item has one"""
+    """the region's raid lockout pattern (pricefeed.lockout) as Lua: { r = reset weekday, w = lockouts,
+    i = pricefeed.lockout_line }, or None when no item has one"""
     lo = PF.lockout_of(feed)
     if not lo.get("items"):
         return None
-    items = ", ".join(f"[{i}] = {{ {b}, {l:.3f}, {w} }}" for i, (b, l, w) in sorted(lo["items"].items()))
-    return f"{{ r = {lo['resetDay']}, w = {lo['weeks']}, i = {{ {items} }} }}"
+    return f"{{ r = {lo['resetDay']}, w = {lo['weeks']}, i = \"{PF.lockout_line(lo['items'])}\" }}"
 
 
 def render(feeds: dict[str, dict]) -> str:

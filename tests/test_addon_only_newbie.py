@@ -2,6 +2,7 @@
 companion installs, so most players see only this): Goldfang and its guide as a release ships them (release-data/'s
 quest data, the guide's part and the region price snapshot; the companion's files as the source stubs), an Orc and a
 Human at level 1 in their starting zones. Every Details page, the tour and the hour plan read as a player would."""
+import re
 import pytest
 
 pytest.importorskip("lupa.lua51")
@@ -15,24 +16,30 @@ if not (REL / "Quests.lua").is_file() or not (REL / "PricesShipped.lua").is_file
 GUIDE = D.SRC.parent / "Goldfang_Guide"
 ZONES = {"Orc": "Durotar", "Human": "Elwynn Forest"}
 PAGES = ["today", "plan", "gold", "market", "flips", "professions", "route", "guide", "quests", "dungeons", "classquests",
-         "events", "reputation", "review", "characters", "trophies", "hoard"] + \
+         "events", "reputation", "review", "characters", "trophies", "hoard", "farming"] + \
     ["settings_" + k for k in ("goal", "guide", "quests", "money", "fun", "characters", "display", "help")]
 
 
-def boot(race):
-    """the shipped install, a level 1 of this race with nothing (no money, quests, professions), logged in"""
+def boot(race, level=1, money=0, zone=None):
+    """the shipped install, a level 1 of this race with nothing (no money, quests, professions), logged in. A higher
+    level (2026-12-21, the addon-only review at 52 and 60) logs in there with `money` copper, in `zone`, every quest
+    more than 2 levels under it done"""
     shipped = {DF.SHIPPED["quests"]: DF.shipped_text((REL / "Quests.lua").read_text(encoding="utf-8"), "quests"),
                DF.SHIPPED["guide"]: DF.shipped_text((REL / "GuideData.lua").read_text(encoding="utf-8"), "guide"),
                "PricesShipped.lua": (REL / "PricesShipped.lua").read_text(encoding="utf-8")}
     L = D.runtime()
     r_name, r_file, r_id, faction = D.RACES[race]
-    L.execute(f"MOCK.race = {{ '{r_name}', '{r_file}', {r_id}, '{faction}' }}; MOCK.mapID = {D.ZONE_MAPS.get(ZONES[race], 1429)};"
+    zone = zone or ZONES[race]
+    L.execute(f"MOCK.race = {{ '{r_name}', '{r_file}', {r_id}, '{faction}' }}; MOCK.mapID = {D.ZONE_MAPS.get(zone, 1429)};"
               " MOCK.newChar = true; MOCK.noProfessions = true")
     L.execute(D.GAME)
     L.execute(D.REAL_MAP)
     L.execute("GetCurrentRegion = function() return 1 end")   # (the Americas: the snapshot's "us" prices)
-    D.identity(L, ("Newbie", ""), ZONES[race])
-    L.execute("MOCK.money = 0; MOCK.level = 1; MOCK.xp = 0; MOCK.xpmax = 400")
+    D.identity(L, ("Newbie", ""), zone)
+    L.execute(f"MOCK.money = {money}; MOCK.level = {level}; MOCK.xp = 0; MOCK.xpmax = 400")
+    if level > 1:
+        L.execute(f"""C_QuestLog.IsQuestFlaggedCompleted = function(id) local Q = GOLDFANG_NS and GOLDFANG_NS.Quest
+          local q = Q and Q(id); return q ~= nil and (q.lvl or 99) < {level} - 2 end""")
     # (every font string kept, to read a window's text as shown)
     L.execute("""MOCK.fonts = {}
       local mt = getmetatable(UIParent)
@@ -106,7 +113,7 @@ def test_the_gold_pages_way_to_gathering_is_not_a_dead_end(newbie):
     gather["onClick"](gather)
     _, texts = page(L, ns, "route")
     assert texts[0] != "Needs the Goldfang companion"
-    assert any(t.startswith("Gathering that pays now") for t in texts) and any(t.startswith("Mining") for t in texts)
+    assert any(t.startswith("Gathering that pays") for t in texts) and any(t.startswith("Mining") for t in texts)
     assert any(t.startswith("Get the Goldfang companion") for t in texts)        # (and what the companion adds)
 
 
@@ -144,8 +151,9 @@ def test_pages_that_need_the_companion_say_what_they_show_in_sentences(newbie):
         assert why > 2 and all(t.endswith(".") for t in texts[why + 1:why + 3]), texts
         assert "you" in texts[why + 1] or "your" in texts[why + 1]                 # (the player's reason, not ours)
         assert texts[-1].startswith("Get the Goldfang companion") and rows[-1]["onClick"]
-    _, texts = page(L, ns, "characters")
-    assert texts[0].startswith("Your characters")                               # (the list Goldfang has: Settings)
+    rows, texts = page(L, ns, "characters")
+    assert rows[0].lead.startswith("What your characters own together")         # (Owned.lua, 2026-12-26: works on its own)
+    assert any(t.startswith("Your characters") for t in texts)                  # (the list Goldfang has: Settings)
 
 
 def test_class_quests_are_your_races_only(newbie):
@@ -202,3 +210,23 @@ def test_what_works_only_with_the_companion_says_so_where_it_is_offered(newbie):
         assert "It needs the Goldfang companion." in next(t for t in texts if t.startswith(name))
     _, texts = page(L, ns, "settings_goal")
     assert texts[0] == "Goal | saved" and texts[1].startswith("Plan and the Gold page show how far along you are")
+
+
+def test_big_numbers_have_commas_and_a_dungeon_without_gold_says_none(newbie):
+    _, L, ns = newbie
+    money = L.eval("function(ns, c) return ns.Money(c) .. '|' .. ns.MoneyShort(c) .. '|' .. ns.ParseMoney(ns.Money(c)) end")
+    assert money(ns, 12345678) == "1,234g 56s 78c|1,234g 57s|12345678"
+    assert money(ns, 12345678901).startswith("1,234,567g 89s 01c|")
+    _, texts = page(L, ns, "dungeons")
+    rows = [t for t in texts if "run at" in t]
+    assert rows and not any(" 0c " in t for t in rows), rows
+    assert any(re.search(r"\d,\d{3} XP", t) for t in rows) and not any(re.search(r"\d{4} XP", t) for t in rows), rows
+
+
+def test_an_estimate_says_no_more_than_it_knows(newbie):
+    _, L, ns = newbie
+    about = L.eval("function(ns, c) return ns.MoneyAbout(c) end")
+    assert [about(ns, c) for c in (128600, 12340, 8975, 943, 75, 0, 12345678)] == ["13g", "1g 20s", "90s", "9s 43c", "75c", "0c", "1,235g"]
+    learn = L.eval("function(ns) return ns.GatherPickText(1) or '' end")(ns)
+    _, texts = page(L, ns, "gold")
+    assert not any(re.search(r"\d+g \d+s an hour|\d+s \d+c an hour", t) for t in texts + [learn]), texts

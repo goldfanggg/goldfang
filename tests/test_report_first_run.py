@@ -18,6 +18,11 @@ def test_report_without_tsm_names_the_real_place_and_source(tmp_path, monkeypatc
     assert "EU · Doomhowl · Alliance" in html and "Normal / Horde" not in html
     assert "your own AH scans" in html and "Source: Goldfang's sales log" in html
     assert "Goldfang weekly" in html and "phase0" not in html
+    # a week with none yet says since when: Sunday's sales were in "last 7 days" beside "No daily sales yet"
+    con.execute("UPDATE addon_outcomes SET t = t - 5 * 86400")
+    con.commit()
+    html = report.build(con, str(tmp_path), {}, week)
+    assert f"No auction sales since the week began on {week:%A, %B} {week.day}." in html and "No daily sales yet" not in html
 
 
 def test_the_weekly_report_reads_as_a_players_page(tmp_path, monkeypatch):

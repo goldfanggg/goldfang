@@ -6,15 +6,18 @@ data/backups/wowgold-YYYY-MM-DD.sqlite.gz and keeps the newest `keep_backups` (d
 
 Restore (with the pipeline task stopped):
     python -m wowgold.backup restore data/backups/wowgold-2026-11-14.sqlite.gz
-The current database is first moved aside to data/wowgold.sqlite.before-restore.
+The current database is first moved aside to data/wowgold.sqlite.before-restore. The companion does this by itself when
+the database turns out damaged (recover).
 """
 from __future__ import annotations
 
 import datetime as dt
+import gc
 import gzip
 import shutil
 import sqlite3
 import sys
+import zlib
 from pathlib import Path
 
 PREFIX, SUFFIX = "wowgold-", ".sqlite.gz"
@@ -67,22 +70,89 @@ def daily(db: Path, dest: Path, keep: int = 7, today: dt.date | None = None) -> 
     return f"backup: {out.name} ({mb:.0f} MB){f', removed {n} old' if n else ''}"
 
 
+def _aside(db: Path) -> list[tuple[Path, Path]]:
+    """db and its -wal and -shm moved to <db>.before-restore: all or none. Its -wal left behind was replayed into the
+    restored copy, damage and all (2026-12-22, a review)"""
+    done = []
+    try:
+        for end in ("-wal", "-shm", ""):
+            p, to = db.with_name(db.name + end), db.with_name(db.name + ".before-restore" + end)
+            to.unlink(missing_ok=True)
+            if p.exists():
+                p.replace(to)
+                done.append((p, to))
+    except OSError:   # (in use)
+        for p, to in reversed(done):
+            to.replace(p)
+        raise
+    return done
+
+
+def damaged(db: Path) -> bool:
+    """SQLite itself says db is damaged (not: in use, missing or on a full drive)"""
+    if not db.exists():
+        return False
+    con = None
+    try:
+        con = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)
+        return con.execute("PRAGMA quick_check(1)").fetchone()[0] != "ok"
+    except sqlite3.OperationalError:
+        return False
+    except sqlite3.DatabaseError:
+        return True
+    finally:
+        if con is not None:
+            con.close()
+
+
+def recover(db: Path, dest: Path) -> Path | None:
+    """a damaged db replaced with the newest backup that's sound; the backup used, or None (not damaged, or none).
+    A backup that's bad itself is passed over; anything else (a full drive, a file in use) is raised, not an older
+    backup taken for it (2026-12-22, a review)"""
+    if not damaged(db):
+        return None
+    gc.collect()   # (a connection the failed run dropped is closed now: Windows won't move a file that's open)
+    for gz in reversed(backups(dest)):
+        try:
+            restore(gz, db)
+            return gz
+        except (gzip.BadGzipFile, EOFError, zlib.error, BadBackup):   # (that one's no good: the one before it)
+            continue
+    return None
+
+
+class BadBackup(RuntimeError):
+    """a backup that unpacks to something SQLite calls damaged"""
+
+
 def restore(gz: Path, db: Path) -> Path:
     """Replace db with the backup gz; the current db is kept as <db>.before-restore."""
     if not gz.exists():
         raise FileNotFoundError(gz)
     part = db.with_name(db.name + ".restoring")
-    with gzip.open(gz, "rb") as g, open(part, "wb") as f:
-        shutil.copyfileobj(g, f, 1 << 20)
-    con = sqlite3.connect(part)
-    check = con.execute("PRAGMA quick_check").fetchone()[0]
-    con.close()
-    if check != "ok":
-        part.unlink()
-        raise RuntimeError(f"backup failed quick_check: {check}")
-    if db.exists():
-        db.replace(db.with_name(db.name + ".before-restore"))
-    part.replace(db)
+    try:
+        with gzip.open(gz, "rb") as g, open(part, "wb") as f:
+            shutil.copyfileobj(g, f, 1 << 20)
+        con = sqlite3.connect(part)
+        try:
+            check = con.execute("PRAGMA quick_check").fetchone()[0]
+        except sqlite3.OperationalError:
+            raise
+        except sqlite3.DatabaseError as e:
+            check = str(e)
+        finally:
+            con.close()
+        if check != "ok":
+            raise BadBackup(f"backup failed quick_check: {check}")
+        moved = _aside(db)
+        try:
+            part.replace(db)
+        except OSError:   # (the old one back in its place: no database at all would start an empty one)
+            for p, to in reversed(moved):
+                to.replace(p)
+            raise
+    finally:
+        part.unlink(missing_ok=True)
     return db
 
 

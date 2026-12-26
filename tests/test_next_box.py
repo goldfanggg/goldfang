@@ -215,7 +215,7 @@ def test_the_status_line_has_the_goal_gold_and_right_now_on_hover_and_a_click_sh
     assert "Mount at 40" in spine and "Mount at 40" not in tip
     assert tip.startswith("Level 26 · 0% · quests 1/20")
     assert "Gold steps  Details > Gold" in tip
-    assert "1. Mail 2s 00c from Bank Ember (has 7g 65s 90c) to..." in tip and "Mailbox" not in tip
+    assert "1. Mail 2s 00c from Bank Ember (has 7g 65s 90c) to Tarn Ember" in tip and "Mailbox" not in tip
     assert "2. Then post" in tip and "Copper Ore" not in tip                  # (what's in a step: the Gold page)
     assert "Grinding Vile Familiar: 9c a kill" in tip and "(quiet)" not in tip
     assert "Your quests  1/20" in tip and "To hand in: " in tip and "Click: your quests" in tip
@@ -614,7 +614,7 @@ def test_the_map_the_minimap_and_the_arrow_share_one_way():
     L.eval("""function(ns)
       ns.WalkBusy = function() return false end
       ns.WalkLater = function(key, run, done) MOCK.searches[#MOCK.searches + 1] = key; done(run()); return true end
-      ns.WalkPath = function(c, an, aw, bn, bw) return { { an, aw }, { an - 150, aw }, { an - 150, bw }, { bn, bw } }, 400 end
+      ns.WalkPath = function(c, an, aw, bn, bw) return { { an, aw }, { an - 150, aw }, { an - 150, bw }, { bn, bw } }, 500 end
       local leg = ns.PathLeg
       ns.PathLeg = function(...) MOCK.legs = MOCK.legs + 1; return leg(...) end
     end""")(ns)
@@ -630,7 +630,10 @@ def test_the_map_the_minimap_and_the_arrow_share_one_way():
     ns.ArrowTarget(step, "Past the hill")
     # (its walk, for the guide box's place line: the search's length, then what's left of it as you walk along the way;
     # 2026-12-15, the distance shrinks as you walk)
-    assert round(ns.ArrowWalkYards(step)) == 400
+    # (the line's own yards; the search's 500, more than a line's worth, count for the minutes only: 2026-12-24)
+    yards, slow = ns.ArrowWalkYards(step)
+    drawn = L.eval("""function(ns, w) local v = ns.ArrowTerrainVia(w); return v.total, v.slow end""")(ns, step)
+    assert (yards, slow) == tuple(drawn) and slow >= yards
     assert ns.ArrowWalkYards(ns.GuideMapPoints(1441)[2].where) is None   # (not another step's)
     way = ns.GuideWay(1441)
     assert len(list(way[1].values())) == 4 and len(list(way.fromYou.values())) == 4   # (round the hill, as the arrow)
@@ -1019,3 +1022,39 @@ def test_the_arrow_says_a_cliff_is_in_the_way_when_the_way_round_is_much_longer(
     ns.ArrowUpdate()
     words = plain(L.eval("GoldfangArrow.text:GetText()"))
     assert "a cliff is in the way" in words and "120 yd in a line" in words   # (rounded, as the arrow rounds)
+
+
+def test_the_maps_lines_redrawn_are_the_ones_a_first_draw_gives():
+    # 2026-12-23, the speed check: legs that are the same as last time are left as they are; steps come, go and change
+    # order, and you walk on: what shows is what a map drawn for the first time shows
+    routes = [[(50, 45), (60, 45), (60, 60)], [(50, 45), (60, 60)], [(50, 45), (60, 45), (60, 60), (30, 30)], [(60, 45), (60, 60), (30, 30)],
+              [(50, 45)], [(50, 45), (60, 45), (60, 60)]]
+
+    def draw(L, ns, canvas, route, scale):
+        steps = ", ".join(f"{{ title = 'S{i}', where = {{ area = 400, x = {x}, y = {y} }} }}" for i, (x, y) in enumerate(route))
+        L.eval(f"function(ns) ns.GuideSteps = function() return {{ {steps} }} end end")(ns)
+        ns.DrawGuideMap(canvas, 1441, 1000, 1000, scale)
+        got = L.eval("""function() local out = {} for _, l in ipairs(MOCK.segs) do
+            if l.shown then out[#out + 1] = string.format('%.1f %.1f %.1f %.1f %.2f', l.a, l.b, l.c, l.d, l.t) end end table.sort(out)
+            return table.concat(out, '\\n') end""")()
+        return got
+
+    def start():
+        L, ns = boot(log=False)
+        L.execute("GoldfangDB.settings.learn = false; MOCK.segs = {}")
+        canvas = L.eval("CreateFrame('Frame')")
+        L.eval("""function(ns, canvas) ns.GuideLineHost(canvas).CreateLine = function()
+          local l = { SetColorTexture = function() end }
+          MOCK.segs[#MOCK.segs + 1] = l
+          function l:SetThickness(t) l.t = t end
+          function l:SetStartPoint(_, _, x, y) l.a, l.b = x, y end
+          function l:SetEndPoint(_, _, x, y) l.c, l.d = x, y end
+          function l:Show() l.shown = true end
+          function l:Hide() l.shown = false end
+          return l end end""")(ns, canvas)
+        return L, ns, canvas
+
+    L, ns, canvas = start()
+    for route, scale in [(r, s) for s in (1, 1, 2) for r in routes]:
+        kept = draw(L, ns, canvas, route, scale)
+        assert kept == draw(*start(), route, scale) and len(kept.split("\n")) == 2 * len(route), route

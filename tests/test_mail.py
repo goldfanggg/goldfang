@@ -300,3 +300,147 @@ def test_take_all_gold_takes_every_one_of_many_alike_and_passes_over_one_that_wo
         L.execute("MOCK.fire('MAIL_INBOX_UPDATE')")
     assert calls(L) == ["money 1", "money 1", "money 2"]
     assert [m.subject for m in L.execute("return MOCK.inbox").values()] == ["Stuck"]
+
+
+def test_an_error_from_something_else_doesnt_offer_a_sent_mail_again():
+    """2026-12-22, the product review: any red error while a mail was on its way ("You are too far away") said "Not sent",
+    so the success that came after wasn't noted and the errand, gold and all, was offered a second time"""
+    L, ns = boot()
+    L.execute("MOCK.inbox = {}; MOCK.fire('MAIL_INBOX_UPDATE')")
+    ns.MailClick()
+    L.execute("MOCK.fire('UI_ERROR_MESSAGE', 0, 'You are too far away.')")
+    assert action(L) == "Sending..."
+    L.execute("MOCK.fire('MAIL_SEND_SUCCESS')")
+    L.execute("for _, fn in ipairs(MOCK.timers) do fn() end")
+    assert action(L) == "Mail 2g 00s 00c to Tarn Ember"                 # (the ore's done, the gold is next)
+    # an error with no answer from the mailbox after it: it wasn't sent, and says why
+    L.execute("MOCK.timers = {}")
+    ns.MailClick()
+    L.execute("MOCK.fire('UI_ERROR_MESSAGE', 0, 'Cannot find mail recipient')")
+    L.execute("MOCK.timers[#MOCK.timers]()")
+    assert action(L) == "Mail 2g 00s 00c to Tarn Ember"
+    assert strip(L.execute("return GoldfangMailFrame.noteText")) == "Not sent: Cannot find mail recipient."
+
+
+def test_gold_between_your_own_characters_is_neither_earned_nor_lost():
+    """2026-12-22, the product review: 90g mailed from your bank character read as 90g more toward the goal (its total had
+    them already). A sale's mail and a stranger's money still count"""
+    L, ns = load_addon(DATA, setup=SETUP + """
+      UnitName = function() return "Tarn", "Ember" end
+      MOCK.send = 0; GetSendMailMoney = function() return MOCK.send end
+      MOCK.inbox = { { subject = "Gold", sender = "Bank Ember", money = 900000 },
+        { subject = "Auction successful: Tin Ore", sender = "Auction House", money = 4500 },
+        { subject = "A present", sender = "Lira Stone", money = 500 } }
+      GoldfangDB = { chars = { ["Bank Ember - "] = { t = 1 } } }""")
+    L.execute("MOCK.money = 100000; MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')")
+    L.execute("MOCK.fire('PLAYER_INTERACTION_MANAGER_FRAME_SHOW', Enum.PlayerInteractionType.MailInfo)")
+    moved = lambda i, to: L.execute(f"TakeInboxMoney({i}); MOCK.money = {to}; MOCK.fire('PLAYER_MONEY')")
+    goal = L.eval("{ target = 2000000, total = 1000000, gold = 1000000 }")
+    moved(1, 1000000)                                                   # (from your bank character)
+    assert ns.GoalNow(goal).gold == 1000000 and ns.SessionStats()[0] == 0
+    moved(2, 1004500); moved(3, 1005000)                                # (a sale, a stranger)
+    assert ns.GoalNow(goal).gold == 1005000
+    L.execute("MOCK.send = 500000; SendMail('bank ember', 'Gold', ''); MOCK.money = 504970; MOCK.fire('PLAYER_MONEY')")
+    assert ns.GoalNow(goal).gold == 1004970                             # (only the 30c postage gone)
+    assert L.execute("return GoldfangDB.sessions[1].ownMoney") == 900000 - 500000
+
+
+def test_your_own_gold_still_in_the_mail_when_the_companion_counted_counts_as_it_arrives():
+    """2026-12-22, the second review: sent, then logged out, then the companion's figures: the money in neither
+    character's gold; taking it was booked as a move, and the goal stayed that much short"""
+    L, ns = load_addon(DATA, setup=SETUP + """
+      UnitName = function() return "Tarn", "Ember" end
+      MOCK.inbox = { { subject = "Gold", sender = "Bank Ember", money = 900000, days = 30 - 7200 / 86400 },
+        { subject = "Gold", sender = "Bank Ember", money = 500, days = 30 - 600 / 86400 } }
+      GetInboxHeaderInfo = function(i) local m = MOCK.inbox[i]
+        return nil, nil, m.sender, m.subject, m.money, 0, m.days end
+      GoldfangDB = { chars = { ["Bank Ember - "] = { t = 1 } } }""")
+    ns.data.generated = L.eval("MOCK.now - 3600")                       # (the companion ran an hour ago)
+    L.execute("""GoldfangDB.sessions = { { char = "Bank Ember - ", start = MOCK.now - 9000, stop = MOCK.now - 7000 } }
+      MOCK.money = 100000; MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')
+      MOCK.fire('PLAYER_INTERACTION_MANAGER_FRAME_SHOW', Enum.PlayerInteractionType.MailInfo)""")
+    goal = L.eval("{ target = 2000000, total = 100000, gold = 100000 }")    # (without the 90g: in the mail)
+    L.execute("TakeInboxMoney(1); MOCK.money = 1000000; MOCK.fire('PLAYER_MONEY')")
+    assert ns.GoalNow(goal).gold == 1000000 and ns.SessionStats()[0] == 0   # (the goal has it; no gain all the same)
+    # sent after the companion's figures: they have it with the sender still
+    L.execute("TakeInboxMoney(2); MOCK.money = 1000500; MOCK.fire('PLAYER_MONEY')")
+    assert ns.GoalNow(goal).gold == 1000000
+
+
+def test_the_goal_counts_the_sessions_the_companion_hasnt_read():
+    """2026-12-22, the product review: the data read at a /reload is from before the save it writes, so 10g made since the
+    companion ran left the goal at the /reload and came back at the next one"""
+    L, ns = load_addon(DATA, setup=SETUP + """
+      UnitName = function() return "Tarn", "Ember" end
+      local T0 = time() - 9000; MOCK.t0 = T0
+      local function s(who, start, m0, m1, own)
+        start = T0 + start
+        return { char = who .. " - ", start = start, stop = start + 50, startMoney = m0, stopMoney = m1, ownMoney = own }
+      end
+      GoldfangDB = { chars = { ["Bank Ember - "] = { t = 1 } }, sessions = {
+        s("Tarn Ember", 1000, 0, 100000), s("Tarn Ember", 2000, 100000, 180000), s("Tarn Ember", 2100, 180000, 250000, 50000),
+        s("Bank Ember", 2050, 500000, 480000, -50000), s("Bank Ember", 900, 0, 500000), s("New Ember", 2060, 0, 7000) } }""")
+    L.execute("MOCK.money = 250000; MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')")
+    goal = L.eval("{ target = 2000000, total = 1000000, gold = 600000 }")
+    read = "local ns = ...; local T0 = MOCK.t0; ns.data = setmetatable({ copied = { chars = %s } }, { __index = ns.data })"
+    L.execute(read % '{ ["Tarn Ember"] = { s = T0 + 1000 }, ["Bank Ember"] = { s = T0 + 900 } }', ns)
+    # 8g, then 7g of which 5g came from the bank character; that one sold 3g, less the 5g sent. New: in no figures yet
+    assert ns.GoalNow(goal).gold == 600000 + 80000 + 20000 + 30000
+    L.execute("MOCK.money = 260000; MOCK.fire('PLAYER_MONEY')")
+    assert ns.GoalNow(goal).gold == 740000                              # (and this session's on top)
+    # read since: only what's new
+    L.execute(read % '{ ["Tarn Ember"] = { s = T0 + 2100 }, ["Bank Ember"] = { s = T0 + 2050 } }', ns)
+    assert ns.GoalNow(goal).gold == 610000
+    L.execute(read % 'nil', ns)
+    assert ns.GoalNow(goal).gold == 610000                              # (an old companion's file says nothing of it)
+
+
+def test_sales_you_collect_are_the_goods_the_goal_had_already():
+    """2026-12-22, the audit of the gold figures: 20g and 9g 50s in sold auctions, collected, read 39g toward the goal"""
+    L, ns = load_addon(DATA, setup=SETUP + """
+      UnitName = function() return "Tarn", "Ember" end
+      GetInboxInvoiceInfo = function(i) if MOCK.inbox[i] and MOCK.inbox[i].sender == "Auction House" then return "seller" end end
+      MOCK.inbox = { { subject = "Auction successful: Tin Ore", sender = "Auction House", money = 95000 } }""")
+    L.execute("MOCK.money = 200000; MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')")
+    goal = L.eval("{ target = 1000000, total = 295000, gold = 200000, short = 705000 }")
+    n = ns.GoalNow(goal)
+    assert (n.total, n.gold, n.goods, n.short) == (295000, 200000, 95000, 705000)
+    L.execute("MOCK.money = 210000; MOCK.fire('PLAYER_MONEY')")          # (1g from questing, the sale still in the mail)
+    n = ns.GoalNow(goal)
+    assert (n.total, n.gold, n.goods, n.short) == (305000, 210000, 95000, 695000)
+    L.execute("TakeInboxMoney(1); MOCK.money = 305000; MOCK.fire('PLAYER_MONEY')")
+    n = ns.GoalNow(goal)
+    assert (n.total, n.gold, n.goods, n.short) == (305000, 305000, 0, 695000)
+    L.execute("MOCK.money = 105000; MOCK.fire('PLAYER_MONEY')")          # (20g spent: 20g less)
+    assert (ns.GoalNow(goal).total, ns.GoalNow(goal).goods) == (105000, 0)
+    # (the same after a /reload, with that session not in the companion's figures yet)
+    L.execute("""local ns = ...; ns.session = { start = time() + 20, startMoney = 305000, char = ns.CharKey() }; MOCK.money = 305000
+      GoldfangDB.sessions = { { char = ns.CharKey(), start = 100, stop = 200, startMoney = 200000, stopMoney = 305000, saleMoney = 95000 }, ns.session }
+      ns.data = setmetatable({ copied = { chars = { [ns.PlayerName()] = { s = 50 } } } }, { __index = ns.data })""", ns)
+    n = ns.GoalNow(goal)
+    assert (n.total, n.gold, n.goods) == (305000, 305000, 0)
+
+
+def test_a_letter_sent_by_hand_is_counted_off_what_was_to_be_mailed():
+    """2026-12-24, the play review: 40 Mageweave to mail, 14 a letter from the game's own window: asked again each time"""
+    L, ns = boot()
+    L.execute("""GetSendMailItem = function(a) if a == 1 and LETTER then return 'Mageweave', 4338, nil, LETTER end end
+      GetSendMailMoney = function() return GOLD or 0 end; MOCK.counts[4338] = 40""")
+    now = lambda t: L.eval("function(ns, t) return ns.AltErrandNow(t) end")(ns, t)  # noqa: E731
+    cloth = L.eval("{ kind = 'mail', to = 'Tarn Ember', item = 4338, qty = 20, value = 4000, title = 'Mail Mageweave Cloth x20 to Tarn Ember' }")
+    gold = L.eval("{ kind = 'gold', to = 'Tarn Ember', value = 50000, title = 'Mail 5g to Tarn Ember' }")
+    assert now(cloth)["qty"] == 20 and now(gold)["value"] == 50000
+    L.execute("LETTER = 14; SendMail('Tarn Ember-Realm', 'x', '')")
+    assert (now(cloth)["title"], now(cloth)["value"], cloth["qty"]) == ("Mail Mageweave Cloth x6 to Tarn Ember", 1200, 20)
+    assert now(gold)["value"] == 50000
+    # one the mailbox refused doesn't count
+    L.execute("LETTER = 6; SendMail('Tarn Ember', 'x', ''); MOCK.fire('MAIL_FAILED')")
+    assert now(cloth)["qty"] == 6
+    # to another character: not this errand's
+    L.execute("SendMail('Lira Ember', 'x', '')")
+    assert now(cloth)["qty"] == 6
+    L.execute("SendMail('Tarn Ember', 'x', ''); LETTER, GOLD = nil, 45000; SendMail('Tarn Ember', 'x', '')")
+    assert now(cloth) is None and now(gold) is None     # (5s left of the gold isn't a letter)
+    # the companion has read a save since: its list is new, and those letters are in it
+    L.execute("MOCK.now = time() + 3600; for _, x in ipairs(GoldfangDB.letters) do x.t = 1 end")
+    assert now(cloth)["qty"] == 20 and now(gold)["value"] == 50000

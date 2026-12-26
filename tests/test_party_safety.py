@@ -68,3 +68,17 @@ def test_party_sync_off_takes_nothing_in_and_lets_go_of_what_it_had():
     assert L.eval("GoldfangDB.settings.partySync") is False and party() == 0
     ns.PartyReceive("Goldfang", "G1|a|104|25|5001c|Accept Elsewhere", "PARTY", "Ayla-Realm")
     assert party() == 0
+
+
+def test_a_log_too_long_for_one_message_is_no_word_that_you_lack_a_quest():
+    # 2026-12-22, the product review: a quest cut from a full message read as not in their log, "share it"
+    L, ns = boot()
+    _grouped(L)
+    L.execute("MOCK.log = {}; for i = 1, 40 do MOCK.log[i] = { id = 90000 + i, title = 'Q' .. i, complete = false, objs = {} } end")
+    m = ns.PartyMessage()
+    assert "90040" not in m
+    ns.PartyReceive("Goldfang", m, "PARTY", "Lira-Realm")
+    note = L.eval("function(ns) return ns.PartyNote({ k = 'c', q = 90040 }) end")
+    assert note(ns) is None
+    ns.PartyReceive("Goldfang", "G1|a|103|24|5001|Tarn", "PARTY", "Lira-Realm")     # (a short one is the whole log)
+    assert note(ns).startswith("Lira hasn't got it")

@@ -36,6 +36,8 @@ local function add(item, unit, qty)
 		r.min = unit
 	end
 	r.qty = r.qty + (qty or 1)
+	local w = scan.want and scan.want[item]   -- (each listing of what the Buy tab would check: finish)
+	if w then w[#w + 1] = { unit, qty or 1 } end
 end
 
 -- the finished scan: live prices for everything seen, and one compact row per scan ("item:min:qty;..."). FINISH_BATCH
@@ -53,8 +55,9 @@ local function finish(stopped, why)
 		for j = i + 1, to do
 			local item = items[j]
 			local r = this.rows[item]
-			ns.SetLive(item, math.floor(r.min), this.t, r.qty)
-			parts[#parts + 1] = item .. ":" .. math.floor(r.min) .. ":" .. r.qty
+			local min = math.max(1, math.floor(r.min))   -- (a stack at under a copper each: a price of 0 is none)
+			ns.SetLive(item, min, this.t, r.qty)
+			parts[#parts + 1] = item .. ":" .. min .. ":" .. r.qty
 		end
 		i = to
 		if i < #items then
@@ -62,13 +65,19 @@ local function finish(stopped, why)
 			return
 		end
 		this.done, this.rows = true, {}
+		-- (the whole AH, every listing: that's the Buy tab's price check done too. The browse only has the cheapest of each)
+		if this.want and not stopped then
+			for item, levels in pairs(this.want) do ns.CheckSave(item, levels) end
+			this.want = nil
+			ns.AHInvalidate("buy")
+		end
 		ns.db.scans = ns.db.scans or {}
 		-- (r: the ruleset whose auction house it was, when not Normal; 2026-11-27, each ruleset has its own)
-		local rs = ns.Ruleset and ns.Ruleset()
+		local rs = ns.HouseKey()
 		table.insert(ns.db.scans, { t = this.t, mode = this.mode, n = this.n, d = table.concat(parts, ";"),
-			r = rs and rs ~= "Normal" and rs or nil })
+			r = rs ~= "Normal" and rs or nil })
 		while #ns.db.scans > KEEP_SCANS do table.remove(ns.db.scans, 1) end
-		ns.db.lastScan = { t = this.t, mode = this.mode, n = this.n, r = rs and rs ~= "Normal" and rs or nil }
+		ns.db.lastScan = { t = this.t, mode = this.mode, n = this.n, r = rs ~= "Normal" and rs or nil }
 		if ns.Print then
 			ns.Print(stopped and string.format("AH scan stopped (%s): kept the %d items it had priced. Scan again for the rest.",
 					why or "auction house closed", this.n)
@@ -90,11 +99,14 @@ local function readDump(from)
 	local total = A.GetNumReplicateItems() or 0
 	scan.total = total
 	local to = math.min(total - 1, from + DUMP_BATCH - 1)
+	local me = UnitName and UnitName("player")
 	for i = from, to do
 		-- name, texture, count, quality, usable, level, levelType, minBid, minIncrement, buyout, bid, highBidder,
 		-- bidderFullName, owner, ownerFullName, saleStatus, itemID, hasAllInfo
-		local _, _, count, _, _, _, _, _, _, buyout, _, _, _, _, _, _, itemID = A.GetReplicateItemInfo(i)
-		if itemID and buyout and buyout > 0 and count and count > 0 then add(itemID, buyout / count, count) end
+		local _, _, count, _, _, _, _, _, _, buyout, _, _, _, owner, _, _, itemID = A.GetReplicateItemInfo(i)
+		-- (never your own listings, as the browse leaves them out: the Post tab would undercut you)
+		if owner and (secret(owner) or owner ~= me) then owner = nil end
+		if not owner and itemID and buyout and buyout > 0 and count and count > 0 then add(itemID, buyout / count, count) end
 	end
 	scan.read = to + 1
 	if to >= total - 1 then
@@ -158,7 +170,8 @@ function ns.ScanStart()
 	scan = { t = time(), n = 0, rows = {} }
 	local last = ns.db and ns.db.lastDump or 0
 	if ns.ScanCanReplicate() and time() - last >= REPLICATE_EVERY then
-		scan.mode = "dump"
+		scan.mode, scan.want = "dump", {}
+		for _, x in ipairs(ns.CheckTodo()) do scan.want[x.item] = {} end
 		if ns.db then ns.db.lastDump = time() end
 		A.ReplicateItems()
 		local this = scan
@@ -177,7 +190,7 @@ end
 
 startBrowse = function()
 	local A = AH()
-	scan.mode, scan.pending = "browse", true
+	scan.mode, scan.pending, scan.want = "browse", true, nil
 	progress()
 	local F, S = Enum.AuctionHouseFilter, Enum.AuctionHouseSortOrder
 	local filters = {}
@@ -193,8 +206,7 @@ end
 function ns.LastScan()
 	local l = ns.db and ns.db.lastScan
 	if not l then return nil end
-	local rs = ns.Ruleset and ns.Ruleset() or "Normal"
-	return (l.r or "Normal") == rs and l or nil
+	return (l.r or "Normal") == ns.HouseKey() and l or nil
 end
 
 function ns.ScanStatus()

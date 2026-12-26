@@ -134,3 +134,32 @@ def test_a_quest_the_data_now_gives_objectives_gets_its_step_before_the_hand_in(
     quests = {1: {"obj": {"n": [5]}}, 2: {"obj": {}}, 3: {"obj": {"o": [7]}}, 4: {"obj": {"i": [9]}}}
     assert G.fill_objectives("a1 a2 t1 t2 a3 c3 t3 a4 t4|2", quests) == "a1 a2 c1 t1 t2 a3 c3 t3 a4 c4 t4|2"
     assert G.fill_objectives("a1 c1+3 t1 t3", quests) == "a1 c1+3 t1 t3"     # (already done in a shared step)
+
+
+def test_a_release_without_a_guide_stops_and_says_why():
+    """2026-12-22, a review: an error while the steps were built was swallowed, and the release would ship quests with no guide"""
+    R.need_guide({"steps": {"H": "a1", "A.Human": "a2"}})
+    for db, say in (({"steps": {}, "guide_error": "KeyError: 'x'"}, "KeyError: 'x'"), ({"steps": {"H": "a1"}}, "for A")):
+        with pytest.raises(RuntimeError, match=say):
+            R.need_guide(db)
+
+
+def test_a_players_guide_stays_when_a_new_one_cant_be_built(tmp_path, monkeypatch):
+    from wowgold import addon as AD
+    from wowgold import questdb as QD
+    from wowgold import routeguard as RG
+    import pandas as pd
+    dst, guide = tmp_path / "Goldfang", tmp_path / AD.GUIDE_ADDON
+    dst.mkdir(), guide.mkdir()
+    (guide / "GuideData.lua").write_text("the one before", encoding="utf-8")
+    db = {"steps": {}, "guide_error": "KeyError: 'x'"}
+    monkeypatch.setattr(QD, "build", lambda *a, **kw: db)
+    monkeypatch.setattr(QD, "render_parts", lambda *a: ("quests", "an empty guide"))
+    monkeypatch.setattr(AD.A, "current_prices", lambda con: pd.DataFrame({"item_id": []}))
+    monkeypatch.setattr(RG, "available", lambda: False)
+    AD.write_quests(None, dst)
+    assert (guide / "GuideData.lua").read_text(encoding="utf-8") == "the one before"
+    assert (dst / "Quests.lua").read_text(encoding="utf-8") == "quests"
+    db.pop("guide_error")
+    AD.write_quests(None, dst)
+    assert (guide / "GuideData.lua").read_text(encoding="utf-8") == "an empty guide"

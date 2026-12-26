@@ -303,3 +303,33 @@ def test_a_raid_buff_food_always_has_a_place_on_the_list(con, monkeypatch):  # n
                            (13928, "Food & Drink", 1500, 1800, 1800, 20.0, None)])
     got = [x["item"] for x in RP.watch(con, None, {}, 0.2, prices=prices)["list"]]
     assert got.count(DUMPLINGS) == 1 and 13928 in got and len(got) == 5
+
+
+def test_a_watch_mats_hover_stops_naming_the_raid_date_once_raids_are_open():
+    def tips(phase, days):
+        L, ns = _boot(phase, days)
+        items = L.table()
+        ns.RaidPrepItems(items, None)
+        return " ".join(str(d.tip) for d in items.values() if d.tip and d.item == 4304)
+    assert "as Dec 9 gets closer" in tips("week", 4)
+    after = tips("open", 1)
+    assert "Steady for now" in after and "Dec 9 gets closer" not in after
+
+
+def test_prices_weeks_old_carry_no_advice_to_buy_or_sell():
+    """2026-12-22, the product review: back after three weeks, the Market page said "Now 16s 98c ... risen: sell"
+    at the prices of the day you left"""
+    def page(days):
+        L, ns = _boot("open", 1)
+        L.execute(f"local ns = ...; ns.data.generated = time() - {days} * 86400 - 60", ns)
+        items = L.table()
+        ns.RaidPrepItems(items, None)
+        rows = [d for d in items.values() if d.item]
+        return rows, " ".join(str(d.text) for d in items.values() if d.text)
+    rows, text = page(0)
+    assert rows and "days old" not in text and all("old price" != d.pill for d in rows)
+    assert any("Now " in d.sub for d in rows)
+    rows, text = page(20)
+    assert "These prices are 20 days old: too old to buy or sell by. Start the companion, then type /reload." in text
+    assert all(d.pill == "old price" or d.pill.endswith("%") for d in rows)
+    assert not any("Now " in d.sub or "now " in d.sub for d in rows)

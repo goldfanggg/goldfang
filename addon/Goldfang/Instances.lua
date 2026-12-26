@@ -1,7 +1,8 @@
 -- Dungeon entries (2026-12-08, the gold methods report's dungeon entry counter, approved by the owner): Forever lets you
 -- enter each dungeon at most CAP times an hour. Goldfang counts your entries, per character and saved (a /reload or a
 -- logout keeps them; an hour on they go), and from the WARN_AT'th the guide box says "Blackrock Depths: 4 of 5 entries,
--- next free in 12 min", the entries' times on its hover; a chat line before the last one. Read-only: it only listens.
+-- 1 left" (at the limit, "next free in 12 min"), the entries' times on its hover; a chat line before the last one.
+-- Read-only: it only listens.
 local _, ns = ...
 
 -- the limit: Blizzard's hotfixes of 20 Nov 2026, "Players can now reset and enter each dungeon a maximum of 5 times per
@@ -253,7 +254,6 @@ local function tidy(at)
 		end
 	end
 end
-ns.DungeonTidy = tidy   -- (tests)
 
 ev:SetScript("OnEvent", function(_, event, a1, a2)
 	if not ns.db then return end
@@ -340,7 +340,9 @@ function ns.DungeonEntriesRow(at)
 	local n = list and #list or 0
 	if n < WARN_AT and not hit then return nil end
 	local plain
-	if n >= WARN_AT then
+	if n >= WARN_AT and n < CAP and not hit then   -- (not "next free": one still is)
+		plain = string.format("%s: %d of %d entries, %d left", g, n, CAP, CAP - n)
+	elseif n >= WARN_AT then
 		plain = string.format("%s: %d of %d entries, next free in %d min", g, n, CAP, minsTo(freeing(list), at))
 	else   -- (the game said so before Goldfang counted that many: per account, or entries it didn't see. Your oldest
 		-- entry this hour frees first, if any)

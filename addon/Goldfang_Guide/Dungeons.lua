@@ -149,6 +149,13 @@ function ns.DungeonsLeft()
 	table.sort(out, function(a, b) return tostring(a.id) < tostring(b.id) end)
 	return out
 end
+-- a run that's over with a quest of it still in your log: at 60 the guide stays on for its hand-in (GuideOn)
+function ns.DungeonHandinsLeft()
+	for _, d in ipairs(ns.DungeonsLeft()) do
+		for _, s in ipairs(ns.DungeonSteps(d.id) or {}) do if ns.QuestInLog(s.q) then return true end end
+	end
+	return false
+end
 -- (the same string while the set is the same: GuideRoute.lua's plan set is kept by it)
 function ns.DungeonLeftKey()
 	local s = leftSet()
@@ -344,13 +351,21 @@ local money = ns.UI.PlainShort
 function ns.DungeonItems()
 	local level = UnitLevel and UnitLevel("player") or 1
 	local planned = ns.DungeonPlanned()
-	local items = { { header = "Dungeons", note = "the levels each is worth most at: its quests' XP you can take and that aren't gray" } }
+	local items = { { header = "Dungeons", note = level < 60 and "the levels each is worth most at: its quests' XP you can take and that aren't gray"
+		or "the quests in each and what they pay" } }
 	local refresh = function() if ns.RefreshDetails then ns.RefreshDetails() end end
 	-- (the planned run's state, the plan's word: leading, or waiting with only hand-ins left where the route passes
 	-- them. 2026-12-17, the guide review's stage 4: the Next box said so and this page only "planned")
 	local runMode
 	for _, m in ipairs(ns.GuidePlan and ns.GuidePlan().modes or {}) do if m.kind == "dungeon" then runMode = m end end
+	-- (the past ones after the rest: at 60 the page opened with 17 of them; 2026-12-22, the product review)
+	local list, past = {}, {}
 	for _, d in ipairs(ns.DungeonList()) do
+		local t = level > d.hi and not (planned and planned.id == d.id) and past or list
+		t[#t + 1] = d
+	end
+	for _, d in ipairs(past) do list[#list + 1] = d end
+	for _, d in ipairs(list) do
 		local now = level >= d.lo and level <= d.hi
 		local e = d.entrances[1]
 		local mine = planned and planned.id == d.id
@@ -358,9 +373,8 @@ function ns.DungeonItems()
 		local mark = (waiting and "waiting") or (mine and "planned") or (now and "now") or (level < d.lo and ("at " .. d.lo)) or "past"
 		items[#items + 1] = {
 			title = d.name,
-			sub = string.format("run at %d-%d (best %d) · %d %s · %s XP · %s%s%s", d.lo, d.hi, d.best, d.n, d.n == 1 and "quest" or "quests",
-				ns.UI and ns.UI.Plain(tostring(d.xp)) or d.xp,
-				money(d.gold), e and string.format(" · %s %.1f, %.1f", ns.ZoneName(e.area) or "", e.x, e.y) or "",
+			sub = string.format("run at %d-%d (best %d) · %d %s%s%s%s%s", d.lo, d.hi, d.best, d.n, d.n == 1 and "quest" or "quests",
+				level < 60 and (" · " .. ns.Commas(d.xp) .. " XP") or "", (d.gold or 0) > 0 and (" · " .. money(d.gold)) or "", e and string.format(" · %s %.1f, %.1f", ns.ZoneName(e.area) or "", e.x, e.y) or "",
 				waiting and runMode.why and (" · planned: " .. runMode.why) or ""),
 			pill = mark, pillStyle = ((mark == "planned" or mark == "waiting") and "warn") or (mark == "now" and "good") or "mute",
 			click = (planned and planned.id == d.id) and "Click: stop planning this run." or "Click: plan a run (the guide takes you through it).",

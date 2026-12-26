@@ -29,21 +29,41 @@ function ns.RepStanding(id)
 	local label = standing and _G["FACTION_STANDING_LABEL" .. standing] or nil
 	return name or NAMES[id] or ("Faction " .. id), label, (val and lo) and (val - lo) or nil, (hi and lo) and (hi - lo) or nil
 end
+-- the faction has a name to show: the game's, or NAMES
+local function named(id)
+	local d = C_Reputation and C_Reputation.GetFactionDataByID and C_Reputation.GetFactionDataByID(id)
+	return (type(d) == "table" and d.name) or NAMES[id]
+end
 
--- { {q, amount, repeat}, ... } for a faction (Quests.lua's order: by level)
+-- { {q, amount, repeat, few}, ... } for a faction (Quests.lua's order: by level)
 function ns.RepQuests(id)
 	local out = {}
 	local raw = ns.qdb and ns.qdb.rep and ns.qdb.rep[side()] and ns.qdb.rep[side()][id]
-	for q, r, amt in (raw or ""):gmatch("(%d+)(r?):(%d+)") do out[#out + 1] = { q = tonumber(q), amount = tonumber(amt), rep = r == "r" } end
+	for q, r, x, amt in (raw or ""):gmatch("(%d+)(r?)(x?):(%d+)") do
+		out[#out + 1] = { q = tonumber(q), amount = tonumber(amt), rep = r == "r", few = x == "x" }
+	end
 	return out
 end
 
--- what's left: quests not done, their reputation, and the repeatable turn-ins
+-- a quest of another class or race: never yours. Not the rest of QuestEligible: a chain's later parts still count
+local mine = {}   -- (kept: your class and race don't change)
+local function yours(q)
+	if mine[q] == nil then
+		if not ns.QuestClassRaces then return true end
+		local cls, races = ns.QuestClassRaces(q)
+		mine[q] = (not cls or cls == 0 or ns.ClassIn(cls)) and (not races or races == 0 or ns.RaceIn(races)) and true or false
+	end
+	return mine[q]
+end
+
+-- what's left: your quests not done, their reputation, and the repeatable turn-ins
 local function left(id)
 	local n, amount, repeats = 0, 0, 0
 	for _, x in ipairs(ns.RepQuests(id)) do
-		if x.rep then repeats = repeats + 1
-		elseif not (ns.QuestDone and ns.QuestDone(x.q)) then n, amount = n + 1, amount + x.amount end
+		if not x.few or yours(x.q) then   -- (each quest looked up was 4 times the page's work: the data marks the few)
+			if x.rep then repeats = repeats + 1
+			elseif not (ns.QuestDone and ns.QuestDone(x.q)) then n, amount = n + 1, amount + x.amount end
+		end
 	end
 	return n, amount, repeats
 end
@@ -84,9 +104,15 @@ end
 function ns.RepItems()
 	local planned = ns.RepPlanned()
 	local rows = {}
+	-- (only what has reputation left to give, and a faction with a name: the game's, or NAMES. 2026-12-20, the
+	-- addon-only review: a level 1 saw 34 rows, Forever's own factions as "Faction 2827" and "Faction 630: 0 quests
+	-- left, 0 reputation"; "yes do both fixes". Planned, it stays whatever)
 	for id in pairs(ns.qdb and ns.qdb.rep and ns.qdb.rep[side()] or {}) do
 		local n, amount, repeats = left(id)
-		if n > 0 or repeats > 0 then rows[#rows + 1] = { id = id, n = n, amount = amount, repeats = repeats } end
+		local worth = (n > 0 and amount > 0) or repeats > 0
+		if (worth and named(id)) or (planned and planned.id == id) then
+			rows[#rows + 1] = { id = id, n = n, amount = amount, repeats = repeats }
+		end
 	end
 	table.sort(rows, function(a, b) return a.amount > b.amount end)
 	local items = { { header = "Reputation", note = "the quests that give each, still to do; plan one and the guide does them first" } }
@@ -101,8 +127,8 @@ function ns.RepItems()
 		local on = planned and planned.id == r.id
 		items[#items + 1] = {
 			title = name,
-			sub = string.format("%s%s left · %d reputation%s", label and (label .. (into and size and string.format(" %d/%d", into, size) or "") .. " · ") or "",
-				plural(r.n, "quest"), r.amount, r.repeats > 0 and (" · " .. plural(r.repeats, "repeatable turn-in")) or ""),
+			sub = string.format("%s%s left · %s reputation%s", label and (label .. (into and size and string.format(" %d/%d", into, size) or "") .. " · ") or "",
+				plural(r.n, "quest"), ns.Commas(r.amount), r.repeats > 0 and (" · " .. plural(r.repeats, "repeatable turn-in")) or ""),
 			pill = on and (waitWhy and "waiting" or "planned") or nil, pillStyle = "warn",
 			tip = on and waitWhy and ("Planned, and waiting: " .. waitWhy .. ".") or nil,
 			click = on and "Click: stop the plan." or "Click: plan it (the guide does its quests first while your level fits).",

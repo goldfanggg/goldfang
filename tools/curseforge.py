@@ -65,7 +65,9 @@ def game_version_id(tok: str) -> int:
 def changelog(v: str) -> str:
     """the version's What's new lines (as the companion and the Discord post have them), as Markdown"""
     import release_post
-    lines = release_post.player_notes(v)
+    lines, nfix = release_post.player_notes(v), release_post.fix_count(v)
+    if nfix:   # (2026-12-22: a version of fixes only had no lines, so its upload stopped after the build was published)
+        lines = lines + [f"{'...and ' if lines else ''}{nfix} fix{'es' if nfix != 1 else ''}"]
     if not lines:
         raise SystemExit(f"curseforge: no What's new lines for {v}")
     return "\n".join(f"- {n}" for n in lines) + f"\n\nFull details: {CHANGELOG_URL}"

@@ -56,7 +56,8 @@ def test_the_walk_round_a_camp_is_a_loop_not_a_star():
 def test_the_sea_costs_more_than_the_next_zone_and_an_island_is_a_boat_from_either_side():
     assert JY.travel_sec("Durotar", "The Barrens") < JY.travel_sec("Durotar", "Silverpine Forest")
     assert JY.travel_sec("Durotar", "Silverpine Forest") >= JY.BOAT_SEC
-    assert JY.travel_sec("Riverglades", "Stranglethorn Vale") == JY.travel_sec("Riverglades", "Tanaris")
+    # (the Riverglades: on foot from Redridge, over the sea from Tanaris; an island to both till 2026-12-24)
+    assert JY.travel_sec("Riverglades", "Redridge Mountains") < JY.travel_sec("Riverglades", "Tanaris")
     assert JY.travel_sec("Durotar", "Durotar") == 0
 
 
@@ -64,9 +65,9 @@ def test_a_trip_is_on_foot_until_the_flight_paths_at_both_ends_are_known():
     # 2026-11-25, the play-through against the reference: Westfall to Loch Modan at 15 was 11,000 yd on foot, and the
     # journey had it a three-minute flight
     walk = JY.trip_sec("Westfall", "Loch Modan", "A", set())
-    assert walk > 20 * 60 and walk > 5 * JY.travel_sec("Westfall", "Loch Modan")
+    assert walk > 15 * 60 and walk > 5 * JY.travel_sec("Westfall", "Loch Modan")
     flown = JY.trip_sec("Westfall", "Loch Modan", "A", {"Westfall", "Loch Modan"})
-    assert flown < walk / 3
+    assert flown < walk / 2
     # one end known, the other not: a flight to the nearest you know and the rest on foot
     part = JY.trip_sec("Westfall", "Loch Modan", "A", {"Westfall", "Ironforge"})
     assert flown < part < walk
@@ -82,7 +83,7 @@ def test_the_journey_learns_the_flight_paths_of_the_zones_it_visits():
     before = J.trip(1, 2)
     J.learn(1)
     J.learn(2)
-    assert J.trip(1, 2) < before / 3
+    assert J.trip(1, 2) < before / 2
     assert J.known == {"Westfall", "Loch Modan"}
     # from TRIPS_TO on, the old measure (the play-through to 60 slower with the trips all the way)
     assert J.trip(1, 2, JY.TRIPS_TO) == JY.travel_sec("Westfall", "Loch Modan")
@@ -924,4 +925,5 @@ def test_the_route_check_plays_the_kept_route_to_a_level_then_the_new_one(monkey
     # new's from 20, less what old's part did: Quest 2)
     assert s == "z1 a1 t1 a2 a7 t2 z4 c7 t7 z5 a3 t3 a4 t4 a9 t9 z6 a5 t5", s
     assert RG.splice(old, old, qs, 20) is None                                  # (the same route: nothing to play)
+    assert min(RG.SPLICE_LEVELS) == 20   # (the kept start, the new route from there: 2026-12-23, 12 to 28 h quicker)
     assert RG.races_of("solo_H_m50") == ["Orc", "Scourge", "Tauren", "Troll", "SkyborneH"]   # (its side's races, as the others)

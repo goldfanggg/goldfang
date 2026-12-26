@@ -61,7 +61,7 @@ def test_settings_tab_sets_the_goal_and_says_when_its_in_use():
     assert find(L, "Character")["sub"].startswith("Oro Ember")
     ns.SetGoalField("gold", 10000000)
     ns.SetGoalField("level", False)
-    assert find(L, "Gold")["sub"].startswith("1000g") and find(L, "Level")["sub"].startswith("None")
+    assert find(L, "Gold")["sub"].startswith("1,000g") and find(L, "Level")["sub"].startswith("None")
     g = L.execute("return GoldfangDB.settings.goals.Normal")
     assert g["character"] == "Oro Ember" and g["gold"] == 10000000 and g["name"] == "Mount at 40"
     assert ns.GoalPending() and next(r for r in rows(L) if r.get("header") == "Goal")["note"].startswith("saved")
@@ -188,6 +188,31 @@ C_Map.GetMapInfo = function(m) return {{ name = names[m] or 'Elwynn Forest' }} e
         assert ns.TrainerWhere("Skinning") == want, faction
 
 
+def test_the_trainer_named_is_one_who_teaches_the_rank():
+    """2026-12-22, a whole update with only Goldfang installed: the companion lists no trainers without a quest addon, and
+    its list doesn't say who teaches what. The addon's own does ("Mining Artisan")."""
+    L, ns = load_addon("local _, ns = ...\nns.data = { generated = 1794500000 }")
+    L.execute("""local ns = ...
+ns.qdb = ns.qdb or {}
+ns.qdb.svc = { ["Mining"] = "a", ["Mining Journeyman"] = "a", ["Mining Artisan"] = "a", ["Cooking"] = "a",
+  ["Cooking Journeyman"] = "a", ["ClassWarrior"] = "a" }
+ns.ZoneName = function(z) return z == 1637 and "Orgrimmar" or nil end
+ns.NearestService = function(kind, straight) ASKED = kind; return straight and { area = 1637, x = 73.1, y = 26.4 } or nil end""", ns)
+    assert ns.TrainerWhere("Mining", "Artisan Mining (cap 225 -> 300)") == "Orgrimmar 73.1, 26.4"
+    assert L.eval("ASKED") == "Mining Artisan"
+    ns.TrainerWhere("Mining")
+    assert L.eval("ASKED") == "Mining"
+    assert ns.TrainerWhere("ClassWarrior") == "Orgrimmar 73.1, 26.4"
+    assert ns.TrainerWhere("Cooking", "Expert Cooking") is None        # (a book, not a trainer)
+    # the step as the companion writes it (advisor.opt_training) names the rank
+    ns.TrainerWhere("Mining", "Tarn Ember: visit the Mining trainer for Artisan (2g 25s)")
+    assert L.eval("ASKED") == "Mining Artisan"
+    # none on this continent: not one from the companion's list, which doesn't say who teaches what
+    L.execute("""local ns = ...; ns.NearestService = function() return nil end
+ns.data.trainers = { Mining = { { map = 1454, x = 10, y = 10, side = "HA" } } }""", ns)
+    assert ns.TrainerWhere("Mining", "Artisan Mining") is None
+
+
 def test_the_goals_character_can_be_the_one_youre_on_before_the_companion_knows_it():
     # 2026-12-01 in game, the owner on a new character: "cant change my goal to my current char, the name doesn't show up"
     # (the list was the companion's plan alone, which has a character only after a /reload and its next run)
@@ -202,3 +227,46 @@ def test_the_goals_character_can_be_the_one_youre_on_before_the_companion_knows_
         find(L, "Character")["onClick"](None)
         seen.append(find(L, "Character")["sub"].split(". Its level")[0])
     assert me in seen and "Oro Ember" in seen
+
+
+def test_keep_mats_turns_back_on_and_a_mistyped_level_is_said_not_taken():
+    L, ns = boot()
+    for want in (False, True):
+        find(L, "Keep mats for my professions", "money")["onClick"](None)
+        assert ns.CraftKeepOn() is want
+    assert "same ruleset and faction" in find(L, "Character", "goal")["sub"]
+    L.execute("local ns = ...; ns.Prompt = function(_, _, fn) MOCK.answer = fn end", ns)
+    find(L, "Level", "goal")["onClick"](None)
+    for typed, level in (("6o", 40), ("70", 40), ("50", 50), ("", False)):
+        L.globals().MOCK.answer(typed)
+        assert (ns.MyGoal() is None) if typed in ("6o", "70") else (ns.MyGoal().level == level), typed
+    assert any("from 1 to 60" in m for m in L.execute("return MOCK.chat").values())
+
+
+def test_a_deleted_character_is_forgotten_and_can_be_brought_back():
+    """2026-12-22, the product review: nothing let you say a character was gone, and its gold and bags counted for good"""
+    L, ns = boot()
+    L.execute("local ns = ...; ns.SetGoalField('character', 'Oro Ember'); GoldfangDB.settings.category = nil; ns.ShowSettings('characters')", ns)
+    row = lambda title: next((r for r in L.execute("return GoldfangCurrentItems()").values() if r.title == title), None)
+    assert row("Oro Ember").pill == "player" and ns.SameRuleset("Oro Ember")
+    row("Forget a character").onClick()
+    picks = [r for r in L.execute("return GoldfangCurrentItems()").values() if r.pill == "forget"]
+    assert [r.title for r in picks] == ["Bank Ember", "Oro Ember"]                 # (never the one you're on)
+    picks[1].onClick()
+    assert ns.Gone("Oro Ember") and not ns.SameRuleset("Oro Ember") and not ns.CanMail("Oro Ember")
+    assert ns.GoalSetting().character != "Oro Ember"                               # (a goal for it is dropped)
+    assert "Oro Ember" not in dict(ns.OnMyRuleset(ns.data.plan.gold)) and "Bank Ember" in dict(ns.OnMyRuleset(ns.data.plan.gold))
+    back = row("Oro Ember")
+    assert back.pill == "bring back"
+    back.onClick()
+    assert ns.SameRuleset("Oro Ember") and L.execute("return GoldfangDB.gone") is None
+
+
+def test_the_character_youre_on_is_never_forgotten():
+    L, ns = boot()
+    me = ns.PlayerName()
+    ns.SetGone(me, True)
+    assert not ns.Gone(me)
+    # forgotten from another character, then played again: back at its login
+    L.execute("GoldfangDB.gone = { [...] = 1 }; MOCK.fire('PLAYER_LOGIN')", me)
+    assert not ns.Gone(me)

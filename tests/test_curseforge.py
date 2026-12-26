@@ -55,6 +55,14 @@ def test_a_beta_upload_sends_the_zip_with_forevers_version_and_is_noted(fake):
     assert CF.upload("9.9.9", "release") == 4242 and len(fake) == 2
 
 
+def test_the_notes_count_the_fixes_and_a_version_of_fixes_only_has_notes(monkeypatch):
+    import release_post as RP
+    monkeypatch.setattr(RP, "player_notes", lambda v: ["A line"] if v == "9.9.9" else [])
+    monkeypatch.setattr(RP, "fix_count", lambda v: 2 if v == "9.9.9" else 1)
+    assert CF.changelog("9.9.9").startswith("- A line\n- ...and 2 fixes\n")
+    assert CF.changelog("9.9.8").startswith("- 1 fix\n")
+
+
 def test_no_token_or_no_zip_uploads_nothing(fake, monkeypatch):
     monkeypatch.setattr(CF, "token", lambda: None)
     assert CF.upload("9.9.9", "beta") is None

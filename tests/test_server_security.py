@@ -244,11 +244,12 @@ def test_a_slow_drip_body_cant_hold_a_slot(tmp_path, monkeypatch):
     try:
         s.sendall(b"POST /v1/upload HTTP/1.1\r\nHost: x\r\nX-Install: drip1\r\nContent-Length: 1000\r\n\r\n")
         t0 = time.time()
-        time.sleep(0.3)                                                        # (the drip has the only slot now)
+        time.sleep(0.3)
+        # (2026-12-22: it doesn't take the only slot while it's read: someone else's request is answered)
         req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/report", data=b"{}", method="POST")
         with pytest.raises(urllib.error.HTTPError) as e:
             urllib.request.urlopen(req, timeout=10)
-        assert e.value.code == 503                                             # (no slot in SLOT_WAIT)
+        assert e.value.code == 403                                             # (not registered: the server's own answer)
         answer = b""
         while b"\r\n\r\n" not in answer and time.time() - t0 < 8:
             try:
@@ -342,3 +343,216 @@ def test_only_parse_slots_uploads_are_unpacked_at_once_and_the_rest_get_503(tmp_
         st._parsing.release()
     token = st.con.execute("SELECT 1 FROM installs WHERE install='wait1'").fetchone()
     assert token is not None                              # (registered on the first try, as any upload)
+
+
+# ------------------------------------------------------------------ days shared, outlasting the upload log (2026-12-22)
+def test_an_install_left_alone_for_months_has_no_say(tmp_path):
+    # (the review: any install older than the 90-day log counted in full, though it had never shared)
+    st = Store(tmp_path / "s.sqlite")
+    day, now = 86400, int(time.time())
+    for k in range(3):
+        tok = st.register(f"sleeper{k}", now=now - 120 * day)[1]["token"]
+        assert st.accept(f"sleeper{k}", tok, _bundle(quests=[[4904, 999999, 9, 25]]), now=now)[0] == 200
+        tok = st.register(f"real{k}", now=now - 5 * day)[1]["token"]
+        for d in (2, 1, 0):
+            st.accept(f"real{k}", tok, _bundle(quests=[[4904, 1200, 2450, 25]]), now=now - d * day)
+    assert A.established(st.con, now) == {"real0", "real1", "real2"}
+    assert st.published("us", now=now)["quests"]["4904"][:2] == [1200, 2450]
+
+
+def test_days_shared_are_kept_when_the_log_is_pruned(tmp_path):
+    st = Store(tmp_path / "s.sqlite")
+    day, now = 86400, int(time.time())
+    st.register("tarnpc1", now=now - 100 * day)
+    for d in (99, 98, 98, 97, 91, 90, 89, 3):
+        st.con.execute("INSERT INTO uploads (install, t, bytes, region) VALUES ('tarnpc1', ?, 0, 'us')", (now - d * day,))
+    st.con.commit()
+    assert A.days_shared(st.con)["tarnpc1"] == 7
+    for later in (0, 3600, 2 * day, 200 * day):                         # (pruned hourly, over the edge of a day, and all of it)
+        A.prune(st.con, now + later)
+        assert A.days_shared(st.con)["tarnpc1"] == 7
+    assert "tarnpc1" in A.established(st.con, now + 200 * day)          # (a real player back after months still counts)
+
+
+def test_a_database_from_before_gets_its_days_from_what_it_holds(tmp_path):
+    """the server's own database as 0.29.124's made it (tables of its version, an install older than its log)"""
+    p, day, now = tmp_path / "s.sqlite", 86400, int(time.time())
+    con = sqlite3.connect(p)
+    con.executescript("""
+        CREATE TABLE installs (install TEXT PRIMARY KEY, token_hash TEXT NOT NULL, first INTEGER, last INTEGER, ip_hash TEXT,
+                               net_hash TEXT, family TEXT);
+        CREATE TABLE uploads (install TEXT, t INTEGER, bytes INTEGER, region TEXT, kind TEXT);
+        CREATE TABLE history (install TEXT, day INTEGER, quests INTEGER, xp INTEGER, kills INTEGER, hours REAL, gold INTEGER,
+                              week_earned INTEGER, week_hours REAL, band INTEGER, PRIMARY KEY (install, day)) WITHOUT ROWID;
+        CREATE TABLE hoard_finds (install TEXT, cid TEXT, item INTEGER, t INTEGER, PRIMARY KEY (install, cid, item)) WITHOUT ROWID;
+    """)
+    con.execute("INSERT INTO installs VALUES ('longtime', ?, ?, ?, NULL, NULL, 'longtime')", (A._h("t1"), now - 120 * day, now))
+    con.execute("INSERT INTO installs VALUES ('quiet', ?, ?, ?, NULL, NULL, 'quiet')", (A._h("t2"), now - 120 * day, now))
+    con.execute("INSERT INTO installs VALUES ('recent', ?, ?, ?, NULL, NULL, 'recent')", (A._h("t3"), now - 20 * day, now))
+    for d in (110, 105, 100, 95, 10):
+        con.execute("INSERT INTO history (install, day) VALUES ('longtime', ?)", (now // day - d,))
+    for i, d in (("longtime", 10), ("recent", 9), ("recent", 8), ("recent", 8)):
+        con.execute("INSERT INTO uploads VALUES (?, ?, 0, 'us', NULL)", (i, now - d * day))
+    con.commit()
+    con.close()
+    for _ in range(2):                                                    # (a restart doesn't add them again)
+        st = Store(p)
+        assert A.days_shared(st.con) == {"longtime": 5, "recent": 2}
+        assert A.established(st.con, now) == {"longtime", "recent"}
+        assert st.known("quiet", "t2")
+        A.prune(st.con, now)
+        st.con.close()
+    # and the server from before still reads it: its inserts name their columns, or the tables kept their width
+    con = sqlite3.connect(p)
+    con.execute("INSERT INTO installs (install, token_hash, first, last, ip_hash, net_hash, family) VALUES ('n', 'x', 1, 1, NULL, NULL, 'n')")
+    con.execute("INSERT OR IGNORE INTO hoard_finds VALUES ('n', 'c', 1, 1)")
+    con.close()
+
+
+def test_the_days_marks_go_when_the_day_is_over_even_on_a_quiet_one(tmp_path):
+    st = Store(tmp_path / "s.sqlite", ip_secret=SECRET)
+    now = 1_800_000_000 // 86400 * 86400 + 3600
+    st.downloaded("Goldfang.zip", now=now, ip="203.0.113.9")
+    st.feed_fetched("tarnpc1", now=now)
+    count = lambda: [st.con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in ("dl_seen", "feed_seen")]   # noqa: E731
+    A.prune(st.con, now + 3600)
+    assert count() == [1, 1]
+    A.prune(st.con, now + 86400)
+    assert count() == [0, 0]
+
+
+# ------------------------------------------------------------------ the price feed's tag (2026-12-22)
+def test_a_feed_replaced_while_one_is_sent_keeps_each_its_own_tag(tmp_path):
+    now = int(time.time())
+    feed = lambda at: gzip.compress(json.dumps({"v": 1, "at": at, "houses": {"1": {"items": {}}}}).encode())   # noqa: E731
+    assert A.put_prices(tmp_path, "us", feed(now - 3600))[0] == 200
+    old = A.get_prices(tmp_path, "us")
+    assert A.put_prices(tmp_path, "us", feed(now))[0] == 200
+    new = A.get_prices(tmp_path, "us")
+    for body, tag in (old, new):
+        assert tag == '"' + hashlib.sha256(body).hexdigest()[:32] + '"'
+    assert old[1] != new[1]
+
+
+# ------------------------------------------------------------------ slow bodies (2026-12-22)
+def test_stalled_uploads_from_one_address_keep_no_one_else_out(tmp_path, monkeypatch):
+    # (the review: 32 stalled uploads, no install needed, and every page and upload got 503 for two minutes)
+    import socket
+    import urllib.error
+    import urllib.request
+    monkeypatch.setattr(A, "MAX_CONNECTIONS", 2)
+    monkeypatch.setattr(A, "MAX_OPEN_PER_IP", 3)
+    monkeypatch.setattr(A, "SLOT_WAIT", 0.5)
+    st = Store(tmp_path / "s.sqlite", ip_secret=SECRET)
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), A.handler(st, tmp_path / "pub", behind_proxy=True))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    port = srv.server_address[1]
+
+    def ask(path, ip, data=None, install="tarnpc1"):
+        req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=data,
+                                     headers={"X-Forwarded-For": ip, "X-Install": install})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status
+        except urllib.error.HTTPError as e:
+            return e.code
+
+    def stall(ip):
+        s = socket.create_connection(("127.0.0.1", port), timeout=10)
+        s.sendall(f"POST /v1/upload HTTP/1.1\r\nHost: x\r\nX-Install: drip1\r\nX-Forwarded-For: {ip}\r\n"
+                  "Content-Length: 1000\r\n\r\n{".encode())
+        return s
+    held = [stall("203.0.113.9") for _ in range(6)]
+    try:
+        time.sleep(0.5)
+        assert ask("/v1/board?region=us", "198.51.100.4") == 200
+        assert ask("/v1/upload", "198.51.100.4", _bundle()) == 200
+        assert ask("/v1/upload", "203.0.113.9", _bundle(), "lirapc1") == 503    # (that address has its share open)
+        for s in held:
+            s.close()
+        time.sleep(0.5)
+        assert ask("/v1/upload", "203.0.113.9", _bundle(), "lirapc1") == 200    # (and has it back once they end)
+    finally:
+        srv.shutdown()
+
+
+def test_a_slow_but_honest_upload_gets_through(tmp_path, monkeypatch):
+    import socket
+    monkeypatch.setattr(A, "MAX_CONNECTIONS", 1)
+    st = Store(tmp_path / "s.sqlite", ip_secret=SECRET)
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), A.handler(st, tmp_path / "pub"))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    body = _bundle(kills=[[4100, 20]])
+    s = socket.create_connection(("127.0.0.1", srv.server_address[1]), timeout=10)
+    try:
+        s.sendall(f"POST /v1/upload HTTP/1.1\r\nHost: x\r\nX-Install: tarnpc1\r\nContent-Length: {len(body)}\r\n\r\n".encode())
+        for k in range(0, len(body), 20):
+            s.sendall(body[k:k + 20])
+            time.sleep(0.05)
+        assert s.recv(100).startswith(b"HTTP/1.0 200")
+        assert st.con.execute("SELECT corpses FROM kills").fetchall() == [(20,)]
+    finally:
+        s.close()
+        srv.shutdown()
+
+
+def test_bodies_being_read_are_bounded_in_all(monkeypatch):
+    monkeypatch.setattr(A, "MAX_READING", 100)
+    monkeypatch.setattr(A, "MAX_READING_NEW", 50)
+    monkeypatch.setattr(A, "MAX_READING_PER_IP", 70)
+    b, x, y, new = A.Bodies(), ("x", True), ("y", True), ("x", False)
+    assert b.enter(x) and b.add(x, 60) and not b.add(x, 20) and b.enter(y) and not b.add(y, 60)
+    assert b.enter(new) and b.add(new, 50) and not b.add(new, 1) and b.add(y, 40)   # (without a token: its own allowance)
+    b.leave(x, 60)
+    assert b.add(y, 20) and set(b.open) == {y, new}
+    b.leave(y, 60)
+    b.leave(new, 50)
+    assert b.open == {} and b.bytes == {}
+
+
+def test_bodies_without_an_install_keep_no_registered_player_or_login_out(tmp_path, monkeypatch):
+    # (2026-12-22, the second review: 13 of them, 2 addresses, no install, and every upload and login got 503)
+    import socket
+    import urllib.error
+    import urllib.request
+    monkeypatch.setattr(A, "MAX_READING", 20_000)
+    monkeypatch.setattr(A, "MAX_READING_NEW", 5_000)
+    st = Store(tmp_path / "s.sqlite", ip_secret=SECRET)
+    tok = st.register("tarnpc1")[1]["token"]
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), A.handler(st, tmp_path / "pub", behind_proxy=True, admin_key="k"))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    port, held = srv.server_address[1], []
+
+    def ask(path, data, **headers):
+        req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=data, headers={
+            "X-Forwarded-For": "198.51.100.4", **{k.replace("_", "-"): v for k, v in headers.items()}})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status
+        except urllib.error.HTTPError as e:
+            return e.code
+    try:
+        for k in range(8):
+            s = socket.create_connection(("127.0.0.1", port), timeout=10)
+            s.sendall(f"POST /v1/upload HTTP/1.1\r\nHost: x\r\nX-Install: nobody\r\nX-Token: made-up\r\n"
+                      f"X-Forwarded-For: 203.0.113.{k % 4}\r\nContent-Length: 4000\r\n\r\n".encode() + b"x" * 3000)
+            held.append(s)
+        time.sleep(0.5)
+        assert ask("/v1/upload", b"x" * 3000, X_Install="nobody2") == 503    # (their allowance is full)
+        assert ask("/v1/upload", _bundle(), X_Install="tarnpc1", X_Token=tok) == 200
+        assert ask("/v1/report", b"x" * 4000, X_Install="tarnpc1", X_Token=tok) == 400   # (read: not a report)
+        assert ask("/v1/login", json.dumps({"code": "a" * 30}).encode()) == 403          # (read: a wrong code)
+        assert ask("/v1/prices/us", b"x" * 9000, X_Admin="k") == 400         # (the author's feed: not counted at all)
+    finally:
+        for s in held:
+            s.close()
+        srv.shutdown()
+
+
+def test_a_report_with_half_a_character_is_stored(tmp_path):
+    # (random input, 2026-12-22: sqlite can't store a lone surrogate, so the report got no answer and was sent for ever)
+    st = Store(tmp_path / "s.sqlite")
+    token = st.register("k1")[1]["token"]
+    body = json.dumps({"id": "r1", "kind": "bug", "t": 5, "what": "The arrow\ud800 spins", "ctx": ["a\udfff"]}).encode()
+    assert st.report("k1", token, body)[0] == 200
+    assert st.reports(days=99999)[0]["what"] == "The arrow spins"

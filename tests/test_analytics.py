@@ -75,7 +75,7 @@ def test_crafting_margins(con, addons):
     chars = {"Tarn Ember": {"Blacksmithing": {"rank": 105, "max": 150, "spells": {2663}}, "Mining": {"rank": 118, "max": 150, "spells": set()}}}
     m = A.crafting_margins(con, addons, chars).set_index("spell")
     assert m.at[2663, "cost"] == 2 * 300 + 10                    # vendor thread at vendor price
-    assert m.at[2663, "profit"] == pytest.approx(1000 * 0.95 - 610)
+    assert m.at[2663, "profit"] == pytest.approx(1000 * 0.95 - 40 * 0.2 - 610)   # (one lost deposit: no sale rate known)
     assert m.at[2663, "learned_by"] == "Tarn Ember"
     assert m.at[2657, "learnable_by"] == "Tarn Ember"              # trainer recipe, req 1, Mining 118
     assert m.at[2657, "learn_from"].startswith("trainer")
@@ -170,3 +170,55 @@ def test_price_is_what_is_listed_now_and_what_sells_not_listing_averages(con):
                      (3, "i:14047", "DBMinBuyout", 740.0)])
     p = A.current_prices(con).set_index("item_id")
     assert p.at[14047, "price"] == 740.0     # two sources (min buyout, sale avg): the lower; listing averages ignored
+
+
+def test_mats_are_costed_at_what_buying_them_costs_today_not_their_reset_capped_value(con, addons):
+    # 2026-12-20, the owner: Copper Bar valued at 2s 55c (1.5 x its sale price) with 3s 45c the cheapest on the AH, so the
+    # Buy tab's max skipped every mat of crafts the plan said paid ("yes switch the plan to today's AH prices").
+    # A bar listed at 400 today: bought at 400, whatever its value
+    con.execute("UPDATE ah_item_stats SET market_unit = 400, min_unit = 400 WHERE item_id = ?", (BAR,))
+    con.commit()
+    p = A.current_prices(con).set_index("item_id")
+    assert p.at[BAR, "buy_price"] == 400 and p.at[BAR, "buy_price"] >= p.at[BAR, "price"]
+    chars = {"Tarn Ember": {"Blacksmithing": {"rank": 105, "max": 150, "spells": {2663}}}}
+    m = A.crafting_margins(con, addons, chars).set_index("spell")
+    assert m.at[2663, "cost"] == 2 * 400 + 10
+
+
+def test_a_sold_mails_returned_deposit_is_not_revenue(con):
+    con.execute("UPDATE items SET sell_price=1000 WHERE item_id=?", (BAR,))
+    t = T0 + 10 * DAY   # after TSM's last record
+    con.execute("DELETE FROM tsm_buys")
+    con.execute("INSERT INTO addon_purchases (character, t, item_id, qty, unit, source) VALUES ('X', ?, ?, 1, 1000, 'flip')", (t, BAR))
+    # sold for 1,000c: the mail holds 950 after the cut and the 200c deposit (20% of vendor) coming back
+    con.execute("INSERT INTO addon_outcomes (character, key, t, item_id, qty, result, money) VALUES ('X', 'k', ?, ?, 1, 'sold', 1150)",
+                (t + 60, BAR))
+    r = A.realized_profit(con)
+    last = r[r["time"] == t + 60].iloc[0]
+    assert last["revenue_net"] == 950
+
+
+def test_an_item_nothing_sells_of_is_not_worth_its_asking_price(con):
+    con.execute("INSERT INTO apphelper_blocks VALUES (1,'AUCTIONDB_REGION_SALE','Forever-US',1,1,1)")
+    for iid, ask in ((901, 999_990_000), (902, 20_000)):
+        con.execute("INSERT INTO items(item_id, name, sell_price, status) VALUES (?, 'x', 10, 200)", (iid,))
+        con.executemany("INSERT INTO apphelper_values VALUES (1,?,?,?)",
+                        [(f"i:{iid}", "DBRegionSaleAvg", ask), (f"i:{iid}", "DBRegionSoldPerDay", 0)])
+        con.execute("INSERT INTO inventory_snapshots(character, observed_at, location, item_id, quantity) VALUES ('X', 1, 'bags', ?, 5)", (iid,))
+    v = A.inventory_value(con, mailboxes={}).set_index("item_id")["value"]
+    assert v[901] == 5 * A.NO_SALE_MAX     # 99,999g asked, none sold: 10g each
+    assert v[902] == 5 * 20_000            # a plausible asking price stays
+
+
+def test_a_save_file_is_read_once_a_run_and_again_when_it_changes(tmp_path, monkeypatch):
+    # 2026-12-22: one update read the same megabyte 30 times, a third of its time
+    from wowgold import luasv
+    p, reads, real = tmp_path / "Goldfang.lua", [], luasv.load_savedvariables
+    p.write_text("GoldfangDB = { a = 1 }", encoding="utf-8")
+    monkeypatch.setattr(luasv, "load_savedvariables", lambda f: reads.append(1) or real(f))
+    with A.run_cache():
+        assert A.saved_file(p) is A.saved_file(p) and len(reads) == 1
+        p.write_text("GoldfangDB = { a = 23 }", encoding="utf-8")
+        assert A.saved_file(p)["GoldfangDB"] == {"a": 23} and len(reads) == 2
+    A.saved_file(p), A.saved_file(p)      # (outside a run nothing is kept)
+    assert len(reads) == 4

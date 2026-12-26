@@ -39,6 +39,18 @@ end
 local CLASS_AHEAD, CLASS_AHEAD_LOW, CLASS_LOW_UNDER = 2, 3, 10
 
 GS.before = {}   -- quest -> the quests before it in its chain that the guide has (the data's "next in chain")
+-- a set of quests, 50 to a number (~18 KB for the class legs' ~400)
+local function questSet()
+	local rows = {}
+	return setmetatable({}, {
+		__index = function(_, q)
+			local v = rows[math.floor(q / 50)]
+			return v and math.floor(v / 2 ^ (q % 50)) % 2 == 1 or nil
+		end,
+		__newindex = function(t, q)
+			if not t[q] then local b = math.floor(q / 50); rows[b] = (rows[b] or 0) + 2 ^ (q % 50) end
+		end })
+end
 -- whether the guide has a step for a quest: its first step is kept as you go down the route (steps.acceptAt for an
 -- accept, steps.firstK for another kind), so a quest has one iff it has either (2026-12-07 memory pass: a table of its
 -- own, inGuide, was ~80 KB)
@@ -160,7 +172,7 @@ local function parse()
 		and all[s .. ".money"] or nil
 	local id = key .. (tail and "+money" or "")
 	if GS.steps and side == id then return GS.steps end
-	side, GS.legArea, GS.legRace, GS.legClass, GS.before, GS.inClass = id, {}, {}, {}, {}, {}
+	side, GS.legArea, GS.legRace, GS.legClass, GS.before, GS.inClass = id, {}, {}, {}, {}, questSet()
 	GS.partCache, ownDropCache, passedCache = {}, {}, {}   -- (chainPart, ownDrop, passedOver: by the data just read)
 	-- (acceptAt: quest -> its accept step, for the part of a chain a hand-in opens at the same NPC: talkGroup, below)
 	-- (itemStart: the route's quests an item starts, quest -> the item, read once here from each quest's row: the guide
@@ -347,8 +359,40 @@ function ns.GuideSkipFor(q, why)
 	local t = skips()
 	if rawget(t, q) then return end
 	t[q] = time and time() or 0
+	if ns.GuideFailSkipped then ns.GuideFailSkipped(q) end   -- (its one caller is a failed escort, GuideOrder.lua)
 	local Q = ns.Quest(q)
 	if ns.Print then ns.Print("Guide: skipped " .. (Q and Q.name or ("quest " .. q)) .. ": " .. why .. ". Details > Guide > Undo last skip brings it back.") end
+end
+
+-- a skip made because the quest failed (an escort's, above; Skip on "Take X again") goes when you take the quest again,
+-- or the old skip would keep the guide off it for good (2026-12-22, the product review). Kept with the skip's own time: a
+-- skip made since is yours, and stays
+local function failSkips()
+	local me = ns.PlayerName and ns.PlayerName() or "?"
+	ns.db.guideFailSkip = ns.db.guideFailSkip or {}
+	ns.db.guideFailSkip[me] = ns.db.guideFailSkip[me] or {}
+	return ns.db.guideFailSkip[me]
+end
+function ns.GuideFailSkipped(q)
+	failSkips()[q] = rawget(skips(), q)
+end
+do
+	local taken = CreateFrame("Frame")
+	pcall(taken.RegisterEvent, taken, "QUEST_ACCEPTED")
+	taken:SetScript("OnEvent", function(_, _, a1, a2)
+		if not ns.db then return end
+		local q = type(a2) == "number" and a2 or a1   -- (Classic: log index, quest id; later: quest id)
+		if type(q) ~= "number" or (issecretvalue and issecretvalue(q)) then return end
+		local marks = failSkips()
+		local at = marks[q]
+		if not at then return end
+		marks[q] = nil
+		local t = skips()
+		if rawget(t, q) == at then
+			rawset(t, q, nil)
+			if ns.GuideDecided then ns.GuideDecided() end
+		end
+	end)
 end
 
 -- is this quest one of the guide's? (auto-accept takes only these while the guide is on: 2026-11-22, the owner: "it
@@ -428,7 +472,10 @@ function ns.GuideOn()
 	-- gold to continue after level 60"; Gold and Balanced did, 2026-11-25 the toggle)
 	local p = ns.GuidePath()
 	return ((UnitLevel and UnitLevel("player") or 1) < 60 or p == "all" or ns.MountMoney()
-		or (ns.EventPlanned and ns.EventPlanned() ~= nil))
+		or (ns.EventPlanned and ns.EventPlanned() ~= nil)
+		-- (and a reputation or a dungeon you chose: the click on its page did nothing at 60; 2026-12-22, a review)
+		or (ns.db.repPlan and me and ns.db.repPlan[me] ~= nil) or (ns.DungeonPlanned and ns.DungeonPlanned() ~= nil)
+		or (ns.DungeonHandinsLeft and ns.DungeonHandinsLeft()))
 		and parse().n > 0
 end
 
@@ -496,7 +543,6 @@ local function startItemStep(st, e)
 	local it = ns.QItem(id)
 	if haveItem(id) or (it and it.objects and #it.objects > 0) then return id end
 end
-ns.GuideStartItemStep = startItemStep
 
 -- a route quest you've passed over: grey now, not done and not in your log, and one you could have done (your class
 -- and race, not ruled out by another you did; not a profession's, which the route doesn't count on: wowgold.journey's
@@ -598,7 +644,6 @@ function ns.GuideLowWorth(q, level)
 	local perHour = xp / mins * 60
 	return { xp = xp, lvl = base.lvl, mins = mins, perHour = perHour, pace = pace, own = own, pays = perHour >= pace }
 end
-ns.GuideLowWorthReset = function() worthKept, worthN = {}, 0 end   -- (tests)
 worthOf = function(q, level)
 	local lvl, Q = ns.QuestLevelOf(q), ns.Quest(q)
 	if not (lvl and Q and Q.xp and Q.xp > 0 and ns.QuestXPCut) then return nil end
@@ -1089,6 +1134,30 @@ function GS.Past60Now(list, level)
 end
 ns.GuidePast60 = function(q) return GS.past60 ~= nil and GS.past60[q] == true end   -- (tests, the play-through)
 
+-- a class quest that only sends you to the next one's giver (nothing to do for it, handed in to them), who's in the zone
+-- you're in and gives that one anyway: straight to them. (2026-12-23, the advice review: a paladin of 40 in Stormwind
+-- sent to Ironforge for the quest that sends you to Duthorian Rall in Stormwind, who gives the mount's)
+-- (from the mount's level only: at 20 a warlock was 1.2 h slower to 60 for it, the errand being on the route's way)
+local STRAIGHT_FROM = 38
+local function straightOn(p, level)
+	if level < STRAIGHT_FROM then return false end
+	local P = ns.Quest(p)
+	local N = P and P.nxt and P.nxt ~= p and ns.Quest(P.nxt)
+	local to = N and N.start and N.start[1] and N.start[1][1]
+	if not (to and P.finish and P.finish[1] and P.finish[1][1] == to) then return false end
+	-- (only where the guide has that next one: else nothing's left to do there. A warrior of 23 in Ashenvale was flown to
+	-- the Barrens for Speak with Ruga, which was gone from the list on landing, and flown back, five times: the play-through)
+	if not (GS.steps and GS.steps.acceptAt and GS.steps.acceptAt[P.nxt]) then return false end
+	for _, l in pairs(P.obj or {}) do if type(l) ~= "table" or next(l) ~= nil then return false end end
+	local no = ns.db and ns.db.notOffered and ns.db.notOffered[ns.PlayerName and ns.PlayerName() or "?"]
+	if no and no[P.nxt] and level <= no[P.nxt] then return false end   -- (not without it, then)
+	local from = P.start and P.start[1] and P.start[1][1]
+	local here = ns.MyArea and ns.MyArea()
+	local tz = here and select(2, ns.QWhere(ns.QNpc(to)))
+	local fz = tz == here and from and select(2, ns.QWhere(ns.QNpc(from)))
+	return fz ~= nil and fz ~= false and fz ~= here and ns.QuestEligible(N, level) == true
+end
+
 -- is this step done, or not for you now? (log: your quest log by id)
 local function state(st, log, level, skipped)
 	local q = st.q
@@ -1130,6 +1199,7 @@ local function state(st, log, level, skipped)
 			return "skip"
 		end
 		if not (Q and ns.QuestEligible(Q, level)) then return "skip" end
+		if st.cls and straightOn(q, level) then return "skip" end
 		-- a group or elite quest when you play solo (Settings: Group quests off)
 		if Q.grp and ns.db and ns.db.settings.groupQuests == false then return "skip" end
 		-- (2026-11-23, the owner: "yes do all 4": asked once per group or elite quest, on all your characters)
@@ -1147,7 +1217,7 @@ local function state(st, log, level, skipped)
 		if type(prev) == "number" then prev = { prev } end
 		for _, p in ipairs(prev or {}) do if ns.QuestDone(p) then prev = nil; break end end
 		for _, p in ipairs(prev or {}) do
-			if not skipped[p] then
+			if not skipped[p] and not (st.cls and straightOn(p, level)) then
 				local P = ns.Quest(p)
 				local pl = P and P.lvl
 				if log[p] or (P and ns.QuestEligible(P, level)

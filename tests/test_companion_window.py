@@ -61,6 +61,18 @@ def test_sharing_switches_from_the_window(api, tmp_path):
     assert sh["enabled"] is True and sh["prices"] is False and "not a part" not in sh
 
 
+def test_the_window_knows_when_something_last_got_through(api, tmp_path):
+    """2026-12-23: it said "On" for days while the server kept nothing"""
+    import json
+    f = tmp_path / "data" / "share.json"
+    assert api.state()["share_last"] is None
+    f.parent.mkdir(exist_ok=True)
+    f.write_text(json.dumps({"install": "a" * 24, "last": {"scans": 100, "quests": 200}}), encoding="utf-8")
+    assert api.state()["share_last"] == 200
+    f.write_text(json.dumps({"install": "a" * 24, "last": [1]}), encoding="utf-8")
+    assert api.state()["share_last"] is None
+
+
 def test_a_failed_run_says_so_in_a_players_words(api, tmp_path):
     C.save_last_run(tmp_path, False)
     s = api.state()
@@ -436,7 +448,7 @@ def test_the_window_is_wide_with_a_menu_and_a_page_for_each_job():
     assert C.WINDOW[0] > C.WINDOW[1] and C.WINDOW_MIN[0] <= C.WINDOW[0] and C.WINDOW_MIN[1] <= C.WINDOW[1]
     page = (ROOT / "wowgold" / "ui" / "app.html").read_text(encoding="utf-8")
     pages = re.findall(r'<button data-p="(\w+)"', page)
-    assert pages == ["overview", "week", "sharing", "account", "updates", "settings", "help"]
+    assert pages == ["overview", "week", "alerts", "sharing", "account", "updates", "settings", "help"]
     assert all(f'<section id="{p}" class="page' in page for p in pages)
     # (the settings that were one long page are spread over the pages, every one still there)
     for i in ("share2", "parts2", "bnetin", "movecode", "movego", "newkey", "autoupdate", "early", "earlybox", "updnotes",
@@ -478,3 +490,123 @@ def test_the_window_shows_the_weeks_detail_only_while_it_is_fresh(api, tmp_path)
     assert api.state()["week_detail"] is None                    # (a report over a week old: not this week's)
     f.write_text("not json", encoding="utf-8")
     assert api.state()["week_detail"] is None
+
+
+# ------------------------------------------------------------- 2026-12-22, the product review: a call that failed left its
+# button greyed out for good ("Installing the addon..."), and a setting that wasn't saved said nothing
+
+PAGE_JS = r"""
+const els = {};
+function el(id) {
+  const c = new Set(), a = {};
+  const e = { id, textContent: "", value: "", checked: false, disabled: false, style: {}, dataset: {}, children: [],
+    get className() { return [...c].join(" "); }, set className(v) { c.clear(); String(v).split(" ").forEach(x => x && c.add(x)); },
+    classList: { add: x => c.add(x), remove: x => c.delete(x), contains: x => c.has(x),
+                 toggle: (x, on) => { on = on === undefined ? !c.has(x) : on; on ? c.add(x) : c.delete(x); } },
+    addEventListener() {}, setAttribute(k, v) { a[k] = v; }, removeAttribute(k) { delete a[k]; }, attrs: a, focus() {}, scrollIntoView() {},
+    append(...x) { e.children.push(...x); }, appendChild(x) { e.children.push(x); }, replaceChildren(...x) { e.children = x; },
+    querySelectorAll: () => [], querySelector: () => el("q"), closest: () => el("c"), get firstChild() { return e.children[0]; } };
+  return e;
+}
+const menu = ["overview", "settings", "help"].map(p => { const b = el("m" + p); b.dataset.p = p; return b; });
+globalThis.document = { hidden: false, getElementById: id => els[id] = els[id] || el(id), createElement: () => el("new"),
+  querySelector: q => els[q] = els[q] || el(q), querySelectorAll: q => q === "#menu button" ? menu : [], addEventListener() {} };
+globalThis.window = globalThis; const heard = {}; globalThis.addEventListener = (k, f) => heard[k] = f; globalThis.setInterval = () => 0;
+let stateFails = false;
+const ST = { version: "1", setup: true, parts: [], parts_on: [], startup: true, wow_dir: "C:/x", status: "ok", wow_check: { ok: true } };
+globalThis.pywebview = { api: new Proxy({}, { get: (_, k) => async () => {
+  if (k === "state" && !stateFails) return ST;
+  if (k === "check_folder") return { ok: true, msg: "" };
+  throw new Error("boom"); } }) };
+"""
+
+
+def test_a_call_that_fails_says_so_and_gives_the_button_back(tmp_path):
+    import shutil
+    import subprocess
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("needs node")
+    page = (ROOT / "wowgold" / "ui" / "app.html").read_text(encoding="utf-8")
+    script = page[page.index("<script>") + 8:page.rindex("</script>")]
+    check = """
+(async () => {
+  const out = {};
+  stateFails = true; await refresh(); out.first = $("statustext").textContent; out.shown = view; stateFails = false; view = null;
+  ST.setup = false; await refresh(); await $("next1").onclick(); $("next2").onclick(); await $("finish").onclick();
+  out.finish = [$("finish").disabled, $("finishnote").textContent];
+  ST.setup = true; view = null; await refresh(); go("settings");
+  out.current = menu.filter(b => b.attrs["aria-current"]).map(b => b.dataset.p);
+  $("startup2").checked = false; await $("startup2").onchange(); out.toast = $("toast").textContent; out.back = $("startup2").checked;
+  await $("freespace").onclick(); out.free = $("freespace").disabled;
+  $("toast").textContent = ""; await $("checkupd").onclick().catch(() => heard.unhandledrejection()); out.plain = $("toast").textContent;
+  $("reporttext").value = "x"; await $("reportsend").onclick(); out.report = [$("reportsend").disabled, $("reportnote").textContent];
+  console.log(JSON.stringify(out)); process.exit(0);
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+    f = tmp_path / "page.js"
+    f.write_text(PAGE_JS + script + check, encoding="utf-8")
+    r = subprocess.run([node, str(f)], capture_output=True, text=True, encoding="utf-8", timeout=30)
+    assert r.returncode == 0, r.stderr
+    got = json.loads(r.stdout)
+    assert "start it again" in got["first"] and got["shown"] == "overview"
+    assert got["finish"][0] is False and "Something went wrong" in got["finish"][1]
+    assert got["current"] == ["settings"]
+    assert "couldn't save" in got["toast"] and got["back"] is True
+    assert got["free"] is False
+    assert "That didn't work" in got["plain"]   # (any other button)
+    assert got["report"][0] is False and "wasn't sent" in got["report"][1]
+
+
+def test_the_windows_small_text_is_readable_and_follows_windows_settings():
+    page = (ROOT / "wowgold" / "ui" / "app.html").read_text(encoding="utf-8")
+    var = dict(re.findall(r"--([\w-]+): (#[0-9a-f]{6});", page))
+
+    def lum(h):
+        v = [int(h[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        v = [c / 12.92 if c <= .03928 else ((c + .055) / 1.055) ** 2.4 for c in v]
+        return .2126 * v[0] + .7152 * v[1] + .0722 * v[2]
+    for ink in ("text", "muted", "faint", "gold", "ok", "warn", "bad"):   # (WCAG 2.2 AA: 4.5 to 1 for small text)
+        for ground in ("bg", "rail", "card", "card-2"):
+            a, b = sorted((lum(var[ink]), lum(var[ground])), reverse=True)
+            assert (a + .05) / (b + .05) >= 4.5, (ink, ground)
+    assert "prefers-reduced-motion" in page and "forced-colors: active" in page
+
+
+def test_an_accented_game_folder_is_found_and_an_unreadable_one_doesnt_end_the_search(tmp_path, monkeypatch):
+    from pathlib import Path
+    from wowgold import paths as P
+    db = tmp_path / "product.db"
+    db.write_bytes("\x00\x12\x1eE:/Jeux d'\u00e9t\u00e9/World of Warcraft\x1a\x04enUS\x00".encode("utf-8"))
+    assert P._battlenet_dirs(db) == [Path("E:\\Jeux d'\u00e9t\u00e9\\World of Warcraft")]
+    shut, game = tmp_path / "shut", tmp_path / "game"
+    shut.mkdir()
+    (game / "_forever_").mkdir(parents=True)
+    (game / "_forever_" / ".flavor.info").write_text("Product Flavor!STRING:0\nwowf\n", encoding="utf-8")
+    real = Path.iterdir
+
+    def iterdir(self):
+        if self == shut:
+            raise PermissionError(13, "Access is denied")
+        return real(self)
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+    monkeypatch.setattr(P, "_candidates", lambda: [shut, game])
+    assert P.find_forever_client() == game / "_forever_"
+
+
+@pytest.mark.parametrize("holds", ["[]", "3", '"x"', "null", "[{}]"])
+def test_a_state_file_with_something_else_in_it_never_stops_the_window(tmp_path, holds, monkeypatch):
+    """2026-12-22, the review: a list where a state file's fields belong left the window blank"""
+    from wowgold import alerts, paths, share, updater
+    monkeypatch.setattr(paths, "_candidates", lambda: [])
+    monkeypatch.setattr(C, "_fill_week", lambda root: None)
+    for f in ("work/plan_now", "work/your_week", "work/week_detail", "work/companion-run", "work/addon-sync", "work/update",
+              "work/watchdog", "data/companion", "data/alerts", "data/house", "data/share"):
+        (tmp_path / f"{f}.json").parent.mkdir(exist_ok=True)
+        (tmp_path / f"{f}.json").write_text(holds, encoding="utf-8")
+    s = C.Api(tmp_path, C.Tray(tmp_path)).state()
+    assert s["plan_now"] is None and s["your_week"] is None and s["update"]["status"] == ""
+    assert C.last_run(tmp_path) == {} and C.sync_problem(tmp_path) == "" and C.done_words(tmp_path, 1) == ""
+    assert alerts.load(tmp_path) == {} and updater.load_state(tmp_path) == {}
+    assert len(share.state(tmp_path)["install"]) == 24
+    assert updater.save_state(tmp_path, status="x")["status"] == "x"

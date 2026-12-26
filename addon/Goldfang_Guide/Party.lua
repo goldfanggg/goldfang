@@ -37,6 +37,7 @@ local function clean(s)
 end
 
 local MAX_MSG = 250   -- bytes: the game takes 255 a message
+local ROOM_FOR_ONE = 9   -- bytes: ",1234567c", the longest one more quest takes
 -- "G1|k|quest|level|id,idc,...|title", within MAX_MSG: quests still open first, then done ones, as many as fit
 -- (2026-11-29, the security pass: with Forever's 40-quest log the message grew past 255 and the game dropped it
 -- silently, so the party stopped hearing from you past ~28 quests)
@@ -104,7 +105,10 @@ function ns.PartyReceive(prefix, msg, channel, sender)
 	q, level = tonumber(q) or 0, tonumber(level) or 0
 	if q >= 10000000 then q = 0 end
 	level = math.max(0, math.min(60, level))
-	ns.party[who] = { k = k, q = q, level = level, title = clean(title), log = log, at = now, raw = msg }
+	-- (a message with no room for one more quest may have been cut short, message() above: a quest not in it may be in
+	-- their log all the same. Told by its length, so it holds for every version's messages. 2026-12-22, the product review)
+	local full = #msg > MAX_MSG - ROOM_FOR_ONE
+	ns.party[who] = { k = k, q = q, level = level, title = clean(title), log = log, at = now, raw = msg, full = full or nil }
 	-- (redrawn at most once a second, however many messages come: a burst from the party is one redraw)
 	if not refreshDue then
 		refreshDue = true
@@ -126,7 +130,7 @@ function ns.PartyNote(st, does)
 		local isBusy = false
 		for _, s in ipairs(does or { st }) do
 			local has, done = p.log[s.q] ~= nil, p.log[s.q]
-			if s.k == "c" and not has then need[#need + 1] = who end
+			if s.k == "c" and not has and not p.full then need[#need + 1] = who end
 			if s.k == "t" and has and not done then isBusy = true end
 		end
 		if isBusy then busy[#busy + 1] = who end

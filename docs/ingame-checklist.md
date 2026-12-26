@@ -75,8 +75,8 @@ Send back:
 |---|---|---|
 | Windows | Leave Details open on a page, and the guide box folded with "-"; `/reload`, then log out and in | Each comes back as you left it: Details on the same page, the box folded |
 | Arrow | A step for Gazrog at the Crossroads (he stands outside the inn) | Straight at him: no "to the door" |
-| Travel | On a Horde character in Hillsbrad or Tirisfal with the next steps in Stranglethorn | "Take the zeppelin to Grom'gol" from Undercity's tower when it's quicker. Hover: "Why: Zeppelin ~N min (to Grom'gol) · walk ~N min". Once landed, the step goes |
-| Travel | Next step on another continent, the dock far off and a flight path you know near it | "Fly to <flight point>" first. Hover: "Why: Fly ~N min (<flight master> → <place>) · walk ~N min, on the way to the zeppelin to ..." (or boat). After landing, "Take the ..." at the dock |
+| Travel | On a Horde character in Hillsbrad or Tirisfal with the next steps in Stranglethorn | "Take the zeppelin to Grom'gol" from Undercity's tower when it's quicker. Hover: "Why: Zeppelin ~N min (to Grom'gol) · or walk ~N min". Once landed, the step goes |
+| Travel | Next step on another continent, the dock far off and a flight path you know near it | "Fly to <flight point>" first. Hover: "Why: Fly ~N min (<flight master> → <place>) · or walk ~N min, on the way to the zeppelin to ..." (or boat). After landing, "Take the ..." at the dock |
 | Learning | Stand still 5+ minutes with a quest in your log, then hand it in | `/gf learned`'s quest time for it counts only the minutes you were moving, fighting, looting or casting |
 
 ## 1d. New in 0.24.0 (2026-11-27 and 28)
@@ -285,8 +285,8 @@ On your main, under level 60.
 | Grind | If the route has nothing for your level | "Grind to level N" at a mob farm or nearby mobs. Why: "no quests on the route for your level: the next open at N" |
 | Travel | Open any flight map once | Goldfang learns your flight paths (nothing to see) |
 | Travel | Pass a flight master you haven't used | "Get the flight path". Hover: "Why: Talk to <name>. Already have it? Open any flight map and Goldfang will notice." Talk to them: the step goes |
-| Travel | Next step far away, a known flight path near it | "Fly to <flight point>" (as your flight map names it, "Fly to Crossroads"): the arrow at your nearest flight master. Hover: "Why: Fly ~2 min (<flight master> → <place>) · walk ~6 min". With the flight map open, a pulsing gold ring marks that point |
-| Travel | Hearthstone ready, home near the next step | "Hearth to <inn>". Hover: "Why: Hearth ~N min · walk ~N min". The item button is your hearthstone. No arrow |
+| Travel | Next step far away, a known flight path near it | "Fly to <flight point>" (as your flight map names it, "Fly to Crossroads"): the arrow at your nearest flight master. Hover: "Why: Fly ~2 min (<flight master> → <place>) · or walk ~6 min". With the flight map open, a pulsing gold ring marks that point |
+| Travel | Hearthstone ready, home near the next step | "Hearth to <inn>". Hover: "Why: Hearth ~N min · or walk ~N min". The item button is your hearthstone. No arrow |
 | Travel | Next step on another continent | "Take the zeppelin to ..." (or boat): the arrow to the dock. Hover: "Why: your next step is on another continent" |
 | Travel | `/gf skip` on a travel step | It's passed until `/reload` |
 | Travel | Details > Settings > Leveling guide > Travel steps off | No travel steps |
@@ -378,7 +378,13 @@ On your main, under level 60.
 | Vendor | Joseph Moore, Undercity (Barbaric Bracers pattern) | "is sold out right now" if he has none |
 | Vendor | A trade supplies vendor while Crafting lists Weak Flux | "Buy Weak Flux xN for ... (for Blacksmithing)" |
 | Vendor | Buy crafting mats with full bags | No purchase is logged for what didn't arrive |
-| Crafting | Click "Buy on the AH" | Its pill reads "on Buy tab". AH > Buy lists the mats |
+| Crafting | Click "Check prices, then buy on the AH" | Its pill reads "on Buy tab". AH > Buy lists the mats as "not checked" |
+| Buy | A planned craft needs bars or grinding stones you can make, and the ore or stone is cheaper | The ore or stone is on the list, "To make ..., cheaper than buying it". The Gold page has "Make your mats" before the craft |
+| Buy | AH > Buy, click "Check prices for N items" | It counts through them, a second or two each, and buys nothing. Then the list has what's worth buying, dear leveling mats read "wait", and what changed is on top |
+| Buy | After the check, open the Gold page | Its buy step reads "Buy on the AH" with the same items, and its tip says when the prices were checked |
+| Buy | Skip a mat, then click its "skipped" row | Skip: it leaves the Gold page too. Click: it's back |
+| Gold page | A planned craft's mats in the bank, none in your bags | A step before the craft: "Take from the bank", with the counts. It goes once they're in your bags |
+| Buy | Buy a mat, /reload before opening a mailbox | It isn't on the Buy tab or the Gold page again. Crafting has "Collect your mail" |
 | Crafting | Learn a recipe, open the Blacksmithing window | "Learn it" drops off that craft |
 | Crafting | With little gold | Only what you can afford is numbered. The rest is under "Then, with more gold" |
 | Flips | `/gf holds` (off by default) | "hold flips and gear snipes on: ..." and they come back |

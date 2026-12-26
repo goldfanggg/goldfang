@@ -71,7 +71,8 @@ def packed_rows(name: str) -> dict[int, str]:
 def lua_table_line(text: str, key: str) -> dict:
     """a one-line `ns.qdb.<key> = {[k]="v",...}` table: {k: v}"""
     line = next(ln for ln in text.split("\n") if ln.startswith(f"ns.qdb.{key} = {{"))
-    return {(int(k) if k.isdigit() else k.strip('"')): v for k, v in re.findall(r'\[("?[^\]"]+"?)\]="([^"]*)"', line)}
+    return {(int(k) if k.isdigit() else k.strip('"')): re.sub(r"\\(.)", r"\1", v)
+            for k, v in re.findall(r'\[("?[^\]"]+"?)\]="((?:[^"\\]|\\.)*)"', line)}
 
 
 # ------------------------------------------------------------------------------------------------- the route's order
@@ -80,7 +81,7 @@ def test_each_quests_place_is_on_the_route_the_guide_follows(horde):
     # neither levelling route. Each quest's place is its first step on the route the guide follows for you)
     L, ns = horde
     got = L.eval("""function(ns)
-      local S = ns.GuideShared.steps or ns.GuideParse()
+      local GS = ns.GuideShared; local S = GS.steps or ns.GuideParse()
       local n, bad = 0, nil
       for q, i in pairs(S.acceptAt) do
         if i then n = n + 1; if ns.GuideOrder(q) ~= i then bad = q end end
@@ -214,8 +215,9 @@ def test_npc_and_object_records_have_the_rows_fields_and_are_kept(horde):
 
     def spawn_text(raw):
         parts = []
-        for z, pts in re.findall(r"(\d+):([^|]+)", raw or ""):
-            parts.append(f"{int(z)}:{len([v for v in pts.split(',') if v])}")
+        # ("zone!" two characters a coordinate, quests format 2; "zone:" as text)
+        for z, how, pts in re.findall(r"(\d+)([:!])([^|]+)", raw or ""):
+            parts.append(f"{int(z)}:{len(pts) // 2 if how == '!' else len([v for v in pts.split(',') if v])}")
         return "|".join(sorted(parts))
 
     for id in sample_n:
@@ -243,9 +245,10 @@ def test_each_camps_mob_name_finds_exactly_the_npcs_of_that_name(horde):
         by_name.setdefault(row.split("\t")[0], set()).add(id)
     camps = lua_table_line(GUIDE_LUA, "camps")
     names = set()
+    from wowgold import camps as CM
     for raw in camps.values():
-        for lo, f, name in re.findall(r"[\d.]+,[\d.]+,[\d.]+,(\d+),\d+,\d,([A-Za-z]*),([^;]*)", raw):
-            if f == "" and int(lo) <= 63:   # (holdable: the camps a hold looks at, Danger.lua)
+        for _, _, _, lo, _, _, f, name, _ in CM.parse(raw):
+            if f == "" and lo <= 63:   # (holdable: the camps a hold looks at, Danger.lua)
                 names.add(name)
     assert len(names) > 1000
     got = L.eval("""function(ns, names) local out = {}
@@ -368,21 +371,16 @@ def test_nothing_is_dropped_when_the_game_wont_say_your_side():
 def test_a_camps_elite_is_told_from_its_areas_camps_as_before(horde):
     L, ns = horde
     # (as the area parsed whole said it: Danger.lua's campsOf, each camp's fields in turn)
-    got = L.eval("""function(ns)
-      local bad, n = {}, 0
-      for area, raw in pairs(ns.qdb.camps) do
-        local want = {}
-        for x, y, r, lo, hi, e, f, name in raw:gmatch("([%d%.]+),([%d%.]+),([%d%.]+),(%d+),(%d+),(%d),(%a*),([^;]*)") do
-          if want[name] ~= true then want[name] = e == "1" or e == "3" end
-        end
-        for name, v in pairs(want) do
-          n = n + 1
-          if ns.CampElite(area, name) ~= v then bad[#bad + 1] = area .. ' ' .. name end
-        end
-        if ns.CampElite(area, 'No Such Mob') ~= nil then bad[#bad + 1] = area .. ' none' end
-      end
-      return table.concat(bad, ', '), n end""")(ns)
-    assert got[0] == "" and got[1] > 2000, got[0][:300]
+    from wowgold import camps as CM
+    n = 0
+    for area, raw in lua_table_line(GUIDE_LUA, "camps").items():
+        want: dict[str, bool] = {}
+        for c in CM.parse(raw):
+            want[c[7]] = want.get(c[7], False) or c[5]
+        assert {name: ns.CampElite(area, name) for name in want} == want, area
+        assert ns.CampElite(area, "No Such Mob") is None
+        n += len(want)
+    assert n > 2000
     assert ns.CampElite(999999, "Kobold") is None
 
 
@@ -407,3 +405,43 @@ def test_a_gathering_nodes_zones_are_read_when_first_asked_for(horde):
         assert (k, nd, same) == (kind, need, "true"), name
         assert ";".join(f"{a}:{n}:{float(x):g},{float(y):g}" for a, n, x, y in
                         (re.match(r"(\d+):(\d+):([\d.]+),([\d.]+)", one).groups() for one in z.split(";") if one)) == want, name
+
+
+QUEST_LOOK = """function(ns)
+  local out = {}
+  local function say(v, d)
+    if type(v) ~= 'table' then return tostring(v) end
+    if d > 5 then return '...' end
+    local ks, l = {}, {}
+    for k in pairs(v) do if k ~= 'where' then ks[#ks + 1] = k end end   -- (where: the scan's own note)
+    table.sort(ks, function(a, b) return tostring(a) < tostring(b) end)
+    for _, k in ipairs(ks) do l[#l + 1] = tostring(k) .. '=' .. say(v[k], d + 1) end
+    return '{' .. table.concat(l, ',') .. '}'
+  end
+  for id in ns.Rows(ns.qdb.quests) do
+    local Q = ns.Quest(id)
+    local mine = ns.qdb.quests[id]:match('^' .. ('[^\\t]*\\t'):rep(17) .. '([^\\t]*)') ~= (ns.Side() == 'H' and 'A' or 'H')
+    out[id] = (mine and say(Q, 0) or say({ Q.name, Q.lvl, Q.req, Q.zone, Q.cls, Q.races, finish = Q.finish, obj = Q.obj, counts = Q.counts }, 0))
+      .. tostring(ns.NotYourStart(Q)) .. tostring(ns.QuestLevelOf(id)) .. tostring(ns.QuestCanTake and ns.QuestCanTake(id))
+  end
+  local av = {}
+  for i, z in ipairs({ 'Durotar', 'Elwynn Forest', 'Stranglethorn Vale', 'The Barrens', 'Ashenvale' }) do
+    ns.InvalidateQuests(); av[i] = { ns.AvailableQuests(i * 9, z, true) }
+  end
+  out[0] = say(av, 0)
+  return out end"""
+
+
+@pytest.mark.parametrize("faction,other", [("Horde", "A"), ("Alliance", "H")])
+def test_the_other_sides_quests_keep_what_a_player_could_need_and_yours_are_whole(faction, other):
+    L, ns = load(faction)
+    L.execute("UnitRace = function() return %s end; (...).InvalidateQuests()" % ("'Tauren', 'Tauren', 6" if faction == "Horde" else "'Human', 'Human', 1"), ns)
+    look = L.eval(QUEST_LOOK)
+    before = dict(look(ns).items())
+    size = lambda: L.eval("function(ns) local n = 0 for _, b in ipairs(getmetatable(ns.qdb.quests).packed) do n = n + #b end return n end")(ns)  # noqa: E731
+    was, givers = size(), sum(1 for ln in before.values() if ln)
+    ns.KeepYourPart()
+    L.execute("collectgarbage() collectgarbage()")
+    after = dict(look(ns).items())
+    assert givers > 5000 and size() < was - 40000
+    assert {k for k in before if before[k] != after.get(k)} == set()

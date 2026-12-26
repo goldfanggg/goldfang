@@ -48,7 +48,7 @@ function UI.Coin(copper, short)
 	copper = math.floor(math.abs(copper) + 0.5)
 	local g, s, c = math.floor(copper / 10000), math.floor(copper / 100) % 100, copper % 100
 	local parts = {}
-	if g > 0 then parts[#parts + 1] = g .. GOLD_I end
+	if g > 0 then parts[#parts + 1] = ns.Commas(g) .. GOLD_I end
 	if s > 0 or (g > 0 and not short) then parts[#parts + 1] = s .. SILVER_I end
 	if (c > 0 or (g == 0 and s == 0)) and not (short and g > 0) then parts[#parts + 1] = c .. COPPER_I end
 	return (neg and "-" or "") .. table.concat(parts, " ")
@@ -249,6 +249,12 @@ function UI.ScrollArea(parent, onCtrlWheel)
 	bar:SetScript("OnMouseWheel", wheel)
 	bar:SetScript("OnEnter", function() thumb:SetColorTexture(UI.GOLD[1], UI.GOLD[2], UI.GOLD[3], 0.9) end)
 	bar:SetScript("OnLeave", function() thumb:SetColorTexture(UI.GOLD[1], UI.GOLD[2], UI.GOLD[3], THUMB_A) end)
+	-- the child as wide as what shows it (2026-12-24, the play review's pictures: the AH, Vendor and Mail panels set it to
+	-- the window's width, 9 more than the area's: a row's label sat on the window's edge). w: till it has a width
+	function scroll:FitChild(w)
+		local view = num(self:GetWidth(), 0)
+		child:SetWidth(view > 0 and view or w)
+	end
 	scroll:SetScript("OnSizeChanged", function(self, w)
 		if w then child:SetWidth(w) end
 		self:UpdateBar()
@@ -260,9 +266,28 @@ end
 
 local ROW_H, ROW_H2, HEAD_H = 24, 36, 22
 
+-- whether a line is cut off with "..." (the row's one-line texts)
+local function cut(fs)
+	return fs and fs.IsTruncated and fs:IsTruncated() == true
+end
+
+-- a tooltip's lines with a cut-off line whole at their top, unless they say it already (the guide box's rows)
+function UI.TipWithCut(tip, fs)
+	local full = cut(fs) and UI.Plain(fs:GetText()) or nil
+	if not full or (tip and UI.TipText(tip):find(full, 1, true)) then return tip end
+	local out = { full }
+	for _, l in ipairs(tip or {}) do out[#out + 1] = l end
+	return out
+end
+
 local function rowTooltip(self)
 	local d = self.data
-	if not d or not (d.tip or d.link or d.item) then return end
+	if not d then return end
+	-- (2026-12-23, the owner: "these end in ... but there's no way to show what the full text says": a line that's cut
+	-- off is whole in the row's tooltip, on every page)
+	local rest = cut(self.subFs) and self.subFs:GetText() or nil
+	if rest and d.tip and d.tip:find(rest, 1, true) then rest = nil end
+	if not (d.tip or d.link or d.item or rest or cut(self.titleFs)) then return end
 	GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 	if d.itemLink and d.showItem and GameTooltip.SetHyperlink then   -- (the very version: a random suffix's own stats)
 		GameTooltip:SetHyperlink(d.itemLink)
@@ -271,6 +296,7 @@ local function rowTooltip(self)
 	else
 		GameTooltip:AddLine(d.tipTitle or d.title or "", 1, 1, 1)
 	end
+	if rest then GameTooltip:AddLine(rest, 0.8, 0.8, 0.8, true) end
 	if d.tip and d.tip ~= "" then GameTooltip:AddLine(d.tip, 0.8, 0.8, 0.8, true) end
 	if d.click then GameTooltip:AddLine(d.click, UI.GOLD[1], UI.GOLD[2], UI.GOLD[3], true) end
 	GameTooltip:Show()
@@ -353,7 +379,7 @@ local function newRow(parent)
 	return r
 end
 
-local function layoutRow(r, d)
+local function layoutRow(r, d, width)
 	r.data = d
 	for _, e in ipairs(r.edges or {}) do e:SetShown(d.card and true or false) end
 	if r.cardBg then r.cardBg:SetShown(d.card and true or false) end
@@ -395,14 +421,26 @@ local function layoutRow(r, d)
 	r.titleFs:SetText(d.title or "")
 	local sub = d.sub or ""
 	if sub:match("^%l") then sub = sub:sub(1, 1):upper() .. sub:sub(2) end   -- sentence case, whatever the source wrote
+	-- wrap: every line of it, the row as tall as they need (Settings). Its width set, not anchored: a pooled row's own
+	-- comes only after this
+	-- (every row since 2026-12-24, three lines at most and the rest on hover, but where a list is to stay even: d.wrap
+	-- false. The play review's pictures: 849 lines ended in "..." over 32 players' screens)
+	local wrap = d.wrap ~= false and sub ~= ""
+	r.subFs:SetWordWrap(wrap)
+	if r.subFs.SetMaxLines then r.subFs:SetMaxLines(d.wrap and 0 or 3) end
+	r.subFs:SetWidth(wrap and math.max(80, (width or 440) - x + right - valueW) or 0)
 	r.subFs:SetText(sub)
 	local c = d.titleColor or (d.dim and { 0.6, 0.6, 0.58 }) or { 1, 1, 1 }
 	r.titleFs:SetTextColor(c[1], c[2], c[3])
 	if d.sub and d.sub ~= "" then
-		r:SetHeight(ROW_H2)
 		r.titleFs:SetPoint("TOPLEFT", x, -4)
 		r.subFs:SetPoint("TOPLEFT", r.titleFs, "BOTTOMLEFT", 0, -2)
-		r.subFs:SetPoint("RIGHT", r, "RIGHT", right - valueW, 0)
+		if wrap then
+			r:SetHeight(math.max(ROW_H2, 4 + num(r.titleFs:GetStringHeight(), 12) + 2 + num(r.subFs:GetStringHeight(), 10) + 7))
+		else
+			r:SetHeight(ROW_H2)
+			r.subFs:SetPoint("RIGHT", r, "RIGHT", right - valueW, 0)
+		end
 		r.subFs:Show()
 	else
 		r:SetHeight(ROW_H)
@@ -702,7 +740,7 @@ local function columns(cols, width)
 end
 local function sortRows(t)
 	local i = t.sortBy
-	if not i then return end
+	if not i or t.onSort then return end   -- (onSort: its page sorts them itself, FarmPage.lua)
 	local function key(r)
 		local v = r.sort and r.sort[i]
 		if v == nil then v = UI.Plain(tostring(cellText(r.cells and r.cells[i]) or "")) end
@@ -733,6 +771,21 @@ local function newTRow(parent)
 	hl:SetAllPoints()
 	hl:SetColorTexture(1, 1, 1, 0.05)
 	b.cells = {}
+	-- (cells that are cut off, whole, above the row's own tooltip: a quest's giver and place, a vendor's zone)
+	b:SetScript("OnEnter", function(self)
+		local own, tip = self.tipLines, {}
+		if type(own) == "string" then own = { own } end
+		local said = UI.TipText(own)
+		for i, fs in ipairs(self.cells) do
+			local full = fs:IsShown() ~= false and cut(fs) and UI.Plain(fs:GetText()) or nil
+			if full and not said:find(full, 1, true) then tip[#tip + 1] = full end
+		end
+		for _, l in ipairs(own or {}) do tip[#tip + 1] = l end
+		if #tip == 0 then return end
+		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+		UI.TipLines(tip)
+		GameTooltip:Show()
+	end)
 	b:SetScript("OnClick", function(self) if self.onClick then self.onClick() end end)
 	return b
 end
@@ -762,6 +815,7 @@ local function layoutTable(f, d, width, relayout, L)
 			h.fs:SetWordWrap(false)
 			h:SetScript("OnClick", function(self)
 				local tt = self.tbl
+				if tt.onSort then return tt.onSort(self.col, self.right) end
 				if tt.sortBy == self.col then tt.desc = not tt.desc else tt.sortBy, tt.desc = self.col, self.right end
 				if self.relayout then self.relayout() end
 			end)
@@ -890,6 +944,7 @@ local SHAPES = {
 	{ key = "grid", new = newGrid, layout = layoutGrid },
 	{ key = "progress", new = newProgress, layout = layoutProgress },
 }
+UI.SHAPES, UI.TableParts = SHAPES, { new = newTable, layout = layoutTable }   -- (a page's own shape: FarmPage.lua)
 
 function UI.List(parent)
 	local L = { rows = {}, heads = {}, texts = {}, charts = {}, shapes = {}, parent = parent, tpool = { n = 0 }, cpool = { n = 0 } }
@@ -907,7 +962,8 @@ function UI.List(parent)
 			if shape and not d.header then
 				local k = shape.key
 				ns_[k] = (ns_[k] or 0) + 1
-				local pool = self.shapes[k]
+				local pool = self.shapes[k] or {}
+				self.shapes[k] = pool
 				f = pool[ns_[k]] or shape.new(parent)
 				pool[ns_[k]] = f
 				shape.layout(f, d, num(parent:GetWidth(), 440), relayout, self)
@@ -965,7 +1021,7 @@ function UI.List(parent)
 				self.rows[nr] = f
 				local nxt = items[i + 1]
 				d.last = (nxt == nil) or (nxt.header ~= nil) or (nxt.text ~= nil)
-				layoutRow(f, d)
+				layoutRow(f, d, num(parent:GetWidth(), 440))
 				f:ClearAllPoints()
 				f:SetPoint("TOPLEFT", 0, -y)
 				f:SetPoint("RIGHT", parent, "RIGHT", 0, 0)
@@ -1032,7 +1088,8 @@ end
 local PILL_FOR = {
 	ready = { "ready", "good" }, done = { "done", "good" }, ok = { "ok", "good" }, confirm = { "priced", "info" },
 	hold = { "hold", "bad" }, cancel = { "undercut", "bad" }, pricey = { "skipped", "bad" }, skipped = { "skipped", "mute" },
-	none = { "none", "mute" }, quote = { "deal", "good" },
+	none = { "none", "mute" }, quote = { "deal", "good" }, check = { "not checked", "mute" }, seen = { "checked", "good" },
+	wait = { "wait", "warn" }, browse = { "in Browse", "info" },
 }
 function UI.StepPill(kind, step, current)
 	local CURRENT = { scan = "next", quote = "next", ready = "ready", confirm = "priced", cancel = "undercut" }

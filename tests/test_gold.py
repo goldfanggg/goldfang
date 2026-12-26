@@ -181,6 +181,43 @@ def test_price_alerts_for_what_you_watch_when_it_is_well_under_its_usual():
     assert len(ns.PriceAlerts()) == 0                          # (old prices: not trusted for an alert)
 
 
+def test_a_watched_item_can_have_a_price_of_your_own():
+    # 2026-12-22: "tell me when it's under 30g", whatever it usually sells for
+    L, ns = _boot(_TOWN, setup=_ITEMS)
+    said = []
+    ns.Print = lambda t, *a: said.append(str(t))
+    L.execute("local ns = ...; ns.data.generated = time() - 600; ns.prices = { [50001] = '200,200,,30,500,150,,' }", ns)
+    ns.Prompt = L.eval("function(text, default, fn) ns_prompt, ns_default = fn, default end")
+    ns.WatchAsk()
+    L.execute("ns_prompt('50001')")                            # the item, then the box asks for the price
+    assert L.eval("GoldfangDB.settings.watch[50001]") is True and L.eval("ns_default") == ""
+    L.execute("ns_prompt('1s 40c')")
+    assert int(L.eval("GoldfangDB.settings.watch[50001]")) == 140
+    assert len(ns.PriceAlerts()) == 0                          # (25% under the usual, but over your own price)
+    L.execute("local ns = ...; ns.prices[50001] = '200,200,,30,500,140,,'", ns)
+    a = ns.PriceAlerts()
+    assert len(a) == 1 and int(a[1].own) == 140
+    ns.SayPriceAlerts()
+    assert "at 1s 40c (your price is 1s 40c; on your watch list)" in said[-1]
+    # its row says your price, a click asks for it again with the price in the box, and nonsense changes nothing
+    row = next(d for d in ns.GoldItems().values() if d.item == 50001 and d.dim)
+    assert "at 1s 40c or less" in row.sub
+    row.onClick()
+    assert L.eval("ns_default") == "1s 40c"
+    L.execute("ns_prompt('cheap')")
+    assert int(L.eval("GoldfangDB.settings.watch[50001]")) == 140 and "couldn't read" in said[-1]
+    # a price over the usual works too, and an item with no usual price at all
+    L.execute("ns_prompt('3s')")
+    assert int(ns.PriceAlerts()[1].own) == 300
+    # emptied: back to 20% under. Right-click: not watched
+    L.execute("ns_prompt('')")
+    assert L.eval("GoldfangDB.settings.watch[50001]") is True
+    row.onRightClick()
+    assert L.eval("GoldfangDB.settings.watch[50001]") is None
+    L.execute("ns_prompt('5s')")                               # (the box still open: it doesn't come back)
+    assert L.eval("GoldfangDB.settings.watch[50001]") is None
+
+
 def test_got_an_hour_posts_the_bags_first_then_the_best_gold_an_hour():
     L, ns = _boot(_TOWN, setup=_ITEMS)
     _bags(L, {50001: 20}, {50001: 1})
@@ -204,7 +241,7 @@ def test_details_has_a_gold_section_and_gf_hour_prints_the_plan():
     heads = [x.header for x in items.values() if x.header]
     # (the session plan first: the bounty is on Trophies since 2026-12-11, the cross-check)
     assert heads[0] in ("Today's steps", "Got some time?") and "Got some time?" in heads and "Cheap now" in heads
-    assert "Today's bounty" not in heads and "Gathering that pays now" not in heads
+    assert "Today's bounty" not in heads and "Gathering that pays" not in heads
     L.execute("SlashCmdList.GOLDFANG('hour 30')")
     chat = [str(c) for c in L.eval("MOCK.chat").values()]
     assert any("Got 30 minutes?" in c or "Got an hour? Nothing to plan" in c for c in chat)
@@ -368,7 +405,7 @@ def test_a_big_shortfall_points_at_the_farm_near_the_mounts_level():
     L, ns = _boot(_TOWN, setup=_ITEMS)
     L.execute("""local ns = ...
       ns.qdb.farms = { H = { [45] = '1@Plainstrider@3000@0@400:50,50', [60] = '2@Whirlwind Shredder@900000@0@400:40,40' } }
-      MOCK.lvl = 45; MOCK.money = 10000""", ns)
+      MOCK.lvl = 45; MOCK.money = 10000; IsMounted = function() return true end""", ns)
     m = ns.MountProgress()
     assert m.level == 60 and int(m.short) > 0 and m.hours > 40
     w = ns.MountShortWords(m)
@@ -446,12 +483,12 @@ def test_mount_money_shows_your_gold_with_the_items_to_sell_beside_it():
     assert int(m.have) == 433729 and int(m.gold) == 97837 and int(m.goods) == 335892
     ns.SetMountMoney(True)
     text, tip, _ = ns.MountLine()
-    assert text == "9g/140g"
+    assert text == "9g/141g"      # (the goal rounded as the page has it: 140g 70s)
     lines = L.eval("TIPTEXT")(tip).split("\n")
     assert "Your gold: 10g" in lines and "Items to sell, all characters: 34g" in lines   # (rounded; the bar shows whole gold)
     assert "Needed by level 40: 141g" in lines and "Still short: ~53g" in lines
     assert "Not counted: ~6g of materials your profession climbs will use." in lines
-    assert ns.SpendWords(20000).startswith("Mount money 9g -> 7g of 140g")
+    assert ns.SpendWords(20000).startswith("Mount money 9g -> 7g of 141g")
 
 
 def test_loot_the_companion_hasnt_priced_yet_is_on_the_post_list_from_the_price_file():
@@ -466,3 +503,15 @@ def test_loot_the_companion_hasnt_priced_yet_is_on_the_post_list_from_the_price_
     L.execute("local ns = ...; ns.prices[50001] = '12000,,12000,0.2'", ns)   # (hardly sells: not posted)
     ns.BagsForAHReset()
     assert len(ns.SellFromBags(L.eval("{}"))) == 0
+
+
+def test_the_hour_spends_your_gold_once():
+    """2026-12-22, the audit of the gold figures: the crafts' mats and the flips each had all of it, the reserve off twice"""
+    L, ns = _boot(_TOWN, setup=_ITEMS)
+    L.execute("""local ns = ...; MOCK.money = 110000; ns.Reserve = function() return 10000 end
+      ns.BuildPlan = function(money) SEEN = money; return { spent = 99000, crafts = { { n = 1, c = { profit = 29700 } } } } end
+      ns.FlipSummary = function(cash) FLIPS = cash; if cash >= 100000 then return 1, 30000 end return 0, 0 end""", ns)
+    p = ns.HourPlan(60)
+    assert L.eval("SEEN") == 110000 and L.eval("FLIPS") == 1000   # (BuildPlan keeps the reserve back itself)
+    titles = [s.title for s in p.steps.values()]
+    assert any("Make 1 craft" in t for t in titles) and not any("flip" in t for t in titles)

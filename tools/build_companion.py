@@ -90,6 +90,10 @@ def release_data(ci: bool = False) -> list:
         RELEASE.mkdir(exist_ok=True)
         for src, name in RELEASE_FILES:
             shutil.copyfile(DIST / src, RELEASE / name)
+        # each race's starting area on this build's route, against the last release's (2026-12-23, the owner: "I'd check
+        # the different races for the starting areas")
+        if subprocess.run([sys.executable, str(ROOT / "tools" / "route_play.py"), str(RELEASE), "--starts"], cwd=ROOT).returncode:
+            raise SystemExit("a race's starting area got worse (above): not built")
     out = [RELEASE / name for _, name in RELEASE_FILES]
     missing = [f.name for f in out if not f.is_file()]
     if missing:

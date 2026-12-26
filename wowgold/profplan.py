@@ -32,10 +32,14 @@ from __future__ import annotations
 import math
 
 from . import analytics as A
+from . import skillup as SU
 
 ABSORB_SHARE = 0.10      # your share of a day's region-wide sales of a product
+WEEK_MAKE = 70           # crafts of one thing in a week by one player, ten a day (Today.lua's LEARN_MAKE): 239 Dragonbreath Chili
+                         # "+71g a week" here and "~20g 93s a week" beside Learn it (2026-12-23, the advice review)
 HORIZON_DAYS = 7         # sold over about a week; beyond that it's a vendor sale
 MILESTONES = (125, 150, 200, 225, 250, 300)
+EARN_MIN_RETURN = 0.2    # ...nor one that returns under this of its mats: the crafting page skips it (Plan.lua's MIN_BUY_ROI)
 EARN_MIN_PROFIT = 500    # copper per craft: smaller isn't a reason to level
 EARN_LIMIT = 8
 COOLDOWN_MAX = 600       # seconds: a recipe on a longer cooldown (a transmute, Mooncloth) isn't a way to climb
@@ -66,18 +70,40 @@ FREE_YELLOW = 50         # free_spells: a starting recipe goes yellow by this sk
 RANK_NAMES = {75: "Apprentice", 150: "Journeyman", 225: "Expert", 300: "Artisan"}
 
 
-def _sale(p, vbuy):
-    """f(item) -> copper it sells for: the vendor's price for vendor mats, else min(price, region sale price)."""
+LATER_POINTS = 50   # what you bought is kept for recipes this many points ahead ...
+LATER_LEFT = 10     # ... that stay orange or yellow for this many
+
+
+def _buy(p, vbuy):
+    """f(item) -> copper one costs to buy today: the vendor's price for vendor mats, else what it costs on your AH now
+    (analytics buy_price: the cheapest listed, not held to a reset cap), else what it sells for. 2026-12-20, "yes switch
+    the plan to today's AH prices\""""
+    sale = _sale(p, vbuy)
+
     def f(i):
         if vbuy.get(i):
             return float(vbuy[i])
+        if i in p.index and "buy_price" in p.columns:
+            b = p.loc[i, "buy_price"]
+            if b == b and b:
+                return float(b)
+        return sale(i)
+    return f
+
+
+def _sale(p, vbuy):
+    """f(item) -> copper it sells for: min(price, region sale price), and no more than a vendor asks for one; None without
+    a price. (2026-12-23, the advice review: it was the vendor's price for anything a vendor stocks, so a climb's 54 Heavy
+    Dynamite counted 14s each, a goblin's price for the two he has, where the AH pays 4s: "+5g 78s" for a stretch that
+    comes out about even. What a mat costs to buy is _buy's)"""
+    def f(i):
         if i not in p.index:
             return None
         r = p.loc[i]
         price, sale = r["price"], r["DBRegionSaleAvg"]
         if price != price or not price:
             return None
-        return float(min(price, sale)) if sale == sale and sale else float(price)
+        return float(min(price, sale if sale == sale and sale else price, vbuy.get(i) or price))
     return f
 
 
@@ -109,12 +135,23 @@ def free_spells(T: dict, R: dict, line: int) -> set:
     return out
 
 
+def trainer_ranks(T: dict) -> dict:
+    """{profession line: [[cap, fee, skill, level], ...]}: the ranks a trainer teaches you. The trainers' data has Fishing's
+    Artisan too, which only Nat Pagle's quest gives: a rank with a quest or a book is that, not a visit to a trainer
+    (2026-12-23, the advice review: "Visit the Fishing trainer for Artisan (1g)", and no such trainer to name)"""
+    out = {}
+    for line, rows in (T.get("TrainerRanks") or {}).items():
+        other = {r[0] for k in ("RankBooks", "RankQuests") for r in (T.get(k) or {}).get(line) or []}
+        out[line] = [r for r in rows if r[0] not in other]
+    return out
+
+
 def rank_list(T: dict, line: int, faction: str | None = None) -> list:
     """Every higher rank of a profession: [cap, fee, skill, level, how, ref] in cap order. how: "trainer", "book" (ref:
     the book's item, sold by a vendor) or "quest" (ref: the quest, your side's when `faction` is given). The trainer's
     where there's one for that cap."""
     out = {}
-    for r in (T.get("TrainerRanks") or {}).get(line) or []:
+    for r in trainer_ranks(T).get(line) or []:
         out[r[0]] = [r[0], r[1], r[2], r[3], "trainer", None]
     for r in (T.get("RankBooks") or {}).get(line) or []:   # [cap, item, price, skill, level]
         out.setdefault(r[0], [r[0], r[2], r[3], r[4], "book", r[1]])
@@ -209,8 +246,17 @@ def _plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None
     from .goldmethods import cap_frame   # (a mat a vendor sells costs no more than that: Black Lotus at 50g)
     p = cap_frame(A.current_prices(con)).set_index("item_id")
     sale = _sale(p, vbuy)
-    names = p["name"].to_dict()
+    buy = _buy(p, vbuy)   # (what a mat costs you: today's AH; what you make sells for: sale)
+    # (what the AH has never listed is named from the game's own data: "Greater Magic Wand x113, ? x2", for the Runed
+    # Silver Rod the climb makes last. 2026-12-23, the advice review)
+    try:
+        names = {int(i): n for i, n in con.execute("SELECT item, name FROM classic_item_facts") if n}
+    except Exception:  # noqa: BLE001  (a database from before it)
+        names = {}
+    names.update({i: n for i, n in p["name"].to_dict().items() if isinstance(n, str)})
     spd = {k: v for k, v in p["DBRegionSoldPerDay"].to_dict().items() if v == v}
+    from .opportunities import unit_deposits_lost
+    lost = unit_deposits_lost(con, addons, p["DBRegionSaleRate"].to_dict() if "DBRegionSaleRate" in p else {}, vsell)
     on_way = {i for i, rows in drops.items() if any(_near_level(x, level) for x in rows)}
 
     def cost_of(i):
@@ -220,7 +266,19 @@ def _plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None
             c = sale(i)
             v = float(vsell.get(i) or 0)
             return v if c is None else min(c, v)
-        return sale(i)
+        return buy(i)
+
+    def get_for(i):
+        """what selling one `i` brings: the AH's price after its cut where it sells every day, or a vendor's"""
+        s, v = sale(i), float(vsell.get(i) or 0)
+        return max(v, s * (1 - A.AH_CUT)) if s is not None and (spd.get(i) or 0) >= 1 else v
+
+    def worth_of(i):
+        """what using one `i` costs you, bought or not: a drop on your way is nothing to buy, and still worth what it
+        sells for. (2026-12-23, the advice review: 90 Gingerbread Cookies "pay for themselves, +1g 75s" to a level 4:
+        that was the 90 Small Eggs in them, 2s each on the AH)"""
+        c = cost_of(i)
+        return max(c, min(get_for(i), buy(i) if buy(i) is not None else float("inf"))) if c is not None and i in on_way and not vbuy.get(i) else c
 
     # a recipe no trainer teaches, learned from its recipe item bought from a vendor (its price) or, failing that, on the
     # AH where one sells (2026-12-20: the climb only knew trainer recipes, so Tailoring stopped at 255, Cooking at 280
@@ -228,6 +286,9 @@ def _plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None
     # recipe's fee; where it comes from is the recipe's `scroll`. A vendor recipe for the other faction: not this one
     scrolls = {int(k): v for k, v in (T.get("RecipeScrolls") or {}).items()}
     sides = {int(k): v for k, v in (T.get("VendorPatternSides") or {}).items()}
+
+    from .opportunities import vendor_places
+    places = vendor_places(con, addons, faction)
 
     def scroll_of(sp):
         """(price, skill, {item, where}) for a recipe learned from a recipe item you can buy, or None"""
@@ -237,12 +298,16 @@ def _plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None
         it, req = int(sc[0]), int(sc[1] or 1)
         side = sides.get(it)
         if vbuy.get(it) and not (side in ("A", "H") and faction in ("A", "H") and side != faction):
-            return float(vbuy[it]), req, {"item": it, "where": "vendor"}
+            return float(vbuy[it]), req, {"item": it, "where": "vendor", **({"places": pl} if (pl := places(it)) else {})}
         if it in p.index:
             row = p.loc[it]
             price, spd_, listed = row.get("price"), row.get("DBRegionSoldPerDay"), row.get("listed_qty")
             if price == price and price and ((listed == listed and (listed or 0) > 0) or (spd_ == spd_ and (spd_ or 0) >= SCROLL_MIN_SPD)):
-                return float(price), req, {"item": it, "where": "ah"}
+                # (you buy one: the cheapest listed on your AH now, else what buying costs, as a mat; not what it's worth.
+                # 2026-12-24, the owner, "cost doesnt match": plans at 13s 94c in the plan, 75s the cheapest on the AH)
+                # (not _buy's: that's the vendor's price where one sells it, the other faction's too)
+                now = next((float(v) for v in (row.get("api_min"), row.get("buy_price")) if v == v and v), float(price))
+                return now, req, {"item": it, "where": "ah"}
         return None
 
     known_all = set(info.get("spells") or [])
@@ -257,7 +322,7 @@ def _plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None
             continue
         cost, ok = 0.0, True
         for i, q in r["reagents"]:
-            c = cost_of(i)
+            c = worth_of(i)
             if c is None:
                 ok = False
                 break
@@ -266,7 +331,8 @@ def _plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None
             continue
         item, q = r["output"]
         recipes[sp] = {"item": item, "q": q, "cost": cost, "sale": sale(item), "vendor": (vsell.get(item) or 0),
-                       "absorb": max(0, int((spd.get(item) or 0) * ABSORB_SHARE * HORIZON_DAYS)), "th": th.get(sp),
+                       "lost": lost(item), "th": th.get(sp),
+                       "absorb": max(0, int((spd.get(item) or 0) * ABSORB_SHARE * HORIZON_DAYS)),
                        "fee": fees.get(sp), "cd": (R[sp].get("cooldown") or 0) > COOLDOWN_MAX,
                        "cooldown": R[sp].get("cooldown") or 0}
         if recipes[sp]["fee"] is None and sp not in known_all:
@@ -314,7 +380,7 @@ def _plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None
         """The cheapest way to get one `i`: (cost, {item to buy: qty per one i}, [items you make, in order]).
         Buying it, or making it from its inputs, each got the cheapest way (Bronze Bar: buy it, or smelt Copper and
         Tin Bars, each bought or smelted from ore)."""
-        direct = sale(i)
+        direct = buy(i)
         best = (direct, {i: 1.0}, []) if direct is not None else None
         m = other.get(i)
         if m and depth <= 2:
@@ -396,10 +462,29 @@ def _plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None
         return [{"item": c, "out": makers[c][2], "spell": makers[c][3],
                  "inputs": [{"item": j, "qty": q} for j, q in makers[c][1]]} for c in chain]
 
+    def leaves(i):
+        """what you'd buy to make one `i` from what it's made of all the way down: {item: qty}, None when one has no price.
+        The game weighs these against buying `i` at the prices you check there (2026-12-22)"""
+        out = {}
+
+        def down(j, q, depth):
+            m = makers.get(j)
+            if depth and (not m or depth > 2 or vbuy.get(j)):
+                out[j] = out.get(j, 0) + q
+                return
+            for k, kq in m[1]:
+                down(k, q * kq / m[2], depth + 1)
+        down(i, 1.0, 0)
+        return out if all(buy(j) is not None for j in out) else None
+
+    def buy_rows(got):
+        return [{"item": k, "name": names.get(k), "per": round(v, 4), "price": int(round(buy(k))), "vendor": bool(vbuy.get(k))}
+                for k, v in got.items()]
+
     own_used = {}   # (your stock the mats' own recipes use, mat_info: the climb uses it, so it isn't for sale)
 
     def mat_info(i, qty):
-        price = sale(i)
+        price = buy(i)
         out = {"item": i, "name": names.get(i), "qty": int(math.ceil(qty)), "vendor": bool(vbuy.get(i)),
                "price": int(price) if price is not None else None}
         r = route(i)
@@ -407,8 +492,7 @@ def _plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None
             out["make"] = {"prof": other[i][0], "cost": int(round(r[0])),
                            "crafts": [{"item": c, "name": names.get(c)} for c in r[2]],
                            "recipes": recipe_rows(r[2]),
-                           "buy": [{"item": k, "name": names.get(k), "per": round(v, 4), "price": int(round(sale(k))),
-                                    "vendor": bool(vbuy.get(k))} for k, v in r[1].items()]}
+                           "buy": buy_rows(r[1])}
         elif i in makers and not vbuy.get(i):
             # use what you own first: you hold ore you can smelt into these bars. Buying wins only when it clearly saves
             chain = own_chain(i)
@@ -421,6 +505,9 @@ def _plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None
                 out["own"] = {"prof": makers[i][0], "n": int(n), "value": int(round(value)),
                               "known": all(c in other for c in chain),
                               "crafts": [{"item": c, "name": names.get(c)} for c in chain], "recipes": recipe_rows(chain)}
+                raw = leaves(i) if chain == full_chain(i) else None
+                if raw:
+                    out["own"]["buy"] = buy_rows(raw)
             elif chain and n > 0 and uses:
                 # (buying it clearly saves over making it from what you hold: said why, and what you hold to sell instead.
                 # 2026-12-14, the owner: "Why does this say to buy silverbars when I have ore?", Silver Ore 8s 84c, the
@@ -452,7 +539,7 @@ def _plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None
         return left[i]
 
     def own_value(i):
-        c, s2 = cost_of(i), sale(i)
+        c, s2 = worth_of(i), sale(i)
         v = s2 * (1 - A.AH_CUT) if s2 is not None else float(vsell.get(i) or 0)
         return min(c, v) if c is not None else v
 
@@ -468,11 +555,19 @@ def _plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None
         for i, q in R[sp]["reagents"]:
             need = q / ch
             mine = min(held(i), need)
-            bought = (need - mine) * cost_of(i)
+            bought = (need - mine) * worth_of(i)
             choose += mine * own_value(i) * (1 - OWN_SAVE_SHARE) + bought * ((1 + OWN_SAVE_SHARE) if stocked else 1)
             worth += mine * own_value(i) + bought
-            spend += bought
+            spend += (need - mine) * cost_of(i)   # (a drop on your way: kept as you go, not bought)
         return choose, worth, spend
+
+    def ah_items(sp, ch):
+        """of the items (not crafts) the 1/ch crafts of a point make, how many go to the AH: what the market still
+        takes ("absorb", items), and none where a vendor pays as much"""
+        r = recipes[sp]
+        if A.net_sale(r["sale"]) <= r["vendor"]:
+            return 0.0
+        return max(0.0, min(r["q"] / ch, r["absorb"] - made.get(sp, 0) * r["q"]))
 
     skill, cap = info["rank"], info["max"]
     runs, seg_mats = [], {}   # this milestone's crafts in order, and its mats
@@ -503,7 +598,8 @@ def _plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None
             rr = recipes[x["sp"]]
             n = int(math.ceil(x["n"] - 1e-9))
             steps.append({"item": rr["item"], "name": names.get(rr["item"]), "n": n, "from": x["from"], "to": x["to"], "spell": x["sp"],
-                          "ah": min(n, int(round(x["ah"]))), "sale": int(rr["sale"]) if rr["sale"] else None,
+                          # ("ah" and "n" are crafts; a batch of several is listed if any of it sells there)
+                          "ah": min(n, int(math.ceil(x["ah"] - 1e-9) if rr["q"] > 1 else round(x["ah"]))), "sale": int(rr["sale"]) if rr["sale"] else None,
                           "vendor": int(rr["vendor"]), "made": rr["q"], "learn": x["learn"], **scroll_info(x["sp"]),
                           "reagents": [{"item": i, "name": names.get(i), "qty": q} for i, q in R[x["sp"]]["reagents"]],
                           **({"later": int(round(x["later"]))} if x.get("later", 0) >= 0.5 else {}),
@@ -559,10 +655,11 @@ def _plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None
         cands, gold_only, raw = [], {}, {}
         effort = CRAFT_EFFORT * max(1, level or 30)
         for sp, r, ch in usable:
-            n = made.get(sp, 0)
-            sold = r["sale"] and n < r["absorb"]
-            back = (r["sale"] * (1 - A.AH_CUT) if sold else r["vendor"]) * r["q"]
-            back_sure = back * RESALE_SURE if sold else back   # (to choose by; what's reported stays at the price)
+            share = ah_items(sp, ch) * ch / r["q"]   # (of this point's items, the part that sells on the AH)
+            ah = A.net_sale(r["sale"])
+            back = (share * ah + (1 - share) * r["vendor"]) * r["q"]
+            # (to choose by; what's reported stays at the price)
+            back_sure = (share * max(ah * RESALE_SURE, r["vendor"]) + (1 - share) * r["vendor"]) * r["q"]
             if credit_left.get(r["item"], 0) > 0 and r["sale"]:   # (one the climb uses: not bought now)
                 # (as many as are still needed: the point's crafts beyond them are worth what they'd sell for)
                 back = max(back, r["sale"] * min(r["q"], credit_left[r["item"]] * ch))
@@ -647,8 +744,7 @@ def _plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None
         run = runs[-1]
         run["n"] += 1 / ch
         run["to"] = skill + 1
-        if r["sale"] and made.get(sp, 0) < r["absorb"]:
-            run["ah"] += 1 / ch
+        run["ah"] += ah_items(sp, ch) / r["q"]   # (in crafts, as "n": the game times it by "made")
         if learn:
             run["learn"] = learn
             known.add(sp)
@@ -691,7 +787,7 @@ def _plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None
     for sp, r in recipes.items():
         c = 0.0
         for i, q in R[sp]["reagents"]:
-            s2 = sale(i)
+            s2 = buy(i)
             if s2 is None:
                 c = None
                 break
@@ -716,7 +812,8 @@ def _plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None
         usual += best_u[0]
         known_u.add(best_u[1])
 
-    path = [{"item": recipes[sp]["item"], "name": names.get(recipes[sp]["item"]), "n": int(math.ceil(n))}
+    path = [{"item": recipes[sp]["item"], "name": names.get(recipes[sp]["item"]), "n": int(math.ceil(n)),   # (crafts)
+             **({"made": recipes[sp]["q"]} if recipes[sp]["q"] > 1 else {})}
             for sp, n in crafts.items() if n >= 0.5]
     mats = sorted(({"item": i, "name": names.get(i), "qty": int(math.ceil(q)), "vendor": bool(vbuy.get(i))}
                    for i, q in mats_used.items() if q >= 0.5), key=lambda m: -m["qty"])
@@ -724,7 +821,7 @@ def _plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None
                   for i, q in mats_now.items() if q >= 0.5), key=lambda m: -m["qty"])
     out = {"char": char, "prof": prof, "from": info["rank"], "capNow": info["max"], "to": skill, "cap": cap, "level": level,
            "stop": stop, "capital": int(capital), "net": int(net), "training": training, "path": path, "mats": mats[:10],
-           "matsNow": now[:10], "stretchCap": first_cap, "milestones": milestones, "earn": earnings(recipes, names, spd),
+           "matsNow": now[:10], "stretchCap": first_cap, "milestones": milestones, "earn": earnings(recipes, names, spd, set(info["spells"]) | free_spells(T, R, line)),
            # every material the climb uses (mats is its top 10): what you hold of these isn't mount money (advisor's
            # net_worth, 2026-12-09); taken out before the data file is written (addon.export)
            "uses": {int(i): int(math.ceil(q)) for i, q in mats_used.items() if q >= 0.5}}
@@ -753,6 +850,25 @@ def _plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None
         out["usual"] = int(round(usual))
     if changed:
         out["changed"] = changed
+    # what the recipes of the next LATER_POINTS points use, whether the climb goes by them or not, and from what skill:
+    # {item: skill}. What you bought for the plan and it no longer wants is kept for these (Crafting.lua's keepBought).
+    # (2026-12-23, the owner: "I seem to buy a lot of mats that it later tells me to post and then at some point I'll
+    # need it"). A recipe you know or can buy, that still gives most of a point a craft for LATER_LEFT points more
+    later = {}
+    for sp, r in recipes.items():
+        if not r["th"] or not (sp in known_all or sp in free_spells(T, R, line) or r["fee"]):
+            continue
+        at = max(info["rank"], r["th"][0], (r["fee"][1] or 0) if r["fee"] and len(r["fee"]) > 1 and sp not in known_all else 0)
+        if at > info["rank"] + LATER_POINTS or r["th"][2] - at < LATER_LEFT:
+            continue
+        mats = [i for i, _q in R[sp]["reagents"]]
+        for _ in range(3):   # (and what those are made from: ore for its bars)
+            for i in mats:
+                if not vbuy.get(i):   # (a vendor always has it: "Put in the bank: Ice Cold Milk x3, Mild Spices x20")
+                    later[i] = min(later.get(i, at), at)
+            mats = [i for m in mats if m in makers for i, _q in makers[m][1]]
+    if later:
+        out["later"] = {int(i): int(at) for i, at in sorted(later.items())}
     # your stock of this profession's reagents the climb leaves unused (2026-12-08, the owner: "now I have the meat but
     # no use for it?"): what to do with it instead: the AH, at its price after the cut, where it sells; else a vendor
     reagent_of = {}
@@ -771,7 +887,8 @@ def _plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None
             continue
         price = sale(i)
         liquid = (spd.get(i) or 0) >= 1
-        each = int(price * (1 - A.AH_CUT)) if price is not None and liquid else None
+        ah = A.net_sale(price)
+        each = int(ah) if liquid and ah > (vsell.get(i) or 0) else None   # (else a vendor: it pays as much)
         unused.append({"item": i, "name": names.get(i), "qty": n, "ah": each, "vendor": int(vsell.get(i) or 0)})
     if unused:
         out["unused"] = sorted(unused, key=lambda u: -(u["ah"] or u["vendor"] or 0) * u["qty"])[:KEEP_LIMIT]
@@ -792,39 +909,51 @@ def _plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None
     return out
 
 
-def earnings(recipes: dict, names: dict, spd: dict) -> list:
+def earnings(recipes: dict, names: dict, spd: dict, known=()) -> list:
     """Recipes that make EARN_MIN_PROFIT+ per craft at what the product sells for: [{item, name, skill, profit,
-    per_week, weekly, source}], best weekly first. skill None = no SkillUp skill data (usually a drop or quest recipe);
-    per_week = what ABSORB_SHARE of the region's sales would let you sell."""
+    per_week, weekly, source}], best weekly first. skill None = no SkillUp skill data (usually a drop or quest recipe).
+    The game and the companion say "X each, ~N a week", so both are in items, never crafts (a craft of 200 bullets):
+    profit = copper per item, per_week = items ABSORB_SHARE of the region's sales would let you sell."""
     out = []
     for sp, r in recipes.items():
         if not r["sale"]:
             continue
-        profit = r["sale"] * r["q"] * (1 - A.AH_CUT) - r["cost"]
-        if profit < EARN_MIN_PROFIT:
+        # (a craft's, less the deposits lost on the way to a sale; 2026-12-22, the product review)
+        profit = A.net_sale(r["sale"], r["vendor"], r.get("lost") or 0) * r["q"] - r["cost"]
+        # (2026-12-23, the advice review: Enchanted Leather "+31g 75s a week" beside "Skip: only 9% return")
+        if profit < EARN_MIN_PROFIT or profit < EARN_MIN_RETURN * r["cost"]:
             continue
-        per_week = (spd.get(r["item"]) or 0) * ABSORB_SHARE * 7
+        per_week = min((spd.get(r["item"]) or 0) * ABSORB_SHARE * 7, WEEK_MAKE * r["q"])
         cd = r.get("cooldown") or 0
         if cd > COOLDOWN_MAX:   # (a transmute every 2 days: 3.5 a week, however many the market takes)
-            per_week = min(per_week, 7 * 86400 / cd)
+            per_week = min(per_week, 7 * 86400 / cd * r["q"])
         if per_week < 1:
             continue
         # the skill to learn it: the trainer's, else the orange threshold (SkillUp often has 1 there), else yellow
         th, fee = r["th"], r["fee"]
         skill = (fee[1] if fee and len(fee) > 1 and fee[1] else None) or ((th[0] if th[0] > 1 else th[1]) if th else None)
-        out.append({"item": r["item"], "name": names.get(r["item"]), "skill": skill,
-                    "profit": int(profit), "per_week": round(per_week, 1), "weekly": int(profit * per_week),
+        # (spell, known and the trainer's fee: the Gold page's "Learn Arcanite Bar", Today.lua. 2026-12-23)
+        out.append({"item": r["item"], "name": names.get(r["item"]), "skill": skill, "spell": int(sp),
+                    "cost": int(r["cost"] / r["q"]),
+                    **({"known": True} if sp in known else {"fee": int(fee[0])} if fee and fee[0] and not r.get("scroll") else {}),
+                    "profit": int(profit / r["q"]), "per_week": round(per_week, 1),
+                    "weekly": int(profit * per_week / r["q"]),
                     "source": "recipe" if r.get("scroll") or not r["fee"] else "trainer",
                     **({"cooldown": int(cd)} if cd > COOLDOWN_MAX else {}),
+                    **({"shared": True} if sp in SU.TRANSMUTES else {}),
                     **({"buy": {**r["scroll"], "name": names.get(r["scroll"]["item"]), "price": int(fee[0])}} if r.get("scroll") else {})})
     out.sort(key=lambda x: -x["weekly"])
-    return out[:EARN_LIMIT]
+    # (one row a product, its best way: "Essence of Water" twice, from two transmutes. 2026-12-24, the play review)
+    seen: set[int] = set()
+    return [x for x in out if not (x["item"] in seen or seen.add(x["item"]))][:EARN_LIMIT]
 
 
 # ----------------------------------------------------------------------------- choosing a profession
 COMPARE_PROFS = ("Alchemy", "Blacksmithing", "Enchanting", "Engineering", "Leatherworking", "Tailoring", "Cooking",
                  "First Aid")
 COMPARE_HOURS = 12   # compare() is worked out afresh this often (prices move slowly; all eight take ~20 s)
+COMPARE_CALC = 5     # bump when a change alters compare()'s figures: kept rows worked out the old way are dropped
+                     # (2: earnings count items, not crafts; 4: they lose the deposits of auctions that run out; 5: none under EARN_MIN_RETURN)
 
 
 def compare(con, addons: str, faction: str | None = None, profs=COMPARE_PROFS) -> list:
@@ -869,11 +998,15 @@ def compare_cached(con, addons: str, house: int, faction: str | None = None, now
     fac = faction or ""
     con.execute(COMPARE_TABLE)
     row = con.execute("SELECT t, rows FROM prof_compare WHERE house=? AND faction=?", (int(house), fac)).fetchone()
+    kept = json.loads(row[1]) if row else None
+    if not (isinstance(kept, dict) and kept.get("calc") == COMPARE_CALC):
+        row = None
     if row and now - row[0] < COMPARE_HOURS * 3600:
-        return {"at": int(row[0]), "rows": json.loads(row[1])}
+        return {"at": int(row[0]), "rows": kept["rows"]}
     rows = compare(con, addons, faction)
     if rows:
-        con.execute("INSERT OR REPLACE INTO prof_compare VALUES (?, ?, ?, ?)", (int(house), fac, now, json.dumps(rows)))
+        con.execute("INSERT OR REPLACE INTO prof_compare VALUES (?, ?, ?, ?)",
+                    (int(house), fac, now, json.dumps({"calc": COMPARE_CALC, "rows": rows})))
         con.commit()
         return {"at": int(now), "rows": rows}
-    return {"at": int(row[0]), "rows": json.loads(row[1])} if row else {}
+    return {"at": int(row[0]), "rows": kept["rows"]} if row else {}

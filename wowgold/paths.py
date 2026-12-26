@@ -5,6 +5,7 @@ The Forever client folder is the sub-folder whose .flavor.info names flavor `wow
 """
 from __future__ import annotations
 
+import contextlib
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -78,8 +79,8 @@ def _battlenet_dirs(path: Path | None = None) -> list[Path]:
     except OSError:
         return []
     out = []
-    for m in re.finditer(rb"[A-Za-z]:[/\\][\x20-\x7e]{0,200}?World of Warcraft", data):
-        d = Path(m.group().decode("ascii", errors="replace").replace("/", "\\"))
+    for m in re.finditer(rb"[A-Za-z]:[/\\][^\x00-\x1f\x7f]{0,300}?World of Warcraft", data):   # (its text is UTF-8)
+        d = Path(m.group().decode("utf-8", errors="replace").replace("/", "\\"))
         if d not in out:
             out.append(d)
     return out
@@ -90,6 +91,17 @@ def _candidates() -> list[Path]:
             + [Path(d) / sub for d in _drives() for sub in _UNDER_DRIVE])
 
 
+def _forever_in(base: Path) -> Path | None:
+    own = base / ".flavor.info"   # the _forever_ folder itself was picked (the setup's Browse)
+    if own.is_file() and FOREVER_FLAVOR in own.read_text(encoding="utf-8", errors="replace").split():
+        return base
+    for sub in base.iterdir():
+        fi = sub / ".flavor.info"
+        if fi.is_file() and FOREVER_FLAVOR in fi.read_text(encoding="utf-8", errors="replace").split():
+            return sub
+    return None
+
+
 def find_forever_client(install_dir: str | Path | None = None) -> Path:
     candidates = [Path(install_dir)] if install_dir else _candidates()
     seen = set()
@@ -97,13 +109,10 @@ def find_forever_client(install_dir: str | Path | None = None) -> Path:
         if base in seen or not base.is_dir():
             continue
         seen.add(base)
-        own = base / ".flavor.info"   # the _forever_ folder itself was picked (the setup's Browse)
-        if own.is_file() and FOREVER_FLAVOR in own.read_text(encoding="utf-8", errors="replace").split():
-            return base
-        for sub in base.iterdir():
-            fi = sub / ".flavor.info"
-            if fi.is_file() and FOREVER_FLAVOR in fi.read_text(encoding="utf-8", errors="replace").split():
-                return sub
+        with contextlib.suppress(OSError):   # (a folder Windows won't let you read: the other places are still looked in)
+            got = _forever_in(base)
+            if got:
+                return got
     raise FileNotFoundError("World of Warcraft Forever wasn't found: pick your World of Warcraft folder (the one with "
                             "_forever_ in it) in the companion's Setup")
 

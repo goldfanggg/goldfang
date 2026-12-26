@@ -5,6 +5,7 @@ installs and accounts only; Blizzard is a stand-in (FakeBnet)"""
 import http.client
 import json
 import threading
+import time
 import urllib.error
 import urllib.parse
 from http.server import ThreadingHTTPServer
@@ -60,7 +61,7 @@ def test_a_battlenet_sign_in_on_a_new_pc_brings_its_stats(tmp_path):
     old, old_tok = _install(st, "oldpc1")
     new, new_tok = _install(st, "newpc1")
     assert st.account(old, "wrong")[0] == 403
-    assert st.account(old, old_tok)[1] == {"ok": True, "bnet": False, "pcs": 1, "id": "oldpc1", "joins": []}
+    assert st.account(old, old_tok)[1] == {"ok": True, "bnet": False, "pcs": 1, "id": "oldpc1", "joins": [], "links": []}
     # the old PC signs in: its account gets the Battle.net link
     assert st.bnet_begin(old, old_tok, "https://share.example")[0] == 503   # (a companion from before: no port)
     status, ans = st.bnet_begin(old, old_tok, "https://share.example", PORT)
@@ -74,12 +75,16 @@ def test_a_battlenet_sign_in_on_a_new_pc_brings_its_stats(tmp_path):
     _, ans = st.bnet_begin(new, new_tok, "https://share.example", PORT)
     assert _finish(st, ans["url"].split("s=", 1)[1], 7, new, new_tok) == {"ok": True, "joined": True}
     assert _account(st, new) == _account(st, old)
-    assert st.account(new, new_tok)[1] == {"ok": True, "bnet": True, "pcs": 2, "id": "newpc1", "joins": []}   # (not itself)
+    got = st.account(new, new_tok)[1]
+    assert len(got.pop("links")) == 1                                  # (the old PC's sign-in linked it just now)
+    assert got.pop("moved")["how"] == "bnet"                           # (and it joined just now itself)
+    assert got == {"ok": True, "bnet": True, "pcs": 2, "id": "newpc1", "joins": []}   # (not itself)
     j, = st.account(old, old_tok)[1]["joins"]                          # (the old PC is told)
     assert j["id"] == "newpc1" and j["how"] == "bnet" and j["here"] is True
     # the new PC's empty account is gone; only a keyed hash of the Battle.net number is kept
     assert st.con.execute("SELECT COUNT(*) FROM accounts").fetchone()[0] == 1
-    (h, acct, _), = st.con.execute("SELECT * FROM account_bnet").fetchall()
+    (h, acct, by), = st.con.execute("SELECT bnet_hash, account, install FROM account_bnet").fetchall()
+    assert by == new
     assert h == D.bnet_hash(7, st.ip_key) and len(h) == 64 and acct == _account(st, old)
     assert D.bnet_hash(7, b"another key") != h                          # (keyed: a copy of the database can't be read back)
 
@@ -367,7 +372,24 @@ def test_the_companion_shows_a_pc_that_joined_once_on_its_home_screen(tmp_path, 
     assert api.account_status()["new_join"] is False                   # (Got it: not shown again for that join)
     got["joins"] = [{"id": "third66", "t": 5_000_900, "how": "bnet"}] + got["joins"]
     assert api.account_status()["new_join"] is True                    # (a later one is)
+    # (and a Battle.net account linked to yours, 2026-12-22: whoever has it can open your dashboard)
+    assert api.account_status()["new_link"] is False
+    got["links"] = [{"t": 5_001_000}]
+    assert api.account_status()["new_link"] is True
+    assert api.seen_link(5_001_000) == {"ok": True} and api.account_status()["new_link"] is False
+    for ended in (True, False):
+        monkeypatch.setattr(S, "rotate_token", lambda root=None, ended=ended: ended)
+        assert ("Battle.net was unlinked" in api.new_key()["msg"]) is ended
+    # (and this PC itself moved into another account, 2026-12-22; a code typed here isn't news)
+    assert api.account_status()["new_move"] is False
+    got["moved"] = {"t": 5_002_000, "how": "move"}
+    assert api.account_status()["new_move"] is True
+    assert api.seen_move(5_002_000) == {"ok": True} and api.account_status()["new_move"] is False
+    got["moved"] = {"t": 5_003_000, "how": "move"}
+    monkeypatch.setattr(S, "move_here", lambda code, root=None: {"joined": True})
+    assert api.move_here("ABCD-EFGH")["ok"] and api.account_status()["new_move"] is False
     html = (C.Path(C.__file__).parent / "ui" / "app.html").read_text(encoding="utf-8")
+    assert 'id="movecard"' in html and "seen_move(moveT)" in html and "moveWords(a)" in html
     assert 'id="joincard"' in html and 'id="joinline"' in html and "seen_join(joinT)" in html
 
 
@@ -378,3 +400,118 @@ def test_the_companion_reads_only_plain_join_rows(monkeypatch, tmp_path):
         {"id": "good5678", "t": "9", "how": "x"}, {"id": "good9999", "t": 10, "how": "evil"}]})
     a = S.account_status(tmp_path)
     assert a["joins"] == [{"id": "good1234", "t": 7, "how": "move"}, {"id": "good9999", "t": 10, "how": ""}]
+
+
+def test_a_new_key_ends_what_a_copied_key_left_behind(tmp_path):
+    """2026-12-22, the review: whoever held a copied key could link their own Battle.net account or make a move code,
+    and both still opened the account after Get a new key"""
+    st = Store(tmp_path / "s.sqlite", ip_secret=SECRET)
+    inst, tok = _install(st, "tarnpc1")
+    thief, thief_tok = _install(st, "otherpc1")
+
+    def sign_in(bid, token, now=None):
+        state = st.bnet_begin(inst, token, "http://x", PORT, now=now)[1]["url"].split("s=")[1]
+        return _finish(st, state, bid, inst, token, now=now)
+    sign_in(1, tok, now=6_000_000)
+    sign_in(666, tok, now=6_000_100)
+    # a link is told, newest first, in the companion and on the dashboard, for JOINS_DAYS
+    assert st.account(inst, tok, now=6_000_200)[1]["links"] == [{"t": 6_000_100}, {"t": 6_000_000}]
+    code = st.login_start(inst, tok, now=6_000_200)[1]["code"]
+    sess = st.login(json.dumps({"code": code}).encode(), now=6_000_200)[1]["session"]
+    assert len(st.me("Bearer " + sess, st_pub(st), now=6_000_200)[1]["links"]) == 2
+    assert st.account(inst, tok, now=6_000_200 + D.JOINS_DAYS * 86400)[1]["links"] == []
+    move = st.move_start(inst, tok, now=6_000_300)[1]["code"]
+    under_way = st.bnet_begin(inst, tok, "http://x", PORT, now=6_000_300)[1]["url"].split("s=")[1]
+
+    status, ans = st.rotate(inst, tok)
+    assert status == 200 and ans["bnet"] is True
+    assert st.move_join(thief, thief_tok, json.dumps({"code": move}).encode(), now=6_000_400)[0] == 403
+    back = st.bnet_dash_start(ip="203.0.113.9", now=6_000_400)[1]["state"]
+    assert st.bnet_back(back, 666, now=6_000_400)[0] == "unknown"
+    assert st.bnet_back(under_way, 666, now=6_000_400)[0] == "expired"
+    # the PC with the new key isn't locked out: same account, and signing in again links it as before
+    now_acct = st.account(inst, ans["token"], now=6_000_400)[1]
+    assert now_acct["bnet"] is False and now_acct["links"] == [] and now_acct["pcs"] == 1
+    assert sign_in(1, ans["token"], now=6_000_500) == {"ok": True, "joined": False}
+    assert st.account(inst, ans["token"], now=6_000_600)[1]["bnet"] is True
+    assert st.rotate(thief, thief_tok)[1]["bnet"] is False               # (nothing linked: says so)
+
+
+def test_a_pc_moved_with_a_copied_key_is_told_and_can_leave(tmp_path, monkeypatch):
+    """2026-12-22, the review: whoever copied a PC's key could move it into their own account, and only their companion
+    was told"""
+    from wowgold import share as S
+    st = Store(tmp_path / "s.sqlite", ip_secret=SECRET)
+    mine, tok = _install(st, "tarnpc3")
+    thief, thief_tok = _install(st, "otherpc3")
+    assert "moved" not in st.account(mine, tok, now=6_000_000)[1]
+    code = st.move_start(thief, thief_tok, now=6_000_000)[1]["code"]
+    assert st.move_join(mine, tok, json.dumps({"code": code}).encode(), now=6_000_100)[1]["joined"]
+    tok = st.rotate(mine, tok)[1]["token"]
+    got = st.account(mine, tok, now=6_000_200)[1]
+    assert got["moved"] == {"t": 6_000_100, "how": "move"} and got["joins"] == []
+    assert "moved" not in st.account(thief, thief_tok, now=6_000_200)[1]
+    assert "moved" not in st.account(mine, tok, now=6_000_101 + D.JOINS_DAYS * 86400)[1]
+    # the companion reads it, plain values only, and does without from a server from before
+    for sent, want in ((got["moved"], got["moved"]), ({"t": 7, "how": "<b>"}, {"t": 7, "how": ""}), ({"t": "7"}, None), (None, None)):
+        monkeypatch.setattr(S, "_account_call", lambda *a, sent=sent, **k: {"pcs": 2, "id": "tarnpc3", "moved": sent})
+        assert S.account_status(tmp_path)["moved"] == want
+    # and removed on the dashboard, as the companion says, this PC is out of that account
+    lg = st.login_start(mine, tok, now=6_000_300)[1]
+    sess = st.login(json.dumps({"code": lg["code"]}).encode(), now=6_000_300)[1]["session"]
+    assert st.remove_pc("Bearer " + sess, b'{"pc": "tarnpc3"}', now=6_000_300)[0] == 200
+    got = st.account(mine, tok, now=6_000_400)[1]
+    assert got["pcs"] == 1 and got["moved"] == {"t": 6_000_300, "how": "out"}   # (told, also when whoever moved it took it out)
+
+
+def test_a_moved_pc_takes_no_battlenet_link_into_the_other_account(tmp_path):
+    """2026-12-22, the second review: it stayed with whoever moved the PC, and the player's next sign-in went to them"""
+    st = Store(tmp_path / "s.sqlite", ip_secret=SECRET)
+    mine, tok = _install(st, "tarnpc4")
+    thief, thief_tok = _install(st, "otherpc4")
+    with st._writing() as c:
+        c.execute("INSERT INTO account_bnet (bnet_hash, account, linked) VALUES ('h', ?, 5)", (D.account_of(c, mine, 5),))
+    code = st.move_start(thief, thief_tok, now=6_000_000)[1]["code"]
+    st.move_join(mine, tok, json.dumps({"code": code}).encode(), now=6_000_100)
+    assert st.con.execute("SELECT COUNT(*) FROM account_bnet").fetchone()[0] == 0
+
+
+@pytest.mark.real_ids
+def test_a_new_installs_id_is_a_companions_and_no_look_alike(tmp_path):
+    """2026-12-22, the second review: a PC that chose its id (short, in capitals, or alike another in the 8 characters shown)
+    joined an account with a copied key and could be neither removed nor blocked"""
+    st = Store(tmp_path / "s.sqlite", ip_secret=SECRET)
+    good = "0123456789abcdef01234567"
+    assert st.register(good)[0] == 200
+    for bad in ("abc", "ABCDEF0123456789ABCDEF01", "0123456789abcdef0123456g", "f" * 23, "f" * 25, "01234567ffffffffffffffff"):
+        assert st.register(bad)[0] == (409 if bad.startswith("01234567f") else 400), bad   # (409: the companion takes another)
+        assert st.accept(bad, "", b"{}")[0] == 400, bad
+    assert st.con.execute("SELECT COUNT(*) FROM installs").fetchone()[0] == 1
+    # the ids companions make are of that kind
+    from wowgold import share
+    assert A.INSTALL_RE.fullmatch(share.state(tmp_path)["install"])
+
+
+def test_a_removed_pc_takes_the_battlenet_account_it_linked_with_it(tmp_path):
+    """2026-12-22, the second review: whoever joined with a copied key linked a Battle.net account of their own; removed, they
+    logged in with it and came back. The other way round, a PC moved into someone's account left its player's link there"""
+    st = Store(tmp_path / "s.sqlite", ip_secret=SECRET)
+    now = int(time.time())
+    mine, theirs, old = _install(st, "tarnpc000001")[0], _install(st, "otherpc00001")[0], _install(st, "oldlaptop001")[0]
+    link = lambda inst, bid, t: D._bnet_link(st.con, inst, D.bnet_hash(bid, st.ip_key), t)   # noqa: E731
+    acct = D.account_of(st.con, mine, now)
+    link(mine, 7, now)
+    for pc in (theirs, old):
+        D._join(st.con, pc, acct, now, "move")
+    link(theirs, 66, now)
+    link(old, 8, now - 31 * 86400)                                       # (linked a month ago: every PC was told then)
+    assert D.remove_pc(st.con, acct, theirs[:8], now)[0] == 200
+    assert D.bnet_dashboard(st.con, 66, now, key=st.ip_key) is None
+    assert D.remove_pc(st.con, acct, old[:8], now)[0] == 200
+    left = {h for (h,) in st.con.execute("SELECT bnet_hash FROM account_bnet WHERE account=?", (acct,))}
+    assert left == {D.bnet_hash(7, st.ip_key), D.bnet_hash(8, st.ip_key)}
+    # a new PC that signed in with the same Battle.net account keeps it when the old one is removed
+    D._join(st.con, theirs, acct, now, "move")
+    link(theirs, 7, now)
+    assert D.remove_pc(st.con, acct, mine[:8], now)[0] == 200
+    assert D.bnet_dashboard(st.con, 7, now, key=st.ip_key)

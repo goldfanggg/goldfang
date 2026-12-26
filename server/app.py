@@ -10,7 +10,8 @@ Environment: GOLDFANG_IP_SECRET (needed to serve: the key of the address hashes,
 
 Endpoints
   POST /v1/upload            gzipped JSON from wowgold.share.bundle; headers X-Install (random id) and X-Token (issued on
-                             the first upload, required after). Max 5 MB, 48 uploads a day per install.
+                             the first upload, required after). Max 5 MB, 48 uploads a day per install. X-Upload-Id
+                             (optional): the same upload sent again is answered, not added again
   GET  /v1/data/<region>.json.gz   the published file (CC BY 4.0)
   POST /v1/register          a new install's token (header X-Install), without uploading anything: for the price feed
                              with sharing off
@@ -69,10 +70,12 @@ import gzip
 import hashlib
 import hmac
 import json
+import os
 import re
 import secrets
 import sqlite3
 import statistics
+import sys
 import threading
 import time
 import zlib
@@ -82,9 +85,11 @@ from pathlib import Path
 try:   # (the dashboard: python -m server.app, or the tests' import)
     from . import dash
     from . import ranked as R
+    from .hoard_ids import HOARD_IDS
 except ImportError:   # pragma: no cover
     import dash  # type: ignore
     import ranked as R  # type: ignore
+    from hoard_ids import HOARD_IDS  # type: ignore
 
 ROOT = Path(__file__).resolve().parent
 MAX_BODY = 5_000_000
@@ -111,6 +116,9 @@ CREATE TABLE IF NOT EXISTS installs (install TEXT PRIMARY KEY, token_hash TEXT N
                                      ip_hash TEXT);
 CREATE TABLE IF NOT EXISTS uploads (install TEXT, t INTEGER, bytes INTEGER, region TEXT);
 CREATE INDEX IF NOT EXISTS uploads_install ON uploads (install, t);
+-- uploads stored, by the id the companion gave each (X-Upload-Id): one sent again after its answer was lost isn't added
+-- twice (2026-12-22, the review). Kept KEEP_UPLOAD_IDS_DAYS
+CREATE TABLE IF NOT EXISTS upload_ids (install TEXT, id TEXT, t INTEGER, PRIMARY KEY (install, id)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS scans (install TEXT, region TEXT, house INTEGER, t INTEGER, item INTEGER, min INTEGER, qty INTEGER,
                                   PRIMARY KEY (install, house, t, item)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS sales (install TEXT, region TEXT, day INTEGER, item INTEGER, unit INTEGER, result TEXT, n INTEGER,
@@ -170,6 +178,9 @@ CREATE TABLE IF NOT EXISTS ranked_matches (season INTEGER, install TEXT, cid TEX
 -- the Hoard's finds (2026-12-10): an opted-in character's first loot of a Hoard item, from HOARD_START on
 CREATE TABLE IF NOT EXISTS hoard_finds (install TEXT, cid TEXT, item INTEGER, t INTEGER,
                                         PRIMARY KEY (install, cid, item)) WITHOUT ROWID;
+-- ...told FIND_LATE after its time (2026-12-22): when it was told, which is what counts for who was first
+CREATE TABLE IF NOT EXISTS hoard_late (install TEXT, cid TEXT, item INTEGER, received INTEGER,
+                                       PRIMARY KEY (install, cid, item)) WITHOUT ROWID;
 -- installs the owner left out of everything shared (--block; its family with it), 2026-12-01
 CREATE TABLE IF NOT EXISTS blocked (install TEXT PRIMARY KEY, t INTEGER, why TEXT) WITHOUT ROWID;
 -- companions in use (2026-12-15, the owner: "add the count"): a day's count of installs that fetched the price feed, and
@@ -194,6 +205,17 @@ CREATE TABLE IF NOT EXISTS slow (install TEXT, version TEXT, tag TEXT, worst REA
 # places are kept, not published, until Goldfang has a use for everyone's
 LEARNED = ("learn_paths", "learn_doors", "learn_mobs", "learn_places", "learn_quests")
 CLASSES = ("WARRIOR", "PALADIN", "HUNTER", "ROGUE", "PRIEST", "SHAMAN", "MAGE", "WARLOCK", "DRUID")
+
+
+INSTALL_RE = re.compile(r"[0-9a-f]{24}")   # an install's id, as every companion makes it (share.state)
+
+
+def new_id_ok(c, install: str) -> bool:
+    """a new install's id is of the companions' kind, and its first 8 characters, by which the dashboard and the admin
+    page name a PC, are no other's (2026-12-22, the review: a PC that chose a short id, one in capitals or one alike could
+    join an account with a copied key and never be removed or blocked)"""
+    return bool(INSTALL_RE.fullmatch(install)) and not (len(install) == 24 and c.execute(
+        "SELECT 1 FROM installs WHERE substr(install, 1, 8)=?", (install[:8],)).fetchone())
 
 
 class Store:
@@ -241,6 +263,13 @@ class Store:
             self.con.execute("ALTER TABLE installs ADD COLUMN net_hash TEXT")
         if "family" not in cols:
             self.con.execute("ALTER TABLE installs ADD COLUMN family TEXT")
+        # (the days an install shared on that the upload log no longer has: prune adds them; 2026-12-22. The first time,
+        # for one older than the log, from its dashboard history, a row for each day it shared)
+        if "old_days" not in cols:
+            self.con.execute("ALTER TABLE installs ADD COLUMN old_days INTEGER")
+            log_from = log_starts(int(time.time()))
+            self.con.execute("UPDATE installs SET old_days = (SELECT COUNT(*) FROM history h WHERE h.install = "
+                             "installs.install AND h.day < ?) WHERE first < ?", (log_from, log_from * 86400))
         self._board_cache: dict = {}   # region -> (when, bytes)
         self._ranked_cache: dict = {}  # region -> (when, bytes)
         self._hoard_cache: dict = {}   # region -> (when, bytes)
@@ -277,6 +306,8 @@ class Store:
         with self._writing() as c:
             if c.execute("SELECT 1 FROM installs WHERE install=?", (install,)).fetchone():
                 return 409, {"error": "already registered"}
+            if not new_id_ok(c, install):   # (409: a look-alike by chance, and the companion takes another id)
+                return 409 if INSTALL_RE.fullmatch(install) else 400, {"error": "X-Install taken or bad"}
             ip_h = self.ip_hash(ip)
             if too_many_new(c, ip_h, now):
                 return 429, {"error": "too many new installs from this address just now"}
@@ -303,12 +334,22 @@ class Store:
         return hmac.new(self.ip_key, ("net:" + net_group(ip)).encode(), hashlib.sha256).hexdigest()
 
     def known(self, install: str, token: str) -> bool:
-        """an install's token is the one it was given"""
+        """an install's token is the one it was given (and it was heard from now: noted once a day)"""
         if not install or not token or len(install) > 64 or not install.isalnum():
             return False
         with self.lock:
-            row = self.con.execute("SELECT token_hash FROM installs WHERE install=?", (install,)).fetchone()
-        return bool(row) and secrets.compare_digest(_h(token), row[0])
+            row = self.con.execute("SELECT token_hash, last FROM installs WHERE install=?", (install,)).fetchone()
+            ok = bool(row) and secrets.compare_digest(_h(token), row[0])
+            # (2026-12-22, the review: only uploads and leaderboard posts were noted, so a companion with sharing off,
+            # fetching prices every day, would have been forgotten after a year: forget_gone)
+            now = int(time.time())
+            if ok and (row[1] or 0) < now - 86400:
+                try:
+                    self.con.execute("UPDATE installs SET last=? WHERE install=?", (now, install))
+                    self.con.commit()
+                except sqlite3.Error:   # (never worth a failed request: the next one notes it)
+                    self.con.rollback()
+        return ok
 
     def feed_fetched(self, install: str, now: int | None = None) -> None:
         """a known install fetched the price feed: counted once a day (feed_days), the day's keyed hash its only trace"""
@@ -361,10 +402,14 @@ class Store:
             rows = self.con.execute("SELECT day, n, sharing FROM feed_days ORDER BY day DESC LIMIT ?", (days,)).fetchall()
         return [(time.strftime("%Y-%m-%d", time.gmtime(d * 86400)), n, sh) for d, n, sh in rows]
 
-    def accept(self, install: str, token: str, body: bytes, now: int | None = None, ip: str = "") -> tuple[int, dict]:
+    def accept(self, install: str, token: str, body: bytes, now: int | None = None, ip: str = "",
+               upload_id: str = "") -> tuple[int, dict]:
         """(HTTP status, answer). Totals per install are kept (an install's later upload adds to its earlier ones).
-        Every attempt counts toward the daily limit; a bad row rejects the whole upload, nothing of it kept."""
+        Every attempt counts toward the daily limit; a malformed row rejects the whole upload, nothing of it kept (one
+        with a number out of range is left out: _kept). upload_id
+        (a companion from before sends none): one already stored answers "seen", and nothing is added again"""
         now = int(now or time.time())
+        upload_id = upload_id if UPLOAD_ID_RE.match(upload_id or "") else ""
         if not install or len(install) > 64 or not install.isalnum():
             return 400, {"error": "X-Install missing or bad"}
         if len(body) > MAX_BODY:
@@ -375,6 +420,8 @@ class Store:
             row = c.execute("SELECT token_hash FROM installs WHERE install=?", (install,)).fetchone()
             if row is not None and not secrets.compare_digest(_h(token or ""), row[0]):
                 return 403, {"error": "bad token"}
+            if upload_id and c.execute("SELECT 1 FROM upload_ids WHERE install=? AND id=?", (install, upload_id)).fetchone():
+                return 200, {"ok": True, "seen": True}
             # (checked before anything is written: a refusal leaves no transaction open; 2026-11-29, the security pass)
             n = c.execute("SELECT COUNT(*) FROM uploads WHERE install=? AND t > ? AND kind IS NULL",
                           (install, now - 86400)).fetchone()[0]
@@ -382,6 +429,8 @@ class Store:
                 return 429, {"error": "too many uploads today"}
             issued = None
             if row is None:
+                if not new_id_ok(c, install):
+                    return 400, {"error": "X-Install missing or bad"}
                 ip_h = self.ip_hash(ip)
                 if too_many_new(c, ip_h, now):
                     return 429, {"error": "too many new installs from this address just now"}
@@ -413,6 +462,13 @@ class Store:
         with self.lock:
             c = self.con
             try:
+                if not c.execute("SELECT 1 FROM installs WHERE install=?", (install,)).fetchone():
+                    c.rollback()   # (deleted while this was being read, --forget: rows of no install would stay for good)
+                    return 503, {"error": "busy: try later"}
+                if upload_id and not c.execute("INSERT OR IGNORE INTO upload_ids VALUES (?,?,?)",
+                                               (install, upload_id, now)).rowcount:   # (the same one, sent twice at once)
+                    c.rollback()
+                    return 200, {"ok": True, "seen": True}
                 full = self._insert(install, region, rows, now)
                 self._history(install, now)
                 c.execute("UPDATE uploads SET region=? WHERE install=? AND t=? AND kind IS NULL", (region, install, now))
@@ -422,6 +478,8 @@ class Store:
                 c.rollback()
                 if isinstance(e, sqlite3.OperationalError):   # (locked past BUSY_MS: the next run sends it again)
                     return 503, {"error": "busy: try later"}
+                # (in the service's log, the table's name with it and nothing of the player's: it went unseen for two weeks)
+                print(f"upload not stored: {type(e).__name__}: {str(e)[:120]}", file=sys.stderr, flush=True)
                 return 500, {"error": f"store failed ({type(e).__name__})"}
         out = {"ok": True}
         if issued:
@@ -479,7 +537,7 @@ class Store:
                 rows = r[table]
                 if table == "learn_paths" and len(rows) > MAX_INSTALL_PATHS:
                     rows = sorted(rows, key=lambda x: -x[3])[:MAX_INSTALL_PATHS]
-                c.executemany(f"INSERT INTO {table} VALUES ({','.join('?' * widths[table])})",
+                c.executemany(f"INSERT OR REPLACE INTO {table} VALUES ({','.join('?' * widths[table])})",
                               [(install, region, *x) for x in rows])
         for x in r["pace"]:     # (the install's figures as they are now: the latest replaces)
             c.execute("INSERT OR REPLACE INTO pace VALUES (?,?,?,?,?,?,?)", (install, region, *x))
@@ -680,16 +738,17 @@ class Store:
     # -------------------------------------------------------------- the dashboard (2026-12-02, server/dash.py)
     def rotate(self, install: str, token: str) -> tuple[int, dict]:
         """(2026-12-19, the security review's L3: a stolen token never ran out) the companion's Log out everywhere: a new
-        token for the install, the old one no longer works, and every dashboard session and unused login of its account
-        ends. Same install, so its shared data, leaderboard places and dashboard stay"""
+        token for the install, the old one no longer works, and every dashboard session, unused login and move code and
+        Battle.net link of its account ends (dash.new_key). Same install, so its shared data, leaderboard places and
+        dashboard stay. bnet: a Battle.net link ended (sign in again)"""
         if not self.known(install, token):
             return 403, {"error": "not a registered Goldfang install"}
         new = secrets.token_hex(16)
         with self._writing() as c:
             c.execute("UPDATE installs SET token_hash=? WHERE install=?", (_h(new), install))
-            dash.end_sessions(c, install)
+            unlinked = dash.new_key(c, install)
             c.commit()
-        return 200, {"ok": True, "token": new}
+        return 200, {"ok": True, "token": new, "bnet": unlinked}
 
     def login_start(self, install: str, token: str, now: int | None = None) -> tuple[int, dict]:
         """a one-time login for the companion holding this install's token"""
@@ -814,7 +873,7 @@ class Store:
                 account, made, _ = row
                 if made < now - dash.MOVE_FRESH_SECS:
                     return 403, {"error": "for your safety, move codes come from a fresh login: open My dashboard from "
-                                          "the companion again, or make the code in the companion's Settings",
+                                          "the companion again, or make the code on the companion's Account page",
                                  "fresh": False}
             else:
                 account = dash.account_of(c, install, now)
@@ -874,6 +933,10 @@ class Store:
             if hits[0] not in got:
                 got.append(hits[0])
             c.execute("INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)", (dash.ADMINS_KEY, json.dumps(got)))
+            # (the Battle.net account linked on it first is the author's; with none, the next to sign in on the admin page)
+            now = int(time.time())
+            account = dash.account_of(c, hits[0], now)
+            dash.pin_admin(c, next(iter(dash.own_links(c, account)), None), account, now)
             c.commit()
         return hits[0]
 
@@ -996,6 +1059,10 @@ class Store:
                         "new_7d": one("SELECT COUNT(*) FROM installs WHERE first >= ?", week),
                         "active_7d": one("SELECT COUNT(*) FROM installs WHERE last >= ?", week),
                         "sharing_7d": one("SELECT COUNT(DISTINCT install) FROM uploads WHERE t >= ?", week),
+                        # (sent something in the last day and none of it could be kept: an upload gets its region once it's
+                        # stored. 2026-12-23: 3 of the 4 newest had failed for days with nothing here to show it)
+                        "lost_1d": one("SELECT COUNT(*) FROM (SELECT install FROM uploads WHERE t >= ? AND kind IS NULL "
+                                       "GROUP BY install HAVING COUNT(region) = 0)", now - 86400),
                         "accounts": one("SELECT COUNT(*) FROM accounts"),
                         "bnet": one("SELECT COUNT(*) FROM account_bnet")}
             newest = [{"id": i[:8], "first": f, "last": la} for i, f, la in ro.execute(
@@ -1185,9 +1252,9 @@ class Store:
                 elif got[1] is None:   # (approved or turned down ahead, before anyone used it: the first to use it)
                     c.execute("UPDATE names SET owner=? WHERE name=?", (install, name))
                     states[name] = got[0]
-                elif got[1] != install:
+                elif got[1] != install and not dash.same_account(c, got[1], install):
                     states[name], name = "taken", None
-                else:
+                else:   # (its own, or another PC's of the same account, which stays its owner: dash.pass_names)
                     states[name] = got[0]
                 flag = 1 if suspicious(level, earned, hours, streak, now) else 0
                 c.execute("INSERT OR REPLACE INTO board VALUES (?,?,?,?,?,?,?,?,?,?)",
@@ -1201,8 +1268,18 @@ class Store:
             for cid in off:
                 c.execute("DELETE FROM ranked_days WHERE install=? AND cid=?", (install, cid))
                 c.execute("DELETE FROM hoard_finds WHERE install=? AND cid=?", (install, cid))
-            for cid, item, t in finds:   # (the Hoard: a character's first find of an item is kept as it first came)
-                c.execute("INSERT OR IGNORE INTO hoard_finds VALUES (?,?,?,?)", (install, cid, item, t))
+                c.execute("DELETE FROM hoard_late WHERE install=? AND cid=?", (install, cid))
+            # (the Hoard: a character's first find of an item is kept as it first came, MAX_INSTALL_FINDS an install. One
+            # told FIND_LATE after its time counts from when it was told: 2026-12-22, the review, a post could claim any
+            # item's first find with an early time)
+            have = c.execute("SELECT COUNT(*) FROM hoard_finds WHERE install=?", (install,)).fetchone()[0]
+            for cid, item, t in finds:
+                if have >= MAX_INSTALL_FINDS:
+                    break
+                if c.execute("INSERT OR IGNORE INTO hoard_finds VALUES (?,?,?,?)", (install, cid, item, t)).rowcount:
+                    have += 1
+                    if t < now - FIND_LATE:
+                        c.execute("INSERT OR IGNORE INTO hoard_late VALUES (?,?,?,?)", (install, cid, item, now))
             c.execute("UPDATE installs SET last=? WHERE install=?", (now, install))
             c.commit()
         if now - self._ranked_at >= RANKED_SETTLE_SECS:
@@ -1217,15 +1294,16 @@ class Store:
         now = int(now or time.time())
         with self.lock:
             c = self.con
-            cnt = one_a_family(c, counted(c, now))   # (one a family, as the published files: 2026-12-15)
             rows = c.execute(
                 "SELECT f.install, f.item, f.t, n.state, n.name FROM hoard_finds f "
                 "JOIN board b ON b.install = f.install AND b.cid = f.cid "
-                "LEFT JOIN names n ON n.name = b.name AND (n.owner IS NULL OR n.owner = b.install) "
-                "WHERE b.region=? ORDER BY f.t, f.install", (region,)).fetchall()
+                "LEFT JOIN hoard_late l ON l.install = f.install AND l.cid = f.cid AND l.item = f.item " + NAME_JOIN +
+                "WHERE b.region=? ORDER BY COALESCE(l.received, f.t), f.t, f.install", (region,)).fetchall()
+            cnt = one_a_family(c, counted(c, now) & {r[0] for r in rows})   # (one a family, as the published files:
+            # 2026-12-15; of those with something to show: 2026-12-22, a PC no longer used hid the one that replaced it)
         first, count = {}, {}
         for inst, item, t, state, name in rows:
-            if inst not in cnt:
+            if inst not in cnt or item not in HOARD_IDS:   # (kept, not shown: a newer addon's item, or a made-up one)
                 continue
             count[item] = count.get(item, 0) + 1
             if item not in first:
@@ -1347,14 +1425,15 @@ class Store:
         today = now // 86400
         with self.lock:
             c = self.con
-            cnt = one_a_family(c, counted(c, now))
             rows = c.execute(
-                "SELECT r.install, r.fp, r.last_day, r.matches, r.wins, b.level, n.state, n.name FROM ranked r "
-                "JOIN board b ON b.install = r.install AND b.cid = r.cid "
-                "LEFT JOIN names n ON n.name = b.name AND (n.owner IS NULL OR n.owner = b.install) "
+                "SELECT r.install, r.fp, r.last_day, r.matches, r.wins, b.level, n.state, n.name, b.name, b.t FROM ranked r "
+                "JOIN board b ON b.install = r.install AND b.cid = r.cid " + NAME_JOIN +
                 "WHERE r.season=? AND r.placed >= ? AND b.region=?", (s[0], R.PLACEMENT, region)).fetchall()
+            cnt = one_a_family(c, counted(c, now) & {r[0] for r in rows})
+            # (what counts first, then the newest of an account's two: a new PC's row, not counted yet, hid the old PC's)
+            rows = [x[:8] for x in dash.one_an_account(c, [r for r in rows if r[0] in cnt])]
         players = sorted(((R.decayed(fp, last, today), m, w, inst, lv, name if state == "ok" else ANON)
-                          for inst, fp, last, m, w, lv, state, name in rows if inst in cnt),
+                          for inst, fp, last, m, w, lv, state, name in rows),
                          key=lambda p: (-p[0], -p[2], p[4]))
         per = {}
         for fp, m, w, inst, lv, name in players:
@@ -1384,14 +1463,15 @@ class Store:
         now = int(now or time.time())
         with self.lock:
             c = self.con
-            # (the blocked are off the boards too; and one install a family, so one PC's many installs can't fill
-            # the top places: 2026-12-15, the security review)
-            est = one_a_family(c, counted(c, now))
             rows = c.execute(
-                "SELECT b.install, b.level, b.earned, b.hours, b.streak, n.state, n.name FROM board b "
-                "LEFT JOIN names n ON n.name = b.name AND (n.owner IS NULL OR n.owner = b.install) "
-                "WHERE b.region=? AND b.t >= ?", (region, now - BOARD_MAX_AGE)).fetchall()
-        rows = [r for r in rows if r[0] in est and not suspicious(r[1], r[2], r[3], r[4], now)]
+                "SELECT b.install, b.level, b.earned, b.hours, b.streak, n.state, n.name, b.name, b.t FROM board b "
+                + NAME_JOIN + "WHERE b.region=? AND b.t >= ?", (region, now - BOARD_MAX_AGE)).fetchall()
+            # (the blocked are off the boards too; and one install a family, so one PC's many installs can't fill
+            # the top places: 2026-12-15, the security review. What counts first, then the newest of an account's two:
+            # 2026-12-22, a new PC's row, not counted for its first days, hid the old PC's and the player with it)
+            est = one_a_family(c, counted(c, now) & {r[0] for r in rows})
+            rows = [r for r in rows if r[0] in est and not suspicious(r[1], r[2], r[3], r[4], now)]
+            rows = [x[:7] for x in dash.one_an_account(c, rows)]
         values = {"earned": lambda r: r[2] if r[2] > 0 else None,
                   "gph": lambda r: int(r[2] / r[3]) if r[3] >= BOARD_GPH_HOURS and r[2] > 0 else None,
                   "streak": lambda r: r[4] if r[4] > 0 else None}
@@ -1469,6 +1549,9 @@ class Store:
             data = {r: self.published(r, con=ro, prev=previous(out_dir / f"{r}.json.gz")) for r in regions}
         finally:
             ro.close()
+        for old in out_dir.parent.glob("trust-*.json"):   # (a region nobody shares from any more: its ids go too)
+            if old.stem[len("trust-"):] not in data:
+                old.unlink(missing_ok=True)
         for region, d in data.items():
             p = out_dir / f"{region}.json.gz"
             tmp = p.with_suffix(".tmp")
@@ -1505,6 +1588,37 @@ class Store:
             c.commit()
         self._board_cache.clear()
         return done
+
+    def forget(self, prefix: str, account: bool = False, really: bool = False) -> dict | None:
+        """(2026-12-22, PRIVACY.md: "ask to have your uploads removed") one install, or every PC of its account, deleted
+        as one not heard from in a year is (wipe_gone): {"installs": [ids], "rows": {table: rows}}. A dry run, nothing
+        changed, unless really. None when no single install starts with the prefix (6+ characters); {"own": True} for the
+        author's own (as admin_block)"""
+        p = str(prefix).strip().lower()
+        if len(p) < 6 or not p.isalnum():
+            return None
+        with self._writing() as c:
+            hits = [i for (i,) in c.execute("SELECT install FROM installs WHERE install LIKE ?", (p + "%",))]
+            if len(hits) != 1:
+                return None
+            if account:
+                hits = [i for (i,) in c.execute(
+                    "SELECT install FROM account_installs WHERE account = (SELECT account FROM account_installs WHERE "
+                    "install=?) ORDER BY linked, install", (hits[0],))] or hits
+            if set(hits) & set(dash.admin_installs(c)):
+                return {"own": True}
+            c.execute("DROP TABLE IF EXISTS temp.gone")
+            c.execute("CREATE TEMP TABLE gone (install TEXT)")
+            c.executemany("INSERT INTO temp.gone VALUES (?)", [(i,) for i in hits])
+            rows = wipe_gone(c)
+            if really:
+                c.execute("DROP TABLE temp.gone")
+                c.commit()
+            else:
+                c.rollback()
+                c.execute("DROP TABLE IF EXISTS temp.gone")
+                c.commit()
+        return {"installs": hits, "rows": rows}
 
     def blocked(self) -> list[tuple]:
         """(install, when, why) for each blocked install"""
@@ -1545,9 +1659,15 @@ MAX_INSTALL_PATHS = 20_000     # walked stretches kept per install, the most wal
                                # projection: 85 bytes each, the addon keeps up to ~60,000; the busiest carry the route)
 KEEP_SCANS_DAYS = 30
 KEEP_LOG_DAYS = 90
+KEEP_UPLOAD_IDS_DAYS = 30      # (the companion sends the same upload again for up to share.PENDING_DAYS)
+UPLOAD_ID_RE = re.compile(r"^[0-9a-f]{16,64}\Z")
 MAX_CONNECTIONS = 32
 SOCKET_TIMEOUT = 15
 BODY_SECS = 120                # a request's whole body must come within this (2026-11-29, the security pass)
+MAX_OPEN_PER_IP = 8            # requests with a body one address may have open at once (a companion sends one at a time)
+MAX_READING = 64_000_000       # bytes of request bodies held at once for installs with their token (the service has 512 MB)
+MAX_READING_NEW = 10_000_000   # ...and for everyone else: a first upload from a companion that hasn't registered
+MAX_READING_PER_IP = 16_000_000   # ...and of either, for one address
 SLOT_WAIT = 30                 # seconds a request waits for one of MAX_CONNECTIONS, then 503
 # (2026-11-29, the security pass, second round)
 # a summed figure (sales counts, gathered quantities, corpses, kill-pace kills, hours) takes each install's part up to
@@ -1583,7 +1703,7 @@ BAND_CAP = {"1-29": 150_000, "30-49": 400_000, "50-60": 1_000_000}
 WEEK_HOURS = 7 * 24
 MIN_COMPARE_INSTALLS = 5       # (not 3: a percentile from 3 players says too much about each of them)
 MAX_WEEK_ROWS = 50             # characters in an upload's "week"
-MAX_BOARD = 16_000             # bytes, a leaderboard post
+MAX_BOARD = 32_000             # bytes, a leaderboard post
 MAX_BOARD_CHARS = 20           # characters in one post (and as many "off")
 MAX_BOARD_ROWS = 50            # board rows an install may have stored (the newest kept)
 MAX_BOARDS_A_DAY = 48          # leaderboard posts an install may make a day (the companion's is hourly)
@@ -1591,7 +1711,9 @@ BOARD_MAX_AGE = 8 * 86400      # a row not updated in this long is off the board
 KEEP_BOARD_DAYS = 30           # ...and deleted after this
 KEEP_HISTORY_DAYS = 366        # your dashboard's history: a year (PRIVACY.md)
 KEEP_GONE_DAYS = 365           # an install not heard from in a year: all it shared, and then its account if empty (PRIVACY.md)
-KEEP_GONE_SPARE = ("blocked",)  # (a blocked install's id and reason stay: what the owner left out stays out)
+# (a blocked install's id and reason stay: what the owner left out stays out. A Battle.net link is its account's, which
+# another PC may still use: it goes with the account, dash.forget_empty)
+KEEP_GONE_SPARE = ("blocked", "account_bnet")
 BOARD_TOP = 25
 # trust (2026-12-01): how much each install's numbers count in what's published
 MAX_LEVEL_BAND = 60            # a quest row's band at the level cap (the companion's 5-level bands)
@@ -1611,11 +1733,17 @@ RANKED_SETTLE_SECS = 600       # matches settled at most this often (on a post o
 HOARD_START = 1796947200       # 2026-12-11 00:00 UTC: the Hoard's finds count from here (older loot was seeded in game)
 HOARD_LIST = 50                # first finds on the page
 MAX_FINDS = 200                # finds in one post (the companion sends what's new since its last)
+MAX_INSTALL_FINDS = 5_000      # finds kept an install (the Hoard has 799 items)
+FIND_LATE = 2 * 86400          # a find told this long after its time counts from when it was told, for who was first
 RANKED_LADDER = 100            # places on a region's ranked ladder
 RANKED_KEEP_DAYS = 30          # a character's days kept (matches use the last ranked.MATCH_MAX_AGE)
 MAX_RANKED_DAYS = 8 * MAX_BOARD_CHARS   # day rows in one post: a week and today, each character
 BOUNTY_START = 1_795_824_000   # 2026-11-28 00:00 UTC: no bounty streak is longer than the days since (Goldfang 0.28.0)
 ANON = "A player"              # a name not approved (yet)
+# a board row's name (n), when it's the row's own: its owner is the row's install, or another PC of the same account
+NAME_JOIN = ("LEFT JOIN names n ON n.name = b.name AND (n.owner IS NULL OR n.owner = b.install OR "
+             "(SELECT account FROM account_installs WHERE install = n.owner) = "
+             "(SELECT account FROM account_installs WHERE install = b.install)) ")
 DASH_PATHS = ("/v1/login", "/v1/logout", "/v1/me", "/v1/me/paths", "/v1/me/move", "/v1/admin/names",
               "/v1/admin/overview", "/v1/admin/block", "/v1/me/pcs")   # (the dashboard's and the
 # admin page's, called from the site)
@@ -1638,12 +1766,24 @@ BOARD_ORIGINS = ("https://goldfang.gg", "http://localhost:8791")   # (the site, 
 def established(c, now: int) -> set:
     """the installs whose data counts: a day old or more (ESTABLISHED_SECS; 2026-11-29, the security pass) and uploaded on
     MIN_UPLOAD_DAYS different days (2026-11-30, the owner: "do all of them": a batch of fake installs made from many
-    addresses has to keep coming back for days before it counts). Installs older than the upload log, which is pruned at
-    KEEP_LOG_DAYS, count as they did. Leaderboard posts are in the log too"""
-    return {i for (i,) in c.execute(
-        "SELECT install FROM installs WHERE first <= ? AND (first <= ? OR install IN (SELECT install FROM uploads "
-        "GROUP BY install HAVING COUNT(DISTINCT t / 86400) >= ?))",
-        (now - ESTABLISHED_SECS, now - KEEP_LOG_DAYS * 86400, MIN_UPLOAD_DAYS))}
+    addresses has to keep coming back for days before it counts). Leaderboard posts are in the log too"""
+    days = days_shared(c)
+    return {i for (i,) in c.execute("SELECT install FROM installs WHERE first <= ?", (now - ESTABLISHED_SECS,))
+            if days.get(i, 0) >= MIN_UPLOAD_DAYS}
+
+
+def days_shared(c) -> dict:
+    """{install: the different days (UTC) it has uploaded on}: the upload log's, and those from before it (old_days).
+    2026-12-22, the review: any install older than the log counted in full, so one made and left alone for 90 days did"""
+    days = dict(c.execute("SELECT install, COUNT(DISTINCT t / 86400) FROM uploads GROUP BY install"))
+    for i, n in c.execute("SELECT install, old_days FROM installs WHERE old_days > 0"):
+        days[i] = days.get(i, 0) + n
+    return days
+
+
+def log_starts(now: int) -> int:
+    """the first day (UTC day number) the upload log keeps: whole days, so none is counted twice (days_shared)"""
+    return now // 86400 - KEEP_LOG_DAYS
 
 
 def band_label(level) -> str:
@@ -1913,12 +2053,10 @@ def enough(per: dict, w: dict, n: int) -> bool:
 
 def trust(c, est: set, now: int, qrows: dict, prows: dict) -> tuple[dict, dict]:
     """({install: weight 0-1}, {install's first 8: how it was weighed}) for the published numbers (2026-12-01).
-    The weight is time times agreement. Time: the days an install has uploaded on, full at TRUST_FULL_DAYS (one older
-    than the upload log counts in full). Agreement: its quest money and prices against the rest's middle, where 2+
+    The weight is time times agreement. Time: the days an install has uploaded on, full at TRUST_FULL_DAYS. Agreement: its quest money and prices against the rest's middle, where 2+
     others have the same one; from TRUST_MIN_CHECKS of them, full at 90% agreeing and nothing at 50% or less"""
-    days = dict(c.execute("SELECT install, COUNT(DISTINCT t / 86400) FROM uploads GROUP BY install"))
-    old = {i for (i,) in c.execute("SELECT install FROM installs WHERE first <= ?", (now - KEEP_LOG_DAYS * 86400,))}
-    age = {i: 1.0 if i in old else min(1.0, days.get(i, 0) / TRUST_FULL_DAYS) for i in est}
+    days = days_shared(c)
+    age = {i: min(1.0, days.get(i, 0) / TRUST_FULL_DAYS) for i in est}
     checks = {i: [0, 0] for i in est}   # agreed, checked
     for kind, rows in (("quest", qrows), ("price", prows)):
         for per in rows.values():
@@ -2051,6 +2189,70 @@ def _feed_json(data: bytes):
     return json.loads(out)
 
 
+# The region's prices for goldfang.gg's public price page (2026-12-21): off unless GOLDFANG_PUBLIC_PRICES=1, the owner's
+# decision (Blizzard's API terms: "to end users for their personal use via Your Application"). Never a house's own prices or
+# listings: one figure an item over the faction houses, as the addon's shipped region prices are
+PUBLIC_PRICES_ENV = "GOLDFANG_PUBLIC_PRICES"
+PUBLIC_MIN_HOUSES = 3          # an item priced in fewer houses isn't a region price
+PUBLIC_REGION_SCALE = 1.16     # sold a day: wowgold.pricefeed.REGION_SCALE, so the page and the tooltips agree
+_PUBLIC_CACHE: dict = {}
+_PUBLIC_LOCK = threading.Lock()
+
+
+def region_prices(feed: dict) -> dict:
+    """{at, region, houses, source, items: {id: [price, low, high, sold a day, this week's change in %]}}: the middle
+    house's market price, the 20th and 80th percentile houses', the houses' mean sold a day, their middle change"""
+    fx = {f: k for k, f in enumerate(feed.get("fields") or [])}
+    hx = {f: k for k, f in enumerate(feed.get("histFields") or [])}
+    live = [h for h in (feed.get("houses") or {}).values()
+            if isinstance(h, dict) and h.get("items") and "Blackwater" not in (h.get("name") or "")]
+
+    def num(row, k):
+        v = row[k] if k is not None and isinstance(row, list) and k < len(row) else None
+        return v if isinstance(v, (int, float)) and not isinstance(v, bool) and v == v else None
+    price, sold, week = {}, {}, {}
+    for h in live:
+        hist = h.get("hist") or {}
+        for i, row in h["items"].items():
+            m, s = num(row, fx.get("market")), num(row, fx.get("spd"))
+            if m and m > 0:
+                price.setdefault(i, []).append(m)
+            if s is not None:
+                sold[i] = sold.get(i, 0) + s
+            c = num(hist.get(i), hx.get("chg7"))
+            if c is not None:
+                week.setdefault(i, []).append(c)
+    items = {}
+    for i, ps in price.items():
+        if len(ps) < min(PUBLIC_MIN_HOUSES, len(live)) or not str(i).isdigit():
+            continue
+        ps.sort()
+        cut = len(ps) // 5
+        c = week.get(i) or []
+        items[str(int(i))] = [int(round(statistics.median(ps))), int(ps[cut]), int(ps[-1 - cut]),
+                              round(sold.get(i, 0) / len(live) * PUBLIC_REGION_SCALE, 1),
+                              int(round(statistics.median(c) * 100)) if len(c) >= min(PUBLIC_MIN_HOUSES, len(live)) else None]
+    return {"at": int(feed.get("at") or 0), "region": feed.get("region"), "houses": len(live),
+            "source": str(feed.get("source") or ""), "items": items}
+
+
+def region_prices_json(pub: Path, region: str, now: float | None = None) -> bytes | None:
+    """region_prices of the feed being served, worked out once a feed; None: no feed, unreadable, or over PRICES_MAX_AGE"""
+    f = Path(pub) / f"prices-{region}.json.gz"
+    with _PUBLIC_LOCK:
+        try:
+            st = f.stat()
+            key = (str(f), st.st_mtime_ns, st.st_size)
+            hit = _PUBLIC_CACHE.get(region)
+            if not hit or hit[0] != key:
+                d = region_prices(_feed_json(f.read_bytes()))
+                hit = (key, d["at"], json.dumps(d, separators=(",", ":")).encode())
+                _PUBLIC_CACHE[region] = hit
+        except (OSError, ValueError, TypeError, AttributeError):
+            return None
+    return hit[2] if (now or time.time()) - hit[1] <= PRICES_MAX_AGE else None
+
+
 def _inflate(body: bytes) -> bytes:
     """The upload, gunzipped with a size cap (plain JSON passes through)."""
     import zlib
@@ -2063,6 +2265,25 @@ def _inflate(body: bytes) -> bytes:
     return out
 
 
+class OutOfRange(ValueError):
+    """a number, but not one its field can have"""
+
+
+def _kept(xs: list, key: str, make) -> list:
+    """make(row) for each row, without those holding a number out of range: one price of 0 in a scan, or one odd count,
+    refused everything a player had sent, every hour (2026-12-23). A row of the wrong shape still refuses the upload, and
+    so do rows mostly out of range: that's no companion's"""
+    out, bad = [], 0
+    for x in xs:
+        try:
+            out.append(make(x))
+        except OutOfRange:
+            bad += 1
+    if bad * 2 > len(xs):
+        raise ValueError(f"{key}: most rows out of range")
+    return out
+
+
 def _int(v, lo=None, hi=None, none=False):
     if hi is None:   # (unbounded fields: an id or a time; past 2**63 sqlite raised OverflowError mid-insert)
         hi = 2 ** 31 - 1
@@ -2072,13 +2293,15 @@ def _int(v, lo=None, hi=None, none=False):
         raise TypeError(f"expected a number, got {type(v).__name__}")
     v = int(v)
     if (lo is not None and v < lo) or (hi is not None and v > hi):
-        raise ValueError(f"{v} out of range")
+        raise OutOfRange(f"{v} out of range")
     return v
 
 
 def _num(v, lo=0.0, hi=1e7):
-    if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v or not lo <= v <= hi:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v:
         raise ValueError("bad number")
+    if not lo <= v <= hi:
+        raise OutOfRange("number out of range")
     return float(v)
 
 
@@ -2099,11 +2322,12 @@ def _rows(b: dict, key: str, n: int) -> list:
 
 
 def safe_text(s: str) -> str:
-    """control characters (C0 but newline, DEL, C1) and invisible ones (zero-width, direction overrides) out: what a player
+    """control characters (C0 but newline, DEL, C1) and invisible ones (zero-width, direction overrides) and half characters
+    (sqlite can't store one: the report got no answer; 2026-12-22, random input) out: what a player
     sent can't move a terminal's cursor, hide text or reverse it (2026-11-29, the security pass)"""
     return "".join(ch for ch in str(s) if ch == "\n" or not (ch < " " or "\x7f" <= ch <= "\x9f" or "\u200b" <= ch <= "\u200f"
                                                              or "\u202a" <= ch <= "\u202e" or "\u2066" <= ch <= "\u2069"
-                                                             or ch == "\ufeff"))
+                                                             or "\ud800" <= ch <= "\udfff" or ch == "\ufeff"))
 
 
 def _text(v, n):
@@ -2260,39 +2484,42 @@ def _validate(b: dict, now: int | None = None) -> tuple[str, dict]:
         xs = _rows(b, "week", 3)
         if len(xs) > MAX_WEEK_ROWS:
             raise ValueError("week: too many rows")
-        r["week"] = [(_int(x[0], 0, 60), _int(x[1], 0, 10 ** 11), _num(x[2], 0, 10 ** 4)) for x in xs]
+        r["week"] = [(_int(x[0], 0, 60), min(_int(x[1], 0, big), 10 ** 11), _num(x[2], 0, 10 ** 4)) for x in xs]
     # scans dated within the kept KEEP_SCANS_DAYS and no more than SCAN_AHEAD ahead (2026-11-29, the security pass: a
     # scan dated 2038 was never pruned, and moved "the newest day" the published prices come from). Ones outside are
     # left out, not refused: a companion that hasn't sent for weeks still gets its newer ones through
     t_lo, t_hi = now - KEEP_SCANS_DAYS * 86400, now + SCAN_AHEAD
-    for x in _rows(b, "scans", 4):
-        if house:
-            row = (house, _int(x[0], 0), _int(x[1], 1), _int(x[2], 1, big), _int(x[3], 0, big, none=True))
-            if t_lo <= row[1] <= t_hi:
-                r["scans"].append(row)
-    for x in _rows(b, "sales", 4):
+    if house:
+        # (a price of 0: a stack listed at less than a copper each, rounded down by the addon until 0.29.127)
+        r["scans"] = [row for row in _kept([x for x in _rows(b, "scans", 4) if x[2] != 0], "scans", lambda x: (
+            house, _int(x[0], 0), _int(x[1], 1), _int(x[2], 1, big), _int(x[3], 0, big, none=True)))
+            if t_lo <= row[1] <= t_hi]
+
+    def sale(x):
         if x[3] not in ("s", "e", "c"):
             raise ValueError("sales: result")
         unit = _int(x[2], 0, big) if x[2] is not None else -1
-        r["sales"].append((_int(x[0], 0), _int(x[1], 1), unit, x[3]))
-    for x in _rows(b, "quests", 4):
-        r["quests"].append((_int(x[0], 1), _int(x[1], 0, big, none=True), _int(x[2], 0, 10 ** 7, none=True),
-                            _int(x[3], 0, 100, none=True)))
-    for x in _rows(b, "kills", 2):
-        r["kills"].append((_int(x[0], 1), _int(x[1], 1, 10 ** 6)))
-    for x in _rows(b, "drops", 3):
-        r["drops"].append((_int(x[0], 1), _int(x[1], 1), _int(x[2], 1, 10 ** 7)))
-    for x in _rows(b, "rates", 6):
+        return _int(x[0], 0), _int(x[1], 1), unit, x[3]
+    r["sales"] = _kept(_rows(b, "sales", 4), "sales", sale)
+    r["quests"] = _kept(_rows(b, "quests", 4), "quests", lambda x: (
+        _int(x[0], 1), _int(x[1], 0, big, none=True), _int(x[2], 0, 10 ** 7, none=True), _int(x[3], 0, 100, none=True)))
+    r["kills"] = _kept(_rows(b, "kills", 2), "kills", lambda x: (_int(x[0], 1), _int(x[1], 1, 10 ** 6)))
+    r["drops"] = _kept(_rows(b, "drops", 3), "drops", lambda x: (_int(x[0], 1), _int(x[1], 1), _int(x[2], 1, 10 ** 7)))
+
+    def rate(x):
         if x[2] not in ("field", "dungeon"):
             raise ValueError("rates: kind")
-        r["rates"].append((_zone(x[0]), _int(x[1], 0, 100, none=True), x[2], _num(x[3], 0, 10 ** 5), _int(x[4], 0, big),
-                           _int(x[5], 0, big)))
-    for x in _rows(b, "nodes", 3):
-        r["nodes"].append((_zone(x[0]), _int(x[1], 1), _int(x[2], 1, 10 ** 7)))
+        return _zone(x[0]), _int(x[1], 0, 100, none=True), x[2], _num(x[3], 0, 10 ** 5), _int(x[4], 0, big), _int(x[5], 0, big)
+    for row in _kept(_rows(b, "rates", 6), "rates", rate):
+        # (no level known: left out. The table can't hold one, so the whole upload failed, every hour: until 0.29.127 the
+        # companion knew levels only from another addon, and 3 of the 4 newest installs shared nothing; 2026-12-23)
+        if row[1] is not None:
+            r["rates"].append(row)
+    r["nodes"] = _kept(_rows(b, "nodes", 3), "nodes", lambda x: (_zone(x[0]), _int(x[1], 1), _int(x[2], 1, 10 ** 7)))
     for x in _rows(b, "errors", 3):
         if x[1] is not None and not isinstance(x[1], str):   # (a version: text, not a nested object turned into text)
             raise ValueError("errors: version")
-        r["errors"].append((_str(x[0], 500), (x[1] or "")[:20], _int(x[2], 1, 10 ** 7)))
+        r["errors"].append((safe_text(_str(x[0], 500)) or "?", safe_text(x[1] or "")[:20], min(_int(x[2], 1), 10 ** 7)))
     # kill pace (2026-11-28): class, 5-level band, kills, mean and median seconds a kill (wowgold.killpace)
     for x in _rows(b, "pace", 5):
         if x[0] not in CLASSES:
@@ -2338,7 +2565,16 @@ def prune(con, now: int | None = None) -> None:
     """Scans after KEEP_SCANS_DAYS, upload and error logs after KEEP_LOG_DAYS: the server keeps no more than it needs."""
     now = int(now or time.time())
     con.execute("DELETE FROM scans WHERE t < ?", (now - KEEP_SCANS_DAYS * 86400,))
-    con.execute("DELETE FROM uploads WHERE t < ?", (now - KEEP_LOG_DAYS * 86400,))
+    log_from = log_starts(now) * 86400   # (the days that go are added to the install's count: days_shared)
+    con.execute("UPDATE installs SET old_days = COALESCE(old_days, 0) + (SELECT COUNT(DISTINCT t / 86400) FROM uploads u "
+                "WHERE u.install = installs.install AND u.t < ?) WHERE install IN (SELECT install FROM uploads WHERE t < ?)",
+                (log_from, log_from))
+    con.execute("DELETE FROM uploads WHERE t < ?", (log_from,))
+    # (the day's marks of who fetched the feed or downloaded a file: they went with the next day's first, so a quiet day
+    # kept them; 2026-12-22)
+    con.execute("DELETE FROM feed_seen WHERE day < ?", (now // 86400,))
+    con.execute("DELETE FROM dl_seen WHERE day < ?", (now // 86400,))
+    con.execute("DELETE FROM upload_ids WHERE t < ?", (now - KEEP_UPLOAD_IDS_DAYS * 86400,))
     con.execute("DELETE FROM errors WHERE t < ?", (now - KEEP_LOG_DAYS * 86400,))
     con.execute("DELETE FROM slow WHERE t < ?", (now - KEEP_LOG_DAYS * 86400,))
     con.execute("DELETE FROM reports WHERE received < ?", (now - KEEP_REPORT_DAYS * 86400,))
@@ -2347,8 +2583,8 @@ def prune(con, now: int | None = None) -> None:
     con.execute("DELETE FROM week WHERE t < ?", (now - KEEP_BOARD_DAYS * 86400,))
     con.execute("DELETE FROM history WHERE day < ?", (now // 86400 - KEEP_HISTORY_DAYS,))
     con.execute("DELETE FROM ranked_days WHERE day < ?", (now // 86400 - RANKED_KEEP_DAYS,))
-    con.execute("DELETE FROM hoard_finds WHERE NOT EXISTS (SELECT 1 FROM board b WHERE b.install = hoard_finds.install "
-                "AND b.cid = hoard_finds.cid)")
+    for t in ("hoard_finds", "hoard_late"):
+        con.execute(f"DELETE FROM {t} WHERE NOT EXISTS (SELECT 1 FROM board b WHERE b.install = {t}.install AND b.cid = {t}.cid)")
     con.execute("DELETE FROM ranked_settled WHERE day < ?", (now // 86400 - RANKED_KEEP_DAYS,))
     con.execute("DELETE FROM ranked_bands WHERE day < ?", (now // 86400 - RANKED_KEEP_DAYS,))
     con.execute("DELETE FROM ranked_matches WHERE day < ?", (now // 86400 - KEEP_HISTORY_DAYS,))
@@ -2373,18 +2609,55 @@ def forget_gone(con, now: int) -> int:
                 (now - KEEP_GONE_DAYS * 86400,))
     n = con.execute("SELECT COUNT(*) FROM temp.gone").fetchone()[0]
     if n:
-        tables = [t for (t,) in con.execute("SELECT name FROM main.sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
-        for t in tables:
-            if t in ("installs", *KEEP_GONE_SPARE):
-                continue
-            cols = {r[1] for r in con.execute(f"PRAGMA main.table_info({t})")}
-            if "install" in cols:
-                con.execute(f"DELETE FROM main.{t} WHERE install IN (SELECT install FROM temp.gone)")
-        con.execute("DELETE FROM names WHERE owner IN (SELECT install FROM temp.gone)")
-        con.execute("DELETE FROM installs WHERE install IN (SELECT install FROM temp.gone)")
-        dash.forget_empty(con)
+        wipe_gone(con)
     con.execute("DROP TABLE temp.gone")
     return n
+
+
+def wipe_gone(con) -> dict:
+    """everything the server holds of the installs in temp.gone: {table: rows deleted}. A leaderboard name another PC of
+    the account still shows goes to that PC, as it was decided"""
+    out = {}
+    gone = "(SELECT install FROM temp.gone)"
+    ids = {i for (i,) in con.execute("SELECT install FROM temp.gone")}
+    dash.pass_names(con, ids)
+    # (the admin page's log keeps what was done, not to which name or id; a blocked one's id stays, as its block does)
+    for (n,) in con.execute(f"SELECT name FROM names WHERE owner IN {gone}").fetchall():
+        con.execute("UPDATE admin_log SET detail='(deleted)' WHERE action='name' AND substr(detail, 1, ?) = ? COLLATE NOCASE",
+                    (len(n) + 2, n + ": "))
+    con.execute(f"UPDATE admin_log SET detail='(deleted)' WHERE action IN ('block', 'unblock') AND substr(detail, 1, 8) IN "
+                f"(SELECT substr(install, 1, 8) FROM temp.gone WHERE install NOT IN (SELECT install FROM blocked))")
+    admins = dash.admin_installs(con)
+    if ids & set(admins):   # (else whoever registered that id next would be the author)
+        con.execute("UPDATE meta SET v=? WHERE k=?", (json.dumps([i for i in admins if i not in ids]), dash.ADMINS_KEY))
+
+    def rid(t, where):
+        n = con.execute(f"DELETE FROM main.{t} WHERE {where} IN {gone}").rowcount
+        if n:
+            out[t] = n
+    for (t,) in con.execute("SELECT name FROM main.sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").fetchall():
+        if t not in ("installs", *KEEP_GONE_SPARE) and "install" in {r[1] for r in con.execute(f"PRAGMA main.table_info({t})")}:
+            rid(t, "install")
+    rid("names", "owner")
+    # (one linked lately goes with its PC, as in dash.remove_pc; an older one is the account's, its PC no longer named)
+    con.execute(f"DELETE FROM account_bnet WHERE install IN {gone} AND linked >= ?", (int(time.time()) - dash.JOINS_DAYS * 86400,))
+    con.execute(f"UPDATE account_bnet SET install='' WHERE install IN {gone}")
+    # (a block covers the family of the install blocked, and its id stays: what's left of the family is called by it)
+    for i, f in con.execute(f"SELECT install, COALESCE(family, install) FROM installs WHERE install IN {gone} AND install IN "
+                            "(SELECT install FROM blocked)").fetchall():
+        con.execute(f"UPDATE installs SET family=? WHERE COALESCE(family, install)=? AND install NOT IN {gone}", (i, f))
+    # (a family is called by its first install's id: the oldest left gives it its own)
+    for (f,) in con.execute(f"SELECT DISTINCT family FROM installs WHERE family IN {gone} AND install NOT IN {gone} "
+                            "AND family NOT IN (SELECT install FROM blocked)").fetchall():
+        con.execute(f"UPDATE installs SET family = (SELECT install FROM installs WHERE family=? AND install NOT IN {gone} "
+                    "ORDER BY first, install LIMIT 1) WHERE family=?", (f, f))
+    rid("installs", "install")
+    n = con.execute("SELECT COUNT(*) FROM accounts").fetchone()[0]
+    dash.forget_empty(con)
+    n -= con.execute("SELECT COUNT(*) FROM accounts").fetchone()[0]
+    if n:
+        out["accounts"] = n
+    return out
 
 
 def too_many_new(c, ip_h: str, now: int) -> bool:
@@ -2546,8 +2819,9 @@ def put_prices(pub: Path, region: str, body: bytes, now: int | None = None, forc
 _PRICES_CACHE: dict = {}   # region -> (file key, bytes, ETag): read once per upload, not per request (2026-11-26 review)
 
 
-def get_prices(pub: Path, region: str, now: float | None = None) -> bytes | None:
-    """the price feed's bytes, or None (none, or past PRICES_MAX_AGE: deleted)"""
+def get_prices(pub: Path, region: str, now: float | None = None) -> tuple[bytes, str] | None:
+    """(the price feed's bytes, their ETag), or None (none, or past PRICES_MAX_AGE: deleted). Together (2026-12-22, the
+    review): the tag asked for afterwards could be a newer feed's, and a companion then kept the old one an hour more"""
     p = pub / f"prices-{region}.json.gz"
     if region not in REGIONS or not p.is_file():
         return None
@@ -2562,17 +2836,44 @@ def get_prices(pub: Path, region: str, now: float | None = None) -> bytes | None
         body = p.read_bytes()
         got = _PRICES_CACHE[region] = ((mt, st.st_size, st.st_mtime_ns, st.st_ino), body,
                                        '"' + hashlib.sha256(body).hexdigest()[:32] + '"')
-    return got[1]
-
-
-def prices_etag(region: str) -> str:
-    """the feed get_prices last served for region, as an ETag ("" when none)"""
-    got = _PRICES_CACHE.get(region)
-    return got[2] if got else ""
+    return got[1], got[2]
 
 
 class _Busy(Exception):
     """no slot free in SLOT_WAIT, or the body didn't come in BODY_SECS: the request gets 503"""
+
+
+class Bodies:
+    """the requests whose bodies are being read or worked on. who: (the address's keyed hash, as the other limits, "" with
+    no key: not limited; whether the request has a registered install's token). MAX_OPEN_PER_IP and MAX_READING_PER_IP
+    each, and in all MAX_READING bytes with a token, MAX_READING_NEW without. 2026-12-22, the review: a body was read
+    while holding one of MAX_CONNECTIONS, so 32 stalled uploads kept everyone out; now it's read first, however slowly.
+    And with one allowance for all, 13 of them without any install filled it for everyone"""
+
+    def __init__(self):
+        self.lock, self.open, self.bytes = threading.Lock(), {}, {}   # (bytes: by who, and by token or not)
+
+    def enter(self, who: tuple[str, bool]) -> bool:
+        with self.lock:
+            if who[0] and self.open.get(who, 0) >= MAX_OPEN_PER_IP:
+                return False
+            self.open[who] = self.open.get(who, 0) + 1
+            return True
+
+    def add(self, who: tuple[str, bool], n: int) -> bool:
+        with self.lock:
+            mine, every = self.bytes.get(who, 0) + n, self.bytes.get(who[1], 0) + n
+            if every > (MAX_READING if who[1] else MAX_READING_NEW) or (who[0] and mine > MAX_READING_PER_IP):
+                return False
+            self.bytes[who], self.bytes[who[1]] = mine, every
+            return True
+
+    def leave(self, who: tuple[str, bool], n: int) -> None:
+        with self.lock:
+            for d, k, less in ((self.bytes, who, n), (self.bytes, who[1], n), (self.open, who, 1)):
+                d[k] = d.get(k, 0) - less
+                if not d[k]:
+                    del d[k]
 
 
 class Bnet:
@@ -2632,6 +2933,7 @@ PAGE_HEADERS = {"Content-Security-Policy": "default-src 'none'; style-src 'unsaf
 def handler(store: Store, pub: Path, behind_proxy: bool = False, admin_key: str = "", webhook: str = "",
             bnet: "Bnet | None" = None):
     slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+    bodies = Bodies()
     discord = DiscordQueue(webhook) if webhook else None
     # (the site only, live; its local preview only on a local run: 2026-12-02, the security review)
     origins = BOARD_ORIGINS[:1] if behind_proxy else BOARD_ORIGINS
@@ -2657,9 +2959,16 @@ def handler(store: Store, pub: Path, behind_proxy: bool = False, admin_key: str 
             self.end_headers()
             self.wfile.write(body)
 
-        def _read(self, n: int) -> bytes:
+        def _read(self, n: int, author: bool = False) -> bytes:
             """the body, all n bytes within BODY_SECS (2026-11-29, the security pass: the socket's timeout is per read,
-            so a client sending a byte every few seconds held its slot as long as it liked)"""
+            so a client sending a byte every few seconds held its slot as long as it liked). Counted in bodies until the
+            request ends (do_POST), but for the author's price feed, whose key was checked; the bytes of one as small as
+            a login aren't, so a full allowance keeps no one from logging in"""
+            if n and not author:
+                who = (store.ip_hash(self._ip()), store.known(self.headers.get("X-Install", ""), self.headers.get("X-Token", "")))
+                if not bodies.enter(who):
+                    raise _Busy()
+                self._who = who
             deadline, parts, got = time.monotonic() + BODY_SECS, [], 0
             while got < n:
                 if time.monotonic() > deadline:
@@ -2670,6 +2979,10 @@ def handler(store: Store, pub: Path, behind_proxy: bool = False, admin_key: str 
                     raise _Busy() from None
                 if not chunk:   # (the client stopped short: what came is refused as malformed)
                     break
+                if n > MAX_LOGIN and not author:
+                    if not bodies.add(self._who, len(chunk)):
+                        raise _Busy()
+                    self._held += len(chunk)
                 parts.append(chunk)
                 got += len(chunk)
             return b"".join(parts)
@@ -2681,11 +2994,15 @@ def handler(store: Store, pub: Path, behind_proxy: bool = False, admin_key: str 
         def do_POST(self):
             # (a database that stays locked past BUSY_MS, or any sqlite failure: 503 and the request ends, rather than
             # an unhandled error with no answer; Store rolled back already; 2026-11-29, the security pass)
+            self._who, self._held = None, 0
             try:
                 return self._post()
             except (sqlite3.Error, _Busy):
                 self.close_connection = True
                 return self._send(503, b'{"error":"busy: try later"}')
+            finally:
+                if self._who is not None:
+                    bodies.leave(self._who, self._held)
 
         def do_GET(self):
             try:
@@ -2781,7 +3098,7 @@ def handler(store: Store, pub: Path, behind_proxy: bool = False, admin_key: str 
                     return self._send(413, b'{"error":"too big"}')
                 where, _, query = self.path[len("/v1/prices/"):].partition("?")
                 with slot():
-                    status, ans = put_prices(pub, where, self._read(n), force=query == "force=1")
+                    status, ans = put_prices(pub, where, self._read(n, author=True), force=query == "force=1")
                 return self._send(status, json.dumps(ans).encode())
             if self.path == "/v1/report":
                 try:
@@ -2790,9 +3107,10 @@ def handler(store: Store, pub: Path, behind_proxy: bool = False, admin_key: str 
                     return self._send(411, b'{"error":"Content-Length needed"}')
                 if n < 0 or n > MAX_REPORT:
                     return self._send(413, b'{"error":"too big"}')
+                body = self._read(n)   # (before the slot: Bodies)
                 with slot():
                     status, ans, new = store.report(self.headers.get("X-Install", ""), self.headers.get("X-Token", ""),
-                                                    self._read(n), ip=self._ip())
+                                                    body, ip=self._ip())
                 if new and discord:
                     discord.add(new)
                 return self._send(status, json.dumps(ans).encode())
@@ -2803,9 +3121,9 @@ def handler(store: Store, pub: Path, behind_proxy: bool = False, admin_key: str 
                     return self._send(411, b'{"error":"Content-Length needed"}')
                 if n < 0 or n > MAX_BOARD:
                     return self._send(413, b'{"error":"too big"}')
+                body = self._read(n)
                 with slot():
-                    status, ans = store.board_post(self.headers.get("X-Install", ""), self.headers.get("X-Token", ""),
-                                                   self._read(n))
+                    status, ans = store.board_post(self.headers.get("X-Install", ""), self.headers.get("X-Token", ""), body)
                 return self._send(status, json.dumps(ans).encode())
             if self.path != "/v1/upload":
                 return self._send(404, b'{"error":"not found"}')
@@ -2815,10 +3133,10 @@ def handler(store: Store, pub: Path, behind_proxy: bool = False, admin_key: str 
                 return self._send(411, b'{"error":"Content-Length needed"}')
             if n < 0 or n > MAX_BODY:
                 return self._send(413, b'{"error":"too big"}')
+            body = self._read(n)
             with slot():   # at most MAX_CONNECTIONS uploads at once
-                status, ans = store.accept(self.headers.get("X-Install", ""), self.headers.get("X-Token", ""), self._read(n),
-                                           ip=client_ip(self.client_address[0] if self.client_address else "",
-                                                        _forwarded(self.headers), behind_proxy))
+                status, ans = store.accept(self.headers.get("X-Install", ""), self.headers.get("X-Token", ""), body,
+                                           ip=self._ip(), upload_id=self.headers.get("X-Upload-Id", ""))
             self._send(status, json.dumps(ans).encode())
 
         def _account_post(self):
@@ -2971,6 +3289,23 @@ def handler(store: Store, pub: Path, behind_proxy: bool = False, admin_key: str 
                     return self._send(400, b'{"error":"region: us, eu, kr or tw"}', headers=cors)
                 with slot():
                     return self._send(200, store.boards_json(region), headers=cors)
+            if self.path.split("?", 1)[0] == "/v1/region-prices" and os.environ.get(PUBLIC_PRICES_ENV) == "1":
+                import urllib.parse
+                q = urllib.parse.parse_qs(self.path.partition("?")[2])
+                region = (q.get("region") or [""])[0]
+                origin = self.headers.get("Origin", "")
+                cors = {"Access-Control-Allow-Origin": origin if origin in origins else origins[0], "Vary": "Origin, Accept-Encoding"}
+                if region not in REGIONS:
+                    return self._send(400, b'{"error":"region: us, eu, kr or tw"}', headers=cors)
+                with slot():
+                    body = region_prices_json(pub, region)
+                    if body is None:
+                        return self._send(404, b'{"error":"no recent prices"}', headers=cors)
+                    cors["Cache-Control"] = "public, max-age=600"
+                    if "gzip" in self.headers.get("Accept-Encoding", ""):
+                        body = gzip.compress(body, 6)
+                        cors["Content-Encoding"] = "gzip"
+                    return self._send(200, body, headers=cors)
             if self.path.split("?", 1)[0] == "/v1/hoard":   # the Hoard's first finds, read by goldfang.gg (2026-12-10)
                 import urllib.parse
                 q = urllib.parse.parse_qs(self.path.partition("?")[2])
@@ -2999,16 +3334,16 @@ def handler(store: Store, pub: Path, behind_proxy: bool = False, admin_key: str 
                     return self._send(403, b'{"error":"for Goldfang installs: register first"}')
                 with slot():   # (at most MAX_CONNECTIONS at once)
                     region = self.path[len("/v1/prices/"):-len(".json.gz")]
-                    body = get_prices(pub, region)
-                    if body is None:
+                    got = get_prices(pub, region)
+                    if got is None:
                         return self._send(404, b'{"error":"no price feed"}')
                     store.feed_fetched(self.headers.get("X-Install", ""))
                     # (2026-12-19, the owner's traffic projection: 2.7 MB a download; a companion holding this feed
                     # already gets 304 and no body)
-                    tag = prices_etag(region)
-                    if tag and self.headers.get("If-None-Match", "") == tag:
+                    body, tag = got
+                    if self.headers.get("If-None-Match", "") == tag:
                         return self._send(304, b"", headers={"ETag": tag})
-                    return self._send(200, body, "application/gzip", headers={"ETag": tag} if tag else None)
+                    return self._send(200, body, "application/gzip", headers={"ETag": tag})
             if self.path.startswith("/v1/dl/"):
                 return self._download(count=True)
             if self.path.startswith("/v1/data/") and self.path.endswith(".json.gz"):
@@ -3097,12 +3432,16 @@ def main(argv=None) -> int:
                     "families out of everything shared, and exit")
     ap.add_argument("--unblock", nargs="+", metavar="ID", help="let these installs back in, and exit")
     ap.add_argument("--why", default="", help="with --block: a note of why")
+    ap.add_argument("--forget", metavar="ID", help="a player asked: show everything the server holds of this install (first "
+                    "6+ characters of the id), and delete it with --yes")
+    ap.add_argument("--forget-account", metavar="ID", help="the same for every PC in this install's account")
+    ap.add_argument("--yes", action="store_true", help="with --forget or --forget-account: really delete. It can't be undone")
     a = ap.parse_args(argv)
     # the address hash's key (2026-11-29, the security pass): serving, the server won't start without it, because it
     # would run with the per-address limits on new installs and reports switched off (and those limits are part of what
     # keeps a burst of fake installs out of the published numbers). The listings, publish and backup don't need it
     serving = not (a.reports or a.errors or a.publish or a.backup or a.names or a.approve or a.reject or a.trust or a.admin
-                   or a.block or a.unblock or a.slow is not None or a.feed or a.downloads)
+                   or a.block or a.unblock or a.slow is not None or a.feed or a.downloads or a.forget or a.forget_account)
     secret = ip_secret_from_env() if serving else None
     if serving and not secret:
         import sys
@@ -3139,6 +3478,22 @@ def main(argv=None) -> int:
         got = store.add_admin(a.admin)
         print(f"admin: {got[:8]}" if got else "no single install starts with that")
         return 0 if got else 1
+    if a.forget or a.forget_account:   # (2026-12-22: a player's request, PRIVACY.md)
+        got = store.forget(a.forget or a.forget_account, account=bool(a.forget_account), really=a.yes)
+        if not got:
+            print("no single install starts with that")
+            return 1
+        if got.get("own"):
+            print("that's one of your own installs, which open the admin page: not deleted")
+            return 1
+        print(("Deleted" if a.yes else "Would delete") + f" {len(got['installs'])} install{'s' if len(got['installs']) > 1 else ''}: "
+              + ", ".join(i[:8] for i in got["installs"]))
+        for t, n in sorted(got["rows"].items()):
+            print(f"  {n:7d}  {t}")
+        print("The published files leave it out from the next hourly publish. The nightly backups still hold it for up to 8 "
+              "days, and reports posted to the Discord channel are deleted there by hand."
+              if a.yes else "Nothing was changed. Check the id with the player, then run it again with --yes.")
+        return 0
     if a.block or a.unblock:   # (2026-12-01: an install whose numbers look made up)
         for i in store.block(a.block or [], a.why, on=True):
             print(f"blocked: {i[:8]} (and its family)")

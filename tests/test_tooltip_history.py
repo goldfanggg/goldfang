@@ -42,8 +42,8 @@ def loaded(text):
 
 def test_prices_lua_carries_the_low_and_high_as_percents_of_the_price():
     text = W.render_prices_lua(PRICES, TRENDS, at=1794700000, lohi=LOHI)
-    assert "2772=2600,2700,2500,40,300,2550,-0.12,,85,119" in text      # 22s and 31s at 26s; no expires flag
-    assert "2589=50,52,50,900,2000,49,,,90,112" in text                 # a 1% trend isn't written: steady
+    assert "2772=2600,2700,2500,40,300,2550,-.12,,85,119" in text      # 22s and 31s at 26s; no expires flag
+    assert "2589=50,52,50,900,2e3,49,,,90,112" in text                 # a 1% trend isn't written: steady
     assert "4306=900,950,880,30,80,890\\n" in text                       # no history: the string ends as before
 
 

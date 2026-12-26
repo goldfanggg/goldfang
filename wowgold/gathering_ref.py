@@ -20,6 +20,9 @@ MINING_NODES = {
     "Small Thorium Vein": [10620, 12365, 7910, 12361, 12799],  # Thorium Ore, Dense Stone, gems
     "Rich Thorium Vein": [10620, 12365, 12361, 12799, 12800],
     "Dark Iron Deposit": [11370],                           # Dark Iron Ore (Blackrock Depths / Burning Steppes)
+    # Forever's own, in Mount Hyjal (2026-12-22): its ore only. Whether Fel Crystal (48g) and Torbernite come from it, and
+    # how often, isn't known, so they aren't counted
+    "Heavy Thorium Vein": [248815],
 }
 
 # the skill each gathering node needs (Classic's; 2026-11-17, the profession guide): ("M" mining | "H" herbalism, skill)
@@ -34,6 +37,8 @@ GATHER_NODES = {
     "Arthas' Tears": ("H", 220), "Sungrass": ("H", 230), "Blindweed": ("H", 235), "Ghost Mushroom": ("H", 245),
     "Gromsblood": ("H", 250), "Golden Sansam": ("H", 260), "Dreamfoil": ("H", 270), "Mountain Silversage": ("H", 280),
     "Plaguebloom": ("H", 285), "Icecap": ("H", 290), "Black Lotus": ("H", 300),
+    # Forever's own, in Mount Hyjal (2026-12-22): the game's data has the vein and Demonsage; Marefoil's skill is Demonsage's
+    "Heavy Thorium Vein": ("M", 300), "Demonsage": ("H", 300), "Marefoil": ("H", 300),
 }
 
 # Classic open-world zones where each node is common (Horde-reachable, roughly by level)
@@ -51,22 +56,53 @@ MINING_ZONES = {
     "Small Thorium Vein": ["Un'Goro Crater", "Burning Steppes", "Felwood", "Western Plaguelands", "Winterspring", "Silithus"],
     "Rich Thorium Vein": ["Eastern Plaguelands", "Winterspring", "Silithus", "Burning Steppes"],
     "Dark Iron Deposit": ["Burning Steppes", "Searing Gorge (Blackrock Mountain)"],
+    "Heavy Thorium Vein": ["Mount Hyjal"],
 }
 
 
-HERB_YIELD = 1.6     # herbs a node, about (Classic gives 1 to 3)
+HERB_YIELD = 1.6     # herbs a node, about (Classic gives 1 to 3), before Forever's doubling
+# Forever's hotfix of 2026-12-17: "The average number of herbs harvested per node has been increased by 100%. This does not
+# apply to scarce resources or special resources that are specific to a zone or quest." Blizzard didn't name the ones left
+# out. Taken as these (the owner's auction house, the median listed 12-16 December against 19-22: most herbs 1.5 to 3 times
+# as many at 0.3 to 0.5 of the price; Demonsage x1.02 at 1.15 of the price, Marefoil x1.05 at 1.36, Black Lotus x1.07,
+# Grave Moss x0.71 at 0.79, Stranglekelp x0.92 at 0.86). Wintersbite (one zone; x1.19 at 0.58) could be either: left out,
+# the lower figure
+HERB_TIMES = 2.0
+HERBS_NOT_DOUBLED = frozenset(("Black Lotus", "Demonsage", "Marefoil", "Grave Moss", "Stranglekelp", "Wintersbite"))
+# the same day: these "have a 1-3% chance to also contain 1 bonus Black Lotus"
+BLACK_LOTUS, LOTUS_CHANCE = 13468, 0.02
+LOTUS_NODES = frozenset(("Gromsblood", "Golden Sansam", "Dreamfoil", "Mountain Silversage", "Plaguebloom", "Icecap",
+                         "Black Lotus", "Demonsage", "Marefoil"))
+
+
+def herb_times(node: str) -> float:
+    """how many times Classic's herbs a node gives on Forever (HERB_TIMES, the scarce ones 1)"""
+    return 1.0 if node in HERBS_NOT_DOUBLED else HERB_TIMES
+
+
+def herb_value(node: str, price: dict) -> float:
+    """copper a herb node brings at these prices after the auction house's cut: its own herb, and the chance of a Black
+    Lotus with it (the addon's Gold.lua NodeValue does the same)"""
+    from .analytics import AH_CUT
+
+    def worth(i):
+        p = price.get(i)
+        return p if p and p == p else 0.0
+    ids = HERB_NODES.get(node)
+    if not ids:
+        return 0.0
+    v = worth(ids[0]) * HERB_YIELD * herb_times(node)
+    if node in LOTUS_NODES:
+        v += worth(BLACK_LOTUS) * LOTUS_CHANCE
+    return v * (1 - AH_CUT)
 
 
 def node_gph(con, names: list) -> dict:
     """{node: copper an hour gathering it at a route's pace (advisor.NODES_PER_HOUR_DEDICATED)}: ores by the advisor's yields, herbs by the herb's own
-    auction price at HERB_YIELD a node, after the auction house's cut (2026-11-24, the owner: "add gathering to the farm
+    auction price (herb_value), after the auction house's cut (2026-11-24, the owner: "add gathering to the farm
     stops")."""
     from . import advisor as AD
-    from .analytics import AH_CUT
     price, _, _, _ = AD._price_maps(con)
-    by_name = {}
-    for iid, nm in con.execute("SELECT item_id, name FROM items WHERE name IS NOT NULL"):
-        by_name.setdefault(nm, iid)
     out = {}
     kinds = node_skills()
     for n in names:
@@ -74,9 +110,7 @@ def node_gph(con, names: list) -> dict:
         if prof == "M":
             v = AD.node_value(n, price)
         else:
-            iid = by_name.get(n)
-            p = price.get(iid) if iid else None
-            v = (p or 0) * HERB_YIELD * (1 - AH_CUT) if p == p else 0
+            v = herb_value(n, price)
         if v and v > 0:
             out[n] = v * AD.NODES_PER_HOUR_DEDICATED
     return out
@@ -91,6 +125,7 @@ HERB_NODES = {
     "Firebloom": [4625], "Purple Lotus": [8831, 8153], "Arthas' Tears": [8836], "Sungrass": [8838], "Blindweed": [8839],
     "Ghost Mushroom": [8845], "Gromsblood": [8846], "Golden Sansam": [13464], "Dreamfoil": [13463],
     "Mountain Silversage": [13465], "Plaguebloom": [13466], "Icecap": [13467], "Black Lotus": [13468],
+    "Demonsage": [248821], "Marefoil": [248823],   # (Mount Hyjal's)
 }
 SKILL_LINES = {182: "H", 186: "M"}   # Forever's skill lines in its node data: Herbalism, Mining
 
@@ -99,13 +134,23 @@ def node_skills(T: dict | None = None) -> dict:
     """{node: ("M" or "H", skill)}: the one place a gathering node's skill comes from (2026-12-01, the owner: "shouldn't
     things like that always pull from the same source?" The plan guessed herbs from their item level and listed
     Briarthorn, 70, at Herbalism 61, while the tooltip had it right). Forever's own figure, from the game's data
-    (T["NodeSkills"]: {node: [skill line, skill]}), where it has one; else Classic's (GATHER_NODES)."""
+    (T["NodeSkills"]: {node: [skill line, skill]}, or one of those a language: {"enUS": {node: ...}, ...}, which none of
+    was read until 2026-12-22, so Forever's own nodes were missing), where it has one; else Classic's (GATHER_NODES)."""
     out = dict(GATHER_NODES)
-    for name, v in ((T or {}).get("NodeSkills") or {}).items():
+    own = (T or {}).get("NodeSkills") or {}
+    if isinstance(own.get("enUS"), dict):
+        own = own["enUS"]
+    for name, v in own.items():
         if isinstance(v, (list, tuple)) and len(v) == 2 and isinstance(v[1], int):
             prof = SKILL_LINES.get(v[0]) or (GATHER_NODES.get(name) or ("M" if name in MINING_NODES else "H",))[0]
             out[name] = (prof, v[1])
     return out
+
+
+def has_yield(node: str) -> bool:
+    """whether we know what a node gives. The game's data also lists quest veins and the "Ooze Covered" copies: spots
+    without a price, left out of the addon's nodes"""
+    return node in MINING_NODES or node in HERB_NODES
 
 
 def herb_skills(T: dict | None = None) -> dict:

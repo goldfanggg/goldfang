@@ -77,7 +77,7 @@ def test_a_post_needs_a_registered_install_and_a_good_body(tmp_path):
     assert _post(st, "inst1", tok, [_row("NOTHEX")])[0] == 400
     assert _post(st, "inst1", tok, [_row(CID, level=61)])[0] == 400
     assert _post(st, "inst1", tok, [_row(CID, region="xx")])[0] == 400
-    assert st.board_post("inst1", tok, b"{" * 20_000)[0] == 413
+    assert st.board_post("inst1", tok, b"{" * 40_000)[0] == 413
     assert st.board_post("inst1", tok, b"[[[[")[0] == 400
     # (each post is in the upload log, as a board post: it doesn't use up the share uploads' daily allowance)
     assert st.con.execute("SELECT COUNT(*) FROM uploads WHERE install='inst1' AND kind='board'").fetchone()[0] == 1
@@ -457,3 +457,105 @@ def test_your_week_in_the_companion_counts_this_pc_with_sharing_off_and_compares
     assert W.your_week(empty, {}, now=NOW) is None
     W.write_your_week(tmp_path, con, {})
     assert '"quests": 1' in (tmp_path / "work" / "your_week.json").read_text(encoding="utf-8")
+
+
+def test_your_name_comes_with_you_to_a_new_pc(tmp_path):
+    """2026-12-22, the review: after a move the new PC's name was "someone else's" and its row "A player", with the old
+    PC's row beside it for a week"""
+    st = Store(tmp_path / "s.sqlite")
+    t1 = _reg(st, "oldpc1")
+    t2 = st.register("newpc1", now=NOW)[1]["token"]
+    t3 = st.register("otherpc1", now=NOW)[1]["token"]
+    st.con.execute("UPDATE installs SET first = ?", (NOW - 9 * 86400,))
+    st.con.execute("INSERT INTO uploads (install, t, bytes, region) SELECT install, first, 0, NULL FROM installs")
+    st.con.execute("INSERT INTO uploads (install, t, bytes, region) SELECT install, first + 86400, 0, NULL FROM installs")
+    st.con.commit()
+
+    def post(inst, tok, cid, at, name="Tarn Ash"):
+        return _post(st, inst, tok, [_row(cid, name=name)], now=at)[1]["names"][name]
+    shown = lambda: [r["name"] for r in st.boards("us", now=NOW + 900)["boards"]["earned"]["all"]]   # noqa: E731
+    assert post("oldpc1", t1, "1" * 16, NOW) == "pending"
+    st.review_names(["Tarn Ash"], "ok")
+    code = st.move_start("oldpc1", t1, now=NOW)[1]["code"]
+    assert st.move_join("newpc1", t2, json.dumps({"code": code}).encode(), now=NOW)[1]["joined"]
+    assert post("newpc1", t2, "2" * 16, NOW + 60) == "ok"
+    assert shown() == ["Tarn Ash"]                                       # (once, by its name)
+    assert post("oldpc1", t1, "1" * 16, NOW + 120) == "ok" and shown() == ["Tarn Ash"]   # (both PCs in use)
+    # the old PC taken out of the account (sold), both PCs in it for JOINS_DAYS: the name stays with the account, and isn't
+    # the old PC's any more
+    st.con.execute("UPDATE account_installs SET linked = ?", (NOW - 31 * 86400,))
+    st.con.commit()
+    sess = st.login(json.dumps({"code": st.login_start("newpc1", t2, now=NOW + 180)[1]["code"]}).encode(), now=NOW + 180)[1]
+    assert st.remove_pc("Bearer " + sess["session"], b'{"pc": "oldpc1"}', now=NOW + 180)[0] == 200
+    assert post("newpc1", t2, "2" * 16, NOW + 240) == "ok"
+    assert post("oldpc1", t1, "1" * 16, NOW + 300) == "taken"
+    # another account's PC still can't use it
+    assert post("otherpc1", t3, "3" * 16, NOW + 360) == "taken"
+
+
+def test_a_new_pc_not_counted_yet_doesnt_hide_the_old_ones_row(tmp_path):
+    """2026-12-22, the second review: the newest of an account's two rows was chosen before the new PC's was left out, so
+    moving took the player off the boards until it had shared on two days"""
+    st = Store(tmp_path / "s.sqlite")
+    t1 = st.register("oldpc1", now=NOW - 9 * 86400)[1]["token"]
+    _age(st, 0)
+    st.con.execute("INSERT INTO uploads (install, t, bytes, region) VALUES ('oldpc1', ?, 0, NULL)", (NOW - 5 * 86400,))
+    _post(st, "oldpc1", t1, [_row("1" * 16, name="Tarn Ash", earned=100_000)], now=NOW)
+    st.review_names(["Tarn Ash"], "ok")
+    t2 = st.register("newpc1", now=NOW)[1]["token"]                      # (made today)
+    code = st.move_start("oldpc1", t1, now=NOW)[1]["code"]
+    st.move_join("newpc1", t2, json.dumps({"code": code}).encode(), now=NOW)
+    shown = lambda at: [(r["name"], r["value"]) for r in st.boards("us", now=at)["boards"]["earned"]["all"]]   # noqa: E731
+    _post(st, "newpc1", t2, [_row("2" * 16, name="Tarn Ash", earned=150_000)], now=NOW + 60)
+    assert shown(NOW + 90) == [("Tarn Ash", 100_000)]
+    for d in (1, 2):
+        _post(st, "newpc1", t2, [_row("2" * 16, name="Tarn Ash", earned=150_000)], now=NOW + d * 86400)
+    assert shown(NOW + 2 * 86400 + 60) == [("Tarn Ash", 150_000)]        # (counted by now: the newest)
+    # both made on one network the same day: one of them counts, and the other once the first one's row is gone
+    st.con.execute("UPDATE installs SET family='oldpc1'")
+    st.con.commit()
+    assert shown(NOW + 2 * 86400 + 60) == [("Tarn Ash", 100_000)]
+    assert shown(NOW + 9 * 86400) == [("Tarn Ash", 150_000)]
+
+
+def test_a_pc_that_joined_cant_take_your_name_with_it(tmp_path):
+    """2026-12-22, the second review: it could show your name, remove your PC, and the name was its own for good"""
+    st = Store(tmp_path / "s.sqlite")
+    t1, t2 = (st.register(i, now=NOW)[1]["token"] for i in ("minepc1", "joinpc1"))
+    post = lambda i, t, cid, at, n="Tarn Ash": _post(st, i, t, [_row(cid, name=n)], now=at)[1]["names"][n]   # noqa: E731
+    post("minepc1", t1, "1" * 16, NOW)
+    st.review_names(["Tarn Ash"], "ok")
+    code = st.move_start("minepc1", t1, now=NOW)[1]["code"]
+    st.move_join("joinpc1", t2, json.dumps({"code": code}).encode(), now=NOW)
+    assert post("joinpc1", t2, "2" * 16, NOW + 60) == "ok"
+    assert st.con.execute("SELECT owner FROM names").fetchall() == [("minepc1",)]
+    code = st.login_start("joinpc1", t2, now=NOW + 120)[1]["code"]
+    sess = st.login(json.dumps({"code": code}).encode(), now=NOW + 120)[1]["session"]
+    assert st.remove_pc("Bearer " + sess, b'{"pc": "minepc1"}', now=NOW + 120)[0] == 200
+    assert post("minepc1", t1, "1" * 16, NOW + 180) == "ok"
+    assert post("joinpc1", t2, "2" * 16, NOW + 240) == "taken"
+
+
+def test_two_characters_with_names_of_their_own_both_show(tmp_path):
+    st = Store(tmp_path / "s.sqlite")
+    t1 = _reg(st, "onepc1")
+    st.login_start("onepc1", t1)                                     # (an account)
+    assert _post(st, "onepc1", t1, [_row("1" * 16, name="Tarn Ash"), _row("2" * 16, name="Lira Dawn")], now=NOW)[0] == 200
+    st.con.execute("UPDATE installs SET first = ?", (NOW - 9 * 86400,))
+    st.con.execute("INSERT INTO uploads (install, t, bytes, region) VALUES ('onepc1', ?, 0, NULL)", (NOW - 5 * 86400,))
+    st.con.commit()
+    assert len(st.boards("us", now=NOW + 60)["boards"]["earned"]["all"]) == 2
+
+
+def test_a_deposit_handed_back_is_neither_the_weeks_gold_nor_a_shared_price(tmp_path, monkeypatch):
+    """a sale's mail brings the deposit back with the takings: 2s 50c for a 1s 50c item (2026-12-22, the product review)"""
+    from wowgold import addon as W, analytics as A
+    con = _con(tmp_path)
+    monkeypatch.setattr(W, "deposit_model", lambda c, a: (0.2, 100, "measured"))
+    monkeypatch.setattr(A, "vendor_sells", lambda c, a=None: {2589: 200, 2592: 1000})
+    con.executemany("INSERT INTO addon_outcomes (character, key, t, item_id, qty, result, money) VALUES ('Tarn Ember', ?, ?, ?, ?, 'sold', ?)",
+                    [("a", NOW - 3600, 2589, 1, 250), ("b", NOW - 3600, 2592, 4, 4800), ("c", NOW - 3600, 2589, 1, 60)])
+    con.commit()
+    assert W.your_week(con, {}, now=NOW)["auctions"] == 150 + 4000    # (1s at least, or 20% of 4 x 10s; never under nothing)
+    got = sorted((r[1], r[2]) for r in share.bundle(con, now=NOW)["sales"] if r[3] == "s")
+    assert got == [(2589, 0), (2589, 150), (2592, 1000)]

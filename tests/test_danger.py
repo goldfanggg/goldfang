@@ -84,7 +84,9 @@ def test_camps_are_built_from_hostile_mobs_only_and_ride_in_quests_lua():
     from tests.test_quests import DB
     out = CM._clusters([(10.0, 10.0), (12.0, 11.0), (40.0, 40.0)])
     assert sorted(len(g) for g in out) == [1, 2]
-    lua = QD.render(dict(DB, camps={17: "50.0,51.0,3.0,16,18,0,,Sunscale Scytheclaw"}), 0)
+    db = dict(DB, camps={17: "50.0,51.0,3.0,16,18,0,,Sunscale Scytheclaw"})
+    assert 'ns.qdb.camps = {[17]="!Sunscale Scytheclaw,?D?N0N@B0"}' in QD.render(db, 0)
+    lua = QD.render(db, 0, 2)
     assert 'ns.qdb.camps = {[17]="50.0,51.0,3.0,16,18,0,,Sunscale Scytheclaw"}' in lua
 
 

@@ -21,9 +21,11 @@ from . import analytics as A
 
 GOLD_POINTS = 60          # the gold line: at most this many points
 MOVER_MIN_SOLD = 20.0     # region sales a day for a price move to matter
+MOVER_MIN_VALUE = 10000   # and copper changing hands a day (24c writs and 45c Holiday Spices led the list; 2026-12-23)
 MOVERS = 8                # up and down each
 SELL_ROWS = 15
 MARGIN_ROWS = 15
+MOVER_KEEPS = 0.5     # a mover's last 3 days, as a share of what the list's pace a day would make of them
 SESSION_ROWS = 20
 INV_TOP = 10
 
@@ -108,7 +110,13 @@ def movers(con, prices: pd.DataFrame | None = None) -> dict:
     p = (prices if prices is not None else A.current_prices(con))[["item_id", "DBRegionSoldPerDay"]]
     tr = tr.merge(p, on="item_id", how="left")
     tr = tr[(tr["DBRegionSoldPerDay"].fillna(0) >= MOVER_MIN_SOLD) & (tr["days"] >= 2) & tr["daily_trend"].notna()
-            & (tr["price_now"].fillna(0) >= 10)]
+            & (tr["price_now"].fillna(0) * tr["DBRegionSoldPerDay"].fillna(0) >= MOVER_MIN_VALUE)]
+    # (its last 3 days go the way the list says: Fused Wiring was "+12%/day" beside "3 days -13%")
+    d3 = pd.to_numeric(tr["chg_3d"], errors="coerce")
+    # (... and at half the list's pace or more: Demonsage "+10%/day" beside "1 day -2%, 3 days +2%", risen the week before
+    # and flat since. 2026-12-24, the play review)
+    pace = (1 + tr["daily_trend"].clip(lower=-0.99)) ** 3 - 1
+    tr = tr[d3.isna() | (d3 / pace.where(pace != 0) >= MOVER_KEEPS)]
     row = lambda r: {"item": int(r.item_id), "now": _i(r.price_now), "d1": _f(r.chg_1d), "d3": _f(r.chg_3d),
                      "trend": _f(r.daily_trend), "spd": _f(r.DBRegionSoldPerDay, 0)}
     up = tr.sort_values("daily_trend", ascending=False).head(MOVERS)
@@ -124,7 +132,8 @@ def margins(con, addons: str | None, chars: dict) -> list:
     if cm.empty:
         return []
     cm = cm[(cm["mine"] | (cm["learnable_by"].fillna("") != "")) & ~cm["thin_market"].fillna(False) & cm["profit"].notna()]
-    top = cm.sort_values("profit", ascending=False).head(MARGIN_ROWS)
+    # (one row a product, its best way, and the best you know: "Essence of Water" twice, from two transmutes. 2026-12-24)
+    top = cm.sort_values("profit", ascending=False).drop_duplicates(["item_id", "mine"]).head(MARGIN_ROWS)
     hist = A.crafting_margin_history(con, addons, days=14)
     by = {sp: g.sort_values("day")["profit"].tolist() for sp, g in hist.groupby("spell")} if not hist.empty else {}
     out = []
@@ -145,7 +154,7 @@ def ledger(con, addons: str | None, chars: dict, keep=None) -> dict:
     """Recent transactions (TSM's, then Goldfang's own: analytics.tsm_transactions) and profit by item over the last
     PROFIT_DAYS (sale takings minus what you paid: FIFO purchases, else today's mat cost for what you craft)."""
     import time as _t
-    tx = A.tsm_transactions(con)
+    tx = A.tsm_transactions(con, addons=addons)
     rows = []
     for kind, key in (("sale", "tsm_sales"), ("buy", "tsm_buys"), ("expired", "tsm_expired"), ("cancelled", "tsm_cancelled")):
         df = tx[key]
@@ -177,9 +186,13 @@ def ledger(con, addons: str | None, chars: dict, keep=None) -> dict:
               .sort_values("profit", ascending=False))
         item = lambda r: {"item": int(r.item_id), "units": _i(r.units), "rev": _i(r.rev), "cost": _i(r.cost), "profit": _i(r.profit),
                           "basis": r.basis if isinstance(r.basis, str) else None}
+        # deposits lost to auctions that ran out or were cancelled in these days come off the profit
+        lost = A.deposits_gone(con, addons, _t.time() - PROFIT_DAYS * 86400, keep=keep)
+        by["profit"] -= by["item_id"].map(lambda i: lost.get(int(i), 0))
+        by = by.sort_values("profit", ascending=False)
         out["best"] = [item(r) for r in by.head(8).itertuples()]
         out["worst"] = [item(r) for r in by[by["profit"] < 0].tail(5).itertuples()]
-        out["total"] = {"rev": _i(p["revenue_net"].sum()), "cost": _i(p["cost"].sum()), "profit": _i(p["profit"].sum()), "days": PROFIT_DAYS}
+        out["total"] = {"rev": _i(p["revenue_net"].sum()), "cost": _i(p["cost"].sum()), "profit": _i(p["profit"].sum() - sum(lost.values())), "days": PROFIT_DAYS}
     return out
 
 

@@ -92,12 +92,21 @@ local function discOn(g, ax, ay, bx, by, strict)
 	local dr = g.dr
 	for r = r0, r1 do
 		local h1, l1, h2, l2 = dr:byte(r * 2 + 1, r * 2 + 4)
-		for j = h1 * 256 + l1, h2 * 256 + l2 - 1 do
+		local from, to = h1 * 256 + l1, h2 * 256 + l2 - 1
+		local lo, hi = r * C + c0, r * C + c1   -- (the cells looked at, as the records have them)
+		if c0 < 0 then lo = r * C end
+		while to - from > 4 do   -- (a long row: by halves to the first one there; the discs west of it were most of the work)
+			local mid = floor((from + to) / 2)
+			local k1, k2, k3 = ds:byte(mid * DISC_REC + 1, mid * DISC_REC + 3)
+			if (k1 * 256 + k2) * 256 + k3 < lo then from = mid + 1 else break end
+		end
+		for j = from, to do
 			local p = j * DISC_REC
 			local k1, k2, k3, a, b, rr = ds:byte(p + 1, p + DISC_REC)
-			local col = ((k1 * 256 + k2) * 256 + k3) % C
-			if col > c1 then break end
-			if col >= c0 then
+			local key = (k1 * 256 + k2) * 256 + k3
+			if key > hi then break end
+			if key >= lo then
+				local col = key - r * C
 				local x, y, rad = g.n - (r + (a + 0.5) / 64) * cell, g.w - (col + (b + 0.5) / 64) * cell, rr / 2
 				local t = ll > 0 and ((x - ax) * dx + (y - ay) * dy) / ll or 0
 				if t < 0 then t = 0 elseif t > 1 then t = 1 end
@@ -452,45 +461,104 @@ local smoothPath   -- (below: the way drawn as it's walked)
 -- target's, world yards { {n, w}, ... }, and its length in yards; nil when there's no map or no way within MAX_NODES.
 -- smooth (the arrow's and the map's ways): the points it bends at, as it's walked, not every cell (smoothPath); the
 -- length is the cells' still
-function ns.WalkPath(cont, wx, wy, tx, ty, smooth)
+-- camps: { { n, w, r }, ... }, camps of mobs well over you (ns.CampsOnWay): a cell in one costs CAMP_COST times as much,
+-- so the way goes round it over ground you can walk, or through when that's the only way or far shorter. (2026-12-24, the
+-- play review, the arrow followed look by look: the camps' way round was worked out on the straight line to the step, the
+-- way round a cliff on the terrain, and the two took turns, 205 yd and 2,199 yd, one into the cliff and the other into
+-- the camp; a level 3 couldn't get to Grull Hawkwind in the first village)
+local CAMP_COST, CAMP_EDGE = 4, 15
+-- (with camps to go round, what's left counts CAMP_GUESS times its straight line: the way at worst a little longer than
+-- the shortest (0.2% over 600 walks of the play-throughs), for less ground looked at. Searched first without the
+-- camps and again only when that way goes into one: more work, not less. 2026-12-24, tools/speedcheck.py)
+local CAMP_GUESS = 1.4
+-- how many camps each cell is in, by more in the table given
+local function markCamp(g, into, n, w, r, by)
+	-- (in cells: each row's stretch of the circle, the cells whose middles are in it)
+	local cell = g.cell
+	local y, x, R = (g.n - n) / cell - 0.5, (g.w - w) / cell - 0.5, (r + CAMP_EDGE) / cell
+	for row = math.ceil(y - R), math.floor(y + R) do
+		local half = math.sqrt(math.max(0, R * R - (row - y) ^ 2))
+		local at = row * g.c + 1
+		for i = at + math.ceil(x - half), at + math.floor(x + half) do into[i] = (into[i] or 0) + by end
+	end
+end
+-- the cells in the camps of a search, as a function (nil: none). A map's camps are marked once and kept with its list
+-- (camps.sets), and only the few an end stands in, smaller this time, are worked out again (camps.less): a new
+-- character's 68 camps marked afresh each search were most of a search (tools/speedcheck.py)
+local function hotCells(g, camps)
+	if not (camps and camps[1]) then return nil end
+	local marks = {}
+	for i, set in ipairs(camps.sets or { camps }) do
+		if set.hotG ~= g then
+			local hot = {}
+			for m, k in ipairs(set) do
+				markCamp(g, hot, k[1], k[2], k[3], 1)
+				pause(m * 64)
+			end
+			set.hot, set.hotG = hot, g
+		end
+		marks[i] = set.hot
+	end
+	local a, b, less = marks[1], marks[2], nil
+	for _, k in ipairs(camps.less or {}) do
+		less = less or {}
+		markCamp(g, less, k[1], k[2], k[3], 1)
+		if k[4] then markCamp(g, less, k[1], k[2], k[4], -1) end
+	end
+	return function(i) return (a[i] or 0) + (b and b[i] or 0) - (less and less[i] or 0) > 0 end
+end
+function ns.WalkPath(cont, wx, wy, tx, ty, smooth, camps)
 	local g = grid(cont)
 	if not g then return nil end
 	local src, dst = standOn(g, wx, wy), standOn(g, tx, ty)
 	if not (src and dst) then return nil end
 	local C = g.c
-	local dr, dc = math.floor((dst - 1) / C), (dst - 1) % C
+	local hot = hotCells(g, camps)
+	local dr, dc, by = math.floor((dst - 1) / C), (dst - 1) % C, hot and CAMP_GUESS or 1
 	local function guess(i)   -- (the straight line in cells: never more than the way)
 		local r, c = math.floor((i - 1) / C), (i - 1) % C
-		return math.sqrt((r - dr) ^ 2 + (c - dc) ^ 2)
+		return math.sqrt((r - dr) ^ 2 + (c - dc) ^ 2) * by
 	end
 	-- (the heap as two arrays, costs and cells, as reach's: 2026-12-05, the review, a table per entry made thousands of
 	-- tables each search for the collector to clear)
 	local dist, from, hc, hi, nb, nc, seen = { [src] = 0 }, {}, {}, {}, {}, {}, 0
-	hpush(hc, hi, guess(src), src)
+	local far = { [src] = guess(src) }   -- (each cell's guess, worked out once)
+	hpush(hc, hi, far[src], src)
 	local found = false
 	while hc[1] and seen < MAX_NODES do
 		local f, i = hc[1], hi[1]
 		hpop(hc, hi)
 		local d = dist[i]
 		-- (an entry a shorter way has since bettered: done with already)
-		if f <= d + guess(i) + 1e-9 then
+		if f <= d + far[i] + 1e-9 then
 		seen = seen + 1
 		pause(seen)
 		if i == dst then found = true; break end
 		local n = around(g, i, nb, nc)
 		for k = 1, n do
 			local j = nb[k]
-			local nd = d + nc[k] * (WET[at(g, j)] and SWIM or 1)
-			if not dist[j] or nd < dist[j] then
-				dist[j], from[j] = nd, i
-				hpush(hc, hi, nd + guess(j), j)
+			local was, nd = dist[j], d + nc[k]
+			-- (reached as short already, before water or a camp makes it longer: most of a cell's neighbors)
+			if not was or nd < was then
+				nd = d + nc[k] * (WET[at(g, j)] and SWIM or 1) * (hot and hot(j) and CAMP_COST or 1)
+				if not was or nd < was then
+					dist[j], from[j] = nd, i
+					local h = far[j]
+					if not h then h = guess(j); far[j] = h end
+					hpush(hc, hi, nd + h, j)
+				end
 			end
 		end
 		end
 	end
 	if not found then return nil end
-	local cells, i = {}, dst
-	while i do table.insert(cells, 1, i); i = from[i] end
+	local cells, i, len = {}, dst, dist[dst]
+	while i do
+		table.insert(cells, 1, i)
+		local j = from[i]
+		if hot and j and hot(i) then len = len - (dist[i] - dist[j]) * (1 - 1 / CAMP_COST) end   -- (its own yards)
+		i = j
+	end
 	local out, fixed = {}, nil
 	for k, c in ipairs(cells) do
 		local r, col = math.floor((c - 1) / C), (c - 1) % C
@@ -504,8 +572,78 @@ function ns.WalkPath(cont, wx, wy, tx, ty, smooth)
 	end
 	-- (the ends where you and the target are, not their cells' centres)
 	out[1], out[#out] = { wx, wy }, { tx, ty }
-	if smooth then out = smoothPath(g, out, fixed) end
-	return out, dist[dst] * g.cell
+	if smooth then
+		-- (the camps the way's box touches: a line between two of its points goes through no other)
+		local near
+		if hot then
+			local n0, n1, w0, w1 = math.huge, -math.huge, math.huge, -math.huge
+			for _, p in ipairs(out) do n0, n1, w0, w1 = math.min(n0, p[1]), math.max(n1, p[1]), math.min(w0, p[2]), math.max(w1, p[2]) end
+			for _, k in ipairs(camps) do
+				local r = k[3]
+				if k[1] + r > n0 and k[1] - r < n1 and k[2] + r > w0 and k[2] - r < w1 then near = near or {}; near[#near + 1] = k end
+			end
+		end
+		out = smoothPath(g, out, fixed, near)
+	end
+	return out, len * g.cell
+end
+
+-- the way from where you stand, partway along a way inside a mountain or a hive perhaps (g.via): the map has only its
+-- ends, and the ground over your head. Indoors, or with no way from here, along the line you're on to either end and on
+-- from there too, the shortest. 2026-12-24, the play review: halfway through Blackrock Mountain the Burning Steppes were
+-- 915 yards back round, not 211 on through
+local INSIDE_ON = 15   -- yards from the line
+-- (each line once, with the box it's in: { line, n0, n1, w0, w1 })
+local function viaBoxes(g)
+	if g.boxes then return g.boxes end
+	g.boxes = {}
+	for a, ends in pairs(g.via) do
+		for b, line in pairs(ends) do
+			if a < b then
+				local n0, n1, w0, w1 = math.huge, -math.huge, math.huge, -math.huge
+				for _, p in ipairs(line) do n0, n1, w0, w1 = math.min(n0, p[1]), math.max(n1, p[1]), math.min(w0, p[2]), math.max(w1, p[2]) end
+				g.boxes[#g.boxes + 1] = { line, n0 - INSIDE_ON, n1 + INSIDE_ON, w0 - INSIDE_ON, w1 + INSIDE_ON }
+			end
+		end
+	end
+	return g.boxes
+end
+function ns.WalkPathOut(cont, wx, wy, tx, ty, smooth, camps)
+	local best, len = ns.WalkPath(cont, wx, wy, tx, ty, smooth, camps)
+	local g = grid(cont)
+	if not g or best and not (IsIndoors and IsIndoors()) then return best, len end
+	for _, box in ipairs(viaBoxes(g)) do
+		if wx >= box[2] and wx <= box[3] and wy >= box[4] and wy <= box[5] then
+			local line = box[1]
+			local k0, x0, y0, d0
+			for k = 1, #line - 1 do
+				local p, q = line[k], line[k + 1]
+				local dx, dy = q[1] - p[1], q[2] - p[2]
+				local l2 = dx * dx + dy * dy
+				local t = l2 > 0 and math.max(0, math.min(1, ((wx - p[1]) * dx + (wy - p[2]) * dy) / l2)) or 0
+				local x, y = p[1] + dx * t, p[2] + dy * t
+				local d = (x - wx) ^ 2 + (y - wy) ^ 2
+				if d <= INSIDE_ON * INSIDE_ON and (not d0 or d < d0) then k0, x0, y0, d0 = k, x, y, d end
+			end
+			for dir = -1, k0 and 1 or -2, 2 do
+				local out, y, px, py = { { wx, wy } }, math.sqrt(d0), x0, y0
+				if d0 > 1 then out[2] = { x0, y0 } end
+				for k = dir > 0 and k0 + 1 or k0, dir > 0 and #line or 1, dir do
+					local p = line[k]
+					y = y + math.sqrt((p[1] - px) ^ 2 + (p[2] - py) ^ 2)
+					out[#out + 1], px, py = p, p[1], p[2]
+				end
+				if not len or y < len then
+					local on, more = ns.WalkPath(cont, px, py, tx, ty, smooth, camps)
+					if on and (not len or y + more < len) then
+						for k = 2, #on do out[#out + 1] = on[k] end
+						best, len = out, y + more
+					end
+				end
+			end
+		end
+	end
+	return best, len
 end
 
 -- can the straight line from one world point to another be walked, cell by cell (true), or does it cross a cell you
@@ -706,13 +844,57 @@ local function roundDisc(g, px, py, qx, qy, cx, cy, rad)
 	end
 	return best and best.pts
 end
+-- the loops cut out of a way that crosses itself (2026-12-24, the play review: round one rock into the next one's
+-- clearance, round that one and back: 135 of 7,563 ways drawn crossed themselves, one in the Darnassus gardens 116 times):
+-- from the first line that's crossed, on along the last line that crosses it, from where they do. Every line left is a
+-- part of one that was there. round: the lines (by their first point) that go round a rock, in order: of two that cross
+-- one is such a line, so a line of the way itself is only held against those (nil: every line against every other)
+local function untied(path, round)
+	local out, n, i = { path[1] }, #path, 1
+	local a = path[1]
+	local isRound
+	if round then
+		isRound = {}
+		for _, k in ipairs(round) do isRound[k] = true end
+	end
+	while i < n do
+		local b, cut = path[i + 1], nil
+		local bx, by = b[1] - a[1], b[2] - a[2]
+		local list = isRound and not isRound[i] and round
+		for m = list and #list or n - 1, list and 1 or i + 2, -1 do
+			local j = list and list[m] or m
+			if j < i + 2 then break end
+			local c, d = path[j], path[j + 1]
+			local dx, dy = d[1] - c[1], d[2] - c[2]
+			local den = bx * dy - by * dx
+			if den > 1e-6 or den < -1e-6 then
+				local t = ((c[1] - a[1]) * dy - (c[2] - a[2]) * dx) / den
+				local u = ((c[1] - a[1]) * by - (c[2] - a[2]) * bx) / den
+				if t > 0 and t < 1 and u > 0 and u < 1 then
+					cut = { a[1] + bx * t, a[2] + by * t }
+					i = j
+					break
+				end
+			end
+		end
+		if not cut then cut = b; i = i + 1 end
+		out[#out + 1] = cut
+		a = cut
+	end
+	return out
+end
+ns.WalkUntied = untied   -- (tests)
 local function clearOfDiscs(g, path)
 	local left = DETOURS
-	local out = { path[1] }
+	local out, round = { path[1] }, {}
 	local function go(p, q, depth)   -- (the line p to q, out to q's point: p is out's last)
 		local cx, cy, rad = discOn(g, p[1], p[2], q[1], q[2])
 		local pts = cx and left > 0 and depth < 4 and roundDisc(g, p[1], p[2], q[1], q[2], cx, cy, rad)
-		if not pts then out[#out + 1] = q; return end
+		if not pts then
+			if depth > 0 then round[#round + 1] = #out end
+			out[#out + 1] = q
+			return
+		end
 		left = left - 1
 		local last = p
 		for _, m in ipairs(pts) do go(last, m, depth + 1); last = m end
@@ -731,15 +913,26 @@ local function clearOfDiscs(g, path)
 		end
 		go(out[#out], q, 0)
 	end
-	return out
+	return left < DETOURS and untied(out, round) or out
 end
-smoothPath = function(g, path, fixed)
+-- (camps: a line isn't pulled straight through one the way goes round)
+local function throughCamp(camps, an, aw, bn, bw)
+	local dn, dw = bn - an, bw - aw
+	local len2 = dn * dn + dw * dw
+	for _, k in ipairs(camps) do
+		local t = len2 > 0 and ((k[1] - an) * dn + (k[2] - aw) * dw) / len2 or 0
+		if t < 0 then t = 0 elseif t > 1 then t = 1 end
+		if (an + dn * t - k[1]) ^ 2 + (aw + dw * t - k[2]) ^ 2 < k[3] * k[3] then return true end
+	end
+	return false
+end
+smoothPath = function(g, path, fixed, camps)
 	if fixed then   -- (a way up's points kept: the stretches between them smoothed each on its own, their ends kept)
 		local out, run = {}, { path[1] }
 		for k = 2, #path do
 			run[#run + 1] = path[k]
 			if fixed[k] or k == #path then
-				local s = #run >= 3 and smoothPath(g, run) or run
+				local s = #run >= 3 and smoothPath(g, run, nil, camps) or run
 				for m = (#out == 0 and 1 or 2), #s do out[#out + 1] = s[m] end
 				run = { path[k] }
 			end
@@ -759,7 +952,8 @@ smoothPath = function(g, path, fixed)
 		lineG, lineWet, linePrev = g, wet[j] - wet[i - 1] > 0, nil
 		local ok = ns.GridCross(r0, c0, r1, c1, walkEnter)
 		lineG = nil
-		return ok and not discOn(g, g.n - r0 * cell, g.w - c0 * cell, g.n - r1 * cell, g.w - c1 * cell)
+		if not ok or discOn(g, g.n - r0 * cell, g.w - c0 * cell, g.n - r1 * cell, g.w - c1 * cell) then return false end
+		return not (camps and throughCamp(camps, g.n - r0 * cell, g.w - c0 * cell, g.n - r1 * cell, g.w - c1 * cell))
 	end
 	local rx, ry = ns.PullLine(X, Y, open, CUT_CELLS, pause)
 	local out = {}
@@ -783,7 +977,7 @@ end
 -- you're on the line to the next, so the line's what's measured, not its points)
 function ns.WalkNearestPiece(path, pn, pw)
 	local n = #path
-	if n < 2 then return n end
+	if n < 2 or not pn then return n end
 	local bk, best, atEnd
 	for k = 1, n - 1 do
 		local a, b = path[k], path[k + 1]

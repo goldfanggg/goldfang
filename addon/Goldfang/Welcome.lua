@@ -19,314 +19,156 @@ local addonName, ns = ...
 
 -- the lines for players, newest first; the version's own (Goldfang.toc) shows
 ns.WHATS_NEW = {
+	["0.29.138"] = {
+		"Hover a mob to see what you've looted from its kind and how often each thing dropped",
+		"Item tooltips say which mobs gave it to you, and how sure that chance is",
+		"Your farming is a new page in Details: time a farm and see what it pays you an hour",
+		"You can save for an item: pick it under Goal in Settings and its price is your goal",
+		"Characters shows what you own on all of them, and finds which one has an item",
+		"The game no longer freezes for a moment a few seconds after you log in",
+		fixes = 2,
+	},
+	["0.29.137"] = {
+		"Leave the planned way and the line on the map now follows you, as the arrow already did",
+		fixes = 1,
+	},
+	["0.29.136"] = {
+		"The arrow follows the bends of the way, instead of pointing over a corner at a cliff",
+		"The walking map was made again from the game's own files, with every building in it",
+		"Walks through Blackrock Mountain and into the Hinterlands take the real road",
+		"A flight you took for a quest stays for it, so the guide doesn't fly you back",
+		"The Horde's route, and the Alliance's with Group quests off, are quicker from level 50",
+		"Mages reach level 60 sooner: no more teleports to the city you're already in",
+		"Crafts and bank trips you've begun stay on the Gold tab until they're done",
+		"Mats you bought for a craft aren't put up for sale while the craft needs them",
+		"Your mount's gold counts the spells you still have to buy, and letters you mailed count",
+		"Parts are made from mats you hold, and bought only when that's clearly cheaper",
+		"Transmutes share one cooldown, so only the best one counts in what your alchemy earns",
+		"The Gold tab offers a flip only when the Flip tab does, and both leave your reserve alone",
+		fixes = 85,
+	},
+	["0.29.134"] = {
+		"Mats you bought are kept when a recipe you'll reach soon uses them, not put up for sale",
+		"Mats you hold are counted once when your profession and a craft to sell both need them",
+		"Crafts whose auctions keep coming back unsold are left out, unless a vendor pays enough",
+		"The Buy tab shows a recipe's name, not its item number",
+		fixes = 5,
+	},
+	["0.29.133"] = {
+		"Recipes in your plan cost what they sell for on your auction house right now",
+		"The price check on the Buy tab looks up the recipes you need as well as the mats",
+		"Once you've bought a recipe, the plan tells you to learn it, not to buy it again",
+		fixes = 3,
+	},
+	["0.29.132"] = {
+		"Take out and Put in buttons at the bank move a Gold tab step's items for you",
+		"What the plan has you craft to sell stays in the steps until it's sold, food included",
+		"Crafting is its own step before posting, and shows each item you need to make",
+		"Crafts that earn less than your time is worth are left out of the plan",
+		"The Gold tab can list items by name instead of icons, under Settings and Display",
+		"Text that ended in dots now fits, or shows in full when you point at it",
+		"Click the dungeon or event that's on now to open its page",
+		fixes = 3,
+	},
+	["0.29.131"] = {
+		"Steps on the Gold tab show their items as icons, grouped by what each one is for",
+		"Quest levels, gold, XP and goals come from Forever itself, for over 5,000 quests",
+		"With Group quests off, the route to level 60 is about 11 to 28 hours faster",
+		"The vendor panel offers what today's crafts need from that vendor",
+		"The mail panel can split a stack, so you send only what a character needs",
+		"Vendor flips go by what the vendor asks now, so none of them loses you gold",
+		"Flips, snipes and undercut auctions that aren't worth your time are left alone",
+		fixes = 7,
+	},
+	["0.29.130"] = {
+		"The plan buys ore or stone to make a mat when that's cheaper than the finished mat",
+		"The price check looks up both ways, so the choice goes by what things cost right now",
+		"The Gold page shows your best eight steps, and the rest are one click away under More",
+		"The plan says when to bank mats your professions use later, so they don't fill your bags",
+		"Farm estimates are about a third lower, from what mobs on Forever really drop",
+		"Farms and gathering runs are ones your level can reach, and count what the AH will take",
+		"Spare gold goes to the character closest to its mount, in one letter instead of several",
+		"A vendor or the auction house: every page and tooltip now gives the same answer",
+		"The City of Dalaran is listed for Alliance players from level 29 instead of 56",
+		fixes = 157,
+	},
+	["0.29.128"] = {
+		"One click on the Buy tab checks what your plan's mats cost before you buy anything",
+		"Crafts that don't pay at those prices drop out, and your gold goes to the ones that do",
+		"Leveling mats are judged at today's prices, and dear ones say to gather them or wait",
+		"The Gold page counts what's in your mail and leaves out mats you skip",
+		"The Gold page says when a craft's mats are in your bank, so you take them out first",
+		fixes = 4,
+	},
+	["0.29.127"] = {
+		"The companion works with no other addon: your gold, professions and crafting plans too",
+		"Each version of a piece of gear is priced, posted and canceled by itself",
+		"The guide never suggests dropping a quest that a later quest needs",
+		"Flips and Snipe work with the shared auction prices, and find more deals",
+		"The gold plan uses your own ore and cloth for a craft when that beats buying bars or bolts",
+		"The auction panel never posts under what a vendor pays, and Reset avoids bait prices",
+		fixes = 76,
+	},
+	["0.29.126"] = {
+		"The Gold page lists the Craftsman's Writs that pay more than they cost you",
+		"A writ's tooltip says if you've already done it and who takes it",
+		"Writs can go on the Buy tab, where a click searches the auction house for them",
+		"You can set your own price on an item you watch, like 30g, and hear when it gets there",
+		"Herbs and flasks are counted by Blizzard's December changes, and Mount Hyjal is in",
+		fixes = 2,
+	},
+	["0.29.125"] = {
+		"The companion can tell you when a watched item gets cheap or you're undercut",
+		"Price alerts come as a Windows notification or in your own Discord channel",
+	},
+	["0.29.124"] = {
+		"Click an item link in chat and Say price puts what it goes for in your chat box",
+	},
+	["0.29.123"] = {
+		"Flip and Snipe leave out prices an item is often at: a bargain has to beat its usual low",
+		"Snipe and Flip say how old their prices are, and Snipe asks for more off old ones",
+		fixes = 9,
+	},
+	["0.29.122"] = {
+		"Item tooltips say whether an item is worth more at auction, at a vendor or disenchanted",
+		"Tooltips show how many of an item each of your characters holds, and who can craft it",
+		"Transmutes, Mooncloth and other daily crafts are tracked on all your characters",
+		"A coin sound when an auction sells, and Today shows the sales whose gold is on the way",
+		"Goldfang warns you at login when gold or items in a character's mail are about to expire",
+		fixes = 1,
+	},
+	["0.29.121"] = {
+		"At level 60, the route question says what each route does once you're there",
+		"The companion also suggests your epic mount at 60 from level 40, when no goal is set",
+	},
+	["0.29.120"] = {
+		"From level 40, the suggested goal is your epic mount at 60, not riding at 40",
+		"Plan and Mount money now agree on how much gold you still need at 60",
+		fixes = 2,
+	},
+	["0.29.119"] = {
+		"The AH panel's Snipe tab works without the companion, at your region's prices",
+		"The Reputation page lists only the factions you can still gain, by name",
+		fixes = 1,
+	},
+	["0.29.118"] = {
+		"Gear with a valuable suffix posts at that version's price, not at your minimum",
+		fixes = 1,
+	},
+	["0.29.117"] = {
+		"The Gold tab prices craft mats at what they cost on your auction house today",
+		"A buy step tells you when a mat is over your max price, or well above its usual price",
+		fixes = 1,
+	},
 	["0.29.116"] = {
 		"Make steps count to a skill, like until 147 (about 6), and end when you get there",
 		"A crafting stretch keeps its recipes until you're past it, so the plan holds still",
 		"The skill-up panel sits clear of the profession tabs",
 	},
-	["0.29.115"] = {
-		"Crafts you've made come off the batch's mats and Post step, not just its Make step",
-		"The Smelt step counts smelts, so Bronze Bars read as 29 smelts, makes 58",
-		fixes = 2,
-	},
-	["0.29.114"] = {
-		"The guide waits until an item can drop before sending you to farm the quest it starts",
-	},
-	["0.29.113"] = {
-		"The Post tab now names the exact version of the gear in your bags that it will post",
-		"The companion has a new look: a menu on the left and pages that fit without scrolling",
-		"The companion's Your week shows where your gold came from and your best sellers",
-		fixes = 1,
-	},
-	["0.29.112"] = {
-		"Details > Crafting compares every profession: its cost to reach 300 and what it earns",
-		"Profession plans now work without any other addon installed",
-		"Profession plans can buy a recipe from a vendor or the AH when that's the cheaper way up",
-		fixes = 1,
-	},
-	["0.29.111"] = {
-		"Hover the tray icon to see your best gold an hour, flips waiting and your mount's progress",
-		"Settings can give this PC a new key if you think someone copied its Goldfang files",
-		"The companion's first run explains itself, and says why there are no prices yet",
-		fixes = 5,
-	},
-	["0.29.110"] = {
-		"The companion tells you when another PC joins your Goldfang account, so you can remove it",
-		"Move codes from the website now need a fresh login, and the companion makes them any time",
-		fixes = 5,
-	},
-	["0.29.109"] = {
-		"The companion's weekly report is easier to read, and opens from Your week",
-		"The companion downloads auction prices only when they have changed, using less data",
-		fixes = 2,
-	},
-	["0.29.108"] = {
-		"Report a problem from the companion's Settings, and see every line before it's sent",
-		"The companion keeps a week of file copies and 3 backups, freeing gigabytes of space",
-		"Settings shows how much space Goldfang uses, with a button to free up space now",
-		fixes = 2,
-	},
-	["0.29.107"] = {
-		"The companion's main screen now shows Your week: gold earned, hours, quests and a chart",
-		"You can remove a PC from your account on your goldfang.gg dashboard",
-		"The companion's status line now says when your prices are old, not always up to date",
-		"Battle.net sign-in from the companion is safer: the companion on your PC finishes it",
-		fixes = 6,
-	},
-	["0.29.106"] = {
-		"Sign in with Battle.net in the companion's settings so a new PC keeps your stats",
-		"No Battle.net? A move code from your old PC brings your stats to the new one",
-		"Your dashboard on goldfang.gg can now log in with Battle.net on any device",
-	},
-	["0.29.105"] = {
-		"Tooltips and the Post tab now price each version of an item, such as gear of the Bear",
-		"The companion now updates after you log out or reload, so prices are fresh at login",
-		"The companion's window now shows your plan: best gold an hour, flips and your goal",
-		"With group quests off, the route reaches level 60 sooner for every race and class",
-		fixes = 1,
-	},
-	["0.29.104"] = { fixes = 2 },
-	["0.29.103"] = {
-		"The arrow now says when a cliff is in the way, and how far it is in a straight line",
-		"A rare mob with several spawn points now says how many, and each is marked on your map",
-		"What's new now opens only when there's something new, with fixes shown as a count",
-		"Rankings and the guild goal now wait until enough players use Goldfang",
-		fixes = 2,
-	},
-	["0.29.102"] = {
-		"The arrow and map lines no longer point up a cliff when the way up is round the mesa",
-		"With several places to go, the guide now picks the closest on foot, not in a straight line",
-		"Your daily plan now says when there are no safe flips, and points you to the Snipe tab",
-	},
-	["0.29.101"] = {
-		"Both leveling routes reach level 60 sooner for every race and class, often 2 to 4 hours",
-		"Skyborne characters are now part of every route test",
-		"Auto-accept now takes only the quests the guide lists, not every quest a giver has",
-		"The guide no longer takes a later visit's quests early from the same quest giver",
-		"Near level 60, the guide skips quests you would only hand in after reaching 60",
-	},
-	["0.29.100"] = {
-		"The big map's lines to your later steps no longer move around as you walk",
-		"The Horde leveling route now reaches level 60 about 2 to 3 hours sooner",
-		"Leveling solo as Horde, you now reach level 60 about 5 to 6 hours sooner",
-	},
-	["0.29.99"] = {
-		"The arrow now finds the way up to quests on mesa tops and ledges, over bridges and ramps",
-		"The Alliance leveling route reaches level 60 about an hour sooner",
-		"A hand-in moved to the top of the guide now says why it's there",
-		"Details > Class quests and Details > Dungeons now agree with the guide box",
-	},
-	["0.29.98"] = {
-		"Class quests that teach you a tool, like a pet, a totem or bear form, now come first",
-		"Your hearthstone works across continents, and the guide now says when that is quicker",
-		"The map's line now follows the arrow, with flights drawn dashed to where they land",
-		"The guide can take you down a short drop when it saves a long walk around",
-		"The arrow no longer points back the way you came on a way it found earlier",
-		"Quests from another race's starting zone stay off your route and your class list",
-	},
-	["0.29.97"] = {
-		"Your first login after the weekly reset shows a card with your last week",
-		"Class farms show your own measured rate after half an hour in the dungeon",
-		"Setting up a new character takes one screen, and ends on your gold and your mount",
-		"The Gold tab will say which of your raid items sell best that day, once two weeks agree",
-		"The map's route line now stops where you fly or leave the map, as the guide does",
-		"Class quests now lists the ones done inside a dungeon, with the dungeon named",
-		"Take all gold now takes every gold mail, even many alike from the same sales",
-	},
-	["0.29.96"] = {
-		"Start a gold plan on the Gold page, and a card shows whether it paid",
-		"Leveling up now says how the level compared with your own usual pace",
-		"Rare Hoard finds get a card that stays until you close it",
-		"Today's bounty now has its own row in the guide box",
-	},
-	["0.29.95"] = {
-		"Goldfang now notices when a vendor changes a price, and its flips and plans follow",
-		"Mail errands no longer send away materials your own crafting still needs",
-		"Setting up the companion is quicker, and its window says the one step left in the game",
-	},
-	["0.29.94"] = {
-		"The crafting plan now shows how much gold it saves over buying every material",
-		"Pages that need the companion now say what they'd show you and why",
-		"The auction house's Buy, Flip and Snipe tabs explain what the companion finds there",
-	},
-	["0.29.93"] = {
-		"Without the companion, the Gold tab now shows your mount money and what to post or gather",
-		"After a couple of hours of play, the Gold tab says how many hours your mount is away",
-		"Item tooltips now show your own price scan first, and how old the region's prices are",
-		"When the prices Goldfang came with are over a week old, Today and the Gold tab say so",
-		"The auction house's Buy, Flip and Snipe tabs link to the companion",
-	},
-	["0.29.92"] = {
-		"The Gold tab shows your goal and its progress bar at the top of the box",
-		"The Gold tab's goal no longer runs under the settings gear",
-		"In a city or an inn, the Gold tab updates within seconds of buying or selling",
-	},
-	["0.29.91"] = {
-		"Your crafting batch now stays the same until you've made it, so the buy list stops growing",
-		"Your crafting plan keeps its recipes unless another is clearly cheaper, and says why",
-		"When your bags are nearly full, the crafting list says what to sell and what to bank",
-		"Without the companion, the welcome no longer asks a sharing question it can't use",
-	},
-	["0.29.90"] = {
-		"The guide box's Gold tab now shows only your gold steps, no quests",
-		"Rows in the guide box no longer overlap when their text wraps",
-		"Your goal in the guide box's title bar no longer runs over the Details button",
-	},
-	["0.29.89"] = {
-		"The Post tab keeps the mats your profession climbs still need, and lists what it kept",
-		"Details > Settings > Money and AH > Keep mats for my professions turns that off",
-		"Expert and Artisan training now sends you to a trainer who teaches that rank",
-		"Post prices now undercut stacks on the AH too, not only single items",
-	},
-	["0.29.88"] = {
-		"The guide box has two tabs now: Leveling, and Gold for your gold steps",
-		"The Gold tab shows your goal, your gold steps and your crafting climb's next craft",
-		"In a fight the guide box always shows Leveling",
-	},
-	["0.29.87"] = {
-		"The skill-up panel beside a profession window now shows your whole crafting list",
-		"In a city or an inn, the guide box has a row that opens your crafting list",
-		"A hidden guide box comes back with a click on the Goldfang minimap button",
-		"The AH Buy tab now holds only what you've added to it",
-		"The skill-up panel no longer spills its text out of its box",
-	},
-	["0.29.86"] = {
-		"A crafting step now counts down as you make each item, and says when one more is needed",
-		"Steps waiting on a mat over your max say so, with what you can gather and do meanwhile",
-		"Crafting plans explain when buying a mat beats making it from what you hold",
-		"Crafting plans no longer ask for twenty crafts for a point when a better recipe exists",
-		"Escape now closes the Details window and Goldfang's report windows",
-	},
-	["0.29.85"] = {
-		"Goldfang now keeps its own record of each mailbox, so mail counts stay right",
-		"While you save for a mount, crafting spends a third of your gold at a time",
-		"Crafting plans no longer make more of a stone you already have spare",
-	},
-	["0.29.84"] = {
-		"A fresh Scan prices now settles the post list, so posting is one click per item",
-		"Vendor flips no longer send low levels to Moonglade or bank alts out of their city",
-		"Mats your own crafting needs are no longer mailed to your bank alt",
-		"A character's mail steps now go by what it holds, not what it held at the last update",
-		"Without a bank alt, Goldfang suggests one to save trips to the auction house",
-		"The gathering advice now puts Mining first, the one that gets the Alliance riding at 40",
-		"Crafting plans no longer make dozens of green crafts for a few points",
-		"Goldfang uses less memory, keeping only your own faction's quest data",
-	},
-	["0.29.83"] = {
-		"The arrow and map lines now go around rocks and mesas the walking map used to miss",
-		"Mount money is now on by default, and it has you post loot to afford riding sooner",
-		"No more farm stops before level 40, and none for the epic mount until you reach 60",
-		"Crafting plans now make the mats you need from what you hold instead of buying them",
-		"Crafting plans make the mats your climb needs first, while they still give skill-ups",
-		"Crafting plans no longer tell you to sell what they're about to use",
-		"Got an hour? suggests a price scan whenever it has an auction house step for you",
-	},
-	["0.29.82"] = {
-		"The guide now speaks German, French, Spanish, Russian and Portuguese on those clients",
-		"On those clients, quests, items, NPCs and zones use the game's own names once seen",
-		"Mages now take their city teleports when that's quicker than walking or flying",
-		"Paladins and warlocks now go for their level 40 mount quest as soon as they can take it",
-		"The guide no longer takes a boat for a quest or two while a full zone waits on your side",
-		"Without the companion, Today, Plan and the Gold page now say what works and what pays",
-		"Alliance players away from a trainer are now sent to one in an Alliance capital",
-	},
-	["0.29.81"] = {
-		"Goldfang now uses only the game's current functions, with the old fallbacks taken out",
-		"Each GitHub release now includes the companion's signed installer as well",
-	},
-	["0.29.80"] = {
-		"For a quest item many mobs drop, the guide sends you to the ones at your level",
-		"Quests whose items drop from neutral beasts now wait until you can fight them",
-		"Less work after each fight: the guide only re-plans when something changes the plan",
-	},
-	["0.29.79"] = {
-		"Goldfang now reads your spellbook on Forever, so it knows which spells you've learned",
-		"No more trips to the class trainer when there's nothing new for you to learn there",
-	},
-	["0.29.78"] = {
-		"The arrow goes round a cliff or hill even when the step is close, as the map's line does",
-		"Without the companion, Goldfang now knows your region's auction prices out of the box",
-		"Got an hour? suggests a quick AH scan first when your own prices are old",
-		"Quests ready to hand in around town now come first before a zeppelin or boat trip",
-		"New loot worth posting shows on the Post tab right away, before the companion runs",
-	},
-	["0.29.77"] = {
-		"Bag warnings are one row that says how many slots are left, not Bags full",
-		"Free bag slots no longer count herb or soul bags, which can't hold your loot",
-	},
-	["0.29.76"] = {
-		"The Better than ever trophy shows its icon instead of an empty square",
-		"Don't want the companion? Its link window has a Don't show this again button",
-		"The companion app has a Show notifications setting to turn its pop-ups off",
-	},
-	["0.29.75"] = {
-		"Without the companion, Today and Details now link to it and say what it adds",
-		"The first-time tour has a card about the companion for players who don't have it yet",
-	},
-	["0.29.74"] = {
-		"Logging in and /reload no longer freeze while the guide works out your route",
-		"The arrow sends you where one mob counts for two of your quests, like Hillsbrad's peasants",
-	},
-	["0.29.73"] = {
-		"When a named mob isn't at the spot you were sent to, the arrow moves on to his next one",
-		"Less searching for walking routes after each fight, so fights end more smoothly",
-	},
-	["0.29.72"] = {
-		"The arrow no longer goes around mobs that live in a cave under the hill you're crossing",
-		"Gray quests are judged the way the game shows them in your quest log",
-		"Quests that pay too little XP for their time are left out, even when you're right there",
-	},
-	["0.29.71"] = {
-		"The map's line from you goes to the step you're on, even when it's just off the map",
-		"The guide box shows the same walking distance and time as the arrow",
-		"You're no longer sent to train when your class trainer has nothing new for you",
-	},
-	["0.29.70"] = {
-		"Less stutter as a fight ends: the guide waits till you've looted, then updates once",
-		"The guide box redraws over a few frames instead of all in one",
-		"Walking routes no longer cross ridges and cliffs you can't climb, like Ashenvale's",
-		"Steep mountain roads that players really walk stay open on the routes",
-		"Training comes before a zeppelin, boat, flight or hearth when your trainer is close by",
-		"A quest started by a rare's drop is a step when its hand-in is in the zone you're in",
-	},
-	["0.29.69"] = {
-		"Your goal shows the same figure everywhere, counting what you've made since logging in",
-		"Today's gold steps, the best ways to make gold and a session plan are on the Gold page",
-		"Gathering and farms are on Where gold pays, and the daily bounty is on Trophies",
-		"Clicking your goal on Today opens Plan, and Plan's quests open Quest search",
-	},
-	["0.29.68"] = {
-		"Professions and Crafting are now one page, with tabs",
-		"Fewer repeats: flip results live on Flips, and each heading has its own name",
-		"The Guide page links to Class quests instead of listing every class step",
-	},
-	["0.29.67"] = {
-		"The guide asks before quests that need a crafted item, like a gun you'd have to buy",
-		"Plan shows the way to your goal; Where gold pays shows what each way of playing earns",
-		"Goldfang uses less memory, most of all after long sessions",
-	},
-	["0.29.66"] = {
-		"Today is shorter: your gold and goal at the top, one line for each other character",
-		"Flips, Quest search and holdings are tables you can sort by clicking a column",
-		"Market has tabs, and its crafting notes moved to the Crafting page",
-		"The Hoard shows each set as a grid of items, lit as you find them",
-	},
-	["0.29.65"] = {
-		"Review shows your week at a glance at the top, with its parts in tabs",
-		"Trophies are now a wall of icons, lit as you earn them, with your career's progress bar",
-	},
-	["0.29.64"] = {
-		"Details is easier to find your way around: pages grouped under Gold, Leveling and You",
-		"Settings regrouped, with a new Fun and friends page and clearer descriptions",
-		"A Gold button on the guide box opens the Gold page",
-		"New players get a short tip each session pointing to a page worth a look",
-	},
-	["0.29.63"] = {
-		"The guide no longer asks for flight paths you already have near where you've quested",
-		"Ranked: a session that runs past midnight now keeps all the gold it made",
-	},
-	-- (older versions' lines: CHANGELOG.md and goldfang.gg/changelog.html. The window shows the newest nine lines,
-	-- so they never showed; 2026-12-10, a fresh install's memory: 70 KB of them)
+	-- (older versions' lines: site/whatsnew-older.json, goldfang.gg/changelog.html and CHANGELOG.md. The window shows
+	-- the newest nine lines, so they never showed; 2026-12-10, a fresh install's memory: 70 KB of them. 2026-12-21,
+	-- the owner: "find ways to optimize it again": 0.29.63 to 0.29.99 moved there, ~25 KB, and the companion-only lines
+	-- they had. 2026-12-22: to 0.29.115)
 }
 
 -- (2026-11-29, the owner: "Yes on share everything recommendation": the auction feed shows what's listed, never what
@@ -444,8 +286,11 @@ function ns.WelcomeOpen()
 		local _, h
 		if guided then
 			head("Your route")
-			_, h = choices(f, y, { { key = "levelling", label = T("Fastest: the best quests for your time, to 60") },
-				{ key = "all", label = T("Every quest: zone by zone, on after 60") } },
+			-- (at 60, what each does there: GuideChoices.lua's ns.GuidePathHint, 2026-12-21)
+			local at60 = UnitLevel and UnitLevel("player") >= 60 and ns.GuidePathHint
+			_, h = choices(f, y, { { key = "levelling", label = at60 and ("Fastest: " .. ns.GuidePathHint("levelling"))
+					or T("Fastest: the best quests for your time, to 60") },
+				{ key = "all", label = at60 and ("Every quest: " .. ns.GuidePathHint("all")) or T("Every quest: zone by zone, on after 60") } },
 				ns.GuidePath and ns.GuidePath() or "levelling", function(k) f.pick.path = k end)
 			y = y - h - 8
 		end
@@ -540,30 +385,37 @@ local NEWS_LINES = 9   -- (what the window holds above the sharing question)
 -- every CurseForge update opened a list of features the player didn't have, which made the addon look broken)
 ns.WHATS_NEW_COMPANION = {}
 for _, l in ipairs({
-	"Your crafting batch now stays the same until you've made it, so the buy list stops growing",
-	"Your crafting plan keeps its recipes unless another is clearly cheaper, and says why",
-	"When your bags are nearly full, the crafting list says what to sell and what to bank",
-	"The Post tab keeps the mats your profession climbs still need, and lists what it kept",
-	"Details > Settings > Money and AH > Keep mats for my professions turns that off",
-	"The Gold tab shows your goal, your gold steps and your crafting climb's next craft",
-	"The skill-up panel beside a profession window now shows your whole crafting list",
-	"In a city or an inn, the guide box has a row that opens your crafting list",
-	"The AH Buy tab now holds only what you've added to it",
-	"A crafting step now counts down as you make each item, and says when one more is needed",
-	"Steps waiting on a mat over your max say so, with what you can gather and do meanwhile",
-	"Crafting plans explain when buying a mat beats making it from what you hold",
-	"Crafting plans no longer ask for twenty crafts for a point when a better recipe exists",
-	"While you save for a mount, crafting spends a third of your gold at a time",
-	"Crafting plans no longer make more of a stone you already have spare",
-	"Vendor flips no longer send low levels to Moonglade or bank alts out of their city",
-	"Mats your own crafting needs are no longer mailed to your bank alt",
-	"Crafting plans no longer make dozens of green crafts for a few points",
-	"Crafting plans now make the mats you need from what you hold instead of buying them",
-	"Crafting plans make the mats your climb needs first, while they still give skill-ups",
-	"Crafting plans no longer tell you to sell what they're about to use",
-	"The crafting plan now shows how much gold it saves over buying every material",
-	"Goldfang now notices when a vendor changes a price, and its flips and plans follow",
-	"Mail errands no longer send away materials your own crafting still needs",
+	"Crafts and bank trips you've begun stay on the Gold tab until they're done",
+	"Mats you bought for a craft aren't put up for sale while the craft needs them",
+	"Parts are made from mats you hold, and bought only when that's clearly cheaper",
+	"Transmutes share one cooldown, so only the best one counts in what your alchemy earns",
+	"The Gold tab offers a flip only when the Flip tab does, and both leave your reserve alone",
+	"Mats you bought are kept when a recipe you'll reach soon uses them, not put up for sale",
+	"Mats you hold are counted once when your profession and a craft to sell both need them",
+	"Crafts whose auctions keep coming back unsold are left out, unless a vendor pays enough",
+	"The Buy tab shows a recipe's name, not its item number",
+	"Recipes in your plan cost what they sell for on your auction house right now",
+	"The price check on the Buy tab looks up the recipes you need as well as the mats",
+	"Once you've bought a recipe, the plan tells you to learn it, not to buy it again",
+	"Take out and Put in buttons at the bank move a Gold tab step's items for you",
+	"What the plan has you craft to sell stays in the steps until it's sold, food included",
+	"Crafting is its own step before posting, and shows each item you need to make",
+	"Crafts that earn less than your time is worth are left out of the plan",
+	"The Gold page shows your best eight steps, and the rest are one click away under More",
+	"The plan says when to bank mats your professions use later, so they don't fill your bags",
+	"Spare gold goes to the character closest to its mount, in one letter instead of several",
+	"The plan buys ore or stone to make a mat when that's cheaper than the finished mat",
+	"The price check looks up both ways, so the choice goes by what things cost right now",
+	"One click on the Buy tab checks what your plan's mats cost before you buy anything",
+	"Crafts that don't pay at those prices drop out, and your gold goes to the ones that do",
+	"Leveling mats are judged at today's prices, and dear ones say to gather them or wait",
+	"The Gold page counts what's in your mail and leaves out mats you skip",
+	"The Gold page says when a craft's mats are in your bank, so you take them out first",
+	"The companion works with no other addon: your gold, professions and crafting plans too",
+	"Flips and Snipe work with the shared auction prices, and find more deals",
+	"The companion can tell you when a watched item gets cheap or you're undercut",
+	"Price alerts come as a Windows notification or in your own Discord channel",
+	"The companion also suggests your epic mount at 60 from level 40, when no goal is set",
 }) do ns.WHATS_NEW_COMPANION[l] = true end
 local function vparts(v)
 	local t = {}
@@ -631,6 +483,10 @@ function ns.WhatsNewOpen(force)
 		news.body = text(news, -36, "", "GameFontHighlightSmall")
 		news.body:SetSpacing(4)
 		news.ask = text(news, -170, "", "GameFontHighlightSmall", { 0.82, 0.78, 0.70 })
+		-- (under the lines, however many they wrap to)
+		news.ask:ClearAllPoints()
+		news.ask:SetPoint("TOPLEFT", news.body, "BOTTOMLEFT", 0, -12)
+		news.ask:SetPoint("TOPRIGHT", news.body, "BOTTOMRIGHT", 0, -12)
 		local function answered(choice, thanks)
 			ns.ShareChoose(choice); news.ask:SetText(thanks or "")
 			news.shareYes:Hide(); news.shareSome:Hide(); news.shareNo:Hide()
@@ -639,7 +495,7 @@ function ns.WhatsNewOpen(force)
 		news.shareYes = UI.TextButton(news, T("Share everything"), function() answered("all", THANKS) end, "GameFontNormal")
 		news.shareSome = UI.TextButton(news, T("Leveling only"), function() answered("levelling", THANKS) end, "GameFontNormal")
 		news.shareNo = UI.TextButton(news, T("Not now"), function() answered("later") end, "GameFontNormal")
-		news.shareYes:SetPoint("TOPLEFT", 12, -236)
+		news.shareYes:SetPoint("TOPLEFT", news.ask, "BOTTOMLEFT", -2, -10)
 		news.shareSome:SetPoint("LEFT", news.shareYes, "RIGHT", 10, 0)
 		news.shareNo:SetPoint("LEFT", news.shareSome, "RIGHT", 10, 0)
 		local close = UI.TextButton(news, T("Close"), function() news:Hide() end, "GameFontNormal")
@@ -658,6 +514,10 @@ function ns.WhatsNewOpen(force)
 	news.shareYes:SetShown(ask)
 	news.shareSome:SetShown(ask)
 	news.shareNo:SetShown(ask)
+	-- (as tall as its text: 36 above the lines, 44 for the bottom row, the question and its buttons between)
+	local h = 36 + (news.body:GetStringHeight() or 0) + 44
+	if ask then h = h + 12 + (news.ask:GetStringHeight() or 0) + 10 + UI.TITLE_H end
+	news:SetHeight(math.max(300, math.ceil(h)))
 	ns.db.whatsNewSeen = v
 	news:Show()
 end
@@ -678,6 +538,16 @@ local function due()
 end
 ns.WelcomeDue = due   -- (tests)
 
+-- the other versions' lines are for someone who comes from an older one: else they go (2026-12-23, ~20 KB)
+local function forget()
+	local v, seen = version(), ns.db and ns.db.whatsNewSeen
+	if not ns.db or not (seen == nil or seen == v) then return end
+	local own, only = ns.WHATS_NEW[v], {}
+	for _, l in ipairs(own or {}) do only[l] = ns.WHATS_NEW_COMPANION[l] end
+	ns.WHATS_NEW, ns.WHATS_NEW_COMPANION = { [v] = own }, only
+end
+ns.WhatsNewForget = forget   -- (tests)
+
 local f = CreateFrame("Frame")
 pcall(f.RegisterEvent, f, "PLAYER_ENTERING_WORLD")
 pcall(f.RegisterEvent, f, "PLAYER_REGEN_ENABLED")
@@ -685,6 +555,7 @@ local waiting = false
 f:SetScript("OnEvent", function(_, event, isLogin, isReload)
 	if event == "PLAYER_ENTERING_WORLD" then
 		if not (isLogin or isReload) then return end   -- (not every loading screen)
+		forget()
 		if C_Timer and C_Timer.After then C_Timer.After(4, function() waiting = due() == "combat" end) end
 	elseif event == "PLAYER_REGEN_ENABLED" and waiting then
 		waiting = false

@@ -180,12 +180,13 @@ def test_quests_tab_offers_a_quest_only_to_who_can_take_it():
 
 def test_another_races_starting_quests_stay_out_of_other_zones():
     """A level 8 Orc: Deathknell's quests are the Undead's start (every Horde race may take them, so they show when
-    you're there), the Valley of Trials his own."""
+    you're there), the Valley of Trials his own (under Durotar, the zone the game says he is in:
+    2026-12-23)."""
     L, ns = _boot(level=8, zone="Durotar")
     got = _offered(L, ns, 8, "Durotar")
-    assert got.get("Valley Errand") == "Valley of Trials" and "Deathknell Errand" not in got
-    assert "Deathknell Errand" in _offered(L, ns, 8, "Deathknell")
-    assert "Zephras Errand" not in _offered(L, ns, 8, "Deathknell")              # (no race of its own: not yours)
+    assert got.get("Valley Errand") == "Durotar" and "Deathknell Errand" not in got
+    assert "Deathknell Errand" in _offered(L, ns, 8, "Tirisfal Glades")
+    assert "Zephras Errand" not in _offered(L, ns, 8, "Tirisfal Glades")              # (no race of its own: not yours)
 
 
 def test_early_class_quests_are_your_races_own():
@@ -222,3 +223,12 @@ def test_build_carries_the_quest_notes(tmp_path, monkeypatch):
     db = QD.build(con, addons, set(), None, factions=("H", "A"))
     assert db["notes"] == {834: "A note. Timed: 5 minutes."}
     assert "ns.qdb.notes = {[834]=" in QD.split_text(QD.render(db, 0))[1]
+
+
+def test_reputation_quests_for_some_classes_or_races_are_marked():
+    whole = HORDE | SKY_H
+    rep = [(76, 50)]
+    quests = {1: {"lvl": 1, "rep": rep}, 2: {"lvl": 2, "rep": rep, "races": whole}, 3: {"lvl": 3, "rep": rep, "races": 16},
+              4: {"lvl": 4, "rep": rep, "cls": 8}, 5: {"lvl": 5, "rep": rep, "repeat": True, "cls": 8},
+              6: {"lvl": 6, "rep": [(81, 10)]}}
+    assert QD.rep_rows(quests, "H") == {76: "1:50,2:50,3x:50,4x:50,5rx:50"}     # (81: fewer than three quests)

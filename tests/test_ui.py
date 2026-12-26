@@ -119,14 +119,14 @@ def test_small_steps_fold_into_one():
     from tests.test_opportunities import DATA, SETUP
     from tests.test_addon_lua import load_addon
     # a craft for pennies and a small flip: one "Small stuff" step in the place of the first
-    data = DATA.replace("crafts = {},", 'crafts = { { name = "Copper Bar", item = 2840, profit = 16, suggest = 6, who = "Tarn Ember", '
+    data = DATA.replace("crafts = {},", 'crafts = { { name = "Copper Bar", item = 2840, profit = 80, suggest = 6, who = "Tarn Ember", '
                         'reagents = { { item = 2770, qty = 1, price = 5 } } } },', 1)
     assert data != DATA
     L, ns = load_addon(data, setup=SETUP)
     L.execute("MOCK.money = 100000; MOCK.counts[2771] = 29; MOCK.counts[2836] = 10; MOCK.counts[2770] = 6; "
               "MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')")
     t = strip(ns.SummaryText("Tarn Ember", 100000))
-    assert "1. Small stuff +2s 46c in all: Craft 6 Copper Bar" in t and "Flip on the AH +1s 50c" in t
+    assert "1. Small stuff +13s 80c in all: Craft 6 Copper Bar" in t and "Flip on the AH +9s 00c" in t
     assert t.count("Flip on the AH") == 1                                  # folded, not repeated
     st = ns.summaryModel.steps[1]
     assert st.meta.title == "Small stuff" and st.meta.action == "flip"
@@ -241,7 +241,7 @@ def test_flips_you_have_worked_leave_today_until_new_ah_data():
     assert L.execute("return GoldfangAHFrame.actionText") == "Nothing left to do here"
     ns.data["plan"]["flips"]["at"] = ns.data["plan"]["flips"]["at"] + 3600   # the next hourly AH data, same price
     assert "Flip on the AH" not in strip(ns.SummaryText("Tarn Ember", 100000))
-    ns.data["plan"]["flips"]["list"][1]["max"] = 300                           # cheaper listings than you checked
+    ns.data["plan"]["flips"]["list"][1]["max"] = 300                           # it's worth more than when you checked
     assert "Flip on the AH" in strip(ns.SummaryText("Tarn Ember", 100000))
     ns.data["plan"]["flips"]["list"][1]["max"] = 250
     L.execute("MOCK.now = MOCK.now + 7 * 3600")                                # or after 6 h

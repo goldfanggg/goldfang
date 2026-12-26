@@ -84,7 +84,7 @@ def _trip(flights=(), f="H"):
 
 
 def test_a_long_trip_is_walked_until_you_know_the_flight_paths_at_both_ends():
-    t = _trip([(1, "H", 1, 1.0, 0.0), (2, "H", 1, 99.0, 0.0)])
+    t = _trip([(9000001, "H", 1, 1.0, 0.0), (9000002, "H", 1, 99.0, 0.0)])   # (not on the game's chart: a straight line)
     a, b = _place(1, 0.0, 0.0), _place(1, 100.0, 0.0)
     walk = 10000 / RT.RUN_YPS
     assert abs(t.go(a, b) - walk) < 1e-6
@@ -92,7 +92,7 @@ def test_a_long_trip_is_walked_until_you_know_the_flight_paths_at_both_ends():
     assert abs(t.go(a, b) - walk) < 1e-6   # (only one known: nowhere to fly to)
     t.learn(b)
     flown = t.go(a, b)
-    assert flown < walk / 3
+    assert flown < walk / 2.5
     assert abs(flown - (100 / RT.RUN_YPS + RT.TALK_SECS + 9800 / RT.FLY_YPS + RT.FLY_SECS + 100 / RT.RUN_YPS)) < 1e-6
 
 
@@ -108,13 +108,33 @@ def test_a_flight_master_is_learnt_only_when_you_pass_close_by_and_only_your_sid
 
 def test_another_continent_goes_by_the_dock_and_lands_at_its_far_end():
     t = RT.Travel({"flights": []}, "A", lambda m, x, y: ({11: "K", 148: "L"}.get(m, "K"), x * 100.0, y * 100.0))
-    a = ("K", 5.0 * 100, 60.0 * 100)
+    a = ("K", 4.6 * 100, 60.0 * 100)
     b = ("L", 32.4 * 100, 50.0 * 100)
     secs = t.go(a, b)
-    to_dock = ((5.0 - 5.0) ** 2 + (60.0 - 63.4) ** 2) ** 0.5 * 100   # (the Auberdine boat, nearest of the Alliance's)
+    to_dock = ((4.6 - 4.6) ** 2 + (60.0 - 57.1) ** 2) ** 0.5 * 100   # (the Auberdine boat, Menethil's north pier)
     off = (50.0 - 43.8) * 100
     assert abs(secs - (to_dock / RT.RUN_YPS + RT.TALK_SECS + RT.BOAT_SECS + off / RT.RUN_YPS)) < 1e-6
     assert _trip().go(_place(1, 0, 0), _place(100, 0, 0)) == RT.BOAT_SECS   # (Forever's own lands: no dock to it)
+
+
+def test_a_flight_goes_stop_by_stop_over_the_paths_you_know():
+    """2026-12-24, the play review: a flight was its straight line, 1.7 times too quick for one with stops, and any two
+    flight masters you know were taken for joined"""
+    from wowgold.flight_data import LEGS
+    (a, b), first = next(((x, y), s) for (x, y), s in LEGS.items()
+                         if any(p == y and q != x and (x, q) not in LEGS for p, q in LEGS))
+    c = next(q for p, q in LEGS if p == b and q != a and (a, q) not in LEGS)
+    rows = RT.flight_rows({a, b, c})
+    assert rows[a][c] == first + LEGS[(b, c)]
+    assert c not in RT.flight_rows({a, c}).get(a, {})   # (the stop between them not known: no such flight)
+    fms = [(a, "H", 1, 1.0, 0.0), (b, "H", 1, 50.0, 50.0), (c, "H", 1, 99.0, 0.0)]
+    t = _trip(fms)
+    for x in (1.0, 99.0):
+        t.learn(_place(1, x, 0.0))
+    walk = t.go(_place(1, 1.0, 0.0), _place(1, 99.0, 0.0))
+    assert abs(walk - 9800 / RT.RUN_YPS) < 1e-6
+    t.learn(_place(1, 50.0, 50.0))
+    assert t.flight(_place(1, 1.0, 0.0), _place(1, 99.0, 0.0)) == rows[a][c] + RT.FLY_SECS
 
 
 def test_the_docks_are_travel_luas():
@@ -231,11 +251,12 @@ def test_only_a_quest_with_a_fight_level_and_no_group_is_held_as_the_guide_holds
     db = _db(quests)
     db["npcs"], db["items"] = npcs, {20: {}}
 
-    def handed_in(q):
+    def handed_in(q, level=26):   # (26: short of 28, where 8 is released)
         walk = [("accept", q, 1, 50.0, 50.0), ("objective", q, 1, 50.0, 50.0), ("turnin", q, 1, 50.0, 50.0)]
-        return RT.hours(db, "H", walk, level=60, start_xp=_xp_to(25))[1] > 0
+        return RT.hours(db, "H", walk, level=level, start_xp=_xp_to(25))[1] > 0
     assert handed_in(7) and handed_in(9)
     assert not handed_in(8)   # (held: its fight more than OWN_OVER over you, and nothing else to do)
+    assert handed_in(8, 60)   # (ground to where it's released, as the guide's grind step does: then done)
 
 
 def test_a_quest_the_data_knows_nothing_of_is_its_levels_usual_quest_in_its_work_too():

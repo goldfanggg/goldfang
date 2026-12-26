@@ -57,8 +57,8 @@ def rows(L):
                 tip = [strip(str(x)) for x in r.tip.values()]
                 pill = next((t[len("This one: "):] for t in tip if t.startswith("This one: ")), None)
                 out.append({"title": f"[{c[0]}] {c[1]}", "sub": ("From " if col3 == "From" else "") + c[2]
-                            + (" · Goldfang route" if c[5] else ""), "pill": pill or (c[3] + " xp" if c[3] else None),
-                            "value": c[4], "onClick": r.onClick})
+                            + (" · Goldfang route" if c[6] else ""), "pill": pill or (c[4] + " xp" if c[4] else None),
+                            "value": c[5], "onClick": r.onClick})
             continue
         out.append({k: (strip(v) if isinstance(v, str) else v) for k, v in d.items()})
     return out
@@ -73,7 +73,7 @@ def test_available_here_respects_level_class_and_prerequisites():
     assert not any("Mage Only" in t for t in here)                     # another class's quest
     assert any(d.get("header") == "Other zones for your level" for d in r) and "[30] Elsewhere" in here
     pac = next(d for d in r if d.get("title") == "[25] Pacify the Centaur")
-    assert pac["sub"] == "From Cliffwatcher Longhorn (Thousand Needles 45.7, 50.7)" and pac["pill"] == "2000 xp"
+    assert pac["sub"] == "From Cliffwatcher Longhorn (45.7, 50.7)" and pac["pill"] == "2000 xp"
     L.execute("MOCK.done[100] = true; MOCK.fire('QUEST_TURNED_IN', 100)")   # the game says so: the cache is redone
     assert any("Grimtotem Spying" in d.get("title", "") for d in rows(L))
 
@@ -88,6 +88,15 @@ def test_a_quests_detail_says_where_everything_is():
     t = [(d.get("title") or d.get("header"), d.get("sub")) for d in rows(L)]
     assert ("Kill 12 x Galak Scout", "level 25-26 · Thousand Needles 33.0, 39.0") in t
     assert any(x[0] == "[28] Grimtotem Spying" and x[1] == "Next in the chain" for x in t)
+
+
+def test_a_quest_the_data_does_not_have_says_so_with_a_way_back():
+    L, ns = boot()
+    ns.questPick = 99999                                                # (new in Forever: in your log, not in the data)
+    t = rows(L)
+    assert t[0]["header"] == "Quest 99999" and "doesn't have this quest" in str(t)
+    next(d for d in t if d.get("title") == "< Back")["onClick"]()
+    assert ns.questPick is None
 
 
 def test_search_finds_quests_npcs_and_items():
@@ -108,7 +117,7 @@ def test_tooltips_say_who_drops_an_item_and_how_often():
     lines = [(strip(l[1]), strip(l[2])) for l in ns.TooltipLines(30).values()]
     assert lines[0] == ("Drops from Grimtotem Spy (28, Thousand Needles)", "12%")
     assert lines[1] == ("  Galak Scout (25-26, Thousand Needles)", "2.5 a kill yours")
-    assert lines[2] == ("  Cliffwatcher Longhorn (30, Thousand Needles)", "?")
+    assert lines[2] == ("  Cliffwatcher Longhorn (30, Thousand Needles)", "chance not known")
 
 
 LOG_MODERN = """

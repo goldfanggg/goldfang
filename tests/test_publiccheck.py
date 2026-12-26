@@ -155,3 +155,31 @@ def test_the_history_reads_the_games_quest_data_the_same_way(tmp_path):
     git("commit", "-q", "-am", "four")
     errs = "\n".join(P.scan(root, PRIVATE, P.credits_names(CREDITS))["errors"])
     assert ".git: [owner name] in an earlier version of a file" in errs
+
+
+def test_no_source_file_holds_control_characters():
+    """a NUL in Tracker.lua made git and every search take the guide box's file for a binary one (its changes showed
+    nowhere), and a backspace in questdb.py's pattern, meant as \\b, never matched (2026-12-22)"""
+    import subprocess
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    files = subprocess.run(["git", "ls-files", "addon", "wowgold", "tools", "server", "site", "tests"], cwd=root,
+                           capture_output=True, text=True).stdout.split("\n")
+    exts = (".lua", ".py", ".js", ".css", ".html", ".toc", ".xml", ".conf", ".md")
+    bad = [f for f in files if f.endswith(exts) and (root / f).exists()
+           and set((root / f).read_bytes()) & (set(range(32)) - {9, 10, 13})]
+    assert not bad, bad
+
+
+def test_what_is_committed_would_pass_the_public_check(tmp_path):
+    """2026-12-22, the review: a comment said a figure had been another addon's alone, which stops the release, and only
+    on the day of it. Your own names and keys are looked for then; the rest is looked for here"""
+    import subprocess
+
+    import pytest
+    try:
+        from tools import make_public_repo as M
+        M._extract(tmp_path)
+    except (OSError, ImportError, subprocess.CalledProcessError):
+        pytest.skip("not a git checkout")
+    assert P.check(tmp_path, private={})["errors"] == []

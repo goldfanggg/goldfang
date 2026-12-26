@@ -48,3 +48,23 @@ def test_a_version_with_too_few_sales_says_the_price_is_for_all_versions():
 def test_prices_lua_without_versions_still_loads():
     L, ns = loaded(W.render_prices_lua(PRICES, {}, at=1794700000))
     assert all(a != "This version" for a, _ in lines_of(ns, GIRDLE, EAGLE))
+
+
+def test_every_version_reads_back_from_the_packed_form():
+    """2026-12-22, the memory pass: versions two characters each, those within 5% sharing a price"""
+    vs = {GIRDLE: {str(12718 + k): 5000 + 37 * k * k for k in range(42)} | {"3524,12729": 7012, "13181": 998, "99999": 1234567},
+          20: {"12000": 5, "15843": 235260}, 21: {"12718": 100}}
+    L, ns = loaded(W.render_prices_lua(PRICES, {}, at=1794700000, vars_=vs))
+    L.execute("local ns = ...; ns.VariantKey = function(k) return k end", ns)
+    for item in (GIRDLE, 20):
+        for k, m in vs[item].items():
+            assert abs(ns.VariantPrice(item, k) - m) <= m * 0.056, (item, k)
+    assert ns.VariantPrice(GIRDLE, "3524,12729") == 7012 and ns.VariantPrice(GIRDLE, "99999") == 1234567   # (written in full)
+    assert ns.VariantPrice(GIRDLE, "12799") == (None, True) and ns.VariantPrice(21, "12718") is None      # (one version: no row)
+    L.execute("local ns = ...; ns.priceVars = { [20] = '12735=4000;12747=1000' }", ns)                   # (an older companion's)
+    assert ns.VariantPrice(20, "12747") == 1000
+
+
+def test_a_price_in_three_figures():
+    assert [W.var_price(x) for x in (48123, 6500, 998, 1000, 99960, 5, 235260)] == ["481b", "65b", "998", "1c", "1e", "5", "235c"]
+    assert W.var_key("999") is None and W.var_key("1,2") is None and len(W.var_key("12718")) == 2

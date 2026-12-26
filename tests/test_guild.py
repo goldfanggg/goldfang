@@ -57,3 +57,24 @@ def test_off_sends_and_takes_nothing():
     g = ns.GuildGoal()
     ns.GuildReceive("Goldfang", f"W1|{int(g.week)}|{g.kind}|5", "GUILD", "Bran")
     assert not list(L.execute("return MOCK.sent").values()) and ns.GuildRow() is None
+
+
+def test_parts_heard_last_week_or_in_another_guild_dont_count():
+    L, ns = boot(GUILD)
+    g = ns.GuildGoal()
+    ns.GuildReceive("Goldfang", f"W1|{int(g.week)}|{g.kind}|5", "GUILD", "Bran")
+    assert ns.GuildProgress().members == 2
+    L.execute("GetGuildInfo = function() return 'Another Guild' end")
+    assert ns.GuildProgress().members == 1
+    L.execute("GetGuildInfo = function() return 'Tusk and Tide' end")
+    ns.GuildReceive("Goldfang", f"W1|{int(g.week)}|{g.kind}|5", "GUILD", "Bran")
+    L.execute("MOCK.now = MOCK.now + 7 * 86400")           # (the week turns while you play: last week's part isn't this goal's)
+    assert ns.GuildProgress().members == 1
+
+
+def test_old_done_marks_go_at_login():
+    L, ns = boot(GUILD)
+    w = ns.GuildWeek()
+    db = L.eval(f"{{ guildDone = {{ [{w}] = true, [{w - 1}] = true, [{w - 9}] = true }} }}")
+    ns.PruneGuild(db)
+    assert set(db.guildDone.keys()) == {w, w - 1}

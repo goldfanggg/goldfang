@@ -133,6 +133,7 @@
     tiles.appendChild(tile("Installs", num(i.total), num(i.new_7d) + " new in the last 7 days"));
     tiles.appendChild(tile("Active", num(i.active_7d), "seen in the last 7 days"));
     tiles.appendChild(tile("Sharing", num(i.sharing_7d), "sent data in the last 7 days"));
+    if (i.lost_1d) tiles.appendChild(tile("Not stored", num(i.lost_1d), "sent data today, none of it could be kept"));
     tiles.appendChild(tile("Companions today", num(d.feed.length ? d.feed[0].n : 0), "fetched the price feed"));
     tiles.appendChild(tile("Battle.net", num(i.bnet), "of " + num(i.accounts) + (i.accounts === 1 ? " account" : " accounts") + " signed in"));
     table("admin-feed", ["Day", "Companions", "Of them sharing"], d.feed.map(function (r) { return [r.day, num(r.n), num(r.sharing)]; }),
@@ -237,6 +238,8 @@
     return fetch(API + "/v1/login", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({code: code})})
       .then(function (r) { return r.json().then(function (d) { return [r.status, d]; }); })
       .then(function (x) {
+        // (only an admin login takes the place of the one here: a link holding another's code logged the author out)
+        if (x[0] === 200 && x[1].session && !x[1].admin && session()) return load();
         if (x[0] === 200 && x[1].session) {
           var old = session();
           if (old && old !== x[1].session) fetch(API + "/v1/logout", {method: "POST", headers: {"Authorization": "Bearer " + old}}).catch(function () {});
@@ -250,7 +253,7 @@
   }
 
   $("admin-refresh").addEventListener("click", function () { load(); });
-  $("admin-bnet").href = API + "/v1/bnet/go?dash=admin";
+  $("admin-bnet").href = $("admin-again").href = API + "/v1/bnet/go?dash=admin";
   $("admin-out").addEventListener("click", function () {
     var s = session();
     store(null);

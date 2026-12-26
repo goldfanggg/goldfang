@@ -106,7 +106,7 @@ def test_a_paladins_mount_goal_is_free_at_40_and_the_charger_quest_at_60():
 
 def test_a_goal_of_nothing_is_reached(monkeypatch):
     from wowgold import advisor as V
-    monkeypatch.setattr(V, "net_worth", lambda con, rs=None, reserved=None: {"gold": 50.0, "liquid_goods": 0.0, "total": 50.0})
+    monkeypatch.setattr(V, "net_worth", lambda con, rs=None, reserved=None, reach=None: {"gold": 50.0, "liquid_goods": 0.0, "total": 50.0})
     monkeypatch.setattr(V, "leveling", lambda con, char, lvl: {"level": 35})
     s = V.goal_status(None, "A", {"name": "Mount at 40", "target": 0, "level": 40})
     assert s["pct"] == 1.0 and s["remaining"] == 0
@@ -181,7 +181,7 @@ def test_black_lotus_is_worth_no_more_than_the_vendors_50g_but_its_price_still_s
     L, ns = _boot()
     L.execute(f"local ns = ...; ns.data.items[{LOTUS}] = {{ p = 800000, s = 20 }}; ns.data.items[{COPPER_ORE}] = {{ p = 100, s = 50 }}", ns)
     assert ns.WorthCap(LOTUS, 800000) == 500000 and ns.WorthCap(COPPER_ORE, 800000) == 800000
-    assert int(ns.NodeValue("Black Lotus")[0]) == 760000            # 50g x 0.95 x 1.6 herbs a node
+    assert int(ns.NodeValue("Black Lotus")[0]) == 769500            # 50g x 0.95 x (1.6 herbs a node and the 2% chance of a bonus one)
     assert int(ns.LootValue(LOTUS)) == 475000
     lines = [(r[1], r[2]) for r in ns.TooltipLines(LOTUS).values()]
     assert lines[0][0] == "Market" and "80" in lines[0][1]          # (the AH's price, as it is)

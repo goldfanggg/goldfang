@@ -267,7 +267,7 @@ def test_an_item_a_route_quest_wants_soon_isnt_sold():
     asked(L, ns)
     L.execute("MOCK.fire('PLAYER_LOGIN')")
     _log(L, (100, False, "Galak Scout slain: 0/12"))
-    assert L.eval("function(ns) return ns.GuideSoonItems()[30] end")(ns) is True
+    assert L.eval("function(ns) return ns.GuideSoonItems()[30] ~= nil end")(ns) is True
     assert ns.QuestNeedsItem(30) is True
     L.execute("local ns = ...; ns.VendorPrice = function() return 25 end; ns.data = ns.data or {}; ns.data.items = ns.data.items or {};"
               " ns.data.items[30] = { p = 10 }", ns)

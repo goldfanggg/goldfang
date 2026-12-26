@@ -165,9 +165,9 @@ def test_quests_lua_carries_the_floors():
     npcs = {**DB["npcs"], 10: {**DB["npcs"][10], "fl": -1}, 11: {**DB["npcs"][11], "fl": 1}}
     out = QD.render(dict(DB, npcs=npcs, objects={5: {"name": "Locked Cabinet", "zone": 400, "spawns": {400: [(1.0, 2.0)]}, "fl": 1},
                                                   6: {"name": "Crate", "zone": 400, "spawns": {400: [(1.0, 2.0)]}}}), 0)
-    assert "10=Cliffwatcher Longhorn\t30\t30\t400\tH\t400:45.7,50.7\t\td\\n" in out
-    assert "11=Thork\t42\t42\t17\tH\t17:51.5,30.9\t\tu\\n" in out
-    assert "5=Locked Cabinet\t400\t400:1,2\tu\\n" in out and "6=Crate\t400\t400:1,2\\n" in out
+    assert "10=Cliffwatcher Longhorn\t30\t30\t400\tH\t400!>9?K\t\td\\n" in out
+    assert "11=Thork\t42\t42\t17\tH\t17!@39E\t\tu\\n" in out
+    assert "5=Locked Cabinet\t400\t400!0:0D\tu\\n" in out and "6=Crate\t400\t400!0:0D\\n" in out
 
 
 def test_the_real_data_finds_the_brill_cellar():

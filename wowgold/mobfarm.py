@@ -48,7 +48,8 @@ FOREVER_INSTANCES = {"The Hall of Thanes", "Ruins of Lordaeron", "Excavation Sit
                      "The Drowned City", "Krol'dok Stronghold", "Alcaz Prison", "Blackmaw Hold", "The Shaper's Terrace"}
 INSTANCES = INSTANCES | FOREVER_INSTANCES
 NOT_FARMS = {8, 11, 13}
-TRY_LEVELS = (-2, 3)      # mobs from 2 under to 3 over your level
+TRY_LEVELS = (-2, 2)      # mobs from 2 under to 2 over your level, the highest of them (2026-12-23, the advice review: a
+                          # level 44 sent to grind "level 46-48" at the pace of its own level)
 TRY_LIMIT = 10
 MEASURED_LIMIT = 8
 # Forever-only mobs (no Classic rates): only these trade goods, since Questie lists every item ever seen from a mob
@@ -84,9 +85,10 @@ def _values(con, addons):
     from . import activity as ACT
     values = dict(ACT.item_values(con, addons))
     p = A.current_prices(con).set_index("item_id")
+    vend = ACT.vendor_sells(con, addons)
     for iid, sale in p["DBRegionSaleAvg"].items():
-        if sale == sale and sale and int(iid) in values:
-            values[int(iid)] = min(values[int(iid)], float(sale) * (1 - A.AH_CUT))
+        if sale == sale and sale and int(iid) in values:   # (never under what a vendor pays)
+            values[int(iid)] = min(values[int(iid)], A.net_sale(float(sale), vend.get(int(iid))))
     return values, p
 
 
@@ -116,6 +118,44 @@ def market(prices, trends: dict, item: int | None) -> dict | None:
     return out
 
 
+# How much of a farm's haul the auction house takes: this share of what sells there in a day, an hour's farming. The rest at a vendor's price. (2026-12-22, the advice review: a level 8 was offered 16g an hour from
+# Farmer's Brooms, 9 of which sell a day; Magic Dust made a level 16's Dust Devils 36g an hour)
+HOUR_SHARE = 0.10
+
+
+def depth(prices) -> dict:
+    """{item: how many sell a day here}, where that's known"""
+    col = prices.get("plan_sold_per_day", prices.get("DBRegionSoldPerDay"))
+    return {} if col is None else {int(i): float(n) for i, n in col.items() if n == n and n is not None}
+
+
+def an_hour(rate: dict, coin: float, kph: float, values: dict, sold: dict, vendor: dict) -> float:
+    """what an hour's kills bring: coin, and each drop at its price for as many as the auction house takes"""
+    out = (coin or 0) * kph
+    for i, r in rate.items():
+        v, n = values.get(i, 0.0), r * kph
+        most = sold[i] * HOUR_SHARE if i in sold else n
+        out += min(n, most) * v + max(0.0, n - most) * min(v, vendor.get(i) or 0)
+    return out
+
+
+def common(rates: dict) -> dict:
+    """An estimate's drops: the ones you'd see in an hour, 1 kill in 20 or more often. (A pattern Classic dropped 2% of the
+    time was all of a farm's "27g an hour", 2026-12-22)"""
+    return {i: r for i, r in rates.items() if r >= 0.05}
+
+
+ELEMENTAL = 4   # (classic_npc's creature type)
+
+
+def guess_ok(ctype, coin) -> bool:
+    """Can Classic's drop rates be taken as rates a kill? They count the corpses that had something. Most mobs carry coin
+    or a hide, so that's nearly every one; an elemental without coin is empty most of the time (players report 2 Elemental
+    Air from 50 Whirlwind Stormwalkers, against a listed 84%), so its value isn't known till someone measures it.
+    (2026-12-22, the advice review: a level 30 was told to grind Whirlwind Shredders for 15g an hour, a level 32 for 92g)"""
+    return not (ctype == ELEMENTAL and not coin)
+
+
 def _main_drop(drops: list) -> int | None:
     best = max(drops, key=lambda d: (d.get("per100") or 100) * (d.get("value") or 0), default=None)
     return best and best["item"]
@@ -135,6 +175,11 @@ def measured(con, char: str, values: dict, names: dict, have_classic: bool = Fal
     df = pd.read_sql_query("SELECT t, item_id, qty, zone, npc FROM addon_loot WHERE character=? AND kind='mob' AND npc IS NOT NULL",
                            con, params=(char,))
     out = []
+    from . import activity as ACT
+    try:
+        sold, vend = depth(A.current_prices(con).set_index("item_id")), ACT.vendor_sells(con, addons)
+    except Exception:  # noqa: BLE001  (no prices yet: every drop at its value)
+        sold, vend = {}, {}
     for npc, g in df.groupby("npc"):
         npc = int(npc)
         corpses = int(g.loc[g["item_id"] == -1, "qty"].sum())
@@ -149,6 +194,8 @@ def measured(con, char: str, values: dict, names: dict, have_classic: bool = Fal
         times = sorted(set(int(t) for t in g.loc[g["item_id"] == -1, "t"]))
         n, hours = _pace(times)
         kph = n / hours if hours > 0 else None
+        if kph:   # (what an hour of it sells for, not one kill's times the kills: an_hour)
+            per = an_hour(rate, coin, kph, values, sold, vend) / kph
         info = (Q.npc(addons, npc) if addons and Q.available(addons) else None) or {}
         zone = info.get("zone") or (g["zone"].mode().iat[0] if g["zone"].notna().any() else None)
         top = sorted(rate.items(), key=lambda kv: -kv[1] * values.get(kv[0], 0.0))[:3]
@@ -161,25 +208,41 @@ def measured(con, char: str, values: dict, names: dict, have_classic: bool = Fal
     return out[:MEASURED_LIMIT]
 
 
+def spots(addons: str, npc: int) -> int:
+    """How many places a mob spawns at, all its zones together (at most 50 a zone counted)."""
+    from .questdb import _spawns
+    return sum(len(v) for v in _spawns(Q._row(Q._meta(addons), f"X-Npc-{npc}-7"), 50).values())
+
+
 def to_try(con, addons: str | None, level: int | None, values: dict, prices, names: dict, skip: set, have_classic: bool,
-           kph: float) -> list:
+           kph: float, faction: str | None = None, vendor: dict | None = None) -> list:
     """Mobs Forever has near `level`, by expected value per kill (Classic rates), plus Forever-only mobs that drop
     trade goods worth trying (no rate)."""
     if not (addons and level and Q.available(addons)):
         return []
     lo, hi = level + TRY_LEVELS[0], level + TRY_LEVELS[1]
+    from .gamedata import HOME
+    # (nor in the other side's own lands: guards and towns, 2026-12-22: Horde players were sent to Westfall)
+    skip_zones = INSTANCES | _battlegrounds() | HOME.get({"H": "A", "A": "H"}.get(faction or "", ""), set())
+    sold = depth(prices)
     out = []
     if have_classic:
         for npc, name, mn, mx, rank, coin, ctype in con.execute(
-                "SELECT npc, name, min, max, rank, coin, ctype FROM classic_npc WHERE rank=0 AND max>=? AND min<=?", (lo, hi)).fetchall():
+                "SELECT npc, name, min, max, rank, coin, ctype FROM classic_npc WHERE rank=0 AND max>=? AND max<=?", (lo, hi)).fetchall():
             if npc in skip or ctype in NOT_FARMS:
                 continue
             info = Q.npc(addons, npc)
-            if not info or info.get("rank") or not info.get("zone") or info["zone"] in INSTANCES:
+            if not info or info.get("rank") or not info.get("zone") or info["zone"] in skip_zones or not guess_ok(ctype, coin):
                 continue   # not on Forever (Questie doesn't know it), an elite/rare there, or in a dungeon
-            rate = C.rates(con, npc)
+            if info.get("min") and not lo <= (info.get("max") or info["min"]) <= hi:
+                continue   # (another level on Forever: Caer Darrow's citizens are 57 there, and a level 15 was sent to them)
+            if spots(addons, npc) < FARM_SPAWNS:
+                continue   # (no camp: "Worth grinding: Granistad", one named beast, 2026-12-22)
+            if townsfolk(addons, npc):
+                continue
+            rate = common(C.rates(con, npc))
             worth = sorted(((i, r, r * values.get(i, 0.0)) for i, r in rate.items()), key=lambda x: -x[2])
-            per = (coin or 0) + sum(w for _, _, w in worth)
+            per = an_hour(rate, coin, kph, values, sold, vendor or {}) / kph if kph else 0
             if per < 100:
                 continue
             out.append({"npc": npc, "name": info.get("name") or name, "zone": info.get("zone"), "min": info.get("min") or mn,
@@ -199,9 +262,11 @@ def to_try(con, addons: str | None, level: int | None, values: dict, prices, nam
                     by_npc.setdefault(npc, []).append(iid)
     for npc, items in by_npc.items():
         info = Q.npc(addons, npc)
-        if not info or info.get("rank") or not info.get("min") or not info.get("zone") or info["zone"] in INSTANCES:
+        if not info or info.get("rank") or not info.get("min") or not info.get("zone") or info["zone"] in skip_zones:
             continue
-        if (info.get("max") or info["min"]) < lo or info["min"] > hi:
+        if not lo <= (info.get("max") or info["min"]) <= hi:
+            continue
+        if spots(addons, npc) < FARM_SPAWNS:
             continue
         items.sort(key=lambda i: -values.get(i, 0))
         out.append({"npc": npc, "name": info["name"], "zone": info.get("zone"), "min": info["min"], "max": info.get("max"),
@@ -265,7 +330,7 @@ def per_kill_table(con, addons: str | None, level: int | None, values: dict) -> 
     lo, hi = level + EV_LEVELS[0], level + EV_LEVELS[1]
     for npc, name, coin, ctype in con.execute("SELECT npc, name, coin, ctype FROM classic_npc WHERE rank=0 AND max>=? AND min<=?",
                                              (lo, hi)).fetchall():
-        if ctype in NOT_FARMS:
+        if ctype in NOT_FARMS or not guess_ok(ctype, coin):
             continue
         per = (coin or 0) + sum(r * values.get(i, 0.0) for i, r in C.rates(con, npc).items())
         if per >= 20:
@@ -280,7 +345,10 @@ def farms(con, addons: str | None, char: str, level: int | None) -> dict:
     kph, pace_src = your_pace(con, char)
     mine = measured(con, char, values, names, have_classic, addons)
     est = estimate_values(values, addons)
-    tries = to_try(con, addons, level, est, prices, names, {m["npc"] for m in mine}, have_classic, kph)
+    from . import activity as ACT
+    from .gamedata import character_faction
+    tries = to_try(con, addons, level, est, prices, names, {m["npc"] for m in mine}, have_classic, kph,
+                   character_faction(con, char), ACT.vendor_sells(con, addons))
     from . import opportunities as O
     trends = O.price_trends(con)
     for x in mine + tries:
@@ -297,13 +365,17 @@ def _battlegrounds() -> set:
     return BATTLEGROUNDS
 
 
-BEAST = 1   # (classic_npc's creature type)
-LEATHER = ((20, 2318), (30, 2319), (40, 4234), (50, 4304), (99, 8170))   # a beast's leather by its level: Light, Medium,
-SKIN_YIELD = 1.3                                                       # Heavy, Thick, Rugged; about this many a skin
 FARM_SPAWNS = 8        # a mob with this many spawns or more is a camp worth farming (level_farms)
 FARM_LEVELS = (-3, 1)  # mobs from 3 under to 1 over a level: killed quickly, still worth it
 FARM_TOP = 3           # farms kept per level
 FARM_KPH = DEFAULT_KPH
+
+
+def townsfolk(addons, npc: int) -> bool:
+    """an NPC friendly to one side: a guard or a townsman, no farm for either ("Worth grinding: Stonard Grunt", to a dwarf.
+    2026-12-23, the advice review)"""
+    s = Q._row(Q._meta(addons), f"X-Npc-{npc}-S")
+    return isinstance(s, dict) and bool(s.get(13))
 
 
 def level_farms(con, addons: str | None, faction: str) -> dict:
@@ -313,35 +385,40 @@ def level_farms(con, addons: str | None, faction: str) -> dict:
     the gold path is "to help players get their level 40 and 60 mount money": where to farm when you're behind)."""
     if not (addons and Q.available(addons)) or not C.ensure(con):
         return {}
-    values, _ = _values(con, addons)
+    values, prices = _values(con, addons)
     est = estimate_values(values, addons)
+    from . import activity as ACT
+    from .gamedata import HOME
+    sold, vend = depth(prices), ACT.vendor_sells(con, addons)
+    theirs = HOME.get({"H": "A", "A": "H"}.get(faction, ""), set())
     meta = Q._meta(addons)
     from .questdb import _spawns
     mobs = []
+    # (what each one's skin gives, for a character who skins. 2026-12-23, the advice review: every beast's was counted as
+    # 1.3 of its level's leather, and a level 20 hunter was sent to skin spiders for an hour, which have no skin)
+    skins = {}
+    for npc, item, q in con.execute("SELECT npc, item, per_skin FROM classic_skins"):
+        skins[npc] = skins.get(npc, 0.0) + q * est.get(item, 0.0)
     for npc, name, mn, mx, coin, ctype in con.execute(
             "SELECT npc, name, min, max, coin, ctype FROM classic_npc WHERE rank=0").fetchall():
-        if ctype in NOT_FARMS:
+        if ctype in NOT_FARMS or not guess_ok(ctype, coin):
             continue
         info = Q.npc(addons, npc)
-        if not info or info.get("rank") or not info.get("zone") or info["zone"] in INSTANCES | _battlegrounds():
+        if not info or info.get("rank") or not info.get("zone") or info["zone"] in INSTANCES | _battlegrounds() | theirs:
             continue
         s = Q._row(meta, f"X-Npc-{npc}-S")
-        if isinstance(s, dict) and faction in str(s.get(13) or ""):
-            continue   # (friendly to you: a guard, not a farm)
+        if isinstance(s, dict) and s.get(13):
+            continue   # (friendly to you or to the other side: a town's guards, not a farm)
         sp = _spawns(Q._row(meta, f"X-Npc-{npc}-7"), 50)
         if sum(len(v) for v in sp.values()) < FARM_SPAWNS:
             continue
-        per = (coin or 0) + sum(r * est.get(i, 0.0) for i, r in C.rates(con, npc).items())
+        per = an_hour(common(C.rates(con, npc)), coin, FARM_KPH, est, sold, vend) / FARM_KPH
         if per <= 0:
             continue
         z, pts = max(sp.items(), key=lambda kv: len(kv[1]))   # (where most of them are)
-        skin = 0.0
-        if ctype == BEAST:   # (skinning: its level's leather, for a character who skins)
-            leather = next(i for top, i in LEATHER if (info["max"] or mx or 1) <= top)
-            skin = SKIN_YIELD * est.get(leather, 0.0)
         mobs.append({"npc": int(npc), "name": info["name"] or name, "zone": info["zone"], "min": info["min"] or mn,
                      "max": info["max"] or mx, "perKill": int(per), "gph": int(per * FARM_KPH),
-                     "skin": int(skin * FARM_KPH), "area": int(z), "spots": [tuple(p) for p in pts[:6]]})
+                     "skin": int(skins.get(npc, 0.0) * FARM_KPH), "area": int(z), "spots": [tuple(p) for p in pts[:6]]})
     out = {}
     for lv in range(1, 61):
         here = [m for m in mobs if m["min"] >= lv + FARM_LEVELS[0] and m["max"] <= lv + FARM_LEVELS[1]]

@@ -111,8 +111,16 @@ def build_quests(con, addons: str, route: dict | None = None) -> str:
                   route_steps=route if route is not None else checked_route())
     if not db:
         raise RuntimeError("no Questie data: QuestieDB must be installed in this PC's AddOns folder")
+    need_guide(db)
     import time
     return QD.render(db, int(time.time()))
+
+
+def need_guide(db: dict) -> None:
+    """a release has a guide for both factions, or it isn't one"""
+    without = [f for f in ("H", "A") if not any(k.split(".", 1)[0] == f and v for k, v in (db.get("steps") or {}).items())]
+    if db.get("guide_error") or without:
+        raise RuntimeError(f"no guide built for {' and '.join(without) or 'a faction'}: {db.get('guide_error') or 'no steps'}")
 
 
 def your_names(con) -> set:

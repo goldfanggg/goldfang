@@ -531,6 +531,45 @@
     asTable(c1, ["Item", "Sold", "Expired", "Gold"], sd.items.map(function (r) { return [itemName(r.item), num(r.sold), num(r.expired), money(r.gold)]; }));
   }
 
+  // ------------------------------------------------------------------ your numbers as spreadsheet files (2026-12-21)
+  // gold as a plain number of gold (1.25 = 1g 25s), days as 2026-12-21; made in the browser, nothing asked of the server
+  function goldNum(c) { return Math.round(c || 0) / 10000; }
+  function isoDay(d) { return new Date(d * 86400000).toISOString().slice(0, 10); }
+  function csvCell(v) {
+    if (typeof v === "number") return isFinite(v) ? String(v) : "";
+    var s = String(v == null ? "" : v);
+    if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;   // (never a formula when a spreadsheet opens it)
+    return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  }
+  function saveCsv(name, head, rows) {
+    var body = [head].concat(rows).map(function (r) { return r.map(csvCell).join(","); }).join("\r\n") + "\r\n";
+    var url = URL.createObjectURL(new Blob(["\ufeff" + body], {type: "text/csv;charset=utf-8"}));
+    var a = el("a"); a.href = url; a.download = "goldfang-" + name + "-" + isoDay(Date.now() / 86400000) + ".csv";
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
+  }
+  function downloads(d) {
+    var s = d.sales || {}, items = s.items || [], by = s.by_day || [], hist = d.history || [];
+    if (!items.length && !by.length && !hist.length) return;
+    var sec = section("Your numbers in a spreadsheet", "Each button saves a CSV file, which opens in Excel or Google Sheets. Gold is a plain number, so 1.25 is 1g 25s.");
+    var row = el("div", null, "dash-csv");
+    function add(label, name, head, rows) {
+      if (!rows.length) return;
+      var b = el("button", label, "btn"); b.type = "button";
+      b.addEventListener("click", function () { saveCsv(name, head, rows); });
+      row.appendChild(b);
+    }
+    // (every item sold; a server from before 2026-12-21 sends only the first few)
+    var all = s.all || items.map(function (r) { return [r.item, r.sold, r.expired, r.cancelled, r.gold]; });
+    add("Sales by item", "sales-by-item", ["Item", "Item ID", "Sold", "Expired", "Canceled", "Gold"],
+      all.map(function (r) { return [itemName(r[0]), r[0], r[1] || 0, r[2] || 0, r[3] || 0, goldNum(r[4])]; }));
+    add("Sales by day", "sales-by-day", ["Day", "Gold", "Sold", "Expired", "Canceled"],
+      by.map(function (r) { return [isoDay(r.day), goldNum(r.gold), r.sold || 0, r.expired || 0, r.cancelled || 0]; }));
+    add("Progress by day", "progress-by-day", ["Day", "Gold in the 7 days before", "Hours in the 7 days before", "Quests so far", "Kills so far", "Hours so far"],
+      hist.map(function (r) { return [isoDay(r.day), goldNum(r.week_earned), r.week_hours || 0, r.quests || 0, r.kills || 0, r.hours || 0]; }));
+    sec.appendChild(row);
+  }
+
   // ------------------------------------------------------------------ the map of where you've walked
   function walkedMap(d) {
     var ws = (d.walked || []).filter(function (w) { return names.maps && names.maps[w.map]; });
@@ -598,6 +637,7 @@
   function getNames(d) {
     var want = {items: {}, npcs: {}};
     ((d.sales || {}).items || []).forEach(function (r) { want.items[Math.floor(r.item / 4000)] = 1; });
+    ((d.sales || {}).all || []).forEach(function (r) { want.items[Math.floor(r[0] / 4000)] = 1; });
     (d.drops || []).forEach(function (r) { want.items[Math.floor(r.item / 4000)] = 1; });
     (d.nodes || []).forEach(function (r) { want.items[Math.floor(r.item / 4000)] = 1; });
     (d.kills || []).forEach(function (r) { want.npcs[Math.floor(r.npc / 4000)] = 1; });
@@ -618,15 +658,15 @@
     var last = d.last ? new Date(d.last * 1000).toLocaleString() : "never";
     $("dash-who").textContent = "Sharing since " + since + " · last update " + last +
       (d.contributors ? " · beside " + num(d.contributors) + " players in " + String(d.region || "").toUpperCase() : "");
-    glance(d); stand(d); overTime(d); zones(d); levelling(d); loot(d); auctions(d); walkedMap(d); board(d);
+    glance(d); stand(d); overTime(d); zones(d); levelling(d); loot(d); auctions(d); walkedMap(d); board(d); downloads(d);
     // (a new PC keeps your stats, 2026-12-19: signed in with Battle.net, or a move code typed into its companion)
     // (at the top, with Log out: the owner, 2026-12-19, "nothing on the page says im signed in or offers to sign out")
     $("dash-state").textContent = d.bnet ? "You're logged in with Battle.net." : "You're logged in from your companion.";
     pcs(d.pcs || []);
-    joined(d.joins || []);
+    joined(d.joins || [], d.links || []);
     $("dash-acct-line").textContent = d.bnet
       ? "Signed in with Battle.net. On a new PC, sign in with it in the companion and this dashboard comes with you."
-      : "Not signed in with Battle.net. In the companion's settings, Sign in with Battle.net lets a new PC keep this dashboard. A move code works too.";
+      : "Not signed in with Battle.net. On the companion's Account page, Sign in with Battle.net lets a new PC keep this dashboard. A move code works too.";
   }
   function fill(d) {
     data = d;
@@ -639,16 +679,19 @@
   });
   // a PC that joined lately (2026-12-20, the security review: joins were silent): at the top, with what to do if it
   // wasn't you
-  function joined(list) {
+  function joined(list, links) {
     var box = $("dash-joins");
     var here = list.filter(function (j) { return j.here; });
-    box.hidden = !here.length;
+    var linked = links.length ? "A Battle.net account was linked to your Goldfang account on " +
+      new Date(links[0].t * 1000).toLocaleString() + ". If that wasn't you, get a new key on the companion's Account page." : "";
+    box.hidden = !here.length && !linked;
+    box.textContent = linked;
     if (!here.length) return;
     var j = here[0];
     var how = j.how === "bnet" ? " by signing in with Battle.net" : j.how === "move" ? " with a move code" : "";
     box.textContent = "A PC (" + j.id + ") joined your account on " + new Date(j.t * 1000).toLocaleString() + how +
       (here.length > 1 ? ", and " + (here.length - 1) + " more lately" : "") +
-      ". If that wasn't you, remove it under Your PCs below.";
+      ". If that wasn't you, remove it under Your PCs below." + (linked ? " " + linked : "");
   }
   // your PCs, one to remove (2026-12-19: a PC sold or lost could still read this dashboard)
   var removeAsked = "";
@@ -676,7 +719,7 @@
     if (!s) return show("dash-login");
     if (removeAsked !== id) {   // (asked once: it logs out every other browser too)
       removeAsked = id;
-      $("dash-pcs-line").textContent = "Remove " + id + " from your account? It keeps working, but it no longer sees this dashboard, and every other browser logged in here is logged out. Click Remove again to go ahead.";
+      $("dash-pcs-line").textContent = "Remove " + id + " from your account? It keeps working, but it no longer sees this dashboard, and every other browser logged in here is logged out. A leaderboard name that PC used first stays with it if either PC joined your account in the last 30 days. Click Remove again to go ahead.";
       return;
     }
     removeAsked = "";

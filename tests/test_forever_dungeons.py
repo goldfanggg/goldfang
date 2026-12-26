@@ -49,7 +49,7 @@ def test_a_giver_inside_a_dungeon_is_at_its_entrance(monkeypatch):
 def test_quests_lua_says_inside():
     npcs = {**DB["npcs"], 10: {**DB["npcs"][10], "fl": "in"}}
     out = QD.render(dict(DB, npcs=npcs), 0)
-    assert "10=Cliffwatcher Longhorn\t30\t30\t400\tH\t400:45.7,50.7\t\ti\\n" in out
+    assert "10=Cliffwatcher Longhorn\t30\t30\t400\tH\t400!>9?K\t\ti\\n" in out
 
 
 lupa = pytest.importorskip("lupa.lua51")

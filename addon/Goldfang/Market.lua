@@ -19,12 +19,16 @@ local function mine(owners)
 	return false
 end
 
+-- listed by your other characters alone: undercutting them, or canceling over them, costs you (2026-12-22)
+function ns.AltsOnly(info) return info.containsAccountItem and (info.totalNumberOfOwners or 1) <= 1 end
+
 local function lowestCommodity(itemID)
 	local AH, low = C_AuctionHouse, nil
 	for i = 1, math.min(AH.GetNumCommoditySearchResults(itemID) or 0, 20) do
 		local info = AH.GetCommoditySearchResultInfo(itemID, i)
 		local price = info and info.unitPrice
-		if price and not secret(price) and (info.quantity or 0) > (info.numOwnerItems or 0) then
+		if price and not secret(price) and (info.quantity or 0) > (info.numOwnerItems or 0)
+			and not ns.AltsOnly(info) then
 			low = math.min(low or price, price)
 		end
 	end
@@ -40,7 +44,7 @@ local function lowestItem(itemKey)
 		-- Single items only, it was: 2026-12-14, the owner's Golden Rods, 54 at 27s 50c and more stacks under his own
 		-- 34s 97c singles, "cheapest other 34s 97c": "why am I posting rods at this price if the floor is a lot lower?".
 		-- Were it a stack's whole price, it'd read higher than the real one: never a post too low)
-		if price and not secret(price) and not info.containsOwnerItem and not mine(info.owners) then
+		if price and not secret(price) and not info.containsOwnerItem and not info.containsAccountItem and not mine(info.owners) then
 			low = math.min(low or price, price)
 		end
 	end
@@ -62,10 +66,35 @@ end
 -- Lowest price worth posting at: the pipeline's floor, and never under what you paid for it on the AH or at a vendor
 -- in the last BOUGHT_DAYS (grossed up for the cut and deposit), so a flip can't be sold at a loss.
 local BOUGHT_DAYS = 14
+-- What you paid is kept per ruleset, each with its own auction house: Normal's under the item's id (as every buy was
+-- saved before), another's under "PvP:id" ("Normal:A:id" the other faction's: ns.HouseKey)
+local function boughtKey(itemID)
+	local rs = ns.HouseKey()
+	if rs == "Normal" then return itemID end
+	return rs .. ":" .. itemID
+end
+function ns.Bought(itemID)
+	local all = ns.db and ns.db.bought
+	if not all then return nil end
+	local b = all[boughtKey(itemID)]
+	if not b and ns.aside then
+		local rs = ns.Ruleset() or "Normal"
+		b = all[rs == "Normal" and itemID or rs .. ":" .. itemID]
+		if b and (b.t or 0) >= (ns.db.ahSide.t or 0) then b = nil end
+	end
+	-- a buy from before rulesets were told apart (no rs) may be any character's: a floor for all until it's too old,
+	-- also once there's a newer one (kept beside Normal's as `was`)
+	local any = all[itemID]
+	any = any and (not any.rs and any or any.was) or nil
+	if any and any ~= b and time() - (any.t or 0) < BOUGHT_DAYS * 86400 and (not b or (any.unit or 0) > (b.unit or 0)) then
+		return any
+	end
+	return b
+end
 -- The min from what you paid (a recent AH or vendor buy): (unit + deposit) / 0.95, or nil.
 function ns.CostFloor(itemID)
 	local it = ns.data and ns.data.items and ns.data.items[itemID]
-	local b = ns.db and ns.db.bought and ns.db.bought[itemID]
+	local b = ns.Bought(itemID)
 	if b and b.unit and time() - (b.t or 0) < BOUGHT_DAYS * 86400 and not ns.Underwater(itemID) then
 		return math.ceil((b.unit + ((it and it.dp) or 0)) / ns.AH_KEEP)
 	end
@@ -74,12 +103,13 @@ end
 -- Your posting rule for an item (Prices.lua's ns.postRules, evaluated by the pipeline from your AH addon's groups and
 -- operations; 2026-11-15): {mn = min, nm = normal, mx = max, uc = undercut, g = group, op = operation}, or nil.
 -- 2026-12-05 (memory): the group and operation are written once each in ns.postRuleNames, a row giving their number
--- (5 fields); an older Prices.lua has them in every row (6)
+-- (5 fields; 3 when it's no undercut and the first name, 2026-12-22); an older Prices.lua has them in every row (6)
 function ns.PostRule(itemID)
 	local r = ns.postRules and ns.postRules[itemID]
 	if type(r) ~= "string" then return nil end
 	local f, i = {}, 0
 	for v in (r .. "\t"):gmatch("([^\t]*)\t") do i = i + 1; f[i] = v end
+	if i == 3 then f[4], f[5], i = 0, 1, 5 end
 	local g, op = f[5], f[6]
 	local names = ns.postRuleNames
 	if i == 5 and names then
@@ -95,7 +125,7 @@ function ns.Floor(itemID)
 	-- your rule's min raises the floor (not when you bought it above what it now sells for: see ns.Underwater)
 	local rule = ns.PostRule(itemID)
 	if rule and rule.mn and not ns.Underwater(itemID) then fl = math.max(fl or 0, rule.mn) end
-	local b = ns.db and ns.db.bought and ns.db.bought[itemID]
+	local b = ns.Bought(itemID)
 	if b and b.unit and time() - (b.t or 0) < BOUGHT_DAYS * 86400 and not ns.Underwater(itemID) then
 		fl = math.max(fl or 0, math.ceil((b.unit + ((it and it.dp) or 0)) / ns.AH_KEEP))
 	end
@@ -110,7 +140,7 @@ end
 local UNDERWATER = 1.1
 function ns.Underwater(itemID)
 	local it = ns.data and ns.data.items and ns.data.items[itemID]
-	local b = ns.db and ns.db.bought and ns.db.bought[itemID]
+	local b = ns.Bought(itemID)
 	return (b and b.unit and it and it.p and b.unit > UNDERWATER * it.p) and true or false
 end
 
@@ -130,10 +160,24 @@ function ns.RecordBought(itemID, unit, qty, source, expect)
 			e = type(expect) == "number" and math.floor(expect + 0.5) or nil })
 	end
 	ns.db.bought = ns.db.bought or {}
-	local old = ns.db.bought[itemID]
+	local key = boughtKey(itemID)
+	local old = ns.db.bought[key]
+	local was = old and (not old.rs and { unit = old.unit, t = old.t } or old.was) or nil   -- (ns.Bought)
 	-- keep the higher cost while both are recent: a cheaper second buy doesn't make the first one cheaper
 	if old and time() - (old.t or 0) < BOUGHT_DAYS * 86400 and old.unit > unit then unit = old.unit end
-	ns.db.bought[itemID] = { unit = unit, t = time() }
+	ns.db.bought[key] = { unit = unit, t = time(), rs = 1, was = was }
+end
+
+-- at login: buys past BOUGHT_DAYS set no floor, and a dip first seen weeks ago is over
+local DIP_KEEP = 14 * 86400
+function ns.PruneMarket(db, now)
+	for k, b in pairs(db.bought or {}) do
+		if type(b) ~= "table" or now - (b.t or 0) >= BOUGHT_DAYS * 86400 then db.bought[k] = nil end
+	end
+	for k, t in pairs(db.dips or {}) do
+		-- (not while it still falls: its day's hold would start over)
+		if type(t) ~= "number" or (now - t >= DIP_KEEP and not ns.Falling(k)) then db.dips[k] = nil end
+	end
 end
 
 -- ---------------------------------------------------------------- does it sell?
@@ -159,7 +203,7 @@ end
 local byItemKey, byItem = nil, {}
 local function outcomesByItem()
 	local list = ns.db and ns.db.outcomes or {}
-	local since = (ns.data and ns.data.generated) or 0
+	local since = ns.ReadUntil()
 	local key = tostring(list) .. "|" .. #list .. "|" .. tostring(list[1]) .. "|" .. tostring(list[#list]) .. "|" .. since
 	if key == byItemKey then return byItem end
 	byItem = {}
@@ -203,6 +247,18 @@ function ns.AHNet(itemID, price, rate)
 	return price * ns.AH_KEEP - lost
 end
 
+-- true: a vendor is the better buyer of `qty` of it. An auction takes POST_SECS of yours, so what it brings over the
+-- vendor has to be worth them at your level (ns.MinuteWorth). One rule for the Gold page, the bags, the bank and the
+-- vendor panel: each had its own, and a level 60 was told to post three Star Rubies for 6s 60c more on one page and not on
+-- the next. 2026-12-23, the advice review
+local POST_SECS = 15   -- (picking it, the price, the click, and the gold out of the mailbox later)
+function ns.VendorIsBest(itemID, price, qty, rate)
+	local vendor = ns.VendorPrice(itemID) or 0
+	if vendor <= 0 then return false end
+	local net = ns.AHNet(itemID, price, rate)
+	return not net or (net - vendor) * (qty or 1) <= (ns.MinuteWorth and ns.MinuteWorth() or 0) * POST_SECS / 60, net
+end
+
 -- "vendor": your own auctions of it mostly come back and a vendor pays more than the AH nets you on average.
 -- "slow": under half of your auctions of it sell. nil: fine, or not enough of your own auctions to tell.
 -- Also returns your sell rate, the AH net per unit and the vendor price.
@@ -219,18 +275,25 @@ function ns.PostVerdict(itemID)
 end
 
 -- "post / hold" for an item: true if fine to post, false if the AH is under the floor, nil if unknown.
+-- Not seen on the AH just now: by the last price, and only when it's under what you paid or your own rule's min (the page
+-- said to post what the AH panel then held; 2026-12-23, the advice review)
 function ns.PostOK(itemID)
 	local floor, live = ns.Floor(itemID), ns.LivePrice(itemID)
-	if not floor or not live then return nil end
-	return live >= floor
+	if not floor then return nil end
+	if live then return live >= floor end
+	local it = ns.data and ns.data.items and ns.data.items[itemID]
+	if it and it.p and floor > (it.fl or 0) and it.p < floor then return false end
+	return nil
 end
 
 -- Which of your posting rules prices this item, as a note for the AH panel: "group (rule): min · normal · max".
-function ns.PostRuleNote(itemID)
+function ns.PostRuleNote(itemID, scale)
 	local r = ns.PostRule and ns.PostRule(itemID)
 	if not r then return nil end
-	local m = function(v) return v and ns.Money(v) or "-" end
-	return string.format("|cff9d9d9d%s (%s): min %s · normal %s · max %s|r", r.g or "?", r.op or "?", m(r.mn), m(r.nm), m(r.mx))
+	-- (scale: a version of gear priced apart, its prices against the item's; the rule's for this version, said so)
+	local m = function(v) return v and ns.Money(scale and math.floor(v * scale + 0.5) or v) or "-" end
+	return string.format("|cff9d9d9d%s (%s): min %s · normal %s · max %s%s|r", r.g or "?", r.op or "?", m(r.mn), m(r.nm), m(r.mx),
+		scale and string.format(" (x%.1f for this version)", scale) or "")
 end
 
 function ns.RecordLive(itemID, price)
@@ -288,6 +351,21 @@ function ns.DipHold(itemID)
 		ns.db.dips[itemID] = first
 	end
 	return time() - first < DIP_HOLD
+end
+-- what to do with a dipped item, for its tooltip, as the plan and the Post tab have it: its day's hold over, or what you
+-- have of it too little to wait for, it's posted. (2026-12-23, the advice review: "hold a day" on the Liferoot the Gold
+-- page said to post)
+function ns.DipWords(itemID)
+	local first = ns.db and ns.db.dips and ns.db.dips[itemID]
+	if first and time() - first >= DIP_HOLD then return "held a day already: post it" end
+	local it = ns.data and ns.data.items and ns.data.items[itemID]
+	local n = C_Item.GetItemCount(itemID, true, false, true, true) or 0
+	if n > 0 and it and it.p and n * it.p < ns.DIP_HOLD_VALUE then return "dipped, but what you have is too little to wait for: post it" end
+	return "dipped, tends to bounce: hold a day"
+end
+-- ...and whether what you have of it waits today
+function ns.DipWaits(itemID)
+	return ns.DipHold(itemID) and ns.DipWords(itemID):find("hold a day", 1, true) ~= nil
 end
 -- how long a dipped item's hold has left (seconds), nil when it isn't held
 function ns.DipHoldLeft(itemID)

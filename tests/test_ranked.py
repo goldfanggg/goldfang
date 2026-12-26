@@ -232,5 +232,77 @@ def test_the_companion_sends_new_finds_once(tmp_path):
           "hoard": {12976: {"t": NOW - 100, "c": "Tarn Ember - Doomhowl"}, 935: {"t": NOW - 50, "c": "Someone Else - Doomhowl"}}}
     body, on, _ = share.board_payload(db, con, "inst1", [], NOW, stats=share.week_stats(con, NOW, price=PRICE), days={})
     assert body["finds"] == [[on[0], 12976, NOW - 100]]                   # (only the turned-on character's)
+    # (found while the PC's clock was a year ahead: it isn't sent, and what's found after the clock is right again is)
+    odd = json.loads(json.dumps(db, default=str))
+    k = next(iter(odd["hoard"]))
+    odd["hoard"][k]["t"] = NOW + 400 * 86400
+    items = lambda b: {r[1] for r in b["finds"]}   # noqa: E731
+    assert int(k) not in items(share.board_payload(odd, con, "inst1", [], NOW, stats={}, days={})[0])
+    late = dict(odd, hoard={k: dict(odd["hoard"][k], t=NOW + 400)})
+    assert items(share.board_payload(late, con, "inst1", [], NOW + 500, stats={}, days={}, hoard_since=NOW + 400 * 86400)[0]) == {int(k)}
     body, _, _ = share.board_payload(db, con, "inst1", [], NOW, stats={}, days={}, hoard_since=NOW - 100)
     assert body["finds"] == []
+
+
+def test_the_server_knows_every_hoard_item_the_addon_ships():
+    import re
+    from pathlib import Path
+    src = (Path(__file__).resolve().parents[1] / "addon" / "Goldfang" / "HoardData.lua").read_text(encoding="utf-8")
+    ids = {int(row.split("^")[0]) for packed in re.findall(r'packed = "(.*?)"', src) for row in packed.split("~")}
+    assert len(ids) >= 799 and ids - A.HOARD_IDS == set()               # (add these to server/hoard_ids.py)
+
+
+def test_made_up_and_backdated_finds_dont_take_the_page(tmp_path):
+    """2026-12-22, the review: one install's post could fill the page with items that aren't the Hoard's, and claim
+    any item's first find with an early time"""
+    st, toks = _store(tmp_path, 3)
+    now = A.HOARD_START + 20 * 86400
+
+    def post(i, finds, at):
+        body = {"chars": [[_cid(i), f"Player {chr(65 + i)}", "us", 40, 0, 1.0, 0]], "finds": [[_cid(i), *f] for f in finds]}
+        assert st.board_post(f"inst{i}", toks[f"inst{i}"], json.dumps(body).encode(), now=at)[0] == 200
+    post(0, [(12976, now - 3600)], now)
+    post(1, [(12976, A.HOARD_START)] + [(9_000_000 + k, now) for k in range(150)], now + 60)
+    page = st.hoard("us", now + 120)
+    assert page["found"] == {"12976": 2} and len(page["first"]) == 1
+    assert page["first"][0]["t"] == now - 3600                           # (told first, and in time: still the first)
+    assert st.con.execute("SELECT COUNT(*) FROM hoard_finds").fetchone()[0] == 152   # (kept: a newer addon's items)
+    # a real find told late (the PC was off for a week) counts, on its own date, when no one was before it
+    post(2, [(935, now - 7 * 86400)], now)
+    first = {f["item"]: f["t"] for f in st.hoard("us", now + 120)["first"]}
+    assert first[935] == now - 7 * 86400
+
+
+def test_an_installs_finds_are_capped(tmp_path, monkeypatch):
+    monkeypatch.setattr(A, "MAX_INSTALL_FINDS", 3)
+    st, toks = _store(tmp_path, 1)
+    now = A.HOARD_START + 86400
+    ids = sorted(A.HOARD_IDS)[:5]
+    body = {"chars": [[_cid(0), "Player A", "us", 40, 0, 1.0, 0]], "finds": [[_cid(0), i, now] for i in ids]}
+    for _ in range(2):
+        assert st.board_post("inst0", toks["inst0"], json.dumps(body).encode(), now=now)[0] == 200
+    assert st.con.execute("SELECT COUNT(*) FROM hoard_finds").fetchone()[0] == 3
+
+
+def test_a_new_pc_not_counted_yet_doesnt_take_you_off_the_ladder(tmp_path):
+    """2026-12-22, the second review: as on the boards, the newest of an account's two rows was chosen first"""
+    st, toks = _store(tmp_path, 2)
+    day = A.R.season_of(A.HOARD_START)[2] // 86400 + 10
+    now = day * 86400 + 100
+    s = A.R.season_of(now)[0]
+    for i in range(2):
+        body = {"chars": [[_cid(i), "Player A", "us", 40, 0, 1.0, 0]]}
+        st.con.execute("UPDATE names SET owner='inst0'")
+        st.con.commit()
+        if i:
+            code = st.move_start("inst0", toks["inst0"], now=now)[1]["code"]
+            assert st.move_join("inst1", toks["inst1"], json.dumps({"code": code}).encode(), now=now)[1]["joined"]
+        assert st.board_post(f"inst{i}", toks[f"inst{i}"], json.dumps(body).encode(), now=now + i)[0] == 200
+        st.con.execute("INSERT INTO ranked (season, install, cid, fp, placed, matches, wins, best, last_day) "
+                       "VALUES (?,?,?,?,?,5,3,?,?)", (s, f"inst{i}", _cid(i), 1000 + i, A.R.PLACEMENT, 1000 + i, day))
+    st.review_names(["Player A"], "ok")
+    fps = lambda: [(x["name"], x["fp"]) for x in st.ranked("us", now + 60)["ladder"]]   # noqa: E731
+    assert fps() == [("Player A", 1001)]                                 # (both counted: the newest)
+    st.con.execute("UPDATE installs SET first=? WHERE install='inst1'", (now,))
+    st.con.commit()
+    assert fps() == [("Player A", 1000)]

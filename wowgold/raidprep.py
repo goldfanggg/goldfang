@@ -143,7 +143,7 @@ def _here_sale(con) -> dict:
 
 
 def watch(con, addons: str | None, chars: dict, deposit_rate: float, held: dict | None = None,
-          prices: pd.DataFrame | None = None) -> dict:
+          prices: pd.DataFrame | None = None, dep_min: int = 0) -> dict:
     """{"days": days to raids, "list": [{item, now, low, high, sale, spd, trend, verdict, qty?, cost?, profit?,
     make?: {prof, skill, you}, held?, slide?: the change a day when it's sliding}], "noHistory"?: no price history
     for this auction house (no trends: every verdict is "watch")}"""
@@ -218,7 +218,12 @@ def watch(con, addons: str | None, chars: dict, deposit_rate: float, held: dict 
         trend = tr[0] if tr else None
         low = float(hist.at[iid, "low"]) if iid in hist.index else None
         high = float(hist.at[iid, "high"]) if iid in hist.index else None
-        net = sale * (1 - A.AH_CUT) - O.deposits_lost(deposit_rate * vsell(iid), r["DBRegionSaleRate"])
+        cap = max(1, int(math.ceil(spd * RAID_SHARE * RAID_SELL_DAYS)))
+
+        def net_of(lot):   # a unit, posted `lot` to one auction: the minimum deposit is the auction's, not each unit's
+            lost = O._auction_dep_lost(deposit_rate * vsell(iid), lot, dep_min, r["DBRegionSaleRate"])
+            return sale * (1 - A.AH_CUT) - lost / lot
+        net = net_of(cap)
         row = {"item": iid, "now": int(now), "low": int(low) if low else None, "high": int(high) if high else None,
                "sale": int(sale), "spd": round(spd, 1), "trend": round(trend, 2) if trend is not None else None}
         dip = iid in dips
@@ -232,14 +237,26 @@ def watch(con, addons: str | None, chars: dict, deposit_rate: float, held: dict 
         elif (trend is not None and sl is None and (trend >= O.HOLD_MAX_DROP or dip)
               and net >= now * (1 + RAID_MIN_MARGIN)):
             row["verdict"] = "buy"
-            cap = max(1, int(math.ceil(spd * RAID_SHARE * RAID_SELL_DAYS)))
-            taken, cost = 0, 0.0
-            for unit, qty in levels.get(iid, [(now, cap)]):
-                if net < unit * (1 + RAID_MIN_MARGIN) or taken >= cap:
+            taken, cost, got, spent = 0, 0.0, 0, 0.0
+            # (no listings of its own to read, the price feed's houses: what's listed, at what buying costs)
+            buy, listed = r.get("buy_price"), r.get("listed_qty")
+            if listed is not None and listed == listed:
+                count = int(listed)
+            else:   # (no count: a price seen listed has some, else nothing is listed and there's none to buy)
+                on_sale = any((r.get(c) or 0) > 0 for c in ("api_min", "api_market", "DBMinBuyout"))
+                count = cap if on_sale or "listed_qty" not in r.index else 0
+            seen = [(float(buy) if buy == buy and buy else now, count)]
+            for unit, qty in levels.get(iid, seen):
+                q = min(qty, cap - got)
+                if q <= 0:
                     break
-                q = min(qty, cap - taken)
-                taken, cost = taken + q, cost + q * unit
+                got, spent = got + q, spent + q * unit
+                # (as far as the dearest price that still pays, on the lot it makes: one cheap one alone, a lot of 1
+                # with the whole minimum deposit on it, ended the look; 2026-12-22, a review)
+                if net_of(got) >= unit * (1 + RAID_MIN_MARGIN):
+                    taken, cost = got, spent
             if taken:
+                net = net_of(taken)
                 row.update(qty=taken, cost=int(round(cost)), profit=int(round(taken * net - cost)))
             else:
                 row["verdict"] = "watch"
@@ -299,7 +316,7 @@ def supply_who(prof: str | None, skill: int | None, how: str | None, note: str, 
         if have and have[0][1] >= (skill or 0):
             parts.append(f"{have[0][0].split()[0]} {how} it")
         elif have:
-            parts.append(f"{have[0][0].split()[0]} at {prof} {skill}")
+            parts.append(f"{have[0][0].split()[0]} from {prof} {skill}")   # ("Ed at Mining 175" read as if they were)
         else:
             parts.append(f"{prof} {skill}")
     if note:
@@ -307,7 +324,6 @@ def supply_who(prof: str | None, skill: int | None, how: str | None, note: str, 
     return ": ".join(parts) if len(parts) == 2 and not note.startswith("has") else "; ".join(parts)
 SUPPLY_NOTES = (A.event("raids") or {}).get("notes", []) + [   # the raid notes are in wowgold/events.json
     "Leveling mats (Iron, Heavy Stone, Heavy Leather) fall as players pass those levels: sell as you go, don't hoard.",
-    "History is thin: the hourly AH snapshots from now to late December are the real evidence; this list tracks them.",
 ]
 
 

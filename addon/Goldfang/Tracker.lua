@@ -118,6 +118,8 @@ end
 -- where to go next for a quest in your log: "Hand in: Thork (The Barrens 51.5, 30.9)", "Galak Scout: Thousand Needles 33, 39"
 function ns.QuestNext(entry)
 	local q = ns.Quest and ns.Quest(entry.id)
+	-- (its time ran out, or its escort died: nothing out there counts for it any more; one the data doesn't have too)
+	if entry.failed then return ns.T("Failed: abandon it and take it again"), nil end
 	if not q then return nil, nil end
 	if entry.complete then
 		local n = q.finish and q.finish[1] and q.finish[1][1] and ns.QNpc(q.finish[1][1])
@@ -202,9 +204,10 @@ local function block(i)
 	b.title, b.body, b.icon, b.hl = title, body, icon, hl
 	b:SetScript("OnEnter", function(self)
 		ns.NextHover(true)   -- (faded in a fight: full again while you look)
-		if not (self.tip and GameTooltip) then return end
+		local tip = ns.UI.TipWithCut(self.tip, self.title)
+		if not (tip and GameTooltip) then return end
 		GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-		ns.UI.TipLines(self.tip)
+		ns.UI.TipLines(tip)
 		GameTooltip:Show()
 	end)
 	b:SetScript("OnLeave", function() ns.NextHover(false); if GameTooltip then GameTooltip:Hide() end end)
@@ -348,8 +351,213 @@ local QUESTS_SHOWN = 6
 -- this tall), maxLines (with card or wrap: how many lines it may take, 2 if not given)
 --   (neither: a block as before, a title and lines under it)
 -- Returns the y the next one goes at.
+-- a gold step's items under its title: an icon each with how many, as your bags and bank show them, a line for each group
+-- behind its label ("For your crafts", "Sell on the AH"); hovering one shows the item. (2026-12-23, the owner on the bank
+-- step's paragraph: "the layout of this isn't very user friendly")
+local CELL, CELL_GAP, LABEL_W, CELL_ROWS = 20, 4, 88, 3
+local BAR_H, BAR_GAP, BAR_MAX = 17, 2, 6   -- (as a list: a bar an item, this many a group, then "+5 more")
+local function clearItems(b)
+	if b.take then b.take:Hide() end
+	if not b.itemsOn then return end
+	b.itemsOn = nil
+	for _, c in ipairs(b.cells) do c:Hide() end
+	for _, l in ipairs(b.labels) do l:Hide() end
+end
+local function cell(b, i)
+	local c = b.cells[i]
+	if c then return c end
+	c = CreateFrame("Button", nil, b)
+	c:SetSize(CELL, CELL)
+	c.icon = c:CreateTexture(nil, "ARTWORK")
+	c.icon:SetPoint("LEFT")
+	c.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+	c.count = c:CreateFontString(nil, "OVERLAY", "NumberFontNormalSmall")
+	c:SetScript("OnClick", function() b:GetScript("OnClick")(b, "LeftButton") end)   -- (the step's own click)
+	c:SetScript("OnEnter", function(self)
+		ns.NextHover(true)
+		if not (GameTooltip and self.item) then return end
+		GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+		if GameTooltip.SetItemByID then GameTooltip:SetItemByID(self.item) end
+		GameTooltip:AddLine(string.format("%s: %d", self.what, self.qty), 1, 0.82, 0, true)
+		GameTooltip:Show()
+	end)
+	c:SetScript("OnLeave", function() ns.NextHover(false); if GameTooltip then GameTooltip:Hide() end end)
+	b.cells[i] = c
+	return c
+end
+local function label(b, i)
+	local l = b.labels[i]
+	if l then return l end
+	l = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+	l:SetJustifyH("LEFT")
+	l:SetWordWrap(false)
+	b.labels[i] = l
+	return l
+end
+-- a cell as an icon with its count in the corner, or as a bar: a small icon, the item's name, the count at its right
+-- (Settings > Display > Items on the Gold tab; 2026-12-23, the owner: "a small icon for the item and the text, even as
+-- bars would be clear for users")
+local function shapeCell(c, bar)
+	if c.bar == bar then return end
+	c.bar = bar
+	c.count:ClearAllPoints()
+	if bar and not c.name then
+		c.bg = c:CreateTexture(nil, "BACKGROUND")
+		c.bg:SetAllPoints()
+		c.bg:SetColorTexture(1, 1, 1, 0.07)
+		c.name = c:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		c.name:SetJustifyH("LEFT")
+		c.name:SetWordWrap(false)
+		c.name:SetPoint("LEFT", BAR_H + 5, 0)
+		c.name:SetPoint("RIGHT", -34, 0)
+	end
+	if c.name then c.name:SetShown(bar); c.bg:SetShown(bar) end
+	if bar then
+		c:SetSize(W - 24, BAR_H)
+		c.icon:SetSize(BAR_H, BAR_H)
+		c.count:SetPoint("RIGHT", -5, 0)
+	else
+		c:SetSize(CELL, CELL)
+		c.icon:SetSize(CELL, CELL)
+		c.count:SetPoint("BOTTOMRIGHT", 2, -1)
+	end
+end
+
+-- under block i, which placeBlock has just put down; returns the y under it all
+local placeBars
+local function placeItems(i, title, groups, note)
+	local b = blocks[i]
+	local asList = ns.db.settings.goldList == true
+	b.cells, b.labels, b.itemsOn = b.cells or {}, b.labels or {}, true
+	local top, n, nl = b.h + 3, 0, 0
+	if asList then top, n, nl = placeBars(b, title, groups, top) end
+	for _, g in ipairs(asList and {} or groups) do
+		local left = 8
+		if g.label then
+			nl = nl + 1
+			local l = label(b, nl)
+			l:ClearAllPoints()
+			l:SetPoint("TOPLEFT", left, -(top + 4))
+			l:SetWidth(LABEL_W - 4)
+			setText(l, GREY .. g.label .. "|r")
+			l:Show()
+			left = left + LABEL_W
+		end
+		local across = math.max(1, math.floor((W - 16 - left + CELL_GAP) / (CELL + CELL_GAP)))
+		local shown = math.min(#g.items, across * CELL_ROWS)
+		if shown < #g.items then shown = shown - 1 end   -- (room for "+5")
+		for k = 1, shown do
+			local x = g.items[k]
+			n = n + 1
+			local c = cell(b, n)
+			shapeCell(c, false)
+			c.item, c.qty, c.what = x.item, x.qty or 1, g.label or title
+			setTexture(c.icon, ns.UI.ItemIcon(x.item))
+			setText(c.count, c.qty > 1 and tostring(c.qty) or "")
+			c:ClearAllPoints()
+			c:SetPoint("TOPLEFT", left + (k - 1) % across * (CELL + CELL_GAP), -(top + math.floor((k - 1) / across) * (CELL + CELL_GAP)))
+			c:Show()
+		end
+		if shown < #g.items then
+			nl = nl + 1
+			local l = label(b, nl)
+			l:ClearAllPoints()
+			l:SetPoint("TOPLEFT", left + shown % across * (CELL + CELL_GAP), -(top + math.floor(shown / across) * (CELL + CELL_GAP) + 4))
+			l:SetWidth(CELL + CELL_GAP)
+			setText(l, GREY .. "+" .. (#g.items - shown) .. "|r")
+			l:Show()
+			shown = shown + 1
+		end
+		top = top + math.ceil(shown / across) * (CELL + CELL_GAP)
+	end
+	if note then
+		nl = nl + 1
+		local l = label(b, nl)
+		l:ClearAllPoints()
+		l:SetPoint("TOPLEFT", 8, -top)
+		l:SetWidth(W - 24)
+		setText(l, GREY .. note .. "|r")
+		l:Show()
+		top = top + LINE + 1
+	end
+	for k = n + 1, #b.cells do b.cells[k]:Hide() end
+	for k = nl + 1, #b.labels do b.labels[k]:Hide() end
+	b:SetHeight(top)
+	b.h = top
+	return b.top + top + 6
+end
+
+-- placeItems as a list: a line for each group's label, then a bar an item; returns the y under them and how many cells and
+-- labels it used
+placeBars = function(b, title, groups, top)
+	local n, nl = 0, 0
+	local function words(text)
+		nl = nl + 1
+		local l = label(b, nl)
+		l:ClearAllPoints()
+		l:SetPoint("TOPLEFT", 8, -(top + 1))
+		l:SetWidth(W - 24)
+		setText(l, GREY .. text .. "|r")
+		l:Show()
+		top = top + LINE + 3
+	end
+	for _, g in ipairs(groups) do
+		if g.label then words(g.label) end
+		local shown = #g.items <= BAR_MAX + 1 and #g.items or BAR_MAX   -- (never "+1 more": that one fits its line)
+		for k = 1, shown do
+			local x = g.items[k]
+			n = n + 1
+			local c = cell(b, n)
+			shapeCell(c, true)
+			c.item, c.qty, c.what = x.item, x.qty or 1, g.label or title
+			setTexture(c.icon, ns.UI.ItemIcon(x.item))
+			setText(c.name, (ns.ItemName(x.item)))
+			setText(c.count, "x" .. c.qty)
+			c:ClearAllPoints()
+			c:SetPoint("TOPLEFT", 8, -top)
+			c:Show()
+			top = top + BAR_H + BAR_GAP
+		end
+		if shown < #g.items then words("+" .. (#g.items - shown) .. " more: point at the step") end
+		top = top + 2
+	end
+	return top, n, nl
+end
+
+-- the bank steps' buttons, at the bank: a step's items into your bags, or out of them (Holdings.lua's BankTake, BankPut)
+local lastTake = {}
+local MOVES = { take = { "Take out", "Taking..." }, put = { "Put in", "Putting in..." } }
+local function placeTake(b, groups, way)
+	if not (ns.BankOpen and ns.BankOpen()) then return end
+	local t = b.take
+	if not t then
+		t = ns.UI.TextButton(b, "Take out", function()
+			if ns.BankTaking() then return end
+			-- (the plan as of now: drawn from one up to PLAN_SOON old, a second click could take what's in your bags already)
+			local w = b.take.way
+			lastTake[w] = nil
+			ns.PlanAgain()
+			if lastTake[w] then (w == "put" and ns.BankPut or ns.BankTake)(lastTake[w].items) end
+		end)
+		t:SetHeight(18)
+		t:SetPoint("TOPRIGHT", -4, 2)
+		local bg = t:CreateTexture(nil, "BACKGROUND")
+		bg:SetAllPoints()
+		bg:SetColorTexture(1, 0.82, 0, 0.14)
+		b.take = t
+	end
+	lastTake[way], t.way = t, way
+	t.items = {}
+	for _, g in ipairs(groups) do
+		for _, x in ipairs(g.items) do t.items[#t.items + 1] = x end
+	end
+	t:SetLabel(MOVES[way][ns.BankTaking() == way and 2 or 1])
+	t:Show()
+end
+
 local function placeBlock(i, y, titleText, lines, opts)
 	local b = block(i)
+	clearItems(b)
 	opts = opts or {}
 	b.questID, b.onClick, b.tip, b.onRightClick = opts.questID, opts.onClick, opts.tip, opts.onRightClick
 	local card = opts.card == true
@@ -379,7 +587,9 @@ local function placeBlock(i, y, titleText, lines, opts)
 	-- is its count, "0/8"); the other rows stay one line each, but a question the guide asks (wrap: 2026-11-25, its
 	-- detail on hover now, the question itself has to be read whole)
 	-- (a step of several objectives takes a line each: maxLines, 2026-11-27)
-	local two = card or opts.wrap == true
+	-- (every row since 2026-12-23, the owner: "these end in ... but there's no way to show what the full text says", then
+	-- "Big Bear Steak until 150 (ab...": two lines when it needs them. Not the status line: buttons stand at its right)
+	local two = card or not opts.inset
 	local maxLines = two and (opts.maxLines or 2) or 1
 	b.title:SetWordWrap(two)
 	if b.title.SetMaxLines then b.title:SetMaxLines(maxLines) end
@@ -407,7 +617,7 @@ local function placeBlock(i, y, titleText, lines, opts)
 		local _, breaks = (titleText or ""):gsub("\n", "")
 		local sh = b.title.GetStringHeight and b.title:GetStringHeight()
 		titleH = math.min(maxLines, breaks + 1) * lineH
-		if type(sh) == "number" then titleH = math.max(titleH, math.min(maxLines * lineH, sh + 3)) end
+		if type(sh) == "number" and sh > lineH then titleH = math.max(titleH, math.min(maxLines * lineH, sh + 3)) end
 	end
 	local h = titleTop + titleH + (hasBody and (2 + bodyH) or 0)
 	if opts.icon then h = math.max(h, pad + isz) end
@@ -461,6 +671,9 @@ function ns.NextHeader(show, goal, y)
 		h.right:SetText(GREY .. string.format("%d%% to %d", pct, level + 1) .. "|r")
 	end
 	h.left:SetText(WHITE .. (name or string.format("Level %d", level)) .. "|r")
+	-- (the goal whole, before your level: "Epic mount at 60: 500g / 1..." beside "level 60 · 50%". 2026-12-24, the play
+	-- review's pictures)
+	if name and #ns.UI.Plain(name) > 28 then h.right:SetText(GREY .. pct .. "%|r") end
 	h.pct = math.min(100, math.max(0, pct))
 	local tw = h.track:GetWidth()
 	local width = (type(tw) == "number" and tw > 0) and tw or (W - 16)
@@ -474,24 +687,6 @@ function ns.NextHeader(show, goal, y)
 	return y + LINE + 6 + BAR + 6
 end
 
--- a thin line between sections (the guide; gold and pace; your quests): returns the y under it
-local dividers = {}
-local function placeDivider(k, y)
-	local d = dividers[k]
-	if not d then
-		d = frame.body:CreateTexture(nil, "ARTWORK")
-		d:SetColorTexture(1, 1, 1, 0.12)
-		d:SetHeight(1)
-		dividers[k] = d
-		frame._dividers = dividers   -- (tests)
-	end
-	d.top = y + 3
-	d:ClearAllPoints()
-	d:SetPoint("TOPLEFT", 0, -(y + 3))
-	d:SetPoint("RIGHT", frame.body, "RIGHT", -4, 0)
-	d:Show()
-	return y + 8
-end
 
 -- ---------------------------------------------------------------- the compact layout (with the guide on)
 -- 2026-11-23, the owner on the Next box: "I dont like that this is like a block of text". One line per step with an
@@ -554,12 +749,13 @@ function ns.NextWhereParts(g, coords)
 			parts[#parts + 1] = ns.T("here")
 		else
 			-- (the arrow's walk when it goes a way round: the same yards and time as the arrow, not the straight line)
-			local walk = ns.ArrowWalkYards and ns.ArrowWalkYards(w)
+			local walk, slow
+			if ns.ArrowWalkYards then walk, slow = ns.ArrowWalkYards(w) end
 			if walk and walk > yards then yards = walk end
 			-- (rounded as the arrow rounds them, so the two read the same)
 			if ns.ArrowRoundYards then yards = ns.ArrowRoundYards(yards) end
 			parts[#parts + 1] = ns.YardsText(yards)
-			local t = ns.WalkTimeText and ns.WalkTimeText(yards)
+			local t = ns.WalkTimeText and ns.WalkTimeText(math.max(yards, slow or 0))
 			if t then parts[#parts + 1] = t end
 		end
 	else
@@ -768,10 +964,12 @@ local function openToday()
 	if ns.ShowDetails then ns.ShowDetails("today") end
 end
 
+-- (a step that's no quest, a flight path or a trainer, has q 0: the guide's page, not an empty quest)
 local function questDetail(q)
 	return function()
-		ns.questPick = q
-		if ns.ShowDetails then ns.ShowDetails("quests") end
+		local quest = q and q > 0
+		ns.questPick = quest and q or nil
+		if ns.ShowDetails then ns.ShowDetails(quest and "quests" or "guide") end
 	end
 end
 
@@ -820,9 +1018,26 @@ local function liveLines(me, skip)
 	return live
 end
 
+local NOW_ROWS = { dungeon = true, event = true }
+local function nowRows()
+	local out = {}
+	local dg = ns.DungeonAdvice and ns.GuideOn and ns.GuideOn() and dungeonAdvice()
+	if dg then
+		out[1] = { text = string.format("%sDungeon now:|r %s%s (%d-%d), %d %s|r", GREY, WHITE, dg.name, dg.lo, dg.hi, dg.n, dg.n == 1 and "quest" or "quests"),
+			tip = { dg.name .. " is at its best now", "Your level suits it and you have quests for it.", { click = "Click: the Dungeons page" } },
+			onClick = function() if ns.ShowDetails then ns.ShowDetails("dungeons") end end }
+	end
+	local ev, evNow = eventAdvice()
+	if ev and evNow == "on" then
+		out[#out + 1] = { text = WHITE .. ev.name .. "|r" .. GREY .. " is on|r", tip = { ev.name .. " is on", { click = "Click: the Events page" } },
+			onClick = function() if ns.ShowDetails then ns.ShowDetails("events") end end }
+	end
+	return out
+end
+
 -- the gold plan's first steps (Today's model): { "1. Post on the AH", ... }: each step's title, short; what's in it is
 -- on the Gold page (2026-12-15, the owner: the hover was "a mass of text": a step listed every item it buys)
-local GOLD_LINE = 52
+-- (whole: the hover wraps. It was cut at 52 characters with "...": 2026-12-24, the play review)
 local function goldLines(model)
 	local out = {}
 	for i, st in ipairs(model.steps or {}) do
@@ -831,9 +1046,7 @@ local function goldLines(model)
 		local title, sub = m.title, m.sub
 		if not title and ns.SplitStep then title, sub = ns.SplitStep(st.text) end
 		if title and title ~= "" then
-			local t = ns.UI.Plain(title)
-			if #t > GOLD_LINE then t = t:sub(1, GOLD_LINE - 3):gsub("[%s,]+%S*$", "") .. "..." end
-			out[#out + 1] = string.format("%d. %s", st.n or i, t)
+			out[#out + 1] = string.format("%d. %s", st.n or i, ns.UI.Plain(title))
 		end
 	end
 	return out
@@ -901,7 +1114,6 @@ local function stopPlan(kind)
 	elseif kind == "rep" and ns.PlanRep then ns.PlanRep(nil)
 	elseif kind == "class" and ns.SetClassFirst then ns.SetClassFirst(false) end
 end
-ns.NextStopPending = stopPending   -- (tests)
 
 local function planRows(ctx, g)
 	local p = g and g.plan
@@ -1066,7 +1278,7 @@ end
 local namedKept = {}
 local function titleNames(title, who)
 	if not title then return false end
-	local k = title .. " " .. who
+	local k = title .. "\0" .. who
 	local v = namedKept[k]
 	if v == nil then
 		local plain = ns.UI and ns.UI.Plain and ns.UI.Plain(title) or title
@@ -1124,6 +1336,7 @@ end
 local function placeCard(n, y, g, byId, opts)
 	n = n + 1
 	local b = block(n)
+	clearItems(b)
 	b.questID, b.onClick, b.tip, b.onRightClick = nil, opts.onClick, opts.tip, opts.onRightClick
 	y = y + 3
 	local pad, isz, lineH = PAD, ICON_BIG, LINE + 3
@@ -1299,7 +1512,8 @@ function ns.NextLoop(steps)
 		if s.phase == "next" then
 			s.label = ns.TF("Next: {1}", s.name)
 		elseif s.phase == "travel" then
-			s.label = ns.T(PHASE_WORDS[s.kind] or "Travel")
+			local t = s.kind == "boat" and s.steps[1] and s.steps[1].title
+			s.label = ns.T(t and t:find("zeppelin", 1, true) and "Zeppelin" or PHASE_WORDS[s.kind] or "Travel")
 		else
 			s.label = ns.T(PHASE_WORDS[s.phase]) .. (s.n > 1 and (" " .. s.n) or "")
 		end
@@ -1624,7 +1838,7 @@ end
 --   entries   the dungeon entry limit near (Instances.lua): "Blackrock Depths: 4 of 5 entries, next free in 12 min"; at the
 --             limit it stays on the box
 local CTX_ORDER = { "question", "note", "plan", "versions", "entries", "drop", "visit", "near", "asyougo", "held", "restock", "proftrain",
-	"bags", "over", "repair", "gather", "keep", "pickpocket", "goal", "dungeon", "event" }
+	"bags", "over", "repair", "farm", "gather", "keep", "pickpocket", "goal", "dungeon", "event" }
 local CTX_RANK = {}
 for i, k in ipairs(CTX_ORDER) do CTX_RANK[k] = i end
 ns.NextContextOrder = CTX_ORDER   -- (tests)
@@ -1796,6 +2010,13 @@ local function contextRows(me, g, log, note, full)
 		ctx[#ctx + 1] = { key = "bags", text = WHITE .. brow .. "|r", icon = ICONS.bags, tip = btip,
 			onClick = function() if ns.BagsClick then ns.BagsClick(bx) end end, plain = brow,
 			pinned = ns.db.settings.bagsRow == true or bfull == true }   -- (no slot free: always on the box)
+	end
+	-- a farm session running (Farm.lua): what it's brought, an hour
+	local farm, ftip = nil, nil
+	if ns.FarmRow then farm, ftip = keptRow("farm", ns.FarmRow) end
+	if farm then
+		ctx[#ctx + 1] = { key = "farm", text = WHITE .. farm .. "|r", icon = ICONS.pace, tip = ftip, plain = farm,
+			onClick = function() ns.ShowDetails("farming") end }
 	end
 	-- Mount money: the nodes you can gather that are worth most here (Gold.lua)
 	local gather, gl = nil, nil
@@ -2012,6 +2233,8 @@ local function goldBox(me, log, gold, model, goldOnly, goal)
 	local own = goldOnly and not (ns.HasCompanion and ns.HasCompanion())
 	local ownHead = own and not goal and ns.MountGoalHead and ns.MountGoalHead()
 	if ownHead then ownHead = { name = ownHead.name, headPct = ownHead.pct } end
+	local mine = goldOnly and goal and ns.OwnMountFirst(goal)
+	if mine then goal = { name = mine.name, headPct = mine.pct } end
 	if goldOnly then y = ns.NextHeader(true, goal or ownHead or nil, y) + 4 end   -- (your goal and how far along, with its bar)
 	frame.versionsRow, frame.bountyRow = nil, nil
 	local vr = versionsRow()   -- (the companion and this addon at different versions: first)
@@ -2059,12 +2282,21 @@ local function goldBox(me, log, gold, model, goldOnly, goal)
 		local title, sub = m.title, m.sub
 		if not title and ns.SplitStep then title, sub = ns.SplitStep(st.text) end
 		n = n + 1
+		local tip = m.groups and { title } or nil
+		for _, g in ipairs(m.groups or {}) do
+			if g.label then tip[#tip + 1] = { head = g.label } end
+			for _, x in ipairs(g.items) do tip[#tip + 1] = { l = (ns.ItemName(x.item)), r = "x" .. (x.qty or 1) } end
+		end
+		if m.take then tip[#tip + 1] = { note = "At the bank, the Take out button here moves these to your bags." } end
+		if m.put then tip[#tip + 1] = { note = "At the bank, the Put in button here moves these to your bank." } end
 		y = placeBlock(n, y, string.format("%s%d.|r %s%s|r", YELLOW, st.n or i, WHITE, title or ""),
-			sub and { GREY .. ns.UI.Plain(sub) .. "|r" } or nil,
-			{ onClick = function()
+			sub and not m.groups and { GREY .. ns.UI.Plain(sub) .. "|r" } or nil,
+			{ tip = tip, onClick = function()
 				if m.action and ns.StepClick then return ns.StepClick(m.action) end
 				openToday()
 			end })
+		if m.groups then y = placeItems(n, title, m.groups, m.note) end
+		if (m.take or m.put) and m.groups then placeTake(blocks[n], m.groups, m.put and "put" or "take") end
 	end
 	-- (the companion's quiet line stays last, under the timed plan and the bounty)
 	local quiet = {}
@@ -2115,12 +2347,17 @@ local function goldBox(me, log, gold, model, goldOnly, goal)
 		y = placeBlock(n, y, race, nil, { row = true, tip = rtip })
 	end
 	-- while you're killing things: is it worth it, and is it busy here
-	local live = liveLines(me)
+	local live = liveLines(me, NOW_ROWS)
 	local restock = ns.RestockLine and ns.RestockLine()   -- low on ammo or food with a vendor close by (Services.lua)
 	if restock then table.insert(live, #live + ((ns.PaceLine and ns.PaceLine()) and 0 or 1), restock) end   -- (before the pace, as before)
 	if #live > 0 then
 		n = n + 1
 		y = placeBlock(n, y, GREY .. "Right now|r", live)
+	end
+	-- (a dungeon at its best and an event on: rows a click opens the page of. They were lines that named the page to find)
+	for _, r in ipairs(nowRows()) do
+		n = n + 1
+		y = placeBlock(n, y, r.text, nil, { icon = ICONS.map, row = true, tip = r.tip, onClick = r.onClick })
 	end
 	if goldOnly then
 		if n == 0 then   -- (nothing for gold just now: said, not an empty box)
@@ -2168,6 +2405,14 @@ local function planDue(me)
 	local now = GetTime and GetTime() or 0
 	return key ~= planKey or not ns.summaryModel or (held ~= planHeld and (now - planAt >= planSoon() or now < planAt)), key, held, now
 end
+-- what you hold read, the plan worked out from it and the box drawn, all now (the bank step's Take out button)
+function ns.PlanAgain()
+	if ns.NoteBank then ns.NoteBank(); ns.NoteBags() end
+	planKey = nil
+	ns.RefreshTracker()
+end
+-- (the open window drawn again after a guide pass takes the plan as it is: Details.lua, ns.detailsKeep)
+function ns.PlanKept(me) return not planDue(me) end
 -- the box's dear parts a frame ahead of its redraw (the guide's, after a pass: Guide.lua's stage): the gold plan when
 -- it's due, the bags row and the restock line, each kept by its own (the plan: planKey; the bags: Bags.lua's kept least
 -- worth; restock: Services.lua's RESTOCK_FOR). 2026-12-11, Goldfang Perf in game: the box's redraw after a fight 8-18 ms
@@ -2300,7 +2545,6 @@ refresh = function()
 		end
 	end
 	for i = n + 1, #blocks do blocks[i]:Hide() end
-	for k = div + 1, #dividers do dividers[k]:Hide() end
 	if folded or not compact or goldTab then   -- (the loop strip and the spine are the guide's box's)
 		if frame.strip then frame.strip:Hide() end
 		if frame.spine then frame.spine:Hide() end

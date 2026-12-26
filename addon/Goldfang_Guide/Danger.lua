@@ -11,6 +11,7 @@ local _, ns = ...
 local DANGER_OVER = 3   -- levels over you
 local ELITE_PLUS = 3    -- an elite counts this many levels more
 local PAD = 20          -- yards round a camp's edge: about how close a mob that much over you notices you
+local CAMP_LEAST = 15    -- yards: a camp an end stands this near the middle of isn't gone round
 local SIDE = 1.3        -- the spot to aim for: this far out from the camp's middle, in radii (plus PAD)
 local DEPTH = 3         -- camps in a row: the spot past one checked against the next this many times
 
@@ -22,6 +23,24 @@ local DEPTH = 3         -- camps in a row: the spot past one checked against the
 -- areas are kept (the guide's holds look at camps all over the world at login: every area's was ~1 MB at 60; parsing
 -- one again is a pattern over a short string)
 local PARSED_KEEP = 8
+-- an area's camps packed (guide format 2, wowgold.camps.pack): "!" and "name,camps" for each mob, a camp nine characters.
+-- mobs(raw): each mob's name and camps in turn; camp(p, k): the camp at character k: x, y, r, lowest and highest level,
+-- e (1 elite, 2 underground, 3 both), its side ("", "A", "H")
+local byte = string.byte
+local SIDES, ANY_CODE, ANY_LEVEL = { [0] = "", "A", "H" }, 77, 9999
+local function packedCamps(raw) return type(raw) == "string" and byte(raw) == 33 end
+local function mobs(raw) return raw:sub(2):gmatch("([^,]+),([^,]+)") end
+local function camp(p, k)
+	local a, b, c, d, e, f, lo, hi, g = byte(p, k, k + 8)
+	lo, hi, g = lo - 48, hi - 48, g - 48
+	return ((a - 48) * 32 + b - 48) / 10, ((c - 48) * 32 + d - 48) / 10, ((e - 48) * 32 + f - 48) / 10,
+		lo == ANY_CODE and ANY_LEVEL or lo, hi == ANY_CODE and ANY_LEVEL or hi, g % 4, SIDES[math.floor(g / 4)] or ""
+end
+-- (in the order the text has them, by place: x, y, r and on)
+local function byPlace(a, b)
+	for k = 1, 8 do if a[k] ~= b[k] then return a[k] < b[k] end end
+	return false
+end
 local parsed, parsedOrder = {}, {}
 local function campsOf(area)
 	local A = parsed[area]
@@ -31,6 +50,23 @@ local function campsOf(area)
 	A = { n = 0, x = {}, y = {}, r = {}, lo = {}, hi = {}, e = {}, u = {}, f = {}, name = {}, rec = {} }
 	local raw = ns.qdb and ns.qdb.camps and ns.qdb.camps[area]
 	local n = 0
+	if packedCamps(raw) then
+		local list = {}
+		for name, p in mobs(raw) do
+			for k = 1, #p - 8, 9 do
+				local x, y, r, lo, hi, e, f = camp(p, k)
+				list[#list + 1] = { x, y, r, lo, hi, e, f, name }
+			end
+		end
+		table.sort(list, byPlace)
+		for k, c in ipairs(list) do
+			local e = c[6]
+			n = k
+			A.x[k], A.y[k], A.r[k], A.lo[k], A.hi[k] = c[1], c[2], c[3], c[4], c[5]
+			A.e[k], A.u[k], A.f[k], A.name[k] = e % 2 == 1, e >= 2, c[7], c[8]
+		end
+		raw = nil
+	end
 	for x, y, r, lo, hi, e, f, name in tostring(raw or ""):gmatch("([%d%.]+),([%d%.]+),([%d%.]+),(%d+),(%d+),(%d),(%a*),([^;]*)") do
 		n = n + 1
 		A.x[n], A.y[n], A.r[n], A.lo[n], A.hi[n] = tonumber(x), tonumber(y), tonumber(r), tonumber(lo), tonumber(hi)
@@ -64,6 +100,14 @@ function ns.CampElite(area, name)
 	if not m then
 		m = {}
 		local raw = ns.qdb and ns.qdb.camps and ns.qdb.camps[area]
+		if packedCamps(raw) then
+			for nm, p in mobs(raw) do
+				local elite = false
+				for k = 9, #p, 9 do elite = elite or byte(p, k) % 2 == 1 end   -- (48 + e + 4 * side: odd is elite)
+				m[nm] = elite
+			end
+			raw = nil
+		end
 		for e, nm in tostring(raw or ""):gmatch("[%d%.]+,[%d%.]+,[%d%.]+,%d+,%d+,(%d),%a*,([^;]*)") do
 			if e == "1" or e == "3" then m[nm] = true elseif m[nm] == nil then m[nm] = false end
 		end
@@ -200,6 +244,59 @@ function ns.DangerVia(map, px, py, tx, ty)
 	return { x = wx * 100 / w, y = wy * 100 / h, camp = campRec(A, d or first) }
 end
 
+-- the camps well over you between two world points on one continent (m1, m2: the maps they're on), for the walking map's
+-- search: { { n, w, r }, ... }; and the first of them the straight line goes through (ns.CampAcross: its record). One an
+-- end stands in is smaller by as much as that end is in it: the way comes out of it and goes no further in
+-- (out: the search's list, given each map's whole list too, out.sets, whose cells Walk.lua marks once and keeps with it,
+-- and what's smaller this time, out.less: { n, w, r, smaller r or nil })
+local function campsBetween(cont, an, aw, bn, bw, m1, m2, each, out)
+	for i = 1, 2 do
+		local m = i == 1 and m1 or m2
+		local list = m and not (i == 2 and m == m1) and dangers(m)
+		if list and #list > 0 then
+			local A = list.A
+			if list.c == nil then   -- (their places in the world: kept with the list)
+				local c, n, w = ns.WorldOf(m, 0, 0)
+				list.c, list.n, list.w = c or false, n, w
+			end
+			if list.c == cont then
+				if out then
+					if not list.all then
+						list.all = {}
+						for i, k in ipairs(list) do list.all[i] = { list.n - A.Y[k], list.w - A.X[k], A.R[k] } end
+					end
+					out.sets[#out.sets + 1] = list.all
+				end
+				for _, k in ipairs(list) do
+					local n, w, r = list.n - A.Y[k], list.w - A.X[k], A.R[k]
+					local da, db = (n - an) ^ 2 + (w - aw) ^ 2, (n - bn) ^ 2 + (w - bw) ^ 2
+					if da < r * r then r = math.sqrt(da) - 1 end
+					if db < r * r and r > 0 then r = math.sqrt(db) - 1 end
+					if out and (r < A.R[k] or r < CAMP_LEAST) then out.less[#out.less + 1] = { n, w, A.R[k], r >= CAMP_LEAST and r or nil } end
+					if r >= CAMP_LEAST and each(n, w, r, A, k) then return end
+				end
+			end
+		end
+	end
+end
+function ns.CampsOnWay(...)
+	local out = { sets = {}, less = {} }
+	local cont, an, aw, bn, bw, m1, m2 = ...
+	campsBetween(cont, an, aw, bn, bw, m1, m2, function(n, w, r) out[#out + 1] = { n, w, r } end, out)
+	return out
+end
+function ns.CampAcross(cont, an, aw, bn, bw, m1, m2)
+	local dn, dw = bn - an, bw - aw
+	local len2 = dn * dn + dw * dw
+	if len2 <= 0 then return nil end
+	local got, bt, gA
+	campsBetween(cont, an, aw, bn, bw, m1, m2, function(n, w, r, A, k)
+		local t = ((n - an) * dn + (w - aw) * dw) / len2
+		if t > 0 and t < 1 and (not bt or t < bt) and (an + dn * t - n) ^ 2 + (aw + dw * t - w) ^ 2 < r * r then got, gA, bt = k, A, t end
+	end)
+	return got and campRec(gA, got) or nil
+end
+
 -- "the level 16-18 Sunscale Scytheclaw" (the arrow's words for a way round)
 function ns.DangerWords(c)
 	if not c then return "" end
@@ -291,6 +388,15 @@ local function campIds()
 	-- can look at (holdable: no side, not over HOLD_TOP); the others' mobs' spawns are never asked for (2026-12-07 memory
 	-- pass)
 	for _, raw in pairs(ns.qdb and ns.qdb.camps or {}) do
+		if packedCamps(raw) then
+			for name, p in mobs(raw) do
+				for k = 1, names[name] and 0 or #p - 8, 9 do
+					local _, _, _, lo, _, _, f = camp(p, k)
+					if holdable(f, lo) then names[name] = true; break end
+				end
+			end
+			raw = ""
+		end
 		for lo, f, name in tostring(raw):gmatch("[%d%.]+,[%d%.]+,[%d%.]+,(%d+),%d+,%d,(%a*),([^;]*)") do
 			if holdable(f, tonumber(lo)) then names[name] = true end
 		end
@@ -538,7 +644,6 @@ function ns.DeathLift(q)
 	end
 	return best, rec
 end
-ns.DeathRule = { hold = DEATHS_HOLD, plus = DEATH_PLUS }   -- (tests)
 local deathFrame = CreateFrame("Frame")
 pcall(deathFrame.RegisterEvent, deathFrame, "PLAYER_DEAD")
 deathFrame:SetScript("OnEvent", function() if ns.db then pcall(ns.DeathNote) end end)

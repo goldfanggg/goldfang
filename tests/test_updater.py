@@ -2,6 +2,7 @@
 file on goldfang.gg whose SHA-256 matches, is ever installed."""
 import base64
 import hashlib
+import io
 import json
 
 import pytest
@@ -495,3 +496,15 @@ def test_publishing_signs_each_track_for_itself():
     m = mod.stamp({"version": "0.30.0"}, KEY, now=1_000, track="early")
     assert m["track"] == "early" and U.verify(m, PUB)
     assert "track" not in mod.stamp({"version": "0.30.0"}, KEY, now=1_000)
+
+
+def test_a_download_cut_short_is_a_dropped_connection_not_a_bad_file(monkeypatch):
+    """2026-12-22, the product review: three dropped connections counted as three failed installs, and the companion gave up
+    on the update"""
+    class Resp(io.BytesIO):
+        length = 700                                      # (http.client: what it still expected)
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+    monkeypatch.setattr(U.net, "urlopen", lambda *a, **k: Resp(b"x" * 300))
+    with pytest.raises(ConnectionError):
+        U._get("https://share.goldfang.gg/x.exe")

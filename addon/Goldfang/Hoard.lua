@@ -72,7 +72,6 @@ local function setCount(st)
 	for _, e in ipairs(st.items) do if have[e[1]] then n = n + 1 end end
 	return n
 end
-ns.HoardSetCount = setCount
 
 local function commas(n)
 	local s = tostring(math.floor(n))

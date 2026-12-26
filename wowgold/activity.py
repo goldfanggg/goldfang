@@ -33,7 +33,8 @@ FISH_PER_HOUR = 150          # estimate: one catch every ~24 s including casts a
 PRIOR = {"questing": {"xph": 15000, "gph": 5000}, "grinding": {"xph": 10000, "gph": 4000}}
 INCIDENTAL_NODES = 8         # nodes per hour you pass while questing, if you gather
 SKILL_PER_NODE = 0.8         # Mining points per node on the way to the next tier (orange, then yellow, some green)
-COMMON_NODES = ("Copper Vein", "Tin Vein", "Iron Deposit", "Mithril Deposit", "Small Thorium Vein", "Rich Thorium Vein")
+COMMON_NODES = ("Copper Vein", "Tin Vein", "Iron Deposit", "Mithril Deposit", "Small Thorium Vein", "Rich Thorium Vein",
+                "Heavy Thorium Vein")
 
 
 def _df(con, sql, params=()):
@@ -46,17 +47,21 @@ def item_values(con, addons: str | None) -> dict:
     return {iid: v for iid, (v, _) in item_sources(con, addons).items()}
 
 
+def vendor_sells(con, addons: str | None) -> dict:
+    """{item: what a vendor pays for one}"""
+    return A.vendor_sells(con, addons)
+
+
 def item_sources(con, addons: str | None) -> dict:
     """{item: (copper per unit, True if that's the AH's price after the cut, False if a vendor's)}: item_values with
     where the value comes from (2026-12-10, which spot pays best: loot already worth its gold at a vendor, or still to
     sell on the AH)."""
     from .goldmethods import cap_frame
     p = cap_frame(A.current_prices(con)).set_index("item_id")
-    _, vsell = A.vendor_prices(addons)
-    api_sell = {int(r[0]): r[1] for r in con.execute("SELECT item_id, sell_price FROM items WHERE status=200 AND sell_price IS NOT NULL")}
+    sells = vendor_sells(con, addons)
     out = {}
-    for iid in set(p.index) | set(vsell) | set(api_sell):
-        vend = vsell.get(iid) or api_sell.get(iid) or 0
+    for iid in set(p.index) | set(sells):
+        vend = sells.get(iid) or 0
         price = p["price"].get(iid) if iid in p.index else None
         liquid = iid in p.index and not bool(p["thin_market"].get(iid))
         ah = price * (1 - A.AH_CUT) if liquid and price == price and price else 0
@@ -106,6 +111,17 @@ def classify(con, char: str) -> pd.DataFrame:
     return m
 
 
+MINUTE_LATE = 90   # seconds a minute's row can close after what was looted in it (it's logged every 60)
+
+
+def in_minute(events: pd.DataFrame, minutes: pd.DataFrame) -> pd.DataFrame:
+    """events with `minutes`' columns of the minute each fell in: the one that closes at or after it, its time as "bt"
+    (none: looted while resting, an hour's fishing in a city, which went to the next minute out in the world and made
+    questing 0.6g an hour read 8.1g; 2026-12-22, the product review)"""
+    return pd.merge_asof(events.sort_values("t"), minutes.rename(columns={"t": "bt"}).sort_values("bt"), left_on="t", right_on="bt",
+                         direction="forward", tolerance=MINUTE_LATE)
+
+
 def measured(con, char: str, addons: str | None) -> dict:
     """{mode: {hours, xp, money, loot, gph, xph, nodes, node_loot, quests}} from the activity log, each mode over your
     latest RECENT_HOURS of it."""
@@ -123,11 +139,9 @@ def measured(con, char: str, addons: str | None) -> dict:
     if not loot.empty:
         loot["value"] = [q * values.get(int(i), 0) for i, q in zip(loot["item_id"], loot["qty"])]
         loot["node"] = loot["kind"] == "node"
-        lv = loot.groupby(["t", "node"], as_index=False)["value"].sum().sort_values("t")
-        # each loot belongs to the minute bucket that closes at or after it
+        lv = loot.groupby(["t", "node"], as_index=False)["value"].sum()
         # (matched against every minute, so older loot can't fall into a recent minute; then only recent ones count)
-        lv = pd.merge_asof(lv, m[["t", "mode", "recent"]].rename(columns={"t": "bt"}), left_on="t", right_on="bt",
-                           direction="forward")
+        lv = in_minute(lv, m[["t", "mode", "recent"]])
         lv = lv[lv["mode"].notna() & lv["recent"].eq(True)]
         loot_by_mode = lv.groupby("mode")["value"].sum().to_dict()
         nl = lv[lv["node"]]
@@ -139,8 +153,7 @@ def measured(con, char: str, addons: str | None) -> dict:
     out = {}
     green = _green_drops(con, char)
     if not green.empty:   # the minute each one belongs to, as for loot above
-        green = pd.merge_asof(green.sort_values("t"), m[["t", "mode", "recent"]].rename(columns={"t": "bt"}), left_on="t",
-                              right_on="bt", direction="forward")
+        green = in_minute(green, m[["t", "mode", "recent"]])
     for mode, g in m[m["recent"]].groupby("mode"):
         hours = g["field_secs"].sum() / 3600
         if hours <= 0:
@@ -216,6 +229,9 @@ def node_zone(con, addons: str | None, node: str, char: str | None = None):
     return G.node_zone(con, addons, node, skill, G.character_faction(con, char) if char else None)
 
 
+UNLOCK_WORTH = 1.2   # a next node's skill is a step of its own when it pays this much more ("~1.0x the gold per node", 2026-12-22)
+
+
 def estimates(con, char: str, chars: dict, addons: str) -> dict:
     """Rates for modes without enough data yet, clearly estimates. Also an 'unlock' mining mode if the next node
     tier is close: its overhead is the time to get the skill points mining the current tier."""
@@ -231,15 +247,15 @@ def estimates(con, char: str, chars: dict, addons: str) -> dict:
     est["grinding"] = {"xph": PRIOR["grinding"]["xph"], "gph": PRIOR["grinding"]["gph"], "note": "estimate"}
     if node:
         est["gathering"] = {"xph": 0, "gph": NODES_PER_HOUR_DEDICATED * node[1], "note": f"estimate: ~{NODES_PER_HOUR_DEDICATED} {node[0]}s/h",
-                            "label": f"Mine {node[0].split()[0]}", "node": node[0], "node_value": node[1]}
+                            "label": f"Mine {node[0]}", "node": node[0], "node_value": node[1]}
         nxt = soon
-        if nxt and nxt[0] != node[0] and nxt[1] > node[1]:
+        if nxt and nxt[0] != node[0] and nxt[1] >= UNLOCK_WORTH * node[1]:
             points = nxt[2] - rank
             # ~1 point per node mined below the next tier (current tier is green/yellow); overhead in hours
             est["gathering+"] = {"xph": 0, "gph": NODES_PER_HOUR_DEDICATED * nxt[1],
                                  "overhead": points / NODES_PER_HOUR_DEDICATED,
                                  "note": f"estimate: ~{NODES_PER_HOUR_DEDICATED} {nxt[0]}s/h",
-                                 "label": f"Mine {nxt[0].split()[0]}",
+                                 "label": f"Mine {nxt[0]}",
                                  "unlock": f"Get Mining {rank} -> {nxt[2]}: mine ~{points + 2} {node[0]}s "
                                            f"(unlocks {nxt[0]}s, ~{nxt[1] / node[1]:.1f}x the gold per node)"}
         # the tier after that (Iron -> Mithril at 175): too far to unlock now, but the skill comes while you quest
@@ -252,7 +268,7 @@ def estimates(con, char: str, chars: dict, addons: str) -> dict:
             est["gathering++"] = {"xph": 0, "gph": NODES_PER_HOUR_DEDICATED * n2[1], "node": n2[0], "node_value": n2[1],
                                   "skill": n2[2], "points": n2[2] - rank, "level": level, "zone": zone,
                                   "note": f"estimate: ~{NODES_PER_HOUR_DEDICATED} {n2[0]}s/h",
-                                  "label": f"Mine {n2[0].split()[0]}" + (f" in {zone}" if zone else "")}
+                                  "label": f"Mine {n2[0]}" + (f" in {zone}" if zone else "") + f", from Mining {n2[2]}"}
     fish = (chars.get(char, {}).get("Fishing") or {}).get("rank")
     vals = _catchable_values(con, addons, fish) if fish else []
     if vals:
@@ -382,18 +398,18 @@ def plan_for(con, char: str, chars: dict, addons: str, xp_needed: float, gold_ne
             late["overhead"] = max(0.0, nodes_needed - passed) / pace
             late["source"] += (f"; Mining {late['skill']} needs ~{nodes_needed:.0f} more nodes"
                                + (f", ~{min(passed, nodes_needed):.0f} of them passed while leveling" if passed else ""))
-    # questing gold from the best-paying quest sections to the goal (wowgold.questroute), at your questing XP/hour
+    # questing gold from what the quest sections to the goal pay (wowgold.questroute), at your questing XP/hour
     q = r.get("questing")
     if q and q.get("xph") and goal_level:
         try:
             from . import questroute as QR
             from .advisor import levels
             lvl = levels(con).get(char) or None
-            br = QR.best_rate(QR.for_char(con, addons, char, lvl, q["xph"]), lvl, goal_level) if lvl else None
+            br = QR.usual_rate(QR.for_char(con, addons, char, lvl, q["xph"]), lvl, goal_level) if lvl else None
             if br and br[1] >= 0.5 and br[0] > 0:
                 q["gphMeasured"] = q.get("gph")
                 q["gph"] = br[0] * q["xph"]
-                q["source"] = (q.get("source") or "") + f"; gold from the best quest sections to {goal_level} (estimate)"
+                q["source"] = (q.get("source") or "") + f"; gold from what the quests to {goal_level} pay (estimate)"
         except Exception:  # noqa: BLE001  (the quest sections only refine the estimate)
             pass
     rt = route(r, xp_needed, gold_needed)

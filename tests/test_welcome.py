@@ -96,3 +96,47 @@ def test_fixes_are_a_count_and_a_version_of_fixes_alone_opens_nothing():
     assert "and 4 fixes" in lines[-1]                                  # (9.0.2's three and 9.0.3's one)
     one = [str(x) for x in ns.WhatsNewLines("9.0.1", "9.0.0").values()]
     assert "and 2 fixes" in one[-1]
+
+
+def test_whats_new_asks_about_sharing_under_its_lines_however_long():
+    L, ns = _boot()
+    L.execute("""local ns = ...
+      ns.data = ns.data or {}; ns.db.shareChoice = nil
+      local meta = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
+      ns.WHATS_NEW[meta and meta('Goldfang', 'Version') or '?'] = { 'a line' }""", ns)
+    ns.WhatsNewOpen(True)
+    f = L.eval("GoldfangWhatsNewFrame")
+    assert L.eval("GoldfangWhatsNewFrame.ask._point[2] == GoldfangWhatsNewFrame.body")
+    L.execute("GoldfangWhatsNewFrame.body.GetStringHeight = function() return 300 end")
+    ns.WhatsNewOpen(True)
+    assert f._h >= 36 + 300 + 12 + 44          # (the window grows: the question and its buttons stay inside it)
+
+
+def test_a_line_about_the_companion_isnt_shown_to_a_player_without_it():
+    """2026-12-22, the product review: the list of them was empty since its lines moved to the site, so an addon-only
+    player's What's new opened with the companion working with no other addon"""
+    from tests.test_addon_lua import load_addon
+    L, ns = load_addon(None)
+    only = set(ns.WHATS_NEW_COMPANION.keys())
+    lines = {x for v in ns.WHATS_NEW.values() for x in v.values() if isinstance(x, str)}
+    about = {x for x in lines if "companion" in x.lower() and "without the companion" not in x}
+    assert about and about <= only and only <= lines                    # (each is a line still there, word for word)
+    L.execute("local ns = ...; ns.HasCompanion = function() return false end", ns)
+    assert not any("companion" in x.lower() for x in ns.WhatsNewLines("0.29.127", "0.29.124").values())
+    L.execute("local ns = ...; ns.HasCompanion = function() return true end", ns)
+    assert any("companion" in x.lower() for x in ns.WhatsNewLines("0.29.127", "0.29.124").values())
+
+
+def test_the_older_versions_lines_go_once_nothing_needs_them():
+    from tests.test_addon_lua import load_addon
+    L, ns = load_addon("GoldfangData = {}")
+    L.execute("""local ns = ...; MOCK.fire('ADDON_LOADED', 'Goldfang')
+      V = (C_AddOns and C_AddOns.GetAddOnMetadata or GetAddOnMetadata) and (C_AddOns and C_AddOns.GetAddOnMetadata or GetAddOnMetadata)('Goldfang', 'Version') or '?'
+      ns.WHATS_NEW = { [V] = { 'new', 'yours' }, ['0.0.1'] = { 'old' } }; ns.WHATS_NEW_COMPANION = { yours = true, old = true }""", ns)
+    count = lambda: len(list(ns.WHATS_NEW.keys()))
+    ns.db.whatsNewSeen = "0.0.0"
+    ns.WhatsNewForget()
+    assert count() == 2                                    # (from an older version: its lines are still to be shown)
+    ns.db.whatsNewSeen = L.eval("V")
+    ns.WhatsNewForget()
+    assert count() == 1 and list(ns.WHATS_NEW_COMPANION.keys()) == ["yours"]

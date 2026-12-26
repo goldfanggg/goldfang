@@ -49,6 +49,20 @@ def test_a_grey_quest_whose_objectives_are_off_over_here_is_dropped_and_not_rout
     assert ("c", 905) not in _steps(ns)
 
 
+def test_a_grey_quest_elsewhere_that_something_later_needs_is_never_offered_to_drop():
+    """a review, 2026-12-22: with its objectives on another map it was "gray, and it's elsewhere": dropped, its giver is
+    no stop on the route any more, and the quest after it was out of reach for good. A class quest likewise"""
+    npcs = {**DB["npcs"], 40: {"name": "Far Boar", "min": 10, "max": 11, "zone": 17, "f": None, "spawns": {17: [(20.0, 20.0)]}}}
+    far = {**_QUESTS, 907: _q("Old Chain", 10, 11, obj={"n": [40]}), 905: _q("Old Boars", 10, 11, obj={"n": [40]})}
+    L, ns = boot_with_steps("z400 a100 c100 t100 z17 a907 c907 t907 a905 c905 t905 z400 a906 c906 t906", far, npcs)
+    _log(L, (907, False), (905, False))
+    assert _drops(ns) == {905: "gray: no XP left in it, and it's elsewhere"}   # (907: Next Scouts needs it)
+    L, ns = boot_with_steps("z400 a100 c100 t100 z17 k1 a910 c910 t910",
+                            {**DB["quests"], 910: _q("Class Thing", 12, 11, obj={"n": [40]}, cls=1)}, npcs)
+    _log(L, (910, False))
+    assert _drops(ns) == {}
+
+
 def test_right_where_you_are_it_is_still_done_when_whats_left_is_quick():
     # (2026-12-12 in game, the owner 81 yards from Elixir of Suffering's camp, ~17 minutes for 144 XP: "got me killing
     # grey mobs". Right here was enough before; now only when what's left takes LOW_QUICK minutes or less)
@@ -208,3 +222,15 @@ def test_a_quest_with_its_xp_cut_is_judged_by_what_it_and_the_quests_after_it_pa
     assert ("c", 496) not in _steps(ns)                                           # (in your log: its kills not a step)
     ns.XPPerHour = L.eval(f"function() return {w.xp / w.mins * 60 * 0.5} end")    # your pace under it
     assert ("c", 496) in _steps(ns)
+
+
+def test_a_grey_class_quest_is_not_offered_when_the_log_is_nearly_full():
+    # 2026-12-22, a review: the nearly-full log's own pick still named one ("gray, no XP left in it")
+    npcs = {**DB["npcs"], 40: {"name": "Far Boar", "min": 10, "max": 11, "zone": 17, "f": None, "spawns": {17: [(20.0, 20.0)]}}}
+    fill = {950 + i: _q(f"Fill{i}", 26, 20, obj={"n": [20]}, counts={20: 5}) for i in range(40)}
+    quests = {**_QUESTS, 910: _q("Class Thing", 12, 11, obj={"n": [40]}, cls=1), **fill}
+    steps = "z400 " + " ".join(f"a{q} c{q} t{q}" for q in fill) + " z17 k1 a910 c910 t910"
+    L, ns = boot_with_steps(steps, quests, npcs)
+    _log(L, (910, False), *[(950 + i, False) for i in range(int(ns.QuestLogMax()) - 1)])
+    got = _drops(ns)
+    assert got and 910 not in got

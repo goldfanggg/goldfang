@@ -55,6 +55,21 @@ def test_flips_buy_cheap_listings_and_resell_under_the_next_one(con):  # noqa: F
     assert f["list"] == [{"item": TIN, "qty": 8, "max": 200, "cost": 1350, "sell": 289, "profit": 846, "spd": 100.0}]
 
 
+def test_a_sliding_price_is_resold_for_less(con, monkeypatch):  # noqa: F811
+    """2026-12-24, the play review: a flip of something falling 17% a day (33% of such lost money, 11% of steady ones)"""
+    _commodity_ah(con, [(5, 150), (3, 200), (30, 290)])
+    sliding = {TIN: (0.88 ** 6 - 1, 144)}                    # 12% a day over the week
+    late = {TIN: (0.88 ** 3 - 1, 72)}
+    steady = O.snipe_prices(con, None, 0.2)[TIN]["s"]
+    monkeypatch.setattr(O, "price_trends", lambda con, days=O.TREND_DAYS: sliding if days == O.TREND_DAYS else late)
+    f = O.flips(con, None, 0.2)["list"]
+    assert [(x["qty"], x["max"], x["sell"]) for x in f] == [(5, 150, 199)]   # (at 200 it no longer pays: 300 is 232 in 2 days)
+    assert abs(O.snipe_prices(con, None, 0.2)[TIN]["s"] - steady * 0.88 ** 2) < 2
+    # down over the week but not lately: no slide
+    late[TIN] = (0.02, 72)
+    assert O.flips(con, None, 0.2)["list"][0]["sell"] == 289 and O.snipe_prices(con, None, 0.2)[TIN]["s"] == steady
+
+
 def test_flips_skip_items_that_dont_sell_daily(con):  # noqa: F811
     _commodity_ah(con, [(5, 150), (30, 290)])
     con.execute("UPDATE apphelper_values SET value=2 WHERE item=? AND source='DBRegionSoldPerDay'", (f"i:{TIN}",))
@@ -161,7 +176,7 @@ ns.data = { generated = 1794500000 - 3600,
     [13287] = { p = 53900, fl = 43120, dp = 125, v = 625 },
   },
   plan = { flags = {}, alts = {}, deposit = { rate = 0.2, source = "estimate", duration = 2 }, crafts = {},
-    flips = { at = 1794500000 - 1800, list = { { item = 2771, qty = 5, max = 250, cost = 1200, sell = 290, profit = 150, spd = 100 } } },
+    flips = { at = 1794500000 - 1800, list = { { item = 2771, qty = 5, max = 250, cost = 1200, sell = 290, profit = 900, spd = 100 } } },
     snipe = """ + packed_records({2771: {"s": 300, "d": 1, "c": 10}, 2836: {"s": 100, "d": 1, "c": 5},
                                  4000: {"s": 5000, "d": 1, "c": 1, "g": 1}, 13287: {"s": 90000000, "d": 1, "c": 1}}) + """,
     gathering = { ["Tarn Ember"] = { Mining = { rank = 100, max = 150, nodes = {} } } },
@@ -171,6 +186,7 @@ ns.data = { generated = 1794500000 - 3600,
 """
 
 SETUP = """
+MOCK.level = 20   -- (its flips are pennies: small to a high level, ns.MinuteWorth)
 MOCK.calls = {}
 local function log(...) table.insert(MOCK.calls, table.concat({ ... }, " ")) end
 MOCK.quality, MOCK.sell = { [3300] = 0 }, { [3300] = 50 }
@@ -256,7 +272,7 @@ def test_items_that_keep_expiring_go_to_the_vendor_not_the_ah():
 def test_summary_lists_flips_and_vendor_flips():
     L, ns, _ = boot()
     t = strip(ns.SummaryText("Tarn Ember", 100000))
-    assert "Flip on the AH +1s 50c (1 listing for ~12s 00c; AH panel > Flip)" in t
+    assert "Flip on the AH +9s 00c (1 listing for ~12s 00c; AH panel > Flip)" in t
     assert "Vendor flip when you pass by: Pattern: Raptor Hide Harness (25s 00c, AH ~5g 39s; map 1417 74.8, 34.6)" in t
     d = strip(ns.PlanText("Tarn Ember", 100000))
     assert "AH flips" in d and "Vendor flips" in d
@@ -307,6 +323,13 @@ def test_flip_tab_buys_with_a_live_price_and_raises_the_min():
     ns.AHTab("flip")
     label = lambda: L.execute("return GoldfangAHFrame.actionText")
     assert label() == "Get a price for Tin Ore x5 (max 2s 50c each, resells ~2s 90c)"
+    # (2026-12-24: "Perfect Deviate Scale x2 (max 15s 98c each, resells ~2..." ran past the button: the first part whole)
+    shown = lambda: L.execute("return GoldfangAHFrame.action.text:GetText()")  # noqa: E731
+    assert shown() == label()
+    L.execute("GoldfangAHFrame.action.text.IsTruncated = function() return true end")
+    ns.RefreshAH()
+    assert shown() == "Get a price for Tin Ore x5 (max 2s 50c each)"
+    L.execute("GoldfangAHFrame.action.text.IsTruncated = function() return false end")
     ns.AHClick()
     assert calls()[-1] == "quote 2771 5 250"
     L.execute("MOCK.fire('COMMODITY_PRICE_UPDATED', 240, 1200)")
@@ -648,3 +671,140 @@ def test_the_first_login_with_the_companions_data_says_its_connected():
     said = [m for m in chat if "the companion is connected" in m]
     assert len(said) == 1 and "your realm's prices and your plan are from " in said[0]
     assert L.globals().GoldfangDB.companionSeen
+
+
+def test_flips_see_one_price_split_over_two_auctions(con):  # noqa: F811
+    _commodity_ah(con, [(3, 150), (2, 150), (30, 290)])
+    f = O.flips(con, None, 0.0)["list"][0]
+    # 5 bought at 1s 50c, resold at 2s 89c: 5 x 289 x 0.95 - 750 = 622.75
+    assert (f["qty"], f["cost"], f["sell"], f["profit"]) == (5, 750, 289, 623)
+
+
+def test_snipe_buys_what_stacks_even_when_the_companion_couldnt_tell_it_from_gear():
+    """2026-12-22, the product review: only a PC with its own API keys knows which items are commodities; on the price feed
+    every item came marked as gear, which Snipe leaves out, so it never found a deal"""
+    def scan(stack, cls):
+        L, ns, _ = boot()
+        L.execute(SNIPE_AH)
+        L.execute("""local ns = ...; ns.data.plan.snipe[2771].g = 1
+      local was = C_Item.GetItemInfo
+      C_Item.GetItemInfo = function(id) if id == 2771 then return "Tin Ore", nil, 1, 1, 1, "", "", STACK end return was(id) end
+      C_Item.GetItemInfoInstant = function(id) return id, "", "", "", 1, CLASS end""", ns)
+        L.execute(f"STACK, CLASS = {stack}, {cls}; MOCK.full = true")
+        ns.AHTab("snipe")
+        ns.AHClick()
+        L.execute("""MOCK.browse = { { itemKey = { itemID = 2771 }, minPrice = 150 } }
+          MOCK.fire('AUCTION_HOUSE_BROWSE_RESULTS_UPDATED')""")
+        return L.execute("return GoldfangAHFrame.actionText")
+    assert scan(20, 7).startswith("Check Tin Ore")
+    assert not scan(1, 4).startswith("Check Tin Ore")         # (gear, by the game's own word)
+    assert scan("nil", 7).startswith("Check Tin Ore")         # (not loaded yet: trade goods by its kind)
+    assert not scan("nil", 4).startswith("Check Tin Ore")
+
+
+def _off_the_feed(con, monkeypatch, listings):  # noqa: F811
+    """the producer's flips for house 114, then a player's companion that has only the feed"""
+    from wowgold import analytics as A
+    from wowgold import pricefeed as PF
+    _commodity_ah(con, listings)
+    own = O.flips(con, None, 0.2, dep_min=100)
+    rows = PF.house_flips(con, 114, {TIN: [100.0, 300, 0.9]})
+    assert A.HOUSE_ID == 114 and A.USE_TSM                               # (put back)
+    at = T0 + 5 * 86400
+    feed = {"flipFields": list(PF.FLIP_FIELDS), "houses": {"114": {"at": at, "flips": rows}}}
+    con.execute("DELETE FROM ah_item_stats")
+    con.execute("DELETE FROM ah_snapshots")
+    con.execute("DELETE FROM ah_last_listings")
+    monkeypatch.setattr(A, "FEED_FLIPS", PF.flips_for(feed, 114, now=at + 3600))
+    return own, feed, at, PF
+
+
+def test_a_player_on_the_price_feed_has_the_flips_found_in_every_listing(con, monkeypatch):  # noqa: F811
+    """2026-12-22, the product review: flips came only from listings pulled with your own API keys, which players don't have"""
+    own, feed, at, PF = _off_the_feed(con, monkeypatch, [(5, 150), (3, 200), (30, 290)])
+    f = O.flips(con, None, 0.2, dep_min=100)
+    assert f["at"] == at and [x["item"] for x in f["list"]] == [TIN]
+    assert {k: f["list"][0][k] for k in ("qty", "max", "cost", "sell")} == {"qty": 8, "max": 200, "cost": 1350, "sell": 289}
+    assert f["list"][0]["profit"] == pytest.approx(own["list"][0]["profit"], abs=1)
+    # the real deposit counts, which the producer couldn't know: one that eats the profit isn't a flip
+    monkeypatch.setattr(O, "_vendor_sell", lambda c, a: lambda i: 100000)
+    assert O.flips(con, None, 0.2, dep_min=100)["list"] == []
+    monkeypatch.undo()
+    # none from another house, a day later, or an older feed
+    assert PF.flips_for(feed, 115, now=at) == {} and PF.flips_for(feed, 114, now=at + PF.FLIP_MAX_AGE + 1) == {}
+    assert PF.flips_for({"houses": {"114": {"at": at}}}, 114, now=at) == {}
+    assert O.flips(con, None, 0.2)["at"] is None
+
+
+def test_the_feeds_flips_leave_out_what_you_have_listed_and_rows_that_make_no_sense(con, monkeypatch):  # noqa: F811
+    own, feed, at, PF = _off_the_feed(con, monkeypatch, [(5, 150), (3, 200), (30, 290)])
+    con.execute("INSERT INTO addon_auctions (character, auction_id, item_id, quantity, buyout, status) VALUES ('Tarn Ember', 1, ?, 5, 150, 'active')", (TIN,))
+    assert O.flips(con, None, 0.2)["list"] == []
+    good = feed["houses"]["114"]["flips"][0]
+    bad = [good[:-1], ["x"] + good[1:], [TIN, 0] + good[2:], [TIN, 5, 300, 1500, 200, 50, 9.0, 0], "x", None]
+    feed["houses"]["114"]["flips"] = bad + [good]
+    assert len(PF.flips_for(feed, 114, now=at)["list"]) == 1
+
+
+def test_the_feed_carries_each_houses_flips(con, monkeypatch):  # noqa: F811
+    from wowgold import pricefeed as PF
+    monkeypatch.setattr(PF, "house_flips", lambda c, h, r: [[TIN, 5, 150, 750, 289, 500, 9.0, 0]])
+    _commodity_ah(con, [(5, 150), (30, 290)])
+    feed = PF.build(con, [{"id": 114, "name": "Horde Auction House"}], "us")
+    assert feed["houses"]["114"]["flips"] and feed["flipFields"][0] == "item"
+
+
+def test_a_cheap_price_with_a_slightly_dearer_one_behind_it_is_still_a_flip(con):  # noqa: F811
+    """2026-12-22, the product review: 34 listed at 39c, one at 45c, the next at 90c, sold for 84c: the look stopped at the
+    first price, which would resell under the second"""
+    _commodity_ah(con, [(5, 150), (2, 151), (1, 160), (30, 290)])
+    f = O.flips(con, None, 0.2, dep_min=100)["list"]
+    assert [(x["qty"], x["max"], x["cost"], x["sell"]) for x in f] == [(8, 160, 1212, 289)]
+    # each price just behind the last, up to one too dear to resell: none is a flip
+    con.execute("DELETE FROM ah_last_listings")
+    con.executemany("INSERT INTO ah_last_listings VALUES (114, 'commodities', ?, ?, 1, ?, 'LONG')", [(i, TIN, 150 + i) for i in range(140)])
+    assert O.flips(con, None, 0.2, dep_min=100)["list"] == []
+
+
+def test_snipe_looks_past_a_cheap_price_with_a_slightly_dearer_one_behind_it():
+    L, ns, _ = boot()
+    L.execute(SNIPE_AH)
+    L.execute("""MOCK.ah[2771] = { { unitPrice = 39, quantity = 34 }, { unitPrice = 45, quantity = 1 }, { unitPrice = 90, quantity = 26 } }""")
+    deal = L.eval("function(ns, budget) return (ns.SnipeDeal({ item = 2771, sell = 84, dl = 2, cap = 60, maxPay = 60 }, budget)) end")
+    d = deal(ns, 10000)
+    assert (int(d.qty), int(d.max), int(d.cost), int(d.sell)) == (35, 45, 34 * 39 + 45, 84)
+    assert deal(ns, 34 * 39) is None or int(deal(ns, 34 * 39).max) == 39
+
+
+def test_your_own_expired_auctions_count_in_what_a_craft_loses(con, monkeypatch):  # noqa: F811
+    # 15 Heavy Bronze Maces sold and 56 expired in a week, and the climb made more at the region's 38%
+    import wowgold.addon as AD
+    monkeypatch.setattr(AD, "deposit_model", lambda *a: (0.2, 0, "test"))
+    plain = O.unit_deposits_lost(con, None, {1: 0.376}, {1: 2741})(1)
+    con.executemany("INSERT INTO addon_outcomes (character, key, t, item_id, qty, result, money) VALUES ('Tarn', ?, 1, 1, 1, ?, ?)",
+                    [(f"k{n}", "sold" if n < 15 else "expired", 9000 if n < 15 else None) for n in range(71)])
+    mine = O.unit_deposits_lost(con, None, {1: 0.376}, {1: 2741})(1)
+    assert mine > 1.8 * plain and mine == pytest.approx(O.deposits_lost(548.2, (15 + 3.76) / 81))
+    assert O.unit_deposits_lost(con, None, {2: 0.5}, {2: 1000})(2) == pytest.approx(200)      # (none of your own: the region's)
+
+
+def test_a_house_with_no_price_history_still_gets_its_data(con, addons, monkeypatch):  # noqa: F811
+    """2026-12-23, the advice review: a companion's first day (or a PC back after days away) has no trends, and the whole
+    export stopped on a name set only where there are some"""
+    import pandas as pd
+    _commodity_ah(con, [(5, 150), (3, 200), (30, 290)])
+    monkeypatch.setattr(W.A, "trends", lambda con, min_days=2: pd.DataFrame())
+    d = W.build_data(con, addons, {"Tarn Ember": {}})
+    assert d["items"] and not [f for f in d["plan"]["flags"] if "Risen" in f]
+
+
+def test_a_brand_new_companion_writes_its_data(tmp_path):
+    # its first minute: no prices, no characters, nothing learned (2026-12-23, the advice review: an export that stopped on
+    # a table with nothing in it was seen only on a copy of a real player's data)
+    from wowgold import analytics as A
+    from wowgold.db import connect
+    con = connect(tmp_path / "new.sqlite")
+    for chars in ({}, {"Tarn Ember": {}}):
+        with A.run_cache():
+            d = W.build_data(con, str(tmp_path), chars)
+        assert "plan" in d and W.prices_body(con)

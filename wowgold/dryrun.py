@@ -451,9 +451,12 @@ os = { time = os.time, date = os.date, clock = os.clock, difftime = os.difftime 
 io, package, require, dofile, loadfile, python, load = nil, nil, nil, nil, nil, nil, nil
 string.dump = nil
 debug = { traceback = debug.traceback }
-local compile = loadstring
+-- (type and byte held here: the globals are the loaded files' to replace, and a type or string.byte that lied let
+-- bytecode through. 2026-12-22, the PC security review)
+local compile, type, byte = loadstring, type, string.byte
 loadstring = function(s, name)
-  if type(s) == "string" and s:byte(1) == 27 then return nil, "binary chunks are refused" end
+  if type(s) ~= "string" then return nil, "only text is compiled" end
+  if byte(s, 1) == 27 then return nil, "binary chunks are refused" end
   return compile(s, name)
 end
 return private
@@ -626,7 +629,9 @@ local ns, M = GOLDFANG_NS, MOCK
 local LOG, KILLS, DT = %d, %d, %s
 -- (the addon's functions as they were, and the tooltip's: put back after, for the rest of the dry run)
 local orig = {}
-for k, v in pairs(ns) do if type(v) == 'function' then orig[k] = v end end
+for _, t in ipairs({ (getmetatable(ns) or {}).__index or {}, ns }) do   -- (Speed.lua: the shared table's two parts)
+  for k, v in pairs(t) do if type(v) == 'function' then orig[k] = v end end
+end
 local function restore()
   for k, v in pairs(orig) do ns[k] = v end
   GameTooltip.NumLines, _G.GameTooltipTextLeft1 = nil, nil
@@ -1561,6 +1566,7 @@ HEAPWALK = """function(dbg, ns, gns, deep)
   for k, v in pairs(ns.qdb or {}) do push(v, 'qdb.' .. tostring(k), true) end
   for k, v in pairs(gns) do push(v, 'gns.' .. tostring(k), true) end
   for k, v in pairs(ns) do push(v, 'ns.' .. tostring(k), true) end
+  for k, v in pairs((getmetatable(ns) or {}).__index or {}) do push(v, 'ns.' .. tostring(k), true) end
   for k, v in pairs(_G) do push(v, 'G.' .. tostring(k), true) end
   while queue[head] do
     local v, label, top = queue[head][1], queue[head][2], queue[head][3]
@@ -1600,6 +1606,9 @@ HEAPWALK = """function(dbg, ns, gns, deep)
   for k, b in pairs(size) do if b > (deep and 1024 or 4096) then out[k] = b / 1024 end end
   return out
 end"""
+
+
+DETAIL_PAGES = ("guide", "dungeons", "classquests", "events", "reputation", "hoard", "professions", "speed")
 
 
 def run(addon_dir: Path, sv: Path | None, char: tuple[str, str] = ("Tarn", "Ember"), zone: str = "Thousand Needles",
@@ -1678,6 +1687,7 @@ def run(addon_dir: Path, sv: Path | None, char: tuple[str, str] = ("Tarn", "Embe
     hook_off = L.eval("function(debug) return function() debug.sethook(); local t = PROF; PROF = nil; return t end end")(dbg)
 
     gc = L.eval("function() collectgarbage('collect') end")
+    gc_stop, gc_go = L.eval("function() collectgarbage('stop') end"), L.eval("function() collectgarbage('restart') end")
     # (counting: the addon's own slow moments by tag, as Details > Settings > Help > Speed lists them in game (Speed.lua),
     # on the test client's clock: each step's own (the list emptied after each), {step: {tag: [worst ms, times]}};
     # 2026-12-07, the stutters by tag)
@@ -1696,21 +1706,25 @@ def run(addon_dir: Path, sv: Path | None, char: tuple[str, str] = ("Tarn", "Embe
     def step(label, lua):
         # (counting, every moment starts from a collected heap: a collection landing inside one emptied the weak quest
         # cache there and it decoded its quests again, +40% on that moment from one build to the next with no new work;
-        # 2026-12-06, the travel clock's merge)
+        # 2026-12-06, the travel clock's merge. And none runs until the moment is over: a long one still met its own, and a
+        # single empty function added to the addon moved it, +60% on "skip twice + leave out"; 2026-12-22)
         if count:
             gc()
+            gc_stop()
         t = time.perf_counter()   # the compile counted too (2026-11-22: the SavedVariables step showed 4 ms for a 2 MB
         k = counted()
         fn = L.eval("loadstring")(lua, "=" + label)   # file the client takes 45 ms to compile and run)
         if label == profile:
             hook_on()
-        ok, err = pcall(fn)
+        # (a file that doesn't compile: loadstring gives nil and why, two values)
+        ok, err = (False, fn[1]) if isinstance(fn, tuple) else pcall(fn)
         if label == profile:
             got = hook_off()
             prof.extend(sorted(((int(n), str(k)) for k, n in got.items()), reverse=True)[:40])
         timings[label] = round((time.perf_counter() - t) * 1000, 1)
         if count:
             work[label] = int(counted() - k)
+            gc_go()
         note_speed(label)
         if not ok:
             errors.append(f"{label}: {err}")
@@ -1789,7 +1803,16 @@ def run(addon_dir: Path, sv: Path | None, char: tuple[str, str] = ("Tarn", "Embe
          " local u = f._scripts.OnUpdate; if u then u(f, 0.02) end end"
          " if not (GOLDFANG_NS and GOLDFANG_NS.GuideWarming and GOLDFANG_NS.GuideWarming()) and i >= 10 then break end end"
          .replace("LOGIN_FRAMES", "300"))
+    # (and the seconds after it: work put off to a timer after timer, a few blocks at a time, QuestDB.lua's KeepYourPart)
+    L.execute("MOCK.runTimers(60)")
     logged_in = mem()   # after Goldfang's own prune of the saved data
+    # (the map pins' first look: since 0.29.138 the quests near your level are read for it a frame at a time, and a later
+    # moment paid for them. Every version gets the same frames; after the memory's read, as the walking map loads here)
+    step("the map's first look", "for i = 1, 60 do MOCK.gametime = MOCK.gametime + 0.02; for _, f in ipairs(MOCK.frames) do"
+         " local u = f._scripts.OnUpdate; if u then u(f, 0.02) end end end")   # (60 whatever: a few more for one version
+    # put the box's next redraw inside a later moment, +136%)
+    if count and "the map's first look" in work:   # (the login's work, whichever of the two a version does it in)
+        work["ADDON_LOADED + PLAYER_LOGIN"] += work.pop("the map's first look")
     if attribute:   # (where the memory is: each file's load, and what each table holds after login)
         files, last = {}, loaded_from
         for name, kb in by_file.items():
@@ -1809,6 +1832,14 @@ def run(addon_dir: Path, sv: Path | None, char: tuple[str, str] = ("Tarn", "Embe
             views[cmd] = len(rows)
             texts[cmd] = [" | ".join(str(d[k]) for k in ("header", "note", "title", "sub", "text", "pill", "value", "click") if d[k])
                           for d in rows.values()]
+    # the Details pages no command opens (2026-12-22, the product review: the guide's, Hoard and Speed never were, so an error
+    # there went unseen, and a row clicked through to one read as memory a new build had added)
+    for key in DETAIL_PAGES:
+        if step(f"Details > {key}", f"GOLDFANG_NS.ShowDetails('{key}'); MOCK.runTimers()"):
+            rows = L.execute("return GoldfangCurrentItems and GoldfangCurrentItems() or {}")
+            views["page " + key] = len(rows)
+            texts["page " + key] = [" | ".join(str(d[k]) for k in ("header", "note", "title", "sub", "text", "pill", "value", "click") if d[k])
+                                    for d in rows.values()]
     step("/gf hour", "SlashCmdList.GOLDFANG('hour 30'); SlashCmdList.GOLDFANG('watch 2772'); SlashCmdList.GOLDFANG('watch 2772')")
     step("/gf (toggle)", "SlashCmdList.GOLDFANG(''); SlashCmdList.GOLDFANG('')")
     # a play session's events
@@ -1931,11 +1962,15 @@ def run(addon_dir: Path, sv: Path | None, char: tuple[str, str] = ("Tarn", "Embe
     clicks = L.execute("""
         local errs, n = {}, 0
         for _, view in ipairs({ 'today', 'plan', 'settings goal', 'settings guide', 'settings quests', 'settings money',
-            'settings characters', 'settings display', 'route', 'quests', 'crafting', 'market', 'flips', 'characters', 'review' }) do
-          local okOpen, rows = pcall(function() SlashCmdList.GOLDFANG(view); MOCK.runTimers(); return GoldfangCurrentItems() or {} end)
+            'settings characters', 'settings display', 'route', 'quests', 'crafting', 'market', 'flips', 'characters', 'review',
+            'page guide', 'page dungeons', 'page classquests', 'page events', 'page reputation', 'page hoard', 'page professions', 'page speed' }) do
+          local page = view:match('^page (.+)')
+          -- (the quest page from its list each time: a quest a click before opened stayed open, so the list was never built)
+          local function open() GOLDFANG_NS.questPick = nil; if page then GOLDFANG_NS.ShowDetails(page) else SlashCmdList.GOLDFANG(view) end end
+          local okOpen, rows = pcall(function() open(); MOCK.runTimers(); return GoldfangCurrentItems() or {} end)
           if not okOpen then errs[#errs + 1] = view .. ': ' .. tostring(rows); rows = {} end
           for i = 1, #rows do
-            pcall(SlashCmdList.GOLDFANG, view)
+            pcall(open)
             local d = (GoldfangCurrentItems() or {})[i]
             for _, h in ipairs({ 'onClick', 'onRightClick' }) do
               if d and d[h] then
@@ -1978,7 +2013,7 @@ def run(addon_dir: Path, sv: Path | None, char: tuple[str, str] = ("Tarn", "Embe
     panels = {n: bool(L.execute(f"return {n} ~= nil")) for n in ("GoldfangMailFrame", "GoldfangVendorFrame", "GoldfangAHFrame",
                                                                "GoldfangTracker", "GoldfangDetailsFrame")}   # (no middle window since 2026-12-03)
     tracker = [str(L.execute(f"return GoldfangTracker and GoldfangTracker.head and GoldfangTracker.head:GetText() or ''"))]
-    tracker += [str(x) for x in L.execute("local o = {} for _, f in ipairs(MOCK.frames) do if f._parent and f._parent._parent == GoldfangTracker and f.title and f:IsShown() then o[#o+1] = (f.title:GetText() or '') .. ' || ' .. (f.body and f.body:GetText() or '') .. (f.tip and (' || tip: ' .. table.concat(f.tip, ' / ')) or '') end end return o").values()]   # (2026-11-23: the detail is in the tooltips now)
+    tracker += [str(x) for x in L.execute("local o = {} for _, f in ipairs(MOCK.frames) do if f._parent and f._parent._parent == GoldfangTracker and f.title and f:IsShown() then o[#o+1] = (f.title:GetText() or '') .. ' || ' .. (f.body and f.body:GetText() or '') .. (f.tip and (' || tip: ' .. (function() local t = {} for i, l in ipairs(f.tip) do t[i] = type(l) == 'table' and tostring(l[1] or l.text or '') or tostring(l) end return table.concat(t, ' / ') end)()) or '') end end return o").values()]   # (2026-11-23: the detail is in the tooltips now)
     # its buttons (2026-11-25: Skip and Open on the status line, a question's answers)
     tracker += [str(x) for x in L.execute("local o = {} for _, b in ipairs(GoldfangTracker and GoldfangTracker._buttons or {}) do "
                                           "if b:IsShown() then o[#o + 1] = '[' .. tostring(b.text) .. ']' end end "
@@ -2021,6 +2056,15 @@ RUNS = {"main, no TSM": {}, "main, TSM loaded": {"tsm": True}, "main, no guide":
 
 
 # ---------------------------------------------------------------------------- the pipeline's check (2026-11-15)
+def reads(sv: Path | None) -> bool:
+    """whether the game could read this saved file (True for none)"""
+    if not (sv and sv.is_file()):
+        return True
+    L = lupa.LuaRuntime(unpack_returned_tuples=True, register_eval=False, register_builtins=False)
+    got = L.globals().loadstring(sv.read_text(encoding="utf-8", errors="replace"), "=saved")
+    return not isinstance(got, tuple) and got is not None
+
+
 def characters_in(sv: Path | None) -> dict:
     """Run settings for your two most telling characters, from the saved data: the one with the most records (your
     main) and your bank character (roles), else the second most. {label: run kwargs} (release plan: no names in code)."""
@@ -2052,6 +2096,8 @@ def check(addon_dir: Path, sv: Path | None, before: dict[str, bytes]) -> tuple[b
     t = time.perf_counter()
     errs, kb = [], 0
     runs = characters_in(sv)
+    if not reads(sv):   # (2026-12-22: saved data cut short, a power cut as the game wrote it, isn't the new data's fault)
+        sv = None
     for label, kw in runs.items():
         try:
             r = run(addon_dir, sv, src=addon_dir, **kw)

@@ -40,6 +40,7 @@ function ns.BagCounts() return bagCounts(false) end
 -- ---------------------------------------------------------------- new posts: match to what left your bags
 
 local before, pending = nil, {}
+local atAH = false   -- (the baseline is only kept at the AH: else every bag change after one visit counted the bags)
 
 local function Attribute()
 	local now = bagCounts()
@@ -56,7 +57,7 @@ local function Attribute()
 				posted = time(), expires = time() + hours * 3600, t = time() }
 		end
 	end
-	pending, before = {}, now
+	pending, before = {}, atAH and now or nil
 end
 
 -- ---------------------------------------------------------------- the full list from the AH
@@ -142,6 +143,28 @@ function ns.Listed(itemID)
 	return n
 end
 
+-- the auctions of a character (this one unless named) that have ended since it last opened its mailbox, by item, the most
+-- asked for first: { {item, qty, ask} }, and what was asked in all. They ran out or were canceled, and what didn't sell is
+-- in the mail; one that ran out while you were away may have sold (2026-12-24, the play review: 14 maces back in two
+-- mailboxes, counted as "goods you can sell" and no step said to fetch them)
+function ns.AuctionsEnded(who)
+	local out, by, asked, now = {}, {}, 0, time()
+	for key, list in pairs(ns.db and ns.db.auctions or {}) do
+		if type(list) == "table" and (who and tostring(key):match("^(.-) %- ") == who or not who and key == ns.CharKey()) then
+			for _, a in pairs(list) do
+				if type(a) == "table" and a.item and (a.status == "mail" or a.status == "active" and a.expires and a.expires < now) then
+					local x = by[a.item]
+					if not x then x = { item = a.item, qty = 0, ask = 0 }; by[a.item], out[#out + 1] = x, x end
+					x.qty, x.ask = x.qty + (a.qty or 1), x.ask + (a.buyout or 0)
+					asked = asked + (a.buyout or 0)
+				end
+			end
+		end
+	end
+	table.sort(out, function(x, y) if x.ask ~= y.ask then return x.ask > y.ask end return x.item < y.item end)
+	return out, asked
+end
+
 -- Summary for the plan window: count and market value of what's listed or on its way to you.
 function ns.AuctionTotals()
 	local n, value = 0, 0
@@ -155,7 +178,7 @@ end
 
 local f = CreateFrame("Frame")
 for _, e in ipairs({ "OWNED_AUCTIONS_UPDATED", "AUCTION_HOUSE_AUCTION_CREATED", "AUCTION_HOUSE_SHOW_FORMATTED_NOTIFICATION",
-	"PLAYER_INTERACTION_MANAGER_FRAME_SHOW", "BAG_UPDATE_DELAYED" }) do
+	"PLAYER_INTERACTION_MANAGER_FRAME_SHOW", "PLAYER_INTERACTION_MANAGER_FRAME_HIDE", "BAG_UPDATE_DELAYED" }) do
 	pcall(f.RegisterEvent, f, e)
 end
 f:SetScript("OnEvent", function(_, event, ...)
@@ -173,8 +196,14 @@ f:SetScript("OnEvent", function(_, event, ...)
 	elseif event == "PLAYER_INTERACTION_MANAGER_FRAME_SHOW" then
 		local kind = ...
 		local T = Enum and Enum.PlayerInteractionType
-		if T and kind == T.Auctioneer then before, pending = bagCounts(), {} end
+		if T and kind == T.Auctioneer then atAH, before, pending = true, bagCounts(), {} end
 		if T and kind == T.MailInfo then OnMailbox() end
+	elseif event == "PLAYER_INTERACTION_MANAGER_FRAME_HIDE" then
+		local T = Enum and Enum.PlayerInteractionType
+		if T and ... == T.Auctioneer then
+			atAH = false
+			if #pending == 0 then before = nil end   -- (a post still to be matched: Attribute lets it go)
+		end
 	elseif event == "BAG_UPDATE_DELAYED" and before then
 		-- the bag update for a post can arrive before AUCTION_HOUSE_AUCTION_CREATED, so only ever raise the
 		-- baseline here (loot, crafting); drops are left for Attribute to see

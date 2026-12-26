@@ -48,7 +48,7 @@ GOAL_DEFAULT = {"name": "Mount at 40", "target": 1_000_000, "level": 40}
 # Rough Classic yields per mining node (assumption, replaced by your own log once it has data)
 NODE_YIELD = {"ore": 2.0, "stone": 0.6, "gem": 0.04}
 STONES = {2835, 2836, 2838, 7912, 12365}
-ORES = {2770, 2771, 2775, 2772, 2776, 3858, 7911, 10620, 11370}
+ORES = {2770, 2771, 2775, 2772, 2776, 3858, 7911, 10620, 11370, 248815}
 NODES_PER_HOUR_DEDICATED = 25      # assumption for a farming route
 NODES_PER_HOUR_QUESTING = 6        # assumption for nodes you pass while questing
 RARE_NODES = {"Silver Vein", "Gold Vein", "Truesilver Deposit"}   # spawn in place of common nodes, can't be farmed alone
@@ -98,7 +98,8 @@ def levels(con) -> dict:
         for c, t, lv in rows:
             if c not in best or (t or 0) > best[c][0]:
                 best[c] = (t or 0, int(lv))
-    return {c: lv for c, (_, lv) in best.items()}
+    left = A.gone(con)
+    return {c: lv for c, (_, lv) in best.items() if c not in left}
 
 
 def xp_check(con) -> list[str]:
@@ -122,6 +123,10 @@ def leveling(con, char: str, target_level: int) -> dict:
     if not r:
         return {}
     level, xp, _mx, played, _t = r
+    at = (level, xp)
+    if played is None:   # (Goldfang's own record of the level has no /played: the last one known, with the level it was at)
+        *at, played = con.execute("SELECT level, xp, played_seconds FROM character_xp WHERE character=? AND played_seconds "
+                                  "IS NOT NULL ORDER BY observed_at DESC LIMIT 1", (char,)).fetchone() or (level, xp, None)
     if level >= target_level:
         return {"level": level, "xp_left": 0, "xp_left_now": 0, "hours_left": 0, "xp_per_hour": None, "source": "done"}
     xp_left = total_xp(target_level, 0) - total_xp(level, xp)
@@ -154,7 +159,7 @@ def leveling(con, char: str, target_level: int) -> dict:
         pass
     if xph is None and played:
         # lifetime average understates later levels a little (higher levels give more XP per hour)
-        xph, source = total_xp(level, xp) / (played / 3600), "lifetime average from /played"
+        xph, source = (total_xp(*at) / (played / 3600)) or None, "lifetime average from /played"
     return {"level": level, "xp_left": xp_left, "xp_left_now": xp_left_now, "xp_per_hour": xph,
             "hours_left": hours_rising(level, xp, target_level, xph) if xph else None, "source": source}
 
@@ -177,14 +182,21 @@ def hours_rising(level: int, xp: int, target_level: int, xph: float) -> float:
 # ----------------------------------------------------------------------------- goal
 
 
-def net_worth(con, ruleset: str | None = None, reserved: dict | None = None) -> dict:
+def net_worth(con, ruleset: str | None = None, reserved: dict | None = None, reach: str | None = None) -> dict:
     """Gold and what sells, across your characters; with `ruleset`, that ruleset's only (2026-11-27, wowgold.rulesets:
     another ruleset's gold can't be mailed over, so it never counts toward this one's goal). reserved: {item: qty} your
     profession climbs will use (profplan's "uses"): that much of what you hold isn't counted, its worth in
     "kept_goods" (2026-12-09, the owner: "why is this saying I have 40g", 10g of it gold, 6g of it Copper Ore for
-    smelting)."""
+    smelting). reach: only the characters who can mail this one (2026-12-22: no mail across factions, so the other
+    side's gold never pays for this character's mount)."""
     gh = A.gold_history(con)
     inv = A.inventory_value(con)
+    if reach is not None:
+        from .alts import mailable, sides
+        names = (set(gh["character"]) if not gh.empty else set()) | (set(inv["character"]) if not inv.empty else set())
+        side = sides(con, names | {reach})
+        ok = {c for c in names if c == reach or mailable(side[c], side[reach])}
+        gh, inv = (df if df.empty else df[df["character"].isin(ok)] for df in (gh, inv))
     if ruleset is not None:
         from . import rulesets as R
         known = R.by_character(con)
@@ -211,7 +223,7 @@ def net_worth(con, ruleset: str | None = None, reserved: dict | None = None) -> 
 
 
 def goal_status(con, char: str, goal: dict = GOAL_DEFAULT, ruleset: str | None = None, reserved: dict | None = None) -> dict:
-    nw = net_worth(con, ruleset, reserved)
+    nw = net_worth(con, ruleset, reserved, reach=char)
     lv = leveling(con, char, goal["level"])
     left = max(0.0, goal["target"] - nw["total"])
     hours = lv.get("hours_left")
@@ -238,8 +250,11 @@ def opt_sell_inventory(con, char: str) -> Option | None:
     price, spd, thin, names = _price_maps(con)
     meta = {r[0]: r[1] for r in con.execute("SELECT item_id, item_class FROM items")}
     mine = inv[(inv["character"] == char) & (inv["location"].isin(["bags", "bank"]))]
-    mine = mine[~mine["item_id"].map(lambda i: meta.get(i) in ("Consumable", "Projectile"))]
-    mine = mine[~mine["item_id"].map(lambda i: thin.get(i, True))]
+    # (lists, not two filters in a row: on a table with no rows left the second one took the columns away, "KeyError:
+    # 'item_id'", and with them the whole plan of every character with nothing to sell in its bags. 2026-12-22, the
+    # product review)
+    mine = mine[mine["item_id"].isin([i for i in set(mine["item_id"])
+                                      if meta.get(i) not in ("Consumable", "Projectile") and not thin.get(i, True)])]
     if mine.empty:
         return None
     g = mine.groupby("item_id")["quantity"].sum()
@@ -274,6 +289,7 @@ def opt_level(con, char: str, goal: dict) -> Option | None:
                   steps=["Quest/level: the mount needs level 40 anyway"])
 
 
+FIELD_HOURS = 20        # ...and the newest this many count: a 32's hours at 5 say nothing of the next level (2026-12-22)
 FIELD_HOURS_MIN = 0.5   # measured rates need at least this much time out in the world
 
 
@@ -282,8 +298,11 @@ def field_rate(con, char: str) -> dict | None:
     AH/mail/bank/trade windows (quest rewards, loot, vendor sales, minus repairs), plus what was gathered in that
     time at market value after the AH cut. Time in cities, inns and AFK doesn't count."""
     rows = con.execute("""SELECT start, COALESCE(stop, start), field_seconds, field_money FROM addon_sessions
-                          WHERE character=? AND field_seconds > 0""", (char,)).fetchall()
-    secs = sum(r[2] for r in rows)
+                          WHERE character=? AND field_seconds > 0 ORDER BY start DESC""", (char,)).fetchall()
+    secs, n = 0, 0
+    while n < len(rows) and secs < FIELD_HOURS * 3600:
+        secs, n = secs + rows[n][2], n + 1
+    rows = rows[:n]
     if secs < FIELD_HOURS_MIN * 3600:
         return None
     money = sum(r[3] or 0 for r in rows)
@@ -315,6 +334,34 @@ def node_value(node: str, price: dict) -> float:
     return v * (1 - A.AH_CUT)
 
 
+NODE_BACK = 2   # times an hour a spot has its node again (Gold.lua's)
+
+
+def an_hour(con, addons: str | None, char: str, node: str, skill: int | None) -> float:
+    """how many of a node an hour's run brings this character: NODES_PER_HOUR_DEDICATED, fewer where its best zone has few up,
+    none when every zone with it starts above its level. (2026-12-23, the advice review: a level 21 with Mining 150 told to
+    mine Iron Deposits for an hour, in zones of 27 and up)"""
+    if con is None or not addons:
+        return NODES_PER_HOUR_DEDICATED
+    try:
+        from .gamedata import character_faction, node_zones
+        zones, lv = node_zones(con, addons, node, skill, character_faction(con, char), 50), levels(con).get(char)
+    except Exception:  # noqa: BLE001  (no quest data: the general pace)
+        return NODES_PER_HOUR_DEDICATED
+    if not zones:
+        return NODES_PER_HOUR_DEDICATED
+    return min(NODES_PER_HOUR_DEDICATED, NODE_BACK * max(
+        # (Mount Hyjal has no level in Classic's data: by the skill it takes)
+        (up for _, start, up in zones if not lv or (start if start is not None else min(55, (skill or 0) // 5)) <= lv), default=0))
+
+
+def teaches(per: dict, skill: int | None) -> bool:
+    """whether a node still gives points: gray 100 over its skill, and none at the rank's cap until a trainer raises it.
+    (2026-12-23, the advice review: "Mine Tin Veins (and level Mining for free)" at 225 of 225)"""
+    rank = per.get("rank") or 0
+    return rank < min(per.get("max") or 300, (skill or 0) + 100)
+
+
 def opt_mining(con, char: str, chars: dict, addons: str) -> Option | None:
     per = chars.get(char, {})
     if "Mining" not in per or per["Mining"].get("rank") is None:
@@ -327,14 +374,18 @@ def opt_mining(con, char: str, chars: dict, addons: str) -> Option | None:
     can = [(n, node_value(n, price)) for n in MINING_NODES if skill.get(n) is not None and skill[n] <= rank]
     if not can:
         return None
-    common = [(n, v) for n, v in can if n not in RARE_NODES] or can
-    best, val = max(common, key=lambda x: x[1])
+    # (what an hour of it brings, where you can go)
+    run = {n: an_hour(con, addons, char, n, skill[n]) for n, _ in can}
+    common = [(n, v) for n, v in can if n not in RARE_NODES and run[n]]
+    if not common:
+        return None
+    best, val = max(common, key=lambda x: x[1] * run[x[0]])
     rare = [(n, v) for n, v in can if n in RARE_NODES and v > val]
     bonus = (" " + ", ".join(f"{n}s are rarer but worth ~{A.money(v)} each" for n, v in rare) + ".") if rare else ""
     nxt = sorted((skill[n], n) for n in MINING_NODES if skill.get(n) is not None and skill[n] > rank)
-    unlock = f" At Mining {nxt[0][0]} you unlock {nxt[0][1]} (~{A.money(node_value(nxt[0][1], price))}/node)." if nxt else ""
-    gph = val * NODES_PER_HOUR_DEDICATED
-    confidence, pace = "estimate", f"on a farming route of ~{NODES_PER_HOUR_DEDICATED} nodes/h"
+    unlock = f" At Mining {nxt[0][0]} you unlock {nxt[0][1]} (~{A.money(node_value(nxt[0][1], price))} each)." if nxt else ""
+    gph = val * run[best]
+    confidence, pace = "estimate", f"at about {run[best]:.0f} an hour"
     try:   # your own measured pace, as the route uses it (activity.rates), instead of the generic 25 nodes/h
         from . import activity
         g = activity.rates(con, char, chars, addons).get("gathering")
@@ -342,33 +393,62 @@ def opt_mining(con, char: str, chars: dict, addons: str) -> Option | None:
             import re
             gph, confidence = g["gph"], "measured"
             m = re.search(r"(\d+) nodes/h", str(g["source"]))
-            pace = f"at your {m.group(1)} nodes/h" if m else "at your pace"
+            pace = ((f"at the {m.group(1)} an hour" if m else "at the pace") + " you've been gathering, with everything else you pick up")
     except Exception:  # noqa: BLE001  (the estimate stands)
         pass
-    return Option("mine", f"Mine {best}s (and level Mining for free)", gold=gph, hours=1.0, confidence=confidence,
+    return Option("mine", f"Mine {best}s" + (" (and level Mining for free)" if teaches(per["Mining"], skill[best]) else ""), gold=gph, hours=1.0, confidence=confidence,
                   # (2026-12-07, the text audit: "after the cut" was jargon)
-                  why=(f"~{A.money(val)} a {best} after AH fees (rough Classic yields) · {pace}: ~{A.money(gph)}/h, and "
-                       f"every node you pass while questing is free money.{bonus}{unlock}"),
-                  steps=[f"Mine {best}s and anything else on your way; sell ore raw (don't smelt Silver)"])
+                  why=(f"Each is worth ~{A.money(val)} after AH fees. {pace[0].upper()}{pace[1:]}, that's ~{A.money(round(gph, -2))} an hour. "
+                       f"The ones you pass while questing are free money.{bonus}{unlock}"),
+                  steps=[f"Mine {best}s and anything else on your way; keep the ore your crafts use and sell the rest"])
+
+
+SCARCE_HERBS = {"Black Lotus", "Grave Moss", "Marefoil", "Wintersbite", "Ghost Mushroom"}   # too few in one place for an hour of them
+
+
+def opt_herbs(con, char: str, chars: dict, addons: str) -> Option | None:
+    """the same for a herbalist (2026-12-23, the advice review: the companion's window said "not rated yet" to a level 60
+    herbalist the game sent to Demonsage at 55g an hour)"""
+    rank = (chars.get(char, {}).get("Herbalism") or {}).get("rank")
+    if rank is None:
+        return None
+    from .gathering_ref import HERB_NODES, herb_value, node_skills
+    skill = {k: v[1] for k, v in node_skills(A._skillup(addons)[0]).items()}
+    price, _, _, _ = _price_maps(con)
+    can = [(n, herb_value(n, price)) for n in HERB_NODES if n not in SCARCE_HERBS and skill.get(n) is not None and skill[n] <= rank]
+    run = {n: an_hour(con, addons, char, n, skill[n]) for n, _ in can}
+    best, val = max(can, key=lambda x: x[1] * run[x[0]], default=(None, 0))
+    if not val or not run[best]:
+        return None
+    gph = val * run[best]
+    return Option("herbs", f"Pick {best}" + (" (and level Herbalism for free)" if teaches(chars[char]["Herbalism"], skill[best]) else ""), gold=gph, hours=1.0, confidence="estimate",
+                  why=(f"Each herb node is worth ~{A.money(val)} after AH fees. At about {run[best]:.0f} an hour, that's "
+                       f"~{A.money(round(gph, -2))} an hour. The ones you pass while questing are free money."),
+                  steps=[f"Pick {best} and anything else on your way; keep the herbs your crafts use and sell the rest"])
 
 
 def opt_training(con, chars: dict, addons: str) -> list[Option]:
     T, _ = A._skillup(addons)
     from . import skillup
+    from .alts import TRAIN_SOON
+    from .profplan import trainer_ranks
+    ranks = trainer_ranks(T)
     line_of = {v: k for k, v in skillup.SKILL_LINES.items()}
     lv_now = levels(con)
     out = []
     for char, per in chars.items():
         for prof, info in per.items():
             cur, cap, line = info.get("rank"), info.get("max"), line_of.get(prof)
-            if cur is None or cap is None or line is None or cur < cap:
+            if cur is None or cap is None or line is None or cur < cap - TRAIN_SOON:
                 continue
-            for new_cap, fee, req_skill, req_level in (T.get("TrainerRanks") or {}).get(line, []):
+            for new_cap, fee, req_skill, req_level in ranks.get(line, []):
                 if new_cap > cap and cur >= req_skill and lv_now.get(char, 0) >= req_level:
                     out.append(Option(f"train:{char}:{prof}", f"Train {prof} on {char} (cap {cap} -> {new_cap})",
                                       gold=-fee, hours=0.1, capital=fee, confidence="market", verdict="do",
-                                      why=f"{char} is capped at {cur}/{cap}: no skill-ups until trained. Costs {A.money(fee)}.",
-                                      steps=[f"{char}: visit the {prof} trainer ({A.money(fee)})"]))
+                                      why=(f"{char} is capped at {cur}/{cap}: no skill-ups until trained." if cur >= cap else
+                                           f"{char} is at {cur}/{cap}: train on your next visit, or skill-ups stop at {cap}.") + f" Costs {A.money(fee)}.",
+                                      # (the rank's name: the addon finds a trainer who teaches it, Today.lua's ns.TrainerWhere)
+                                      steps=[f"{char}: visit the {prof} trainer for {skillup.RANK_NAMES.get(new_cap, 'the next rank')} ({A.money(fee)})"]))
                     break
     return out
 
@@ -385,7 +465,9 @@ def profession_investment(con, addons: str, chars: dict, char: str, prof: str) -
         return None
     spd = A.current_prices(con).set_index("item_id")["DBRegionSoldPerDay"].to_dict()
     path = [(x["name"] or str(x["item"]), x["n"], (spd.get(x["item"]) or 0)) for x in pl["path"]]
-    sell_days = max((n / max(v * profplan.ABSORB_SHARE, 0.5) for _, n, v in path), default=0)
+    # (n is crafts, v items sold a day)
+    sell_days = max((x["n"] * x.get("made", 1) / max((spd.get(x["item"]) or 0) * profplan.ABSORB_SHARE, 0.5)
+                     for x in pl["path"]), default=0)
     return {"char": char, "prof": prof, "from": pl["from"], "to": pl["to"], "cap": info.get("max"), "capital": pl["capital"],
             "net_cost": pl["net"], "path": path, "sell_days": min(sell_days, profplan.HORIZON_DAYS),
             "new_recipes": sum(1 for t in pl["training"] if "recipe" in t)}
@@ -405,14 +487,14 @@ def opt_investments(con, addons: str, chars: dict, char: str, budget: float) -> 
                    & (m["required_skill"] > inv["from"]) & (m["required_skill"] <= inv["cap"] + 75)]
         unlock = unlock.assign(perday=unlock["profit"] * unlock["region_sold_per_day"].fillna(0).clip(upper=20) * 0.1)
         top = unlock.sort_values("perday", ascending=False).head(3)
-        unlock_txt = ", ".join(f"{r.name} (+{A.money(r.profit)}, {r.region_sold_per_day or 0:.0f}/day)" for r in top.itertuples())
+        unlock_txt = ", ".join(f"{r.name} (+{A.money(r.profit)} a craft, {r.region_sold_per_day or 0:.0f}/day)" for r in top.itertuples())
         path_txt = ", ".join(f"{n} x{c}" for n, c, _ in inv["path"])
         net = inv["net_cost"]
         affordable = inv["capital"] <= budget
         verdict = "consider" if affordable and net <= inv["capital"] * 0.2 else "not yet"
         why = (f"{prof} {inv['from']} -> {inv['to']}: ~{A.money(inv['capital'])} of mats up front, "
                f"{'profit' if net < 0 else 'net cost'} ~{A.money(abs(net))} after reselling the products "
-               f"(path: {path_txt}; selling them takes ~{inv['sell_days']:.0f} days at a modest share of the market).")
+               f"(path: {path_txt}; selling them takes ~{inv['sell_days']:.0f} day{'' if round(inv['sell_days']) == 1 else 's'} at a modest share of the market).")
         if not affordable:
             why += (f" Not yet: you'd need ~{A.money(inv['capital'])} of working capital. Until then, ore and mats you hold "
                     f"earn more sold than spent on skill-ups that only break even.")
@@ -426,55 +508,30 @@ def opt_investments(con, addons: str, chars: dict, char: str, budget: float) -> 
     return out
 
 
-def opt_flips(con, budget: float, min_per_day: float = 20, limit: int = 8) -> Option | None:
-    """Listings in the latest API snapshot priced well below what the item actually sells for region-wide."""
-    p = A.current_prices(con).set_index("item_id")
-    ref = p[["DBRegionSaleAvg", "DBMarket", "DBRegionSoldPerDay", "name"]].dropna(subset=["DBRegionSaleAvg"])
-    ref = ref[ref["DBRegionSoldPerDay"] >= min_per_day]
-    if ref.empty:
+def opt_flips(con, budget: float, addons: str | None = None, limit: int = 8) -> Option | None:
+    """The Flip tab's flips (opportunities.flips: what sells in a day, after the cut and the deposits) that fit your gold.
+    One-off gold, not a rate (2026-12-22, the product review: 5,000 ore of which 30 sell a day read "~35g an hour")"""
+    from . import opportunities as O
+    from .addon import deposit_model
+    rate, low, _ = A.cached("deposit_model", con, (addons,), lambda: deposit_model(con, addons))
+    rows = A.cached("opt_flips", con, (addons, A.HOUSE_ID), lambda: O.flips(con, addons, rate, dep_min=low)["list"])
+    if not rows:
         return None
-    # commodities only: gear shares an item id across random suffixes ("of the Monkey"), so one price doesn't fit
-    lst = pd.read_sql_query("SELECT item_id, quantity, unit_price FROM ah_last_listings WHERE house_id=? AND kind='commodities' "
-                            "AND unit_price IS NOT NULL",
-                            con, params=(A.HOUSE_ID,))
-    lst = lst[lst["item_id"].isin(ref.index)]
-    if lst.empty:
-        return None
-    lst = lst.join(ref, on="item_id")
-    # current median from the latest snapshot: in a deflating week-one economy yesterday's averages sit above
-    # today's prices, so judging "cheap" against them alone would buy into a falling market
-    med = pd.read_sql_query("""SELECT s.item_id, s.median_unit FROM ah_item_stats s WHERE s.snapshot_id =
-                               (SELECT MAX(snapshot_id) FROM ah_snapshots WHERE house_id=? AND kind='commodities')""",
-                            con, params=(A.HOUSE_ID,)).set_index("item_id")["median_unit"]
-    lst["median_now"] = lst["item_id"].map(med)
-    lst["resale"] = lst[["DBRegionSaleAvg", "DBMarket", "median_now"]].min(axis=1) * (1 - A.AH_CUT)
-    lst["margin"] = lst["resale"] - lst["unit_price"]
-    lst = lst[(lst["margin"] > 0) & (lst["unit_price"] <= 0.7 * lst["resale"] / (1 - A.AH_CUT))]
-    if lst.empty:
-        return None
-    lst = lst.sort_values("margin", ascending=False)
-    spent, gain, picks = 0.0, 0.0, {}
-    for r in lst.itertuples():
-        cost = r.unit_price * r.quantity
-        if spent + cost > budget:
-            continue
-        spent += cost
-        gain += r.margin * r.quantity
-        k = picks.setdefault(r.item_id, [r.name, 0, r.unit_price])
-        k[1] += r.quantity
-        k[2] = max(k[2], r.unit_price)
-        if len(picks) >= limit:
-            break
+    spent, gain, picks = 0, 0, []
+    for x in rows:
+        if spent + x["cost"] <= budget and len(picks) < limit:
+            spent, gain = spent + x["cost"], gain + x["profit"]
+            picks.append(x)
     if not picks:
-        return Option("flip", "Flip underpriced listings", gold=None, hours=0.5, capital=float(lst.iloc[0]["unit_price"]),
+        return Option("flip", "Flip underpriced listings", gold=None, hours=None, capital=float(min(x["cost"] for x in rows)),
                       confidence="market", verdict="not yet",
-                      why=f"{len(lst)} underpriced listings exist, but none fit your budget of {A.money(budget)}.")
-    names = ", ".join(f"{n} x{q}" for n, q, _ in picks.values())
-    return Option("flip", "Flip underpriced listings", gold=gain, hours=0.5, capital=spent, confidence="market",
+                      why=f"{len(rows)} flip{'s' if len(rows) != 1 else ''} listed now, but none fit your budget of {A.money(budget)}.")
+    called = A.item_names(con).set_index("item_id")["name"]
+    names = ", ".join(f"{called.get(x['item'], 'item ' + str(x['item']))} x{x['qty']}" for x in picks)
+    return Option("flip", "Flip underpriced listings", gold=gain, hours=None, capital=spent, confidence="market",
                   verdict="consider",
-                  why=(f"From the last hourly AH snapshot: {names}. Buy for {A.money(spent)}, resell at the region sale "
-                       f"price for ~{A.money(gain)} after the cut. Listings may already be gone, and week-one prices are falling, "
-                       f"so only flip what sells fast; the AH panel's Flip tab checks each one live first."),
+                  why=(f"From the last hourly AH snapshot: {names}. Buy for {A.money(spent)}, resell for ~{A.money(gain)} more "
+                       f"after the cut and deposits. Listings may already be gone: the AH panel's Flip tab checks each one live first."),
                   steps=[f"Goldfang AH panel > Flip: {names}"])
 
 
@@ -540,8 +597,8 @@ def projection(con, owner: str, status: dict, chars: dict, addons: str) -> dict:
     """Are you on track? Gold at the goal level if you keep earning what you earn out in the world now, and how many
     hours of dedicated farming (the owner's best gathering option) would cover any shortfall."""
     r = field_rate(con, owner)
-    mine = opt_mining(con, owner, chars, addons) if addons else None
-    farm = mine.gph if mine and mine.gph and mine.gph > 0 else None
+    farm = max([o.gph for o in (opt_mining(con, owner, chars, addons), opt_herbs(con, owner, chars, addons)) if o and o.gph],
+               default=None) if addons else None
     out = {"rate": r["gph"] if r else None, "rate_hours": r["hours"] if r else 0.0, "farm_gph": farm}
     hours = status.get("hours_to_level")
     if r and hours:
@@ -581,18 +638,31 @@ def advise(con, addons: str, chars: dict, char: str, goal: dict = GOAL_DEFAULT, 
         "SELECT copper FROM gold_observations WHERE character=? ORDER BY observed_at DESC LIMIT 1", (char,))), 0)
     budget = max(0.0, (gold_char or 0) - reserve)
     opts: list[Option] = []
-    for fn in (lambda: opt_sell_inventory(con, char), lambda: opt_mining(con, char, chars, addons),
-               lambda: opt_level(con, char, goal) if char == owner else None, lambda: opt_flips(con, budget)):
-        o = fn()
+    failed: list[str] = []
+
+    def attempt(what: str, fn, none=None):
+        # (one way to make gold that can't be worked out never takes the goal and the others with it)
+        try:
+            return fn()
+        except Exception as e:  # noqa: BLE001
+            failed.append(f"{what}: {type(e).__name__}: {e}")
+            return none
+
+    for what, fn in (("sell", lambda: opt_sell_inventory(con, char)), ("mining", lambda: opt_mining(con, char, chars, addons)),
+                     ("herbs", lambda: opt_herbs(con, char, chars, addons)),
+                     ("level", lambda: opt_level(con, char, goal) if char == owner else None),
+                     ("flips", lambda: opt_flips(con, budget, addons))):
+        o = attempt(what, fn)
         if o:
             opts.append(o)
     # any character on this ruleset: training is cheap and unblocks skill-ups
-    opts += opt_training(con, {c: v for c, v in chars.items() if known.get(c, R.NORMAL) == ruleset}, addons)
-    opts += opt_investments(con, addons, chars, char, budget)
+    opts += attempt("training", lambda: opt_training(con, {c: v for c, v in chars.items() if known.get(c, R.NORMAL) == ruleset},
+                                                     addons), [])
+    opts += attempt("professions", lambda: opt_investments(con, addons, chars, char, budget), [])
 
     order = {"required": 0, "do": 1, "consider": 2, "not yet": 3}
     # within a verdict: money you can take right now, then cheap unblockers (training), then hourly activities
     kind = lambda o: 0 if o.key == "sell" else 1 if o.key.startswith("train") else 2
     opts.sort(key=lambda o: (order.get(o.verdict, 9), kind(o), -(o.gph or 0)))
     return {"goal": status, "budget": budget, "options": [dict(asdict(o), gph=o.gph) for o in opts],
-            "xp_warnings": xp_check(con)}
+            "xp_warnings": xp_check(con), "failed": failed}

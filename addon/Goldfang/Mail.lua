@@ -22,21 +22,50 @@ local function recipient(full) return full end
 
 local function pending() return C_Mail and C_Mail.IsCommandPending and C_Mail.IsCommandPending() end
 
--- whole stacks of an item in your bags (not bound), up to qty: {bag, slot, count}, total
-local function stacks(itemID, qty)
-	local out, total = {}, 0
+-- the stacks of an item in your bags (not bound, none in `used`: what a letter above takes) that come nearest to qty:
+-- {bag, slot, count}, their total, and what to split off which stack for exactly qty ({bag, slot, n}, nil: no need, or it
+-- can't be). The biggest that fit first, then the smallest that covers the rest. (2026-12-23, the panel check: 6
+-- Stranglekelp for a craft took all 30, the 24 the Post tab had up for sale with them)
+local function stacks(itemID, qty, used)
+	local all, out, total = {}, {}, 0
 	for bag = 0, NUM_BAG_SLOTS or 4 do
 		for slot = 1, (C_Container.GetContainerNumSlots(bag) or 0) do
 			local info = C_Container.GetContainerItemInfo(bag, slot)
-			if info and info.itemID == itemID and not info.isBound and not info.isLocked then
-				out[#out + 1] = { bag = bag, slot = slot, count = info.stackCount or 1 }
-				total = total + (info.stackCount or 1)
-				if total >= qty or #out >= MAX_ATTACH then return out, total end
+			if info and info.itemID == itemID and not info.isBound and not info.isLocked and not used[bag * 1000 + slot] then
+				all[#all + 1] = { bag = bag, slot = slot, count = info.stackCount or 1 }
 			end
 		end
 	end
-	return out, total
+	table.sort(all, function(a, b)
+		if a.count ~= b.count then return a.count > b.count end
+		return a.bag * 1000 + a.slot < b.bag * 1000 + b.slot
+	end)
+	local over
+	for _, s in ipairs(all) do
+		if #out >= MAX_ATTACH or total >= qty then break end
+		if s.count <= qty - total then out[#out + 1], total = s, total + s.count else over = s end   -- (over: the smallest too big)
+	end
+	local split
+	if total < qty and over and #out < MAX_ATTACH then
+		split = { bag = over.bag, slot = over.slot, n = qty - total }
+		out[#out + 1], total = over, total + over.count
+	end
+	return out, total, split
 end
+
+-- an empty slot of an ordinary bag, for a stack split off
+local function freeSlot()
+	if not (C_Container.SplitContainerItem and C_Container.GetContainerNumFreeSlots) then return nil end
+	for bag = 0, NUM_BAG_SLOTS or 4 do
+		local n, family = C_Container.GetContainerNumFreeSlots(bag)
+		if type(n) == "number" and not secret(n) and n > 0 and (family == nil or family == 0) then
+			for slot = 1, C_Container.GetContainerNumSlots(bag) or 0 do
+				if not C_Container.GetContainerItemInfo(bag, slot) then return bag, slot end
+			end
+		end
+	end
+end
+local splitOnce = {}   -- (this visit: one try a letter; if the game wouldn't, whole stacks go as before)
 
 -- what in your bags is for the AH, to mail to your bank character (2026-11-25 in game, the owner: "Can also suggest
 -- mailing anything for the ah to the bank alt?"): unbound, not grey, not a quest item, nothing you use (the companion's
@@ -46,11 +75,9 @@ end
 function ns.ForTheAH()
 	local out, total = {}, 0
 	if not (C_Container and C_Container.GetContainerNumSlots and ns.data and ns.data.items) then return out, 0 end
-	local keep = {}
-	for _, c in ipairs(ns.data.plan and ns.data.plan.crafts or {}) do
-		for _, r in ipairs(c.reagents or {}) do keep[r.item] = true end
-	end
+	local keep = ns.PlanMats()
 	local me = ns.PlayerName and ns.PlayerName()
+	local kept = ns.CraftKeep and ns.CraftKeep(me) or {}   -- (what the Post tab and the vendor panel keep)
 	local ap = me and ns.data.plan and ns.data.plan.altPlans and ns.data.plan.altPlans[me]
 	for _, x in ipairs(ap and ap.todo or {}) do if x.item then keep[x.item] = true end end
 	-- ...and what your own profession climbs use: their steps' reagents and what their mats are made from (2026-12-14, the
@@ -76,13 +103,14 @@ function ns.ForTheAH()
 			local info = ns.BagSlot(bag, slot)   -- (kept for the moment: Common.lua)
 			local id = info and info.itemID
 			local it = id and ns.data.items[id]
-			if it and it.p and not it.ns and not keep[id] and not info.isBound and (info.quality or 0) >= 1
+			if it and it.p and not it.ns and not keep[id] and (kept[id] or 0) <= 0 and not (ns.QuestNeedsItem and ns.QuestNeedsItem(id)) and not info.isBound and (info.quality or 0) >= 1
 					and not secret(info.isBound) and not secret(info.stackCount) and ns.PostVerdict(id) ~= "vendor" then
 				local get = C_Item and C_Item.GetItemInfo
 				local classID = get and select(12, get(id))
 				local net = ns.AHNet(id, it.p)
 				local count = info.stackCount or 1
-				if classID ~= 12 and net and net > (ns.VendorPrice(id) or 0) and net * count >= POSTAGE then
+				-- (a vendor's by the one rule the vendor panel goes by: it was "sell it" there and "mail it" here)
+				if classID ~= 12 and net and not ns.VendorIsBest(id, it.p, count) and net * count >= POSTAGE then
 					out[#out + 1] = { bag = bag, slot = slot, item = id, count = count, net = net * count }
 				end
 			end
@@ -123,8 +151,36 @@ local function snapMailbox()
 	local b = mailbook(me)
 	b.t, b.items, b.sent = time(), items, nil   -- (what was sent here before now is in it, or was taken)
 end
-ns.MailboxSnap = snapMailbox   -- (tests)
 local ownSend = false   -- (Goldfang's own send notes it first: the hook below skips it)
+-- ...and what this character has mailed another since the companion read your save, so a letter it asked for is counted
+-- however it was sent: GoldfangDB.letters = { { t, from, to, items = { [id] = n }, gold } }. (2026-12-24, the play review:
+-- mailed by hand, "Mail Mageweave Cloth x14 to Tarn" was asked again, and again, till none were left)
+local lastLetter
+local function noteLetter(to, items, gold)
+	local keep, read = {}, ns.ReadUntil()
+	for _, x in ipairs(ns.db.letters or {}) do
+		if (x.t or 0) > read and time() - x.t < SENT_KEEP then keep[#keep + 1] = x end
+	end
+	lastLetter = { t = time(), from = ns.PlayerName(), to = to, items = items, gold = gold }
+	keep[#keep + 1] = lastLetter
+	ns.db.letters = keep
+end
+local function letterFailed()
+	for i, x in ipairs(ns.db.letters or {}) do
+		if x == lastLetter and time() - x.t < 30 then table.remove(ns.db.letters, i); break end
+	end
+	lastLetter = nil
+end
+function ns.Mailed(to, item, from)   -- (item: its id, or "gold"; from: which of yours, this one unless said)
+	local n, me, read = 0, from or ns.PlayerName(), nil
+	for _, x in ipairs(ns.db and ns.db.letters or {}) do
+		read = read or ns.ReadUntil()
+		if x.from == me and x.to == to and (x.t or 0) > read then
+			n = n + (item == "gold" and x.gold or item ~= "gold" and x.items and x.items[item] or 0)
+		end
+	end
+	return n
+end
 local function noteSent(to)
 	if not (to and GetSendMailItem and ns.db) then return end
 	to = (tostring(to):gsub("%-.*$", ""))
@@ -133,6 +189,9 @@ local function noteSent(to)
 		local _, id, _, count = GetSendMailItem(a)
 		if type(id) == "number" and not secret(id) and not secret(count) then items[id] = (items[id] or 0) + (tonumber(count) or 1); any = true end
 	end
+	local gold = GetSendMailMoney and GetSendMailMoney()
+	gold = not secret(gold) and tonumber(gold) or 0
+	if any or gold > 0 then noteLetter(to, items, gold > 0 and gold or nil) end
 	if not any then return end
 	local b = mailbook(to)
 	local keep = {}
@@ -140,7 +199,6 @@ local function noteSent(to)
 	keep[#keep + 1] = { t = time(), items = items }
 	b.sent = keep
 end
-ns.MailNoteSent = noteSent   -- (tests)
 -- (mail sent by hand, or by another addon: the game's own send, after it's called, while its attachments are still there)
 if hooksecurefunc and SendMail then
 	hooksecurefunc("SendMail", function(to) if not ownSend then pcall(noteSent, to) end end)
@@ -166,16 +224,21 @@ local function build()
 	for _, t in ipairs(items) do tasks[#tasks + 1] = t end
 	-- send: this character's errands for the others
 	local me = ns.PlayerName()
-	local ap = ns.data and ns.data.plan and ns.data.plan.altPlans and ns.data.plan.altPlans[me]
-	local done = ns.db and ns.db.mailed or {}
-	for _, x in ipairs(ap and ap.todo or {}) do
+	local done, used, firstTo = ns.db and ns.db.mailed or {}, {}, {}   -- (used: the slots a letter above takes; firstTo: whose)
+	for _, x0 in ipairs(ns.ErrandsOf(me)) do
+		local now = ns.AltErrandNow(x0)
+		local x = now or x0   -- (what the Gold page says)
 		local key = "alt:" .. x.kind .. ":" .. tostring(x.item or 0) .. ":" .. (x.to or "")
 		-- (2026-11-27: never to another ruleset's character: the game refuses that mail, ns.Ruleset)
-		if (x.kind == "mail" or x.kind == "gold") and x.to and x.to ~= me and ns.SameRuleset(x.to)
+		if now and (x.kind == "mail" or x.kind == "gold") and x.to and x.to ~= me and ns.CanMail(x.to)   -- (ruleset and side)
 				and not (done[key] and time() - done[key] < 86400) then
 			if x.kind == "mail" then
-				local st, have = stacks(x.item, x.qty or 1)
-				tasks[#tasks + 1] = { kind = "send", key = key, to = x.to, item = x.item, qty = x.qty or 1, stacks = st, have = have, sub = x.sub }
+				local st, have, split = stacks(x.item, x.qty or 1, used)
+				for _, s in ipairs(st) do used[s.bag * 1000 + s.slot] = true end
+				if splitOnce[key] or not (split and freeSlot()) then split = nil end
+				tasks[#tasks + 1] = { kind = "send", key = key, to = x.to, item = x.item, qty = x.qty or 1, stacks = st, have = have, sub = x.sub,
+					split = split, after = have == 0 and firstTo[x.item] or nil }
+				if have > 0 then firstTo[x.item] = firstTo[x.item] or x.to end
 			else
 				tasks[#tasks + 1] = { kind = "gold", key = key, to = x.to, value = x.value or 0, sub = x.sub, keep = x.keep or 0 }
 			end
@@ -201,6 +264,7 @@ local function label(t)
 		return string.format("Mail %d AH item%s to %s (~%s)", #t.stacks, #t.stacks == 1 and "" or "s", t.to, ns.UI.Plain(ns.Money(t.net)))
 	end
 	if t.have == 0 then return nil end
+	if t.split then return string.format("Split off %s x%d to mail", name(t.item), t.split.n) end
 	return string.format("Mail %s x%d to %s", name(t.item), math.min(t.have, 999), t.to)
 end
 
@@ -235,7 +299,17 @@ function ns.MailClick(pick)
 			return
 		end
 	end
-	if t.kind == "money" then
+	if t.split then   -- (this click splits it, the next one mails it)
+		splitOnce[t.key] = true
+		local s, bag, slot = t.split, freeSlot()
+		local c = C_Container.GetContainerItemInfo(s.bag, s.slot)
+		if bag and c and c.itemID == t.item and not c.isLocked and (c.stackCount or 1) > s.n then
+			if ClearCursor then ClearCursor() end
+			C_Container.SplitContainerItem(s.bag, s.slot, s.n)
+			C_Container.PickupContainerItem(bag, slot)
+		end
+		build()
+	elseif t.kind == "money" then
 		TakeInboxMoney(t.index)
 	elseif t.kind == "items" then
 		if AutoLootMailItem then AutoLootMailItem(t.index) else TakeInboxItem(t.index, 1) end   -- the rest on the next click
@@ -409,11 +483,13 @@ local function rows()
 				value = ns.UI.Coin(t.net, true), pill = "send", pillStyle = "warn", icon = "Interface\\Icons\\INV_Letter_15" }
 		else
 			local sub = t.sub or ""
-			if t.have == 0 then sub = "None in your bags" .. (sub ~= "" and (" · " .. sub) or "")
+			if t.after then sub = "Yours go to " .. t.after .. " first" .. (sub ~= "" and (" · " .. sub) or "")
+			elseif t.have == 0 then sub = "None in your bags" .. (sub ~= "" and (" · " .. sub) or "")
+			elseif t.split then sub = string.format("Splits off the %d it needs, the rest of the stack stays", t.split.n) .. (sub ~= "" and (" · " .. sub) or "")
 			elseif t.have > t.qty then sub = string.format("Sends %d (whole stacks; %d needed)", t.have, t.qty) .. (sub ~= "" and (" · " .. sub) or "")
 			elseif t.have < t.qty then sub = string.format("Only %d of %d in your bags", t.have, t.qty) .. (sub ~= "" and (" · " .. sub) or "") end
 			items[#items + 1] = { item = t.item, title = string.format("%s x%d to %s", name(t.item), t.qty, t.to), sub = sub,
-				pill = "send", pillStyle = "warn", dim = not can, showItem = true }
+				pill = t.have == 0 and "not in bags" or "send", pillStyle = t.have == 0 and "mute" or "warn", dim = not can, showItem = true }
 		end
 	end
 	-- (each row: a click does that one, one mailbox action, as the big button would)
@@ -458,6 +534,7 @@ local function Build()
 	note:SetTextColor(0.6, 0.6, 0.58)
 	panel.note = note
 	local scroll, child = UI.ScrollArea(panel)
+	panel.scroll = scroll
 	scroll:SetPoint("TOPLEFT", note, "BOTTOMLEFT", -2, -6)
 	scroll:SetPoint("BOTTOMRIGHT", -1, 6)
 	panel.child, panel.rows = child, UI.List(child)
@@ -467,7 +544,10 @@ end
 function ns.RefreshMail()
 	if not panel or not panel:IsShown() then return end
 	local t = first()
-	panel.actionText = sending and "Sending..." or label(t) or "Nothing to collect or send"
+	-- (with letters listed whose goods are in the bank, "Nothing to collect or send" over them: 2026-12-23)
+	local away = false
+	for _, x in ipairs(tasks) do away = away or x.have == 0 end
+	panel.actionText = sending and "Sending..." or label(t) or (away and "Not in your bags yet: get it from the bank" or "Nothing to collect or send")
 	panel.action:SetText(panel.actionText)
 	panel.action:SetUsable(t ~= nil and mailOpen and not sending and not run)
 	if panel.takeGold.SetLabel then
@@ -475,12 +555,13 @@ function ns.RefreshMail()
 		panel.takeAll:SetLabel(run and run.mode == "all" and "Stop" or "Take everything")
 	end
 	panel.note:SetText(panel.noteText or "One mail per click. Sold auctions first, then items, then what your other characters need.")
-	panel.child:SetWidth(358)
+	panel.scroll:FitChild(349)
 	panel.rows:Set(rows())
 end
 
 local function show()
 	if not panel then Build() end
+	splitOnce = {}
 	build()
 	panel:ClearAllPoints()
 	if MailFrame and MailFrame:IsShown() then
@@ -492,6 +573,7 @@ local function show()
 	ns.RefreshMail()
 end
 
+local ERROR_WAIT = 2   -- (seconds an error waits for the mailbox's own answer to a send)
 local f = CreateFrame("Frame")
 for _, e in ipairs({ "PLAYER_INTERACTION_MANAGER_FRAME_SHOW", "PLAYER_INTERACTION_MANAGER_FRAME_HIDE", "MAIL_INBOX_UPDATE",
 	"MAIL_SEND_SUCCESS", "MAIL_FAILED", "UI_ERROR_MESSAGE", "BAG_UPDATE_DELAYED", "PLAYER_MONEY" }) do
@@ -511,6 +593,7 @@ f:SetScript("OnEvent", function(_, event, a1, a2)
 		end
 		return
 	end
+	if event == "MAIL_FAILED" then letterFailed() end
 	if event == "MAIL_INBOX_UPDATE" then inboxSeq = inboxSeq + 1 end
 	if event == "MAIL_INBOX_UPDATE" and mailOpen then pcall(snapMailbox) end
 	if run then
@@ -533,9 +616,17 @@ f:SetScript("OnEvent", function(_, event, a1, a2)
 	elseif event == "MAIL_FAILED" and sending then
 		panel.noteText = "Not sent to " .. sending.to .. "."
 		sending = nil
-	elseif event == "UI_ERROR_MESSAGE" and sending then
-		panel.noteText = "Not sent" .. (type(a2) == "string" and (": " .. a2) or "") .. "."
-		sending = nil
+	elseif event == "UI_ERROR_MESSAGE" and sending and not sending.err then
+		-- (any red error lands here, "You are too far away" from another addon too: only a send with no answer in
+		-- ERROR_WAIT after it wasn't sent. Before 2026-12-22 a mail that did go was offered again, gold and all)
+		local s = sending
+		s.err = type(a2) == "string" and not (ns.Secret and ns.Secret(a2)) and (": " .. a2) or ""
+		C_Timer.After(ERROR_WAIT, function()
+			if sending ~= s then return end
+			sending = nil
+			if panel then panel.noteText = "Not sent" .. s.err .. "." end
+			ns.RefreshMail()
+		end)
 	end
 	if mailOpen and panel and panel:IsShown() then
 		build()

@@ -85,7 +85,7 @@ def test_the_hour_window_and_the_row_from_the_fourth_entry():
     lap(L, 30)
     L.execute(f"MOCK.now = {T0 + 48 * 60}")
     r = ns.DungeonEntriesRow()
-    assert r.plain == "Blackrock Depths: 4 of 5 entries, next free in 12 min"   # (the first, at :00, frees at 1:00)
+    assert r.plain == "Blackrock Depths: 4 of 5 entries, 1 left"   # (one still is: no "next free" yet)
     assert not r.full
     tip = list(r.tip.values())
     assert tip[0] == "Dungeon entries this hour" and tip[1].startswith("Blackrock Depths: 4 of 5 (")
@@ -96,7 +96,7 @@ def test_the_hour_window_and_the_row_from_the_fourth_entry():
     assert ns.DungeonEntriesLeft("Blackrock Depths") == 0
     # an hour after the first, it's gone again
     L.execute(f"MOCK.now = {T0 + 61 * 60}")
-    assert ns.DungeonEntriesRow().plain.endswith(": 4 of 5 entries, next free in 12 min") or ns.DungeonEntriesRow().plain.find(": 4 of 5 entries") > 0
+    assert ns.DungeonEntriesRow().plain.endswith(": 4 of 5 entries, 1 left")
     assert ns.DungeonEntriesLeft("Blackrock Depths") == 1
 
 
@@ -242,7 +242,7 @@ def test_the_row_is_on_the_next_box_with_the_guide_off():
         lap(L, m)
     ns.RefreshTracker()
     row = L.eval("GoldfangTracker.entriesRow")
-    assert row is not None and plain(row.title.GetText(row.title)).find(": 4 of 5 entries, next free in") > 0
+    assert row is not None and plain(row.title.GetText(row.title)).find(": 4 of 5 entries, 1 left") > 0
 
 
 def test_entries_is_high_in_the_context_rows_and_pickpocket_low():

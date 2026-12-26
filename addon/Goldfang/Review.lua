@@ -1,4 +1,6 @@
 -- Details > Review: the week in review and the stats (wowgold.stats, wowgold.review).
+local _, core = ...
+core.LaterFile("Review", "ScorecardItems ReviewTab SetReviewTab ReviewPage P.statsItems P.weekItems", [==[
 local _, ns = ...
 local P = ns.P
 local name, RED_C, gain = P.name, P.RED_C, P.gain
@@ -26,7 +28,7 @@ local function statsItems(me)
 
 	-- gold over time, all characters (this ruleset's: the companion builds each ruleset's Stats from its own)
 	local g = st.gold or {}
-	items[#items + 1] = { header = "Gold", note = "all your characters" }
+	items[#items + 1] = { header = "Gold", note = ns.CharactersLabel() }
 	if not failed(g, "Gold") then
 		local s = g.series or {}
 		if #s >= 2 then
@@ -104,7 +106,7 @@ local function statsItems(me)
 	local led = st.ledger or {}
 	if not failed(led, "Ledger") then
 		local recent = {}
-		local since = (ns.data and ns.data.generated) or 0
+		local since = ns.ReadUntil()
 		local me = ns.CharKey and ns.CharKey() or ""
 		for _, p in ipairs(ns.db and ns.db.purchases or {}) do
 			if (p.t or 0) > since then recent[#recent + 1] = { t = p.t, k = (p.s == "vendor" or p.s == "merchant") and "vendor buy" or "buy", item = p.i, qty = p.q, unit = p.u, char = (p.c or ""):match("^(.-) %- ") , new = true } end
@@ -182,7 +184,7 @@ local function statsItems(me)
 	if not failed(ses, "Sessions") then
 		local list = ses.list or {}
 		if #list > 0 then
-			items[#items + 1] = { header = "Sessions", note = "gold per hour, newest first; mail between characters counts" }
+			items[#items + 1] = { header = "Sessions", note = "gold per hour, newest first, without gold moved between your characters" }
 			local vals = {}
 			for i = #list, 1, -1 do if list[i].gph then vals[#vals + 1] = list[i].gph end end
 			if #vals >= 2 then
@@ -207,7 +209,7 @@ local function statsItems(me)
 			end
 		end
 		if ses.played and #ses.played > 0 then
-			items[#items + 1] = { header = "Gold per /played hour", note = "between logouts" }
+			items[#items + 1] = { header = "Gold per /played hour", note = "between logouts, gold in the mail included" }
 			for _, x in ipairs(ses.played) do
 				items[#items + 1] = { title = x.char, sub = string.format("%.1f h played up to %s", x.h or 0, date("%b %d %H:%M", x.t)),
 					value = statCoin(x.g), pill = x.gph and (statShort(x.gph) .. "/h") or nil,
@@ -253,7 +255,7 @@ function ns.ScorecardItems(me)
 		items[#items + 1] = { title = "Resale vs what the panel expected", sub = string.format("sold at %s of the expected price (%d sold%s)",
 			pctOf(ex.ratio), ex.n, (ex.waiting or 0) > 0 and string.format(", %d still to sell", ex.waiting) or ""), pill = pill, pillStyle = style }
 	elseif ex then
-		items[#items + 1] = { text = "|cff8d8b85Resale vs expected: buys from the AH panel record what it expected them to sell for (0.18.1+); this fills in as they sell.|r" }
+		items[#items + 1] = { text = "|cff8d8b85Resale vs expected: buys from the AH panel record what it expected them to sell for, and this fills in as they sell.|r" }
 	end
 	-- posts
 	local po = sc.posts or {}
@@ -280,7 +282,7 @@ function ns.ScorecardItems(me)
 		items[#items + 1] = { title = "\"Dipped: hold, it bounces\" calls", sub = string.format("up or flat within %d h: %s of %d calls, vs %s for any item",
 			c.horizon or 24, pctOf(f.rate), f.n or 0, pctOf(base.roseRate)), pill = fp, pillStyle = fs,
 			tip = string.format("Backtest over %s days of hourly AH prices, %d items that sell %d+ a day. A call made on a %d h trend; "
-				.. "worth something only if it beats how often any item fell.", c.days or "?", c.items or 0, 5, c.lookback or 48) }
+				.. "worth something only if it beats how often any item rose or held.", c.days or "?", c.items or 0, 5, c.lookback or 48) }
 		local sp, ss = judge(st.n, (st.rate or 0) > (base.heldRate or 1))
 		items[#items + 1] = { title = "\"Flat: fine to hold\" calls", sub = string.format("held within 10%% over %d h: %s of %d calls, vs %s for any item",
 			c.horizon or 24, pctOf(st.rate), st.n or 0, pctOf(base.heldRate)), pill = sp, pillStyle = ss }
@@ -309,7 +311,7 @@ local function weekItems(me)
 	local per = {}
 	for char, v in pairs(ns.OnMyRuleset(rv.chars)) do per[#per + 1] = string.format("%s %s%s", char:match("^(%S+)"), v >= 0 and "+" or "-", ns.UI.PlainShort(math.abs(v))) end
 	table.sort(per)
-	items[#items + 1] = { title = "Gold change", sub = #per > 0 and table.concat(per, ", ") or nil, value = gain(rv.change or 0),
+	items[#items + 1] = { title = "Gold change", sub = #per > 0 and table.concat(per, ", ") or nil, value = math.abs(rv.change or 0) >= 1 and gain(rv.change) or "none",
 		icon = "Interface\\Icons\\INV_Misc_Coin_02" }
 	if rv.sources and #rv.sources > 0 then
 		items[#items + 1] = { header = "Where it came from", note = "before spending" }
@@ -329,24 +331,28 @@ local function weekItems(me)
 			elseif s.n then
 				sub = string.format("%d sold", s.n)
 			end
-			items[#items + 1] = { title = s.label, sub = sub, value = s.profit and gain(s.gold or 0) or ns.UI.Coin(s.gold or 0, true),
+			-- (not a way you spent a minute on for nothing: "Fishing 0.0 h, 0c")
+			if not (s.hours and s.hours < 0.05 and (s.gold or 0) < 1) then items[#items + 1] = { title = s.label, sub = sub, value = s.profit and gain(s.gold or 0) or ns.UI.Coin(s.gold or 0, true),
 				icon = s.hours and "Interface\\Icons\\INV_Misc_Map_01" or "Interface\\Icons\\INV_Misc_Bag_10",
 				pill = (s.hours and s.hours < 0.5) and "little data" or nil, pillStyle = "mute", dim = s.loot or nil,
-				tip = s.loot and "Loot turned into gold, on whichever character sold it. What you looted is counted in the time you looted it, at what it sells for, so this isn't added again." or nil }
+				tip = s.loot and "Loot turned into gold, on whichever character sold it. What you looted is counted in the time you looted it, at what it sells for, so this isn't added again." or nil } end
 		end
 	end
 	-- which spot pays best (2026-12-10): each place and how you played it, gold an hour, the gold you have and what's
 	-- still to sell on the AH (wowgold.review.spots)
 	if rv.spots and #rv.spots > 0 then
 		items[#items + 1] = { header = "Which spot pays best", note = string.format("last %d days, out in the world", rv.spotDays or 30) }
+		-- (the best of those with an hour or more behind them: 2026-12-23, the advice review, "best" on 36 minutes' play)
+		local best
+		for i, s in ipairs(rv.spots) do if not best and (s.hours or 0) >= 1 then best = i end end
 		for i, s in ipairs(rv.spots) do
 			local have = (s.coin or 0) + (s.vendor or 0)
 			local sub = string.format("%s · %.1f h · %s in hand%s", s.label or s.mode or "", s.hours or 0, ns.UI.PlainShort(have),
 				(s.ah or 0) > 0 and (" · " .. ns.UI.PlainShort(s.ah) .. " to sell on the AH") or "")
 			items[#items + 1] = { title = s.zone, sub = sub, value = ns.UI.Coin(s.gph or 0, true) .. "/h",
 				icon = s.dungeon and "Interface\\Icons\\INV_Misc_Key_03" or "Interface\\Icons\\INV_Misc_Map_01",
-				pill = i == 1 and #rv.spots > 1 and "best" or ((s.hours or 0) < 1 and "little data" or nil),
-				pillStyle = i == 1 and #rv.spots > 1 and "good" or "mute",
+				pill = i == best and #rv.spots > 1 and "best" or ((s.hours or 0) < 1 and "little data" or nil),
+				pillStyle = i == best and #rv.spots > 1 and "good" or "mute",
 				tip = "In hand: coin, quest rewards and loot a vendor pays most for. To sell: loot worth more on the AH, at today's price after the cut." }
 		end
 	end
@@ -422,3 +428,4 @@ function ns.ReviewPage(all)
 	for _, d in ipairs(parts[active] or {}) do out[#out + 1] = d end
 	return out
 end
+]==])

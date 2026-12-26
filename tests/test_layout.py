@@ -79,3 +79,77 @@ def test_the_title_stops_at_the_gear_and_a_bank_character_shows_no_mount_goal():
     L.execute("local ns = ...; ns.SetBank(ns.PlayerName(), true)", ns)
     ns.RefreshTracker()
     assert strip(L.execute("return GoldfangTracker.head:GetText()")) == "Guide"
+
+
+# (fontstrings as the game measures them: 6 px a letter, wrapped at their width; a one-line text past its width is cut)
+MEASURED = """
+local function measured(fs, cutAt)
+  fs.SetWordWrap = function(s, v) s._wrap = v end
+  fs.SetWidth = function(s, w) s._fw = w end
+  fs.SetMaxLines = function(s, n) s._most = n end
+  fs.GetStringHeight = function(s)
+    if not s._wrap or not s._fw or s._fw == 0 then return 12 end
+    local n = math.ceil(#(s:GetText() or "") * 6 / s._fw)
+    return 12 * ((s._most or 0) > 0 and math.min(n, s._most) or n)
+  end
+  fs.IsTruncated = function(s)
+    local long = #(s:GetText() or "") * 6
+    if s._wrap then return (s._most or 0) > 0 and long > s._most * (s._fw or cutAt) end
+    return long > cutAt
+  end
+end
+local host = CreateFrame("Frame", nil, UIParent); host:SetSize(620, 400)
+LIST = NS.UI.List(host)
+function SHOW(items)
+  LIST:Set(items)
+  for _, r in ipairs(LIST.rows) do measured(r.titleFs, 500); measured(r.subFs, 500) end
+  LIST:Set(items)
+end
+function HOVER(i)
+  TIP = {}
+  GameTooltip = GameTooltip or { SetOwner = function() end, Hide = function() end }
+  GameTooltip.AddLine = function(_, t) TIP[#TIP + 1] = t end
+  GameTooltip.Show = function() TIP.shown = true end
+  LIST.rows[i]._scripts.OnEnter(LIST.rows[i])
+  return TIP
+end
+"""
+
+
+def test_a_setting_shows_its_whole_description():
+    # 2026-12-23, the owner: "these menu item descs end in ... but there's no way to show what the full text says"
+    L, ns = boot(ALTS)
+    L.globals().NS = ns
+    L.execute(MEASURED)
+    for cat in ("goal", "guide", "quests", "money", "fun", "characters", "display", "help"):
+        L.globals().ITEMS = ns.SettingsItems(cat)
+        L.execute("SHOW(ITEMS)")
+        rows = L.eval("(function() local t = {} for _, r in ipairs(LIST.rows) do if r:IsShown() then t[#t+1] = { r.data.title, "
+                      "r.subFs:GetText() or '', r.subFs:IsTruncated(), r:GetHeight(), r.subFs:GetStringHeight() } end end return t end)()")
+        assert len(rows) > 0
+        for r in rows.values():
+            title, sub, cut, height, text_h = (r[i] for i in range(1, 6))
+            assert not sub or not cut, (cat, title)
+            assert height >= (18 + text_h if sub else 24), (cat, title, height, text_h)   # (the row holds every line of it)
+
+
+def test_a_cut_off_line_is_whole_in_its_tooltip():
+    L, ns = boot(ALTS)
+    L.globals().NS = ns
+    L.execute(MEASURED)
+    L.execute("""LONG = string.rep("Some long words ", 60)   -- (past the three lines a row takes, 2026-12-24)
+      SHOW({ { title = "Cut", sub = LONG, click = "Click: go." }, { title = "Short", sub = "It fits.", click = "Click: go." },
+             { title = "Told", sub = LONG, tip = "All of it: " .. LONG }, { title = LONG },
+             { title = "Two lines", sub = string.rep("Some long words ", 8) } })""")
+    lines = lambda i: [v for k, v in L.eval(f"HOVER({i})").items() if isinstance(k, int)]
+    long = L.eval("LONG")
+    assert lines(1) == ["Cut", long, "Click: go."]
+    assert lines(2) == []                                   # (nothing hidden: no tooltip, as before)
+    assert lines(3) == ["Told", "All of it: " + long]       # (a tip that already says it: once)
+    assert lines(4) == [long]
+    # a line too long for one takes two or three, without the mouse (2026-12-24, the play review's pictures: 849 lines
+    # ended in "..." over 32 players' screens)
+    assert lines(5) == []
+    # a row that was a setting and is now a plain one is one line again (rows are reused)
+    L.execute("SHOW({ { title = 'A', sub = LONG, wrap = true } }); H1 = LIST.rows[1]:GetHeight(); SHOW({ { title = 'B', sub = LONG, wrap = false } })")
+    assert L.eval("H1") > 36 and L.eval("LIST.rows[1]:GetHeight()") == 36 and L.eval("LIST.rows[1].subFs._fw") == 0

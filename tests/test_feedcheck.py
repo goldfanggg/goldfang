@@ -145,3 +145,29 @@ def test_a_feed_that_unpacks_too_far_is_refused_on_both_sides(tmp_path, monkeypa
     from wowgold import net
     with pytest.raises(ValueError):
         net.gunzip(gzip.compress(b"x" * 2_000), limit=1_000)
+
+
+def test_a_download_cut_short_never_replaces_the_last_feed(tmp_path, monkeypatch):
+    """2026-12-22, the product review: the connection dropping partway through left an unreadable feed over the good one,
+    and a player without API keys had no prices until the server's next"""
+    import gzip
+    import io
+    import json
+    import pytest
+    from wowgold import net, pricefeed as P, share
+
+    whole = gzip.compress(json.dumps({"v": 1, "at": 1_800_000_000, "region": "us", "houses": {"1": {"items": {}}}}).encode() * 1)
+    out = tmp_path / "data" / "prices-us.json.gz"
+    out.parent.mkdir()
+    out.write_bytes(whole)
+    monkeypatch.setattr(share, "credentials", lambda root, server: ("installtarn", "t"))
+
+    class Reply(io.BytesIO):
+        headers, length = {}, None
+    for body, left in ((whole[:-20], 20), (whole[:-20], None), (b"<html>busy</html>", None), (gzip.compress(b"[1]"), None)):
+        r = Reply(body)
+        r.length = left
+        monkeypatch.setattr(net, "urlopen", lambda req, timeout=0, r=r: r)
+        with pytest.raises((OSError, ValueError)):
+            P.fetch("us", "https://share.goldfang.gg", tmp_path, now=4_000_000_000)
+        assert out.read_bytes() == whole

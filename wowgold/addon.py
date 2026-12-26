@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import collections
 import datetime as dt
+import functools
 import json
 import math
 import re
@@ -36,8 +37,9 @@ GENERATED = ("Data.lua", "Prices.lua", "Quests.lua", "Status.lua", "Migrate.lua"
 PLAN_CRAFTS = 10       # candidate crafts per character
 MAX_SUGGEST = 10
 MIN_PROFIT = 10        # copper per craft; smaller gains just clutter the plan
+SPIKE = 1.25         # a reagent dearer than this x its usual value today: the plan says so ("up on the usual")
 # profession tools (Mining Pick, Blacksmith Hammer, Skinning Knife, Arclight Spanner, enchanting rods): never "spare stock"
-TOOLS = {2901, 5956, 7005, 6219, 6218, 6339, 11130, 11145, 16207, 4471}   # + Flint and Tinder
+TOOLS = {2901, 5956, 7005, 6219, 6218, 6339, 11130, 11145, 16207, 4471, 10498, 9149, 6256, 6365, 6366, 6367, 12225, 19022, 19970}   # + Flint and Tinder
 FLOOR_SHARE = 0.8      # post if the AH price is at least this share of the market price; deeper undercuts usually recover
 # A slide no longer lowers the floor (2026-11-15, the advice scorecard): after a 10%+ two-day drop the next day's price
 # was up a median 3.7% (49% rose 5%+, vs 31% of all items), so dumping into a dip sells for less, not more.
@@ -106,9 +108,8 @@ def tsm_post_duration(con: sqlite3.Connection) -> int:
 def _tsm_db(con: sqlite3.Connection):
     """The copied TradeSkillMaster.lua, or None."""
     try:
-        from . import luasv
         from .pipeline import latest_copy
-        return luasv.load_savedvariables(latest_copy(con, "TradeSkillMaster.lua"))["TradeSkillMasterDB"]
+        return A.saved_file(latest_copy(con, "TradeSkillMaster.lua"))["TradeSkillMasterDB"]
     except Exception:  # noqa: BLE001  (TSM is optional)
         return None
 
@@ -135,7 +136,7 @@ def alt_gold(con: sqlite3.Connection) -> dict:
     if gh.empty:
         return {}
     last = gh.sort_values("ts").groupby("character").tail(1)
-    return {r.character: int(r.copper) for r in last.itertuples() if r.copper and r.copper > 0}
+    return {r.character: int(r.copper) for r in last.itertuples() if r.copper == r.copper and r.copper is not None and r.copper >= 0}
 
 
 def post_floor(price, vendor_sell=None, craft_profit=None, falling: bool = False) -> int | None:
@@ -144,13 +145,16 @@ def post_floor(price, vendor_sell=None, craft_profit=None, falling: bool = False
     - FLOOR_SHARE of the robust market price: a deeper undercut is usually one seller dumping, and it recovers; a
       slide (`falling`) is treated the same since 2026-11-15: dips have bounced more often than not;
     - never under what a vendor pays (grossed up for the 5% AH cut);
-    - for things you craft, never under break-even: the mats cost, grossed up for the cut."""
+    - for things you craft that pay, never under break-even: the mats cost, grossed up for the cut. One that sells for
+      less than its mats (most of what levels a profession) has no such floor, as what you bought for more than it now
+      sells for hasn't (Market.lua's ns.Underwater): the mats are spent, and Copper Bracers at 48c were held for 6s 45c, 81
+      of 426 items like it, their climb counting on the sale (2026-12-23, the advice review)."""
     if price is None or price != price or price <= 0:
         return None
     floor = FLOOR_SHARE * price
     if vendor_sell:
         floor = max(floor, vendor_sell / (1 - A.AH_CUT))
-    if craft_profit is not None and craft_profit == craft_profit:
+    if craft_profit is not None and craft_profit == craft_profit and craft_profit >= 0:
         # craft_profit = price * 0.95 - unit cost, so break-even = unit cost / 0.95
         floor = max(floor, price - craft_profit / (1 - A.AH_CUT))
     return int(math.ceil(floor))
@@ -230,12 +234,19 @@ def _price_of(prices):
 
 
 def character_classes(con) -> dict:
+    """{"Tarn Ember": "WARRIOR"}: Goldfang's own record of each character, DataStore's for any it hasn't seen (2026-12-22:
+    before, a player without that addon had no class training, on Today or in the goal ideas)"""
     try:
         from .pipeline import latest_copy
         from .gamedata import datastore_classes
-        return datastore_classes(latest_copy(con, "DataStore.lua"), latest_copy(con, "DataStore_Characters.lua"))
+        out = datastore_classes(latest_copy(con, "DataStore.lua"), latest_copy(con, "DataStore_Characters.lua"))
+    except Exception:  # noqa: BLE001  (not installed)
+        out = {}
+    try:
+        out.update({c: k for c, k in con.execute("SELECT character, class FROM addon_characters") if k})
     except Exception:  # noqa: BLE001  (classes only add detail)
-        return {}
+        pass
+    return out
 
 
 def class_training_by_level(con, addons: str) -> dict:
@@ -288,14 +299,15 @@ def _compare(con, keep=None) -> dict:
 
 def _copied(con) -> dict:
     """how far this PC's database has your saved logs (2026-12-10, the owner: "do all" of the memory cuts): each
-    character's newest minute, loot window and gathering row ({name: {m, l, g}}), and the newest scans' times. The addon
+    character's newest minute, loot window and gathering row ({name: {m, l, g}}), when the last session read ended (e:
+    everything before it was in that save, ns.ReadUntil), and the newest scans' times. The addon
     lets go of what's here once it's older than a week (Core.lua: COPIED_KEEP): it kept two weeks of each in case the
     companion hadn't read them yet, ~1.4 MB on the owner's account"""
     out: dict = {}
     # (and since 2026-12-11 sessions, quest turn-ins and deposits, kept 60 days: ~650 KB on the owner's account. Not the
     # AH outcomes: two trophies count sales over two months; nor purchases: resale is told for 14 days)
     for table, key, col in (("addon_minutes", "m", "t"), ("addon_loot", "l", "t"), ("addon_gathered", "g", "t"),
-                            ("addon_sessions", "s", "start"), ("addon_quests", "q", "t"), ("addon_deposits", "d", "t")):
+                            ("addon_sessions", "s", "start"), ("addon_sessions", "e", "stop"), ("addon_quests", "q", "t"), ("addon_deposits", "d", "t")):
         try:
             for c, t in con.execute(f"SELECT character, MAX({col}) FROM {table} GROUP BY character"):
                 if c and t:
@@ -345,8 +357,7 @@ def known_from_game(sv) -> dict:
     if not sv:
         return {}
     try:
-        from .luasv import load_savedvariables
-        db = load_savedvariables(sv).get("GoldfangDB") or {}
+        db = A.saved_file(sv).get("GoldfangDB") or {}
     except Exception:  # noqa: BLE001  (a save file mid-write)
         return {}
     out = {}
@@ -356,6 +367,17 @@ def known_from_game(sv) -> dict:
         name = str(key).split(" - ")[0]
         out.setdefault(name, set()).update(int(s) for s, v in spells.items() if v is True and str(s).isdigit())
     return out
+
+
+def known_characters(con, addons: str) -> dict:
+    """groups.characters with the recipes the game says each knows: without them a player with only Goldfang had no
+    crafts, and was told to learn recipes they know (2026-12-22, the product review)"""
+    left = A.gone(con)
+    chars = {c: per for c, per in G.characters(con).items() if c not in left}
+    try:
+        return with_known(chars, known_from_game(_save_file(con)), A._skillup(addons)[1])
+    except Exception:  # noqa: BLE001  (the game's record only adds)
+        return chars
 
 
 def with_known(chars: dict, known: dict, R: dict) -> dict:
@@ -382,6 +404,7 @@ def profession_plans(con, addons: str, chars: dict, inv=None, known: dict | None
     before buying. known: known_from_game, the recipes the game says each character knows."""
     from . import gamedata as GD
     from . import profplan
+    from .alts import mailable
     out = {}
     stock_of, held = {}, {}
     try:
@@ -400,13 +423,23 @@ def profession_plans(con, addons: str, chars: dict, inv=None, known: dict | None
     drops = None
     from .advisor import levels as levels_now
     lv_now = levels_now(con)
+
+    @functools.cache
+    def side(c):
+        try:
+            return GD.character_faction(con, c)
+        except Exception:  # noqa: BLE001
+            return None
+
     for char, per in chars.items():
         for prof in per:
             if prof in GATHERING_PROFS:
                 continue
             try:
                 level = lv_now.get(char)
-                alts = {i: {c: q for c, q in v.items() if c != char} for i, v in held.items()}
+                fac = side(char)
+                # (your alts' stock comes by mail: never from the other side's)
+                alts = {i: {c: q for c, q in v.items() if c != char and mailable(side(c), fac)} for i, v in held.items()}
                 kw = {}
                 if prof == "Cooking":   # (the meats mobs drop: keep them as you go)
                     if drops is None:
@@ -415,10 +448,6 @@ def profession_plans(con, addons: str, chars: dict, inv=None, known: dict | None
                         cook = {i for r in R.values() if r.get("profession") == "Cooking" for i, _q in r["reagents"]}
                         drops = profplan.drop_sources(addons, sorted(cook & looted), con)
                     kw = {"drops": drops}
-                try:
-                    fac = GD.character_faction(con, char)
-                except Exception:  # noqa: BLE001
-                    fac = None
                 prev = last_plan_spells(con, char, prof)
                 pl = profplan.plan(con, addons, chars, char, prof, level=level, stock=stock_of.get(char) or {},
                                    alts=alts, faction=fac, prev=prev, **kw)
@@ -472,10 +501,12 @@ def build_advice(con, addons: str, chars: dict, goal: dict | None, goals: dict |
     goal = goal or V.GOAL_DEFAULT
     known = RS.by_character(con)
     classes = character_classes(con)
-    out = {}
+    out, mounts = {}, mounts_bought(con)
     base_goal = goal
-    for (char,) in con.execute("SELECT DISTINCT character FROM character_xp"):
-        if keep is not None and not keep(char):   # (another ruleset's character: its own plan has it)
+    left = A.gone(con)
+    for (char,) in con.execute("SELECT DISTINCT character FROM character_xp").fetchall():   # (read whole: a plan may import tables)
+        # (another ruleset's character: its own plan has it; one forgotten in game: none)
+        if char in left or (keep is not None and not keep(char)):
             continue
         goal = (goals or {}).get(RS.of(con, char, known)) or base_goal
         try:
@@ -495,11 +526,13 @@ def build_advice(con, addons: str, chars: dict, goal: dict | None, goals: dict |
                      "routeError": (g.get("plan") or {}).get("error"),
                      "liquid": _num(g["liquid_goods"]), "kept": _num(g.get("kept_goods")) or None,
                      "pct": _num(g["pct"], 3), "level": g.get("level"),
+                     "bought": goal_bought(dict(goal, class_quest=g.get("class_quest")), g.get("owner"), mounts) or None,
                      "goalLevel": goal["level"], "hours": _num(g.get("hours_to_level"), 1),
                      "xph": _num(g.get("xp_per_hour")), "xpSource": g.get("xp_source"), "needGph": _num(g.get("need_gph"))},
             "options": [{"key": o["key"], "title": o["title"], "gold": _num(o["gold"]), "hours": _num(o["hours"], 2),
                          "gph": _num(o["gph"]), "capital": _num(o["capital"]), "confidence": o["confidence"],
                          "verdict": o["verdict"], "why": o["why"], "steps": o["steps"]} for o in a["options"]],
+            **({"failed": a["failed"]} if a.get("failed") else {}),
         }
     return out
 
@@ -513,7 +546,159 @@ def newly_profitable_flags(cm, newly: set) -> list[str]:
     today's: both must agree, and a few copper isn't news (2026-11-15 dry run: "+-2s 24c each", "+0c each")."""
     ok = (cm["profit"].fillna(0) >= NEWLY_MIN_PROFIT) & (cm["margin"].fillna(0) >= NEWLY_MIN_MARGIN)
     rows = cm[cm["spell"].isin(newly) & ok & (cm["mine"] | (cm["learnable_by"] != ""))]
-    return [f"|cff40c040Newly profitable:|r {r.name} (+{A.money(r.profit)} each)" for r in rows.itertuples()]
+    # (an item's profit, not a craft's: one that makes 2 at +20s a craft is 10s each; 2026-12-22, the product review)
+    each = [(r.name, r.profit / (getattr(r, "output_qty", 1) or 1)) for r in rows.itertuples()]
+    return [f"|cff40c040Newly profitable:|r {name} (+{A.money(p)} each)" for name, p in each if p >= 1]
+
+
+LEARN_MINS = 20   # a trip for a recipe, and learning it (Today.lua's: the Gold page's "Learn ..." step goes by the same)
+
+
+def worth_learning(cm, fees: dict, levels: dict):
+    """The crafts one of yours can learn whose first week pays for the recipe and the trip (Today.lua's rule for its "Learn"
+    step), the best week first. (2026-12-23, the advice review: "worth learning: Greenhouse, +22s 74c, recipe 16g 80s", of
+    which two a day sell: a month to get the recipe's price back)"""
+    from . import profplan as P
+    from .alts import minute_worth
+    c = cm[(cm["learnable_by"] != "") & (cm["profit"] > 0) & ~cm["thin_market"]].copy()
+    if c.empty:
+        return c
+    out = pd.to_numeric(c["output_qty"], errors="coerce").fillna(1).clip(lower=1)
+    crafts = (pd.to_numeric(c["region_sold_per_day"], errors="coerce").fillna(0) * P.ABSORB_SHARE * 7 / out).clip(upper=P.WEEK_MAKE)
+    fee = pd.to_numeric(c["recipe_item_price"], errors="coerce").fillna(
+        c["spell"].map(lambda s: (fees.get(s) or fees.get(str(s)) or [0])[0] if isinstance(fees, dict) else 0)).fillna(0)
+    trip = c["learnable_by"].map(lambda w: LEARN_MINS * min((minute_worth(levels.get(x.strip())) for x in str(w).split(",")), default=0))
+    c["first_week"] = c["profit"] * crafts - fee
+    return c[c["first_week"] >= trip].sort_values("first_week", ascending=False)
+
+
+MAKE_LOOK = 1.5   # a mat this much dearer to make than to buy is still weighed in game: prices there can turn it round
+
+
+def makes_worth(recipes: dict, price: dict, vbuy: dict, profs=("Mining",)) -> dict[int, dict]:
+    """{mat: {spell, out, mats: [{item, qty}]}} for the mats that cost more to buy than what you'd make them from would
+    bring in, after the auction house cut: the plan makes those from what's in your bags instead of selling it and buying
+    them (2026-12-22, the product review: "Post Copper Ore x40" beside "Buy Copper Bar x22", 14% lost a bar; bolts and
+    grinding stones too). Silver's and gold's ore was worth more than the bar, so those are bought. profs: your
+    characters'. Not what has a cooldown (a transmute).
+    What goes into it carries its price, so the game can weigh buying that and making the mat against buying the mat, at
+    the prices you check there (2026-12-22, the owner: "why is this saying to buy coarse grinding stone, when it's cheaper
+    to make it and I have the skill to?"). So one up to MAKE_LOOK dearer to make is here too, as "keep": what you hold of
+    its mats sells for more than the bar, never used up for it unasked"""
+    from .profplan import COOLDOWN_MAX
+    out: dict[int, tuple[float, dict]] = {}
+    for spell, r in recipes.items():
+        if r.get("profession") not in profs or not r["output"] or (r.get("cooldown") or 0) > COOLDOWN_MAX:
+            continue
+        bar, n = r["output"][0], max(1, int(r["output"][1] or 1))
+        if bar in vbuy or not (price.get(bar) or 0) > 0 or any(i not in vbuy and not (price.get(i) or 0) > 0 for i, _ in r["reagents"]):
+            continue
+        cost = sum(vbuy[i] * q if i in vbuy else price[i] * q * (1 - A.AH_CUT) for i, q in r["reagents"]) / n
+        saves = price[bar] - cost
+        if cost <= price[bar] * MAKE_LOOK and (bar not in out or saves > out[bar][0]):
+            out[bar] = (saves, {"spell": int(spell), "out": n, **({"keep": True} if saves < 1 else {}),
+                                "mats": [{"item": int(i), "qty": int(q), "price": _num(vbuy[i] if i in vbuy else price[i]),
+                                          **({"vendor": True} if i in vbuy else {})} for i, q in r["reagents"]]})
+    got = {bar: x for bar, (_, x) in out.items()}
+    for x in got.values():   # (a bar made of bars: those from their own ore too, Bronze from Copper and Tin Ore)
+        for m in x["mats"]:
+            if m["item"] in got and m["item"] not in (z["item"] for z in got[m["item"]]["mats"]):
+                m["own"] = {**got[m["item"]], "mats": [dict(z) for z in got[m["item"]]["mats"]]}
+    return got
+
+
+def without_ammo(con, inv):
+    """the inventory less each hunter's arrows and bullets: used, never spare (2026-12-23, the advice review: "Risen:
+    Feathered Arrow, post the 159 now")"""
+    if inv is None or inv.empty:
+        return inv
+    hunters = {c for c, k in character_classes(con).items() if str(k).upper() == "HUNTER"}
+    ammo = {int(r[0]) for r in con.execute("SELECT item_id FROM items WHERE item_class='Projectile'")}
+    return inv[~(inv["character"].isin(hunters) & inv["item_id"].isin(ammo))]
+
+
+def skin_reach(rank: int) -> float:
+    """the highest mob a Skinning rank can skin (gathersim.skin_need the other way round)"""
+    return rank / 5 if rank >= 100 else rank / 10 + 10
+
+
+LEATHER = {2934, 2318, 2319, 4234, 4304, 8170}   # Ruined Scraps, Light, Medium, Heavy, Thick, Rugged: nearly every skin's
+SKIN_LEVELS = 14   # a skin's from mobs about this many levels up from its own (Heavy Leather, 30: mobs to 44)
+
+
+def skins_for(rank: int, level: int, ids, item_level: dict, names: dict, price: dict, spd: dict) -> tuple:
+    """(what the beasts you fight at `level` give a skinner of `rank`, best first; what the next levels of skill add,
+    {item: skill}). By what a skin brings: leather's nearly every skin's, a hide one in twenty, a scale (or a
+    bear's own leather) one in five.
+    2026-12-23, the advice review: a skinner of 285, level 52, told "skin what you kill (Heavy Hide, Medium Hide)": the
+    two bands of the rule were the wrong way round, and a hide's price counted as if every skin gave one"""
+    from .gathersim import skin_need
+    reach = skin_reach(rank)
+    top = min(reach, (level or 60) + 1)
+    share = lambda i: 1 if i in LEATHER else 0.05 if (names.get(i) or "").endswith("Hide") else 0.2
+    score = lambda i: (-(price.get(i) or 0) * share(i) * min(spd.get(i) or 0, 200), i)
+    now = sorted((i for i in ids if top - SKIN_LEVELS <= item_level[i] <= top), key=score)
+    nxt = {i: skin_need(item_level[i]) for i in ids if reach < item_level[i] <= min(reach + 10, 60)}
+    return now, nxt
+
+
+MOVE_MIN = 1000   # copper of an item you hold from which its price moving is worth a line (10s)
+
+
+def on_the_move(inv, price: dict, uses: dict | None = None) -> dict:
+    """{item: (how many could be posted, the characters with it)} of what you hold and the climbs don't use, worth MOVE_MIN
+    or more. (2026-12-23, the advice review: "Risen: Herb Baked Egg +625%, post now" for a few copper, and Linen Cloth to
+    post that a climb was made of; "you hold some" didn't say who)"""
+    if inv is None or inv.empty:
+        return {}
+    have = inv[inv["location"].isin(["bags", "bank", "mail"])].groupby(["item_id", "character"])["quantity"].sum()
+    by: dict[int, dict] = {}
+    for (i, c), q in have.items():
+        by.setdefault(int(i), {})[str(c)] = int(q)
+    out = {}
+    for i, who in by.items():
+        n = int(sum(who.values()) - (uses or {}).get(i, 0))
+        p = price.get(i)
+        if n > 0 and p and p == p and n * p >= MOVE_MIN:
+            out[i] = (n, sorted(who, key=lambda c: -who[c]))
+    return out
+
+
+def risen_flags(con, inv, price: dict, uses: dict, risen, names: dict, alt_plans: dict) -> list[str]:
+    """"Risen: ... post the 8 now" for what you hold of the items that jumped, worth most first: less what the climbs use and
+    what one character's to mail another"""
+    if risen is None or not len(risen):
+        return []
+    uses = dict(uses)
+    for a in (alt_plans or {}).values():
+        for t in (a.get("todo") or []) if isinstance(a, dict) else []:
+            if t.get("kind") == "mail" and t.get("item"):
+                uses[t["item"]] = max(uses.get(t["item"], 0), t.get("qty") or 0)
+    spare, out = on_the_move(without_ammo(con, inv), price, uses), []
+    for iid in sorted((i for i in risen if i in spare), key=lambda i: -spare[i][0] * price[i])[:10]:
+        n, who = spare[iid]
+        out.append(f"|cff40c040Risen:|r {names.get(iid, 'item ' + str(iid))} {risen[iid]:+.0%} in 2 days: post the {n} now "
+                   f"({', '.join(who[:2])}{' and others' if len(who) > 2 else ''} "
+                   f"{'has' if len(who) == 1 else 'have'} them), rises like this have mostly fallen back")
+    return out
+
+
+def smelt_flags(cm, recipes: dict, price: dict, vbuy: dict, names: dict) -> list[str]:
+    """"Don't smelt" for the bars that bring in less than what goes into them would, both sold and both after the auction
+    house cut (2026-12-22, the product review: the cut came off the bar alone, so a bar worth more read as a loss)"""
+    out = []
+    for r in cm[cm["mine"] & (cm["profession"] == "Mining") & cm["name"].fillna("").str.endswith(" Bar")].itertuples():
+        reag = recipes[r.spell]["reagents"]
+        sold = [(i, q) for i, q in reag if i not in vbuy]
+        if not sold or r.revenue_net != r.revenue_net or r.revenue_net is None or any(not (price.get(i) or 0) > 0 for i, _ in sold):
+            continue
+        raw = sum(price[i] * q for i, q in sold) * (1 - A.AH_CUT)
+        less = (raw - (r.revenue_net - sum(vbuy[i] * q for i, q in reag if i in vbuy))) / max(1, r.output_qty or 1)
+        if less < 1:
+            continue
+        what = names.get(sold[0][0], "the ore") if len(sold) == 1 else "what goes into it"
+        out.append(f"|cffe06060Don't smelt:|r {r.name}: {what} sells for {A.money(less)} more a bar. To sell, post that; smelt only what a craft of yours uses.")
+    return out
 
 
 def build_data(con: sqlite3.Connection, addons: str, chars: dict, share: float = 0.05, goal: dict | None = None,
@@ -556,7 +741,11 @@ def build_data(con: sqlite3.Connection, addons: str, chars: dict, share: float =
                 & ~cm["item_id"].map(lambda i: bool(oversupplied.get(i, False)))].copy()
         ok["score"] = ok["profit"] * ok["region_sold_per_day"].fillna(0).clip(upper=50)
         vbuy, _ = A.vendor_prices(addons)
-        price = prices["price"]
+        from .goldmethods import capped_prices
+        # (a reagent at what buying it costs today, so the Buy tab's max is over it: analytics._current_prices
+        # buy_price; and its usual value beside it, for "up on the usual")
+        price = capped_prices(prices["buy_price"].to_dict())
+        usual = capped_prices(prices["price"].to_dict())
         ok = ok.sort_values("score", ascending=False)
         chosen = set()
         for char in sorted({c.strip() for who in ok["learned_by"] for c in who.split(",") if c.strip()}):
@@ -573,16 +762,32 @@ def build_data(con: sqlite3.Connection, addons: str, chars: dict, share: float =
                 for char, per in chars.items():
                     info = per.get(rr["profession"] or "")
                     if info and spell_id in info["spells"]:
-                        made_by.setdefault(rr["output"][0], f"{char} ({rr['profession']})")
+                        made_by.setdefault(rr["output"][0], []).append((char, rr["profession"]))
+        from .alts import mailable, sides
+        side = sides(con, chars)
+        makes_own = makes_worth(recipes, price, vbuy, my_profs)
         for r in ok[ok["spell"].isin(chosen)].itertuples():
-            suggest = int(min(MAX_SUGGEST, max(1, round((r.region_sold_per_day or 0) * share))))
+            # (in crafts: one of Blasting Powder or arrows makes many at a time; it asked for that many crafts)
+            makes = max(1, int(recipes[r.spell]["output"][1] or 1))
+            suggest = int(min(MAX_SUGGEST, max(1, math.ceil(round((r.region_sold_per_day or 0) * share) / makes))))
             reag = []
+            # (what another character gathers or makes for this craft comes by mail: never from the other side's,
+            # 2026-12-22, the product review)
+            learners = [c.strip() for c in r.learned_by.split(",") if c.strip()]
+
+            def mails(c):
+                return any(mailable(side.get(c), side.get(w)) for w in learners)
+
             for i, q in recipes[r.spell]["reagents"]:
                 p = vbuy.get(i) if i in vbuy else price.get(i)
                 entry = {"item": i, "qty": q, "vendor": i in vbuy, "price": _num(p)}
+                u = usual.get(i)
+                if i not in vbuy and p and u and u == u and p > SPIKE * u:
+                    entry["usual"] = _num(u)
                 prof = gathered_by.get(i)
-                if prof and prof in prof_chars:
-                    entry["gather"] = f"{prof} ({', '.join(sorted(prof_chars[prof]))})"
+                gatherers = sorted(c for c in prof_chars.get(prof, []) if mails(c))
+                if gatherers:
+                    entry["gather"] = f"{prof} ({', '.join(gatherers)})"
                     if prof == "Mining":
                         from .gathering_ref import MINING_NODES
                         from .gathering_ref import node_skills
@@ -592,12 +797,19 @@ def build_data(con: sqlite3.Connection, addons: str, chars: dict, share: float =
                         if nodes:
                             n, sk = min(nodes, key=lambda x: x[1])
                             entry["node"], entry["nodeSkill"] = n, sk
-                if i in made_by:
-                    entry["make"] = made_by[i]
+                if i in makes_own:
+                    entry["own"] = makes_own[i]
+                    for m in makes_own[i]["mats"]:   # (named in game, and what your alts hold of them)
+                        mats[m["item"]] = True
+                        mats.update({z["item"]: True for z in (m.get("own") or {}).get("mats", [])})
+                maker = next((m for m in made_by.get(i, []) if mails(m[0])), None)
+                if maker:
+                    entry["make"] = f"{maker[0]} ({maker[1]})"
                 reag.append(entry)
                 mats[i] = True
             crafts.append({"spell": int(r.spell), "item": int(r.item_id), "name": r.name or f"item {r.item_id}",
                            "profit": _num(r.profit), "suggest": suggest, "who": r.learned_by, "reagents": reag,
+                           **({"out": makes} if makes > 1 else {}),
                            "cost": _num(r.cost)})
     # what each character holds of those reagents (from Syndicator; the addon ignores the logged-in character's
     # row and counts its own bags live)
@@ -627,24 +839,20 @@ def build_data(con: sqlite3.Connection, addons: str, chars: dict, share: float =
     # level 1 for some (2026-11-23: Brilliant Chromatic Scale and Perfect Deviate Scale suggested to skinning 27)
     skinned = set()   # what Classic's skinning table has: the skill-up data also lists Wool Cloth under skinning (2026-11-23)
     try:
-        for iid, lv in con.execute("SELECT item, level FROM classic_skin"):
+        # (not the Wailing Caverns beasts': "skin what you kill (Perfect Deviate Scale)" in Desolace. 2026-12-23)
+        for iid, lv in con.execute("SELECT item, level FROM classic_skin WHERE item NOT IN (6470, 6471)"):
             skinned.add(int(iid))
             if (item_level.get(int(iid)) or 0) <= 1 or lv > item_level[int(iid)]:
                 item_level[int(iid)] = lv
     except sqlite3.OperationalError:
         pass
 
-    def gather_reach(prof, rank):
-        """Highest item level you can gather at this skill. Classic rule for skinning: mob level ~ skill/5 up to
-        skill 100, then skill/10 + 10; gathered items have about the mob's level. Fishing: a loose zone proxy. (Never
-        herbs or ore: those have nodes, and a node's skill is gathering_ref.node_skills')"""
-        if prof == "Skinning":
-            return rank / 5 if rank <= 100 else rank / 10 + 10
+    # (fishing: a loose zone proxy. Skinning's rule is skins_for; herbs and ore have nodes, and a node's skill is
+    # gathering_ref.node_skills')
+    def fish_reach(rank):
         return rank / 5 + 5
 
-    def skill_for(prof, level):
-        if prof == "Skinning":
-            return int(level * 5 if level <= 20 else (level - 10) * 10)
+    def fish_skill(level):
         return int(max(1, (level - 5) * 5))
 
     def item_row(i):
@@ -660,6 +868,12 @@ def build_data(con: sqlite3.Connection, addons: str, chars: dict, share: float =
             top = []
         return [f"{z} ~{max(1, round(n))} up" for z, _lv, n in top] or MINING_ZONES.get(node, [])
 
+    sold_by_vendors = set(A.vendor_prices(addons)[0])
+    try:
+        from .advisor import levels as levels_now
+        char_levels = levels_now(con)
+    except sqlite3.OperationalError:
+        char_levels = {}
     gathering = {}
     for char, per in chars.items():
         g = {}
@@ -680,7 +894,8 @@ def build_data(con: sqlite3.Connection, addons: str, chars: dict, share: float =
             if prof in per and per[prof].get("rank") is not None:
                 rank = per[prof]["rank"]
                 ids = [i for i in gathered_items_by_prof.get(prof, []) if prices["price"].get(i) == prices["price"].get(i)
-                       and item_level.get(i) is not None and (prof != "Skinning" or not skinned or i in skinned)]
+                       and item_level.get(i) is not None and (prof != "Skinning" or not skinned or i in skinned)
+                       and i not in sold_by_vendors]   # (Coal, which the fishing data has too: "fish (Deviate Fish, Coal)")
                 if prof == "Herbalism":
                     # (a herb's skill is its node's, from node_skills like every other place: 2026-12-01, the
                     # item-level guess listed Briarthorn, 70, at Herbalism 61)
@@ -688,13 +903,17 @@ def build_data(con: sqlite3.Connection, addons: str, chars: dict, share: float =
                     ids = list(need)
                     now = [i for i in ids if need[i] <= rank]
                     nxt = sorted((i for i in ids if rank < need[i] <= rank + 50), key=lambda i: need[i])
+                elif prof == "Skinning":
+                    skins, need = skins_for(rank, char_levels.get(char) or 0, ids, item_level, names, prices["price"], spd)
+                    now, nxt = skins, sorted(need, key=lambda i: need[i])
                 else:
-                    reach = gather_reach(prof, rank)
-                    need = {i: skill_for(prof, item_level[i]) for i in ids}
+                    reach = fish_reach(rank)
+                    need = {i: fish_skill(item_level[i]) for i in ids}
                     now = [i for i in ids if item_level[i] <= reach]
                     nxt = sorted((i for i in ids if reach < item_level[i] <= reach + 10), key=lambda i: item_level[i])
                 score = lambda i: -(prices["price"].get(i) or 0) * min(spd.get(i) or 0, 200)
-                rows = [dict(item_row(i), yours=yours.get(i, []), can=True) for i in sorted(now, key=score)[:5]]
+                rows = [dict(item_row(i), yours=yours.get(i, []), can=True)
+                        for i in (now if prof == "Skinning" else sorted(now, key=score))[:5]]
                 rows += [dict(item_row(i), yours=[], can=False, atSkill=need[i]) for i in sorted(nxt, key=score)[:2]]
                 g[prof] = {"rank": rank, "max": per[prof].get("max"), "items": rows}
         if g:
@@ -704,14 +923,13 @@ def build_data(con: sqlite3.Connection, addons: str, chars: dict, share: float =
     flags = []
     if not cm.empty:
         flags += newly_profitable_flags(cm, newly)
-        smelt = cm[cm["mine"] & (cm["profession"] == "Mining") & (cm["profit"] < 0) & cm["name"].fillna("").str.endswith(" Bar")]
-        for r in smelt.itertuples():
-            ore = recipes[r.spell]["reagents"][0][0] if recipes[r.spell]["reagents"] else None
-            flags.append(f"|cffe06060Don't smelt:|r {names.get(ore, 'the ore')} sells for more than {r.name} "
-                         f"({A.money(r.profit)} per bar). Sell it raw.")
+        from . import goldmethods as _GM
+        flags += smelt_flags(cm, recipes, _GM.capped_prices(prices["price"].to_dict()), A.vendor_prices(addons)[0], names)
         # training: you're at (or near) your rank cap and qualify for the next rank (Forever TrainerRanks)
         line_of = {v: k for k, v in skillup.SKILL_LINES.items()}
         from .advisor import levels as levels_now
+        from .profplan import trainer_ranks
+        taught = trainer_ranks(T)
         levels = levels_now(con)
         rank_names = {150: "Journeyman", 225: "Expert", 300: "Artisan"}
         for char, per in chars.items():
@@ -720,7 +938,7 @@ def build_data(con: sqlite3.Connection, addons: str, chars: dict, share: float =
                 line = line_of.get(prof)
                 if cur is None or cap is None or line is None:
                     continue
-                for new_cap, fee, req_skill, req_level in (T.get("TrainerRanks") or {}).get(line, []):
+                for new_cap, fee, req_skill, req_level in taught.get(line, []):
                     if new_cap <= cap:
                         continue
                     lvl = levels.get(char)
@@ -733,28 +951,28 @@ def build_data(con: sqlite3.Connection, addons: str, chars: dict, share: float =
                             need.append(f"skill {req_skill}")
                         if lvl is not None and lvl < req_level:
                             need.append(f"level {req_level}")
-                        flags.append(f"Train soon: {char}: {rank_names.get(new_cap, '')} {prof} at {' and '.join(need)} (you: {cur}/{cap})")
+                        flags.append(f"Train soon: {char}: {rank_names.get(new_cap, '')} {prof} at {' and '.join(need)} (now {cur}/{cap})")
                     break
-        learn = cm[(cm["learnable_by"] != "") & (cm["profit"] > 0) & ~cm["thin_market"]].sort_values("profit", ascending=False).head(3)
-        for r in learn.itertuples():
+        for r in worth_learning(cm, T.get("TrainerFees") or {}, levels).head(3).itertuples():
             extra = f", recipe ~{A.money(r.recipe_item_price)}" if pd.notna(r.recipe_item_price) else ""
-            flags.append(f"Worth learning: {r.name} (+{A.money(r.profit)} each, {r.learnable_by}{extra})")
-    item_flag = {}
+            flags.append(f"Worth learning: {r.name} (+{A.money(r.profit / (r.output_qty or 1))} each, {r.learnable_by}{extra})")
+    item_flag, risen = {}, {}   # (no price history yet: nothing has risen)
     if not tr.empty:
         # flipped 2026-11-15 (advice scorecard): a 10%+ drop has tended to bounce within a day, so hold, don't dump.
         # Only drops that size over 2 days (opportunities.dips, what was backtested): a slow decline wasn't, so it
         # gets no advice either way (it used to say "sell soon").
         from . import opportunities as _opp
         slides = set(_opp.dips(con))
-        for r in tr[tr["decaying"] & tr["item_id"].isin(held) & tr["item_id"].isin(slides)].itertuples():
+        moving = on_the_move(without_ammo(con, inv), prices["price"].to_dict())
+        for r in tr[tr["decaying"] & tr["item_id"].isin(set(moving)) & tr["item_id"].isin(slides)].itertuples():
             item_flag[int(r.item_id)] = "Dipped 10%+: tends to bounce, hold a day before selling"
             flags.append(f"|cffd4af37Dipped:|r {r.name} {r.daily_trend:+.0%}/day (you hold some): hold a day, dips have bounced more often than not")
         # and rises (flipped 2026-11-15): up 10%+ in 2 days on something you hold, sell into it
-        up = _opp.rises(con)
-        for iid in sorted((i for i in up if i in held), key=lambda i: -up[i])[:10]:
-            item_flag[int(iid)] = f"Up {up[iid]:.0%} in 2 days: post now, rises like this have mostly fallen back"
-            flags.append(f"|cff40c040Risen:|r {names.get(iid, 'item ' + str(iid))} {up[iid]:+.0%} in 2 days "
-                         "(you hold some): post now, rises like this have mostly fallen back")
+        # (not a tool you use: "Fishing Pole +160%: post now", to the one who fishes with it. 2026-12-23, the advice review)
+        up = {i: v for i, v in _opp.rises(con).items() if int(i) not in TOOLS}
+        risen = {int(i): v for i, v in up.items() if int(i) in moving}
+        for iid in risen:
+            item_flag[iid] = f"Up {risen[iid]:.0%} in 2 days: post now, rises like this have mostly fallen back"
         relevant = held | set(gathered) | {c["item"] for c in crafts}
         for r in tr[tr["demand_spike"] & tr["item_id"].isin(relevant)].itertuples():
             item_flag[int(r.item_id)] = f"Demand spike {r.demand_ratio:.1f}x today"
@@ -774,7 +992,8 @@ def build_data(con: sqlite3.Connection, addons: str, chars: dict, share: float =
         for r in cm[cm["mine"] & cm["profit"].notna()].itertuples():
             per = r.profit / (r.output_qty or 1)
             if r.item_id not in craft_best or per > craft_best[r.item_id][0]:
-                craft_best[int(r.item_id)] = (per, r.learned_by)
+                # (the third: before deposits lost, for the post floor's break-even on the mats; 2026-12-22)
+                craft_best[int(r.item_id)] = (per, r.learned_by, per + r.deposits_lost / (r.output_qty or 1))
     ids = set(held) | set(gathered) | set(craft_best) | set(item_flag)
     if not tsm_st.empty:
         ids |= {int(i) for i in tsm_st.index if pd.notna(i)}
@@ -783,7 +1002,7 @@ def build_data(con: sqlite3.Connection, addons: str, chars: dict, share: float =
     item_class = {int(r[0]): r[1] for r in con.execute("SELECT item_id, item_class FROM items WHERE status=200")}
     fishing_poles = {int(r[0]) for r in con.execute("SELECT item_id FROM items WHERE status=200 AND item_subclass='Fishing Pole'")}
     vbuy_all, vsell = A.vendor_prices(addons)
-    api_sell = {int(r[0]): r[1] for r in con.execute("SELECT item_id, sell_price FROM items WHERE status=200 AND sell_price IS NOT NULL")}
+    any_sell = A.vendor_sells(con, addons)
     dep_rate, dep_min, dep_source = deposit_model(con, addons)
     # ---- opportunities (wowgold.opportunities): your own sell rates, AH flips, vendor flips, best gathering zones
     from . import opportunities as O
@@ -792,7 +1011,7 @@ def build_data(con: sqlite3.Connection, addons: str, chars: dict, share: float =
     flips = O.flips(con, addons, dep_rate, prices.reset_index(), dep_min=dep_min)
     trends = O.price_trends(con)
     dip, rise = O.dips(con), O.rises(con)
-    results = O.flip_results(con, addons, dep_rate, dep_min)
+    results = O.flip_results(con, addons, dep_rate, dep_min, keep=keep)
     try:
         known_spells = known_from_game(_save_file(con))
     except Exception:  # noqa: BLE001  (the game's record only adds)
@@ -808,6 +1027,12 @@ def build_data(con: sqlite3.Connection, addons: str, chars: dict, share: float =
     for r in prof_compare.get("rows") or []:
         ids |= {m["item"] for m in r.get("mats") or []} | {e["item"] for e in r.get("earn") or []}
     # what each ruleset's profession climbs will use: not mount money (advisor.net_worth), and not written out
+    climb_uses = {}   # (all of them together: the rises below)
+    for per in prof_plans.values():
+        for pl in per.values():
+            for i, q in (pl.get("uses") or {}).items():
+                climb_uses[int(i)] = climb_uses.get(int(i), 0) + q
+    risen_at = len(flags)   # (the rises, once the letters are known: risen_flags)
     reserved_by = {}
     for c, per in prof_plans.items():
         rsv = reserved_by.setdefault(RS.of(con, c, known_rulesets), {})
@@ -849,16 +1074,34 @@ def build_data(con: sqlite3.Connection, addons: str, chars: dict, share: float =
     owner = owners.get(RS.NORMAL) or owner
     from . import alts as AL, raidprep as RP, review as RV
     gold_by_char = {c: g for c, g in alt_gold(con).items() if keep is None or keep(c)}
+    try:   # (a dear rank that doesn't pay yet: said, not told to do)
+        cls_of, lv_of = character_classes(con), AL._levels(con)
+        for a in advice.values():
+            for o in a.get("options") or []:
+                k = str(o.get("key") or "").split(":")
+                if k[0] == "train" and len(k) == 3 and o.get("verdict") == "do":
+                    why = AL.rank_waits(k[2], lv_of.get(k[1]), cls_of.get(k[1]), int(gold_by_char.get(k[1]) or 0),
+                                        (prof_plans.get(k[1]) or {}).get(k[2]), o.get("capital") or 0)
+                    if why:
+                        o["verdict"], o["why"] = "not yet", why
+    except Exception:  # noqa: BLE001  (the advice stands as it was)
+        pass
     try:
-        alt_plans = AL.plans(con, addons, chars, inv, prof_plans, crafts, prices, gold_by_char, owners, known_rulesets)
+        alt_plans = AL.plans(con, addons, chars, without_ammo(con, inv), prof_plans, crafts, prices, gold_by_char,
+                             {rs: o for rs, o in owners.items() if not ((advice.get(o) or {}).get("goal") or {}).get("bought")},   # (nothing to save for)
+                             known_rulesets,
+                             own_use={i for i, k in item_class.items() if k in ("Consumable", "Projectile")} | TOOLS | fishing_poles)
     except Exception as e:  # noqa: BLE001  (alt plans only add detail)
         alt_plans = {"error": f"{type(e).__name__}: {e}"}
+    # (posted is what no other character is mailed: "Risen: Solid Stone, post the 65 now" beside "Mail Solid Stone x57". 2026-12-23)
+    flags[risen_at:risen_at] = risen_flags(con, inv, prices["price"].to_dict(), climb_uses, risen, names, alt_plans)
     if keep is not None and "error" not in alt_plans:
         alt_plans = {c: v for c, v in alt_plans.items() if keep(c)}
     held_all = (inv[inv["location"].isin(["bags", "bank", "mail", "auctions"])].groupby("item_id")["quantity"].sum().to_dict()
                 if not inv.empty else {})
     try:
-        raid = RP.watch(con, addons, chars, dep_rate, {int(k): int(v) for k, v in held_all.items()}, prices.reset_index())
+        raid = RP.watch(con, addons, chars, dep_rate, {int(k): int(v) for k, v in held_all.items()}, prices.reset_index(),
+                       dep_min=dep_min)
     except Exception as e:  # noqa: BLE001
         raid = {"error": f"{type(e).__name__}: {e}"}
     try:   # what you gather or make that raid prep touches (Dec 9 supply watch)
@@ -875,7 +1118,7 @@ def build_data(con: sqlite3.Connection, addons: str, chars: dict, share: float =
         raid["watchError"] = f"{type(e).__name__}: {e}"
     try:   # what happened after Goldfang's calls (2026-11-15)
         from . import scorecard as SC
-        scorecard = SC.build(con, addons, dep_rate, dep_min)
+        scorecard = SC.build(con, addons, dep_rate, dep_min, keep=keep, normal=ruleset in (None, RS.NORMAL))
     except Exception as e:  # noqa: BLE001
         scorecard = {"error": f"{type(e).__name__}: {e}"}
     try:
@@ -949,7 +1192,7 @@ def build_data(con: sqlite3.Connection, addons: str, chars: dict, share: float =
     for iid in sorted(i for i in ids if i is not None and not pd.isna(i)):
         iid = int(iid)
         row = {"p": _num(prices["price"].get(iid)), "s": _num(prices["DBRegionSoldPerDay"].get(iid), 1)}
-        vs = vsell.get(iid) or api_sell.get(iid)
+        vs = any_sell.get(iid)
         tr = trends.get(iid)
         if tr and abs(tr[0]) >= 0.05:
             row["td"], row["tdh"] = round(tr[0], 2), int(tr[1])   # AH price trend: change and the hours it spans
@@ -957,7 +1200,7 @@ def build_data(con: sqlite3.Connection, addons: str, chars: dict, share: float =
             row["dip"] = round(dip[iid], 2)   # down 10%+ in 2 days: a dip (hold a day, it tends to bounce)
         if iid in rise:
             row["rise"] = round(rise[iid], 2)  # up 10%+ in 2 days: sell into it, rises have mostly fallen back
-        row["fl"] = post_floor(prices["price"].get(iid), vs, craft_best.get(iid, (None,))[0],
+        row["fl"] = post_floor(prices["price"].get(iid), vs, craft_best.get(iid, (None,) * 3)[2],
                                falling=bool(tr and tr[0] <= O.FALLING))
         if iid in cost_floor and row["fl"] is not None:
             row["fl"] = max(row["fl"], int(math.ceil((cost_floor[iid] + (vs or 0) * dep_rate) / (1 - A.AH_CUT))))
@@ -1001,12 +1244,17 @@ def build_data(con: sqlite3.Connection, addons: str, chars: dict, share: float =
     used = set(items) | {c["item"] for c in crafts} | set(mats)
     for pl in (alt_plans.values() if isinstance(alt_plans, dict) else []):
         if isinstance(pl, dict):
-            used |= {t["item"] for t in pl.get("todo", []) if t.get("item")}
+            used |= {t["item"] for t in [*pl.get("todo", []), *pl.get("holds", [])] if t.get("item")}
     for g in gathering.values():
         for prof in g.values():
             for n in prof.get("nodes", []):
                 used |= {x["item"] for x in n["items"]}
             used |= {x["item"] for x in prof.get("items", [])}
+    # (the recipes a climb buys: the game names an item once it has seen it. 2026-12-24, the owner's Buy tab: "item 3611")
+    for per in prof_plans.values():
+        for pl in per.values():
+            steps = [s for m in pl.get("milestones") or [] for s in m.get("steps") or []]
+            used |= {x["buy"]["item"] for x in [*(pl.get("training") or []), *(pl.get("earn") or []), *steps] if (x.get("buy") or {}).get("item")}
     return {"generated": int(time.time()), "version": 1, "copied": _copied(con),
             "plan": {"raidDays": (A.RAID_UNLOCK - dt.date.today()).days, "crafts": crafts, "flags": flags, "alts": alts,
                      "gathering": gathering, "advice": advice, "altPlans": alt_plans, "raid": raid, "review": review, "scorecard": scorecard,
@@ -1014,6 +1262,8 @@ def build_data(con: sqlite3.Connection, addons: str, chars: dict, share: float =
                      "deposit": {"rate": round(dep_rate, 3), "min": dep_min, "source": dep_source, "duration": tsm_post_duration(con)},
                      "gold": gold_by_char,
                      "classTraining": {c: v for c, v in class_training_by_level(con, addons).items() if keep is None or keep(c)},
+                     # (whose auction house these are: a character of the other faction can't buy there. Pack.lua)
+                     "side": A.HOUSE_SIDE,
                      "flips": flips, "vendorFlips": vflips, "snipe": snipe, "zones": zones,
                      "flipResults": results, "profPlans": prof_plans, "profCompare": prof_compare, "mobFarms": mob_farms, "questRoute": quest_route, "stats": stats,
                      "goalIdeas": goal_ideas,
@@ -1159,7 +1409,9 @@ def _game_goal(g) -> dict | None:
     """One goal as Settings saves it ({name, character, gold, level, at, reset}) made the companion's."""
     if not isinstance(g, dict):
         return None
-    if not g.get("gold"):   # "back to the default": keep the config's goal, but say which setting this is
+    # (0 gold with a name is a goal of its own: a class quest gives the mount, the training is all it takes)
+    free = g.get("gold") == 0 and g.get("name") and not g.get("reset")
+    if not g.get("gold") and not free:   # "back to the default": keep the config's goal, but say which setting this is
         return {"at": int(g.get("at") or 0)} if g.get("at") else None
     out = {"target": int(g["gold"]), "at": int(g.get("at") or 0), "source": "game"}
     if g.get("name"):
@@ -1201,6 +1453,34 @@ def goal_from_game(sv: Path | None, ruleset: str = "Normal") -> dict | None:
     return goals_from_game(sv).get(ruleset)
 
 
+EPIC_DEFAULT_FROM = 40   # (Settings.lua's ns.DefaultGoal: the same rule in the game)
+
+
+def _gold_at_60(sv: Path | None) -> int | None:
+    """Mount money's gold at 60 (GoldfangDB.settings.goal60, copper) from the copied save file, or None"""
+    if not sv:
+        return None
+    try:
+        from .luasv import load_savedvariables
+        sv_ = load_savedvariables(sv)
+        v = ((sv_.get("GoldfangDB") or {}).get("settings") or {}).get("goal60")
+        return int(v) if v and int(v) > 0 else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def level_default(con, goal: dict, ruleset: str | None, gold60: int | None) -> dict:
+    """With no goal set (none in Goldfang's Settings, no [goal] in the config): the default follows the goal
+    character's level (2026-12-21, the owner: "yes do both and build it"; the addon-only review: a level 60 with 600g
+    planned for "Mount at 40, 100g"). From EPIC_DEFAULT_FROM, the epic mount at 60 at Mount money's gold for 60
+    (settings.goal60, 1,000g); class_goal then makes a Paladin's or Warlock's the class mount chain's cost."""
+    from .advisor import goal_character, levels
+    who = goal_character(con, goal, ruleset)
+    if (levels(con).get(who) or 1) < EPIC_DEFAULT_FROM:
+        return goal
+    return dict(goal, name="Epic mount at 60", target=int(gold60 or 10_000_000), level=60)
+
+
 def resolve_goal(con, goal: dict, ruleset: str | None = None) -> dict:
     """A goal without a level (gold only) is at the character's level now (its ruleset's goal character, given one):
     nothing to level for."""
@@ -1219,8 +1499,12 @@ def _save_file(con):
 def current_goal(con, cfg: dict, ruleset: str = "Normal") -> dict:
     """The goal everything on a ruleset plans for: Goldfang's Settings if set there for it, else wowgold.toml's [goal],
     else the default."""
+    sv = _save_file(con)
     goal = goal_from_config(cfg)
-    goal.update(goal_from_game(_save_file(con), ruleset) or {})
+    game = goal_from_game(sv, ruleset) or {}
+    goal.update(game)
+    if not cfg.get("goal") and "target" not in game:
+        goal = level_default(con, goal, ruleset, _gold_at_60(sv))
     return resolve_goal(con, goal, ruleset)
 
 
@@ -1228,11 +1512,15 @@ def current_goals(con, cfg: dict) -> dict:
     """{ruleset: goal} for each ruleset with characters or a goal set (2026-11-27: each plans for its own); one with
     none set has the config's or the default, as before."""
     from . import rulesets as RS
-    game = goals_from_game(_save_file(con))
+    sv = _save_file(con)
+    game = goals_from_game(sv)
+    gold60 = _gold_at_60(sv)
     out = {}
     for rs in sorted({RS.NORMAL} | set(RS.by_character(con).values()) | set(game)):
         goal = goal_from_config(cfg)
         goal.update(game.get(rs) or {})
+        if not cfg.get("goal") and "target" not in (game.get(rs) or {}):
+            goal = level_default(con, goal, rs, gold60)
         out[rs] = resolve_goal(con, goal, rs)
     return out
 
@@ -1426,6 +1714,24 @@ def _mostly_expires(prices: pd.DataFrame, iid: int) -> bool:
     return bool(v) if v == v and v is not None else False
 
 
+def short(n) -> str:
+    """a whole number as Lua's tonumber reads it, its zeros as an exponent where that's shorter: 250000 -> "25e4"
+    (2026-12-22: ~14 KB of Prices.lua, in memory all session; the same number, and every version of the addon reads it)"""
+    s = str(int(n))
+    m = re.fullmatch(r"(-?[1-9]\d*?)(0{3,})", s)
+    return f"{m[1]}e{len(m[2])}" if m else s
+
+
+def short_sold(v: float) -> str:
+    """sold a day: a decimal under 10 ("3.2"), whole from there"""
+    return str(round(float(v))) if v >= 10 else f"{float(v):.1f}".rstrip("0").rstrip(".")
+
+
+def short_share(v: float) -> str:
+    """a trend's share without the zero before its point ("-.06" for -0.06)"""
+    return f"{float(v):.2f}".replace("0.", ".", 1) if abs(v) < 0.995 else f"{float(v):.2f}"
+
+
 def render_rules_lua(rules: dict) -> str:
     """ns.postRules[id] = {min, normal, max, undercut, group, operation}: your TSM Auctioning rules (wowgold.postrules).
     Each group and operation pair is written once (ns.postRuleNames) and each row names its pair by number (2026-12-05,
@@ -1433,27 +1739,62 @@ def render_rules_lua(rules: dict) -> str:
     held in game). Market.lua's ns.PostRule reads either form."""
     if not rules:
         return "ns.postRuleNames = nil\nns.postRules = {}\n"
-    q = lambda v: "" if v is None else str(int(v))
+    q = lambda v: "" if v is None else short(v)
     s = lambda v: str(v).replace("\\", "/").replace('"', "'").replace("\t", " ").replace("\n", " ")
     pairs = [(s(r.get('g', '')), s(r.get('op', ''))) for r in rules.values()]
     names = [p for p, _ in collections.Counter(pairs).most_common()]   # (the commonest first: the shortest numbers)
     num = {p: i + 1 for i, p in enumerate(names)}
-    rows = {int(iid): "\t".join((q(r.get('mn')), q(r.get('nm')), q(r.get('mx')), q(r.get('uc')), str(num[p])))
+    # (no undercut and the first pair, 4 in 5 of the owner's: left out, 2026-12-22)
+    last = lambda r, p: () if r.get('uc') == 0 and num[p] == 1 else (q(r.get('uc')), str(num[p]))
+    rows = {int(iid): "\t".join((q(r.get('mn')), q(r.get('nm')), q(r.get('mx')), *last(r, p)))
             for (iid, r), p in zip(rules.items(), pairs)}
     return ("-- TSM Auctioning rules per item: \"min<TAB>normal<TAB>max<TAB>undercut<TAB>n\", n: its group and operation in\n"
-            "-- ns.postRuleNames (packed: Pack.lua)\n"
+            "-- ns.postRuleNames (packed: Pack.lua); the last two left out: 0 and 1\n"
             "ns.postRuleNames = { " + ", ".join(f"{{ {to_lua(g)}, {to_lua(op)} }}" for g, op in names) + " }\n"
             "ns.postRules = " + packed(rows) + "\n")
 
 
+VAR_BASE, VAR_CHARS = 12000, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+# versions within this of each other share a price, the middle one's (a version's is a median of a few listings).
+# 0.03 to 2026-12-22: 14 KB more, and there are more versions each day until the 7 days they're kept for have passed
+VAR_STEP = 0.05
+
+
+def var_key(k: str) -> str | None:
+    """a one-id version as two characters (Tooltip.lua's versionCode reads it), None: written in full"""
+    n = int(k) - VAR_BASE if str(k).isdigit() else -1
+    return VAR_CHARS[n // 62] + VAR_CHARS[n % 62] if 0 <= n < 62 * 62 else None
+
+
+def var_price(m: int) -> str:
+    """copper in three figures, a letter for its zeros: 48123 -> "481b", 6500 -> "65b", 998 -> 998"""
+    m, z = int(m), max(0, len(str(int(m))) - 3)
+    m = (m + 10 ** z // 2) // 10 ** z
+    while m >= 10 and m % 10 == 0:
+        m, z = m // 10, z + 1
+    return f"{m}{chr(96 + z) if z else ''}"
+
+
 def render_vars(vs: dict) -> str:
-    """ns.priceVars' rows: each version's price of an item with two or more priced ({item: {variant: market}}), one
-    row an item: "variant=market;variant=market" (a variant is the item link's bonus ids, sorted, joined by ",")"""
+    """ns.priceVars' rows: each version's price of an item with two or more priced ({item: {variant: market}}), one row an
+    item: "price=versions;price=versions", the versions two characters each (a variant is the item link's bonus ids,
+    sorted, joined by ","; one that doesn't fit two characters is written "variant=market"). 2026-12-22: it was
+    "variant=market" for each, 493 KB for 42,810 versions four days after they began and growing, in memory all session"""
     rows = {}
     for iid, v in vs.items():
-        parts = [f"{k}={int(m)}" for k, m in sorted(v.items()) if m and re.fullmatch(r"[\d,]+", str(k))]
-        if len(parts) >= 2:
-            rows[int(iid)] = ";".join(parts)
+        priced = sorted((int(m), str(k)) for k, m in v.items() if m and int(m) > 0 and re.fullmatch(r"[\d,]+", str(k)))
+        if len(priced) < 2:
+            continue
+        parts = [f"{k}={m}" for m, k in priced if not var_key(k) and len(k) > 3]
+        short = [(m, var_key(k)) for m, k in priced if var_key(k)]
+        i = 0
+        while i < len(short):
+            j = i
+            while j + 1 < len(short) and short[j + 1][0] <= short[i][0] * (1 + VAR_STEP):
+                j += 1
+            parts.append(f"{var_price(short[(i + j) // 2][0])}=" + "".join(k for _, k in short[i:j + 1]))
+            i = j + 1
+        rows[int(iid)] = ";".join(parts)
     return packed(rows)
 
 
@@ -1489,9 +1830,9 @@ def render_prices_lua(prices: pd.DataFrame, trends: dict, at: int | None = None,
         vals = []
         for f in PRICE_FIELDS:
             v = d.get(f)
-            vals.append("nil" if v is None or v != v else (f"{float(v):.1f}".rstrip("0").rstrip(".") if f == "DBRegionSoldPerDay" else str(int(round(float(v))))))
+            vals.append("nil" if v is None or v != v else (short_sold(v) if f == "DBRegionSoldPerDay" else short(round(float(v)))))
         tr = trends.get(iid)
-        vals.append(f"{tr[0]:.2f}" if tr and abs(tr[0]) >= 0.05 else "nil")
+        vals.append(short_share(tr[0]) if tr and abs(tr[0]) >= 0.05 else "nil")
         xp = d.get("mostly_expires")
         vals.append("1" if xp is True or xp == 1 else "nil")      # mostly runs out unsold on your realm
         # the 7-day low and high as whole percents of the price (85 and 130 for 22s and 33s at 26s: on house 114, 7,235
@@ -1502,7 +1843,8 @@ def render_prices_lua(prices: pd.DataFrame, trends: dict, at: int | None = None,
         while vals and vals[-1] == "nil":
             vals.pop()
         rows[iid] = ",".join("" if v == "nil" else v for v in vals)
-    at = int(at or time.time())
+    # (none at all: no date either, so the game uses the region prices the addon came with. Core.lua's ns.UseShippedPrices)
+    at = int(at or time.time()) if rows else "nil"
     src = to_lua('tsm' if A.USE_TSM else ('region' if A.FEED_REGION else 'goldfang'))
     feed = 'true' if A.FEED_USED else 'false'
     if as_set:   # (one ruleset's, for render_prices_sets_lua)
@@ -1604,13 +1946,14 @@ def write_quests(con, dst: Path, gather=None, guide: bool = True) -> Path | None
     if not db:
         return None
     # (the levelling guide's part in its own folder, when it's installed: GuideData.lua, 2026-11-29)
-    core, guide_part = QD.render_parts(db, int(time.time()))
+    fmt = DF.write_format("quests", DF.reads(dst)["quests"])   # (CurseForge's Stable under an Early companion reads the one before)
+    core, guide_part = QD.render_parts(db, int(time.time()), fmt)
     gdir = dst.parent / GUIDE_ADDON
     if not gdir.is_dir() and (dst / "Guide.lua").is_file():
         # (2026-12-05, the review: a Goldfang from before 0.25's split, the guide still inside it, the companion's
         # own update of it off: the split data left its guide empty; it gets everything in Quests.lua, as it reads it)
-        core = QD.render(db, int(time.time()))
-    if gdir.is_dir() and guide:
+        core = QD.render(db, int(time.time()), fmt)
+    if gdir.is_dir() and guide and not db.get("guide_error"):   # (one that couldn't be built: the guide it has stays)
         gtmp = gdir / "GuideData.lua.tmp"
         gtmp.write_text(guide_part, encoding="utf-8")
         os.replace(gtmp, gdir / "GuideData.lua")
@@ -1657,8 +2000,8 @@ class priced_for:
     realm figures are your Normal realm's); with no house found yet, your AH scans on that ruleset and the feed's
     region-wide figures."""
 
-    KEEP = ("RULESET", "HOUSE_ID", "FEED", "FEED_AT", "FEED_REGION", "FEED_HIST", "FEED_HOURS", "USE_TSM", "FEED_USED",
-            "FEED_VARS")
+    KEEP = ("RULESET", "HOUSE_ID", "HOUSE_SIDE", "FEED", "FEED_AT", "FEED_REGION", "FEED_HIST", "FEED_HOURS", "USE_TSM", "FEED_USED",
+            "FEED_VARS", "FEED_FLIPS")
 
     def __init__(self, ruleset: str, feed: dict | None):
         self.ruleset, self.feed = ruleset, feed or {}
@@ -1671,10 +2014,13 @@ class priced_for:
         house = A.load_house(self.ruleset)
         h = (self.feed.get("houses") or {}).get(str(house)) or {} if house else {}
         A.RULESET, A.HOUSE_ID, A.USE_TSM = self.ruleset, house, False
+        from .pipeline import _house_side
+        A.HOUSE_SIDE = _house_side(house, self.feed, noted=False) if house else None
         A.FEED = PF.rows_for(self.feed, house) if house else {}
         A.FEED_HIST = PF.hist_for(self.feed, house) if house else {}
         A.FEED_HOURS = PF.hours_for(self.feed, house) if house else None
         A.FEED_VARS = PF.vars_for(self.feed, house) if house else {}
+        A.FEED_FLIPS = PF.flips_for(self.feed, house) if house else {}
         A.FEED_AT = int(h.get("at") or self.feed.get("at") or 0)
         A.FEED_REGION = PF.region_rows(self.feed) if self.feed else {}
         return self
@@ -1687,12 +2033,38 @@ class priced_for:
 
 def lockout_plan() -> dict | None:
     """the raid lockout's price pattern for the addon (pricefeed.lockout: measured across the region's houses), from
-    the feed: {resetDay, weeks, items = {item: {best, lift, weeks}}}, or None when no item has one yet"""
+    the feed: {resetDay, weeks, items = pricefeed.lockout_line}, or None when no item has one yet"""
+    from .pricefeed import lockout_line
     lo = getattr(A, "FEED_LOCKOUT", None) or {}
     if not lo.get("items"):
         return None
     return {"resetDay": lo["resetDay"], "weeks": lo["weeks"],
-            "items": {int(i): {"best": b, "lift": round(l, 3), "weeks": w} for i, (b, l, w) in sorted(lo["items"].items())}}
+            "items": lockout_line(lo["items"])}
+
+
+FAILED: list[str] = []   # what the last export couldn't work out, for the log (failed_parts)
+
+
+def failed_parts(sets: dict) -> list[str]:
+    """What a plan is missing because working it out failed, one line each, with how many characters (never their names:
+    a problem report may carry the log). 2026-12-22, the product review: in a test player's data every character's
+    plan had failed, the pages were only empty, and the log said nothing"""
+    seen: dict[str, int] = {}
+    for data in sets.values():
+        plan = (data or {}).get("plan") or {}
+        for key, part in plan.items():
+            if not isinstance(part, dict):
+                continue
+            if part.get("error"):
+                seen[f"{key}: {part['error']}"] = seen.get(f"{key}: {part['error']}", 0) + 1
+            elif key in ("advice", "questRoute", "goalIdeasSets"):
+                for who, p in part.items():
+                    if isinstance(p, dict) and not (key == "goalIdeasSets" and who == "Normal"):   # (goalIdeas, above)
+                        goal = p.get("goal")
+                        route = goal.get("routeError") if isinstance(goal, dict) else None   # (the goal's route, kept apart from its options)
+                        for why in ([p["error"]] if p.get("error") else []) + ([f"route: {route}"] if route else []) + list(p.get("failed") or []):
+                            seen[f"{key}: {why}"] = seen.get(f"{key}: {why}", 0) + 1
+    return [what + (f" ({n} characters)" if n > 1 else "") for what, n in sorted(seen.items())]
 
 
 def export(root: Path, cfg: dict, con=None) -> Path | None:
@@ -1710,7 +2082,7 @@ def export(root: Path, cfg: dict, con=None) -> Path | None:
 
 def _export(root: Path, cfg: dict, con, dst: Path) -> Path:
     from .pipeline import latest_copy
-    chars = G.characters(con)   # newest DataStore copy, with missing profession ranks from earlier ones
+    chars = known_characters(con, str(dst.parent))   # newest DataStore copy, with missing profession ranks from earlier ones
     goals = current_goals(con, cfg)   # (2026-11-27: one per ruleset; Normal's is also every ruleset's fallback)
     # each ruleset's plan and prices from its own auction house (2026-11-27, the owner: "now do the PvP auction house
     # prices"); Normal's as the pipeline set them up, the others' from the price feed (priced_for)
@@ -1722,8 +2094,9 @@ def _export(root: Path, cfg: dict, con, dst: Path) -> Path:
     from . import vendorcheck
     try:
         A.VENDOR_SEEN, vchanged = vendorcheck.from_save(_save_file(con), str(dst.parent))
+        A.VENDOR_STOCK = vendorcheck.stock_from_save(_save_file(con))
     except Exception:  # noqa: BLE001  (the check only adds)
-        A.VENDOR_SEEN, vchanged = {}, []
+        A.VENDOR_SEEN, A.VENDOR_STOCK, vchanged = {}, {}, []
     sets, price_sets = {}, {}
     for rs in rulesets:
         with priced_for(rs, feed):
@@ -1736,9 +2109,10 @@ def _export(root: Path, cfg: dict, con, dst: Path) -> Path:
     # only what the addon there can read, and never an older route over a newer addon's (2026-12-07: the addon also
     # comes from CurseForge, so it can be newer or older than this companion; wowgold.dataformat). What isn't written
     # stays as it is: the addon falls back to the quest data it shipped with. Status.lua says so (write_status)
+    FAILED[:] = failed_parts(sets)
     m = DF.plan(dst)
     save_match(root, m)
-    write_plan_now(root, sets.get("Normal") or next(iter(sets.values()), {}))
+    write_plan_now(root, sets.get("Normal") or next(iter(sets.values()), {}), on_foot(con))
     write_your_week(root, con, sets.get("Normal") or next(iter(sets.values()), {}))
     if "data" in m["write"]:
         tmp = dst / "Data.lua.tmp"
@@ -1752,7 +2126,39 @@ def _export(root: Path, cfg: dict, con, dst: Path) -> Path:
     return dst / "Data.lua"
 
 
-def plan_now(data: dict) -> dict | None:
+def on_foot(con) -> set:
+    """The characters the game has seen at no riding (GoldfangDB.travel's `rides`, Common.lua's ns.CanRide), but for those
+    whose class quest gives it: from 40 their next mount is the first one (Gold.lua's ns.RidingDue)"""
+    from .goldmethods import quest_rides
+    try:
+        from .luasv import load_savedvariables
+        travel = (load_savedvariables(_save_file(con)).get("GoldfangDB") or {}).get("travel") or {}
+        cls = dict(con.execute("SELECT character, class FROM addon_characters"))
+    except Exception:  # noqa: BLE001  (no save file, or an older database: nobody known to walk)
+        return set()
+    return {c for c, t in travel.items() if isinstance(t, dict) and not t.get("rides") and cls.get(c) and not quest_rides(cls[c], 40)}
+
+
+def mounts_bought(con) -> dict:
+    """{character: 60 or 40}: the mount the game has seen it ride (GoldfangDB.travel's `epic` and `rides`: ns.HasEpic)"""
+    try:
+        from .luasv import load_savedvariables
+        travel = (load_savedvariables(_save_file(con)).get("GoldfangDB") or {}).get("travel") or {}
+    except Exception:  # noqa: BLE001  (no save file: nobody seen riding)
+        return {}
+    return {c: 60 if t.get("epic") else 40 for c, t in travel.items() if isinstance(t, dict) and (t.get("epic") or t.get("rides"))}
+
+
+def goal_bought(goal: dict | None, owner: str | None, mounts: dict) -> bool:
+    """A goal for a mount its owner has bought: reached, whatever gold is left (Common.lua's ns.GoalBought. 2026-12-24, the
+    play review: with the epic mount bought, the plan saved for it again and the other characters mailed their gold to it)"""
+    g = goal or {}
+    level = g.get("level") if "goalLevel" not in g else g["goalLevel"]
+    return bool((g.get("class_quest") or g.get("classQuest") or "mount" in str(g.get("name") or "").lower())
+                and level in (40, 60) and mounts.get(owner, 0) >= level)
+
+
+def plan_now(data: dict, walkers=()) -> dict | None:
     """Your plan now, for the companion's window (2026-12-19, the owner approved: "best gold an hour, flips waiting,
     mount in hours"): the goal's character (its owner), the best way to make gold the plan has for it (the option with
     the most gold an hour that it says to do or consider), how many flips are waiting, and the hours to the goal's gold
@@ -1763,14 +2169,28 @@ def plan_now(data: dict) -> dict | None:
         return None
     char = next((c for c, a in adv.items() if a["goal"].get("owner") == c), None) or next(iter(adv))
     g = adv[char]["goal"]
-    need = max(0, int((g.get("target") or 0) - (g.get("total") or 0)))
+    # (40 or over and still on foot: riding first, as the game's page has it. 2026-12-23, the advice review: "Epic mount at
+    # 60, 894g to go" here beside "16g of 100g for riding" there)
+    if char in walkers and EPIC_DEFAULT_FROM <= (g.get("level") or 0) and (g.get("goalLevel") or 0) > 40:
+        from .alts import MOUNT_COST
+        g = {"name": "Riding and your first mount", "target": MOUNT_COST, "total": g.get("gold") or 0, "rate": g.get("rate"), "level": g["level"]}
+    need = 0 if g.get("bought") else max(0, int((g.get("target") or 0) - (g.get("total") or 0)))
     rate = g.get("rate") or 0
+    # (what you'll have by the goal's level at your pace, as the game says it: "104g to go, about 123 hours" here, with
+    # level 40 ~47 hours off and "41g short" in the game. 2026-12-23, the advice review)
+    timed = need and g.get("projected") is not None and (g.get("goalLevel") or 0) > (g.get("level") or 0)
     opts = [o for o in adv[char].get("options") or [] if o.get("verdict") in ("do", "consider") and (o.get("gph") or 0) > 0]
+    # (and the mob farms the game's "Worth grinding" goes by: ns.BestFarm)
+    mf = (plan.get("mobFarms") or {}).get(char)
+    for x in [*(mf.get("measured") or []), *(mf.get("try") or [])] if isinstance(mf, dict) else []:
+        if (x.get("gph") or 0) > 0 and not (x.get("market") or {}).get("saturated"):
+            opts.append({"title": f"Farm {x.get('name')}" + (f" in {x['zone']}" if x.get("zone") else ""), "gph": x["gph"]})
     best = max(opts, key=lambda o: o["gph"]) if opts else None
-    return {"char": char, "goal": g.get("name"), "need": need, "ready": need == 0,
-            "hours": round(need / rate, 1) if need and rate > 0 else None,
+    return {"char": char, "goal": g.get("name"), "need": need, "ready": need == 0, **({"bought": True} if g.get("bought") else {}), "training": int(g.get("training") or 0),
+            "hours": round(need / rate, 1) if need and rate > 0 and not timed else None,
+            **({"level": int(g["goalLevel"]), "short": max(0, int((g.get("target") or 0) - g["projected"]))} if timed else {}),
             "best": {"title": best["title"], "gph": int(best["gph"])} if best else None,
-            "flips": len(plan.get("flips") or []), "at": int(time.time())}
+            "flips": len((plan.get("flips") or {}).get("list") or []), "at": int(time.time())}
 
 
 COMPARE_SHOW_PLAYERS = 10   # Your week's "beside your level band" only with this many players in the band's spread
@@ -1790,7 +2210,9 @@ def your_week(con, data: dict, now: int | None = None) -> dict | None:
     stats = S.week_stats(con, now=now, price=price)
     one = lambda q, *a: (con.execute(q, a).fetchone() or [0])[0] or 0   # noqa: E731
     try:
-        auctions = int(one("SELECT SUM(money) FROM addon_outcomes WHERE result='sold' AND t >= ?", week))
+        takings = A.sale_takings(con)   # (without the deposits handed back: 2026-12-22, the product review)
+        auctions = int(sum(takings(i, q, m) for i, q, m in con.execute(
+            "SELECT item_id, qty, money FROM addon_outcomes WHERE result='sold' AND money > 0 AND t >= ?", (week,))))
     except Exception:  # noqa: BLE001  (an older database)
         auctions = 0
     quests = int(one("SELECT COUNT(*) FROM addon_quests WHERE t >= ?", week))
@@ -1820,9 +2242,9 @@ def write_your_week(root: Path, con, data: dict) -> None:
     out.write_text(json.dumps(w), encoding="utf-8")
 
 
-def write_plan_now(root: Path, data: dict) -> None:
+def write_plan_now(root: Path, data: dict, walkers=()) -> None:
     try:
-        p = plan_now(data)
+        p = plan_now(data, walkers)
     except Exception:  # noqa: BLE001  (the window's summary only adds)
         p = None
     out = root / "work" / "plan_now.json"

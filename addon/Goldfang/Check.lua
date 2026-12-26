@@ -1,6 +1,8 @@
 -- /gf check (2026-11-15): does each Goldfang feature have what it needs on this client, right now? The game
 -- functions it calls, the data files and how old they are, and other addons that would double it up. Prints one line
 -- per check in chat: ok, worth a look, or missing. Read-only: it only looks.
+local _, core = ...
+core.LaterFile("Check", "QuestLogReport SelfCheck PrintSelfCheck", [==[
 local addonName, ns = ...
 
 local OK, WARN, BAD = "|cff5fbf5f+|r", "|cffffd200!|r", "|cffe06060x|r"
@@ -67,7 +69,6 @@ function ns.QuestLogReport()
 	end
 	return out
 end
-ns.QuestCarryHours = CARRY_HOURS
 
 -- {status = OK/WARN/BAD, what, detail}
 function ns.SelfCheck()
@@ -76,7 +77,7 @@ function ns.SelfCheck()
 
 	-- data files
 	local d = ns.data
-	if not d then add(BAD, "Companion data", "none yet: Goldfang works on its own; the Goldfang companion adds your plan")
+	if not d then add(OK, "Companion data", "none yet: Goldfang works on its own; the Goldfang companion adds your plan")
 	else add(((time() - (d.generated or 0)) > 3 * 3600) and WARN or OK, "Companion data", age(d.generated)) end
 	local np = 0
 	for _ in ns.Rows(ns.prices) do np = np + 1 end
@@ -268,3 +269,4 @@ function ns.PrintSelfCheck()
 	end
 	ns.Print(string.format("%d ok, %d worth a look, %d missing", #list - bad - warn, warn, bad))
 end
+]==])

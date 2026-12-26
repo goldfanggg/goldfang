@@ -65,7 +65,7 @@ def check(seen: dict[int, dict], vbuy: dict[int, int], now: int | None = None) -
                 continue
             if fit <= 0 and any(_fits(s["price"], base, s["stack"], d) for d in DISCOUNTS):
                 continue   # (nothing else here to tell the discount by: any discount explains it)
-            d = best if fit > 0 else (1.0 if s["price"] > base * s["stack"] else DISCOUNTS[-1])
+            d = best if fit > 0 else 1.0   # (nothing tells the discount, and no save records your standing: none)
             new = int(round(s["price"] / s["stack"] / d))
             overrides[i] = new
             changes.append({"item": i, "was": int(base), "now": new, "t": t, "npc": s["npc"]})
@@ -78,9 +78,8 @@ def from_save(sv, addons: str | None, now: int | None = None) -> tuple[dict[int,
     if not sv or not addons:
         return {}, []
     from . import analytics as A
-    from .luasv import load_savedvariables
     try:
-        db = load_savedvariables(sv).get("GoldfangDB") or {}
+        db = A.saved_file(sv).get("GoldfangDB") or {}
     except Exception:  # noqa: BLE001  (a save file mid-write: next hour's run)
         return {}, []
     seen = parse(db.get("merchantSeen"))
@@ -88,6 +87,51 @@ def from_save(sv, addons: str | None, now: int | None = None) -> tuple[dict[int,
         return {}, []
     vbuy, _ = A.vendor_prices(addons, seen_prices=False)
     return check(seen, vbuy, now)
+
+
+STOCK_DAYS = 60     # a vendor's list this old still says what it has
+
+
+def stock(seen, now: int | None = None) -> dict[int, dict]:
+    """GoldfangDB.vendorStock -> {npc: {t, all (its whole list was shown), items: {item: None, or of limited stock the most
+    you've seen}}}: what vendors on Forever really have (2026-12-23); bad rows left out"""
+    now = int(now or time.time())
+    out = {}
+    rows = seen.items() if isinstance(seen, dict) else enumerate(seen, 1) if isinstance(seen, list) else []
+    for npc, v in rows:
+        try:
+            head, _, body = str(v).partition(";")
+            t, full = head.split(":")
+            items = {int(i): int(n) if n else None for i, _, n in (x.partition("=") for x in body.split(",") if x)}
+            if items and now - int(t) <= STOCK_DAYS * 86400:
+                out[int(npc)] = {"t": int(t), "all": full == "1", "items": items}
+        except (ValueError, TypeError):
+            continue
+    return out
+
+
+def stock_from_save(sv) -> dict[int, dict]:
+    if not sv:
+        return {}
+    from . import analytics as A
+    try:
+        return stock((A.saved_file(sv).get("GoldfangDB") or {}).get("vendorStock"))
+    except Exception:  # noqa: BLE001  (a save file mid-write: next hour's run)
+        return {}
+
+
+def limited(data: dict, seen: dict[int, dict]) -> dict[int, dict[int, int]]:
+    """the recipe data's {item: {npc: how many}} of limited stock, as your visits found it: what a vendor had is added, and
+    a vendor whose whole list you've seen without the item, or with no end of it, is left out"""
+    out = {int(i): {int(n): int(k or 1) for n, k in (v or {}).items()} for i, v in data.items()}
+    for npc, s in seen.items():
+        for item, n in s["items"].items():
+            if n is not None:
+                out.setdefault(item, {})[npc] = max(n, out.get(item, {}).get(npc, 0), 1)
+        for item in [i for i, v in out.items() if npc in v]:
+            if item not in s["items"] and s["all"] or item in s["items"] and s["items"][item] is None:
+                del out[item][npc]
+    return {i: v for i, v in out.items() if v}
 
 
 def shown(changes: list[dict], now: int | None = None) -> list[dict]:

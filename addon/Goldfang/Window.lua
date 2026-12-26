@@ -137,6 +137,14 @@ local function planItems(me, money)
 	for i, s in ipairs(ns.SplitSections(route)) do
 		if (i == 1 and s.items[1] and s.items[1].tiles) or (s.header and s.header.part == "goal") then add(s.items) end
 	end
+	-- (a character the companion hasn't planned yet: your goal's own figures, as without it. 2026-12-22, the product
+	-- review: a second character's Plan was "Nothing here yet.")
+	local a = P.adviceFor(me)
+	if not (a and a.goal) and ns.AddonOnlyGoalRows and not (ns.IsBank and ns.IsBank(me)) then
+		ns.AddonOnlyGoalRows(items, me)
+		items[#items + 1] = { text = "|cff8d8b85The Goldfang companion hasn't planned this character yet. It adds the steps " ..
+			"after you've played it for a while and logged out.|r" }
+	end
 	-- the quests here and the next crafting step, a line each that opens their page (2026-12-11, the cross-check: Plan
 	-- copied Quest search's top five, whose clicks then swapped the page for one quest's detail, and Professions' next
 	-- crafting step)
@@ -162,7 +170,7 @@ local function planItems(me, money)
 	end
 	for _, d in ipairs(ns.PickSections(smithingItems(me), { "Next:" })) do
 		if d.header then
-			links[#links + 1] = { title = "Crafting " .. d.header:gsub("^Next", "next"), sub = d.note,
+			links[#links + 1] = { title = (d.prof or "Crafting") .. d.header:gsub("^Next", " next"), sub = d.note,
 				icon = "Interface\\Icons\\Trade_BlackSmithing", click = "Click: Details > Professions > Crafting.",
 				onClick = function() if ns.ShowDetails then ns.ShowDetails("crafting") end end }
 			break
@@ -175,7 +183,7 @@ local function planItems(me, money)
 	return items   -- (a page of Details now: the rest is in the sidebar beside it)
 end
 
-local BUILDERS = { route = routeItems, market = marketItems, smithing = smithingItems, flips = flipsItems, alts = altsItems, week = weekItems,
+local BUILDERS = { route = routeItems, market = marketItems, smithing = smithingItems, flips = flipsItems, alts = P.charactersItems, week = weekItems,
 	plan = planItems,
 	stats = statsItems,
 	quests = function(me) return ns.QuestItems and ns.QuestItems(me) or {} end }

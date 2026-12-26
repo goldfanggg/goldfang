@@ -61,6 +61,7 @@ def test_the_levelling_ways_side_by_side_build_the_route_they_build_one_after_th
     def fresh():
         return dict(DB, quests={q: dict(x) for q, x in DB["quests"].items()})
     monkeypatch.setattr(JY, "BUILD_WORKERS", 1)
+    JY.WAYS_CHOSEN.clear()   # (another test's Alliance build, in the same run, isn't this one's: 2026-12-22)
     alone = G.build_steps(fresh(), ("H",))
     chosen = dict(JY.WAYS_CHOSEN)
     # side by side (the test data is small: PARALLEL_MIN put down so it's split)

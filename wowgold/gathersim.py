@@ -150,7 +150,7 @@ def derive_tables(data: dict, cols: dict, prices: dict | None = None, nodes=None
       nodes [[map, x, y, up, node], ...]: every node spawn, world yards
       respawn: the node spawns' median respawn, seconds"""
     from .classicdb import _expected, node_spawns, spawn_counts
-    from .gathering_ref import node_skills
+    from .gathering_ref import herb_times, node_skills
 
     def rows(t):
         c = cols.get(t) or []
@@ -210,7 +210,9 @@ def derive_tables(data: dict, cols: dict, prices: dict | None = None, nodes=None
             continue
         lo, hi = int(r.get("data4") or 0), int(r.get("data5") or 0)
         uses = (lo + hi) / 2 if hi >= lo > 0 else 1.0
-        per.setdefault(name, []).append((uses, *value(drops)))
+        times = herb_times(name) if need[name][0] == "H" else 1.0   # (Forever's doubled herbs, 2026-12-17)
+        copper, slots = value(drops)
+        per.setdefault(name, []).append((uses, copper * times, slots * times))
     kind = {n: [need[n][0], need[n][1], round(sum(x[0] for x in v) / len(v), 2), round(sum(x[1] for x in v) / len(v), 2),
                 round(sum(x[2] for x in v) / len(v), 4)] for n, v in per.items()}
     if nodes is None:
@@ -229,7 +231,8 @@ def derive_tables(data: dict, cols: dict, prices: dict | None = None, nodes=None
             "respawn": respawn[len(respawn) // 2] if respawn else 600}
 
 
-VERSION = 2   # (the cache: bump when derive_tables changes; 2: the respawn from spawntimesecsmin/max, 2026-12-14)
+VERSION = 3   # (the cache: bump when derive_tables changes; 2: the respawn from spawntimesecsmin/max, 2026-12-14; 3: herbs
+#               doubled, 2026-12-22)
 
 
 def load(cache: Path, con=None, addons: str | None = None, dump: Path | None = None) -> dict:

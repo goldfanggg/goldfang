@@ -15,6 +15,7 @@ from __future__ import annotations
 import os
 import re
 
+from . import mapworld as MW
 from .killtime import DUNGEONS
 
 HUB_DIST = 4.0      # map percent: givers this close together are one hub
@@ -436,27 +437,11 @@ MAX_QUEST_MIN = 90.0   # the longest a quest's estimate runs (quest_minutes, kil
 YD_PER_MIN = 400.0
 MOUNT_LEVEL, MOUNT_YD_PER_MIN = 40, 640.0   # your first mount (Forever: at 40), 60% quicker
 # how big each zone is, yards (width, height): the game's own sizes as Goldfang measures them (GoldfangDB.mapYards, the
-# addon's ns.MapYards, read in by wowgold.ingest), else Classic's (2026-11-24, the owner: "fix hillsbrad too": every
+# addon's ns.MapYards, read in by wowgold.ingest), else from the game's files (2026-11-24, the owner: "fix hillsbrad too": every
 # zone had been taken as 1,200 yards across, a quarter of Hillsbrad and an eighth of the Barrens, so a walk to the far
 # end of a zone and back read as 3 minutes and the route kept them)
-ZONE_YARDS = {
-    "Alterac Mountains": (2800.0, 1866.7), "Arathi Highlands": (3600.0, 2400.0), "Badlands": (2487.5, 1658.3),
-    "Blasted Lands": (3350.0, 2233.3), "Burning Steppes": (2929.2, 1952.1), "Deadwind Pass": (2500.0, 1666.6),
-    "Dun Morogh": (4925.0, 3283.3), "Duskwood": (2700.0, 1800.0), "Eastern Plaguelands": (4031.3, 2687.5),
-    "Elwynn Forest": (3470.8, 2314.6), "Hillsbrad Foothills": (4850.0, 3233.3), "Loch Modan": (2758.3, 1839.6),
-    "Redridge Mountains": (2170.8, 1447.9), "Searing Gorge": (2231.3, 1487.5), "Silverpine Forest": (4200.0, 2800.0),
-    "Stranglethorn Vale": (6381.3, 4254.2), "Swamp of Sorrows": (2293.8, 1529.2), "The Hinterlands": (3850.0, 2566.7),
-    "Tirisfal Glades": (4518.8, 3012.5), "Westfall": (3500.0, 2333.3), "Western Plaguelands": (4300.0, 2866.7),
-    "Wetlands": (4135.4, 2756.3), "Stormwind City": (1737.5, 1158.3), "Ironforge": (790.6, 527.6),
-    "Undercity": (959.4, 640.1),
-    "Ashenvale": (5766.7, 3843.8), "Azshara": (5070.8, 3381.3), "Darkshore": (6550.0, 4366.7),
-    "Desolace": (4495.8, 2997.9), "Durotar": (5287.5, 3525.0), "Dustwallow Marsh": (5250.0, 3500.0),
-    "Felwood": (5750.0, 3833.3), "Feralas": (6950.0, 4633.3), "Moonglade": (2308.3, 1539.6), "Mulgore": (5450.0, 3633.3),
-    "Orgrimmar": (1402.6, 935.4), "Silithus": (3483.3, 2322.9), "Stonetalon Mountains": (4883.3, 3256.3),
-    "Tanaris": (6900.0, 4600.0), "Teldrassil": (5091.7, 3393.8), "The Barrens": (10133.3, 6756.3),
-    "Thousand Needles": (4400.0, 2933.3), "Thunder Bluff": (1043.8, 695.8), "Un'Goro Crater": (3700.0, 2466.7),
-    "Winterspring": (7100.0, 4733.3), "Darnassus": (1058.3, 705.7),
-}
+ZONE_YARDS = {n: (v[5], v[4]) for n, v in MW.BY_NAME.items()}   # (2026-12-24: the game's own table, wowgold.mapworld;
+#                                                 Classic's before: Mulgore, Hillsbrad and Eastern Plaguelands wrong)
 DEFAULT_YARDS = (4500.0, 3000.0)   # a zone with neither (Forever's own, until Goldfang has measured it)
 _ZONE_NAME: dict = {}   # zone id -> name, and the measured sizes, for the database being built (set_zones)
 _YARDS: dict = {}
@@ -661,6 +646,7 @@ CHAIN_MAX = 5     # a dungeon quest's chain: this many quests before it and afte
 CHAIN_UNDER = 10  # ...none more than this many levels under the dungeon's lowest
 CHAIN_STEP = 5    # ...and a quest after one no more than this many levels over it
 CHAIN_KEEP = 8    # ...and the nearest this many each way
+LATER_OVER = 12   # levels over a dungeon's middle quest: one that sends you back there later
 
 
 def chains(qs: list, quests: dict, upto: int = 60, low: int = 0) -> tuple[list, list]:
@@ -727,6 +713,11 @@ def dungeon_guides(db: dict, f: str, table: dict) -> dict:
         if not qs:
             continue
         lvl = lambda q: quests[q].get("lvl") or 0
+        # (its own quests, not ones that send you back there LATER_OVER levels on: the City of Dalaran has four of level 33
+        # and three of 52-60 for the Alliance, who were told "run at 56-60" of a level 28-33 dungeon. 2026-12-23, the
+        # advice review)
+        mid = sorted(map(lvl, qs))[(len(qs) - 1) // 2]
+        qs = [q for q in qs if lvl(q) <= mid + LATER_OVER]
         req = lambda q: quests[q].get("req") or lvl(q)
         worth = {L: sum(xp(q) for q in qs if req(q) <= L and grey_level(L) < lvl(q) <= L + 4) for L in range(1, 61)}
         top = max(worth.values())

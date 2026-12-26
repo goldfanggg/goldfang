@@ -357,4 +357,3 @@ f:SetScript("OnUpdate", function(_, dt)
 	acc = 0
 	ns.PathSyncTick()
 end)
-ns.PathSyncFrame = f   -- (tests)

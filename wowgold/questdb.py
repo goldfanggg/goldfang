@@ -26,7 +26,7 @@ def _walkratio_stamp() -> str:
         from . import walkratio_data as D
     except ImportError:
         return ""
-    return hashlib.sha1(repr((D.LATTICE, sorted(D.ZONES.items()), sorted(D.MAPS.items()))).encode()).hexdigest()[:16]
+    return hashlib.sha1(repr((D.LATTICE, sorted(D.ZONES.items()), sorted(D.MAPS.items()), sorted(getattr(D, "FAR", {}).items()))).encode()).hexdigest()[:16]
 
 
 def _start_items() -> dict:
@@ -277,14 +277,19 @@ def theirs_out(per: dict, faction: str, zone_names: dict) -> dict:
 
 
 NODE_ZONES = 6   # a gathering node's zones in Quests.lua, most up first
+NODE_UP = 4      # ...and any other with this many up: enough for a run in it
 
 
 def node_row(prof: str, skill: int, per: dict) -> str:
     """A gathering node's row in Quests.lua's nodes: "M:175|zone:count:x,y;...", its NODE_ZONES zones with most up at once
     first (gamedata.gather_nodes {zone: [up, x, y]}; 2026-12-08: was its spots, a spot counted under every node it can
-    become); whole numbers, at least 1, as the addon reads them"""
-    top = sorted(per.items(), key=lambda kv: -kv[1][0])[:NODE_ZONES]
-    return f"{prof}:{skill}|" + ";".join(f"{z}:{max(1, round(n))}:{x:g},{y:g}" for z, (n, x, y) in top)
+    become), and the others with NODE_UP (2026-12-23, the advice review: a level 21 in Stonetalon, 8 tin veins up, sent over the
+    sea to Silverpine: Stonetalon was seventh); whole numbers, at least 1, as the addon reads them. Then its other zones by number alone, "|44,331": the
+    addon says what grows where you are (2026-12-23, Professions.lua's ns.GrowsHere)"""
+    by = sorted(per.items(), key=lambda kv: -kv[1][0])
+    keep = max(NODE_ZONES, sum(n >= NODE_UP for _, (n, _x, _y) in by))
+    rest = ",".join(str(z) for z, (n, _x, _y) in by[keep:] if n >= 0.5)
+    return f"{prof}:{skill}|" + ";".join(f"{z}:{max(1, round(n))}:{x:g},{y:g}" for z, (n, x, y) in by[:keep]) + (f"|{rest}" if rest else "")
 
 
 def zone_frames(pairs) -> dict:
@@ -411,14 +416,28 @@ def _trigger_place(v) -> tuple | None:
 
 
 DROP_SOURCES = 4          # mobs per item in the drop tooltip
+DROP_SHOWN = 3            # ...of which the tooltip shows this many (Tooltip.lua's DROP_LINES): no more shipped than that
+DROP_SPAWNS, DROP_LEAST = 5, 0.005   # a mob you can hunt spawns at this many places; a chance that reads "0%" says nothing
+
+
+def farm_first(rated: list, srow, spawns) -> list:
+    """an item's drop sources for its tooltip, [(chance, npc, source)] best first: the mobs you can hunt, then the rest (a
+    named one, an elite), none friendly to a side and none at "0%". (2026-12-23, the advice review: "Gold Ore: drops from
+    Hahk'Zor 1%, Lady Szallah 0%, Smoldar 0%", three rares, and Heavy Stone's first was in no zone a player farms)"""
+    def hunt(npc):
+        s = srow(f"X-Npc-{npc}-S")
+        return not s.get(6) and spawns(npc) >= DROP_SPAWNS
+    some = [r for r in rated if (r[0] < 0 or r[0] >= DROP_LEAST) and not srow(f"X-Npc-{r[1]}-S").get(13)]
+    return sorted(some, key=lambda r: (r[2] != 1, r[0] < 0, not hunt(r[1]), -r[0]) if r[0] >= 0 else (True, True, not hunt(r[1]), 0))
 OWN_MIN_CORPSES = 15      # your own rate replaces Classic's from this many corpses of that mob
 
 
 def _drop_rates(con) -> tuple[dict, dict]:
-    """({item: {npc: per kill}} from Classic, {item: {npc: (per kill, corpses)}} from your own looting)."""
+    """({item: {npc: per kill}} from Classic at what Forever's mobs give of it (classicdb.DROPS_NOW), {item: {npc: (per
+    kill, corpses)}} from your own looting)."""
     classic, own = {}, {}
     try:
-        for npc, item, per in con.execute("SELECT npc, item, per_kill FROM classic_drops WHERE per_kill > 0"):
+        for npc, item, per in con.execute(f"SELECT d.npc, d.item, {C.DROPS_NOW} WHERE d.per_kill > 0"):
             classic.setdefault(int(item), {})[int(npc)] = float(per)
     except Exception:  # noqa: BLE001
         pass
@@ -563,6 +582,21 @@ def _dungeon_quests(dungeons: dict | None, db: dict) -> set:
     return out
 
 
+def write_route(folder, key: str, data: dict) -> None:
+    """folder/route_<key>.json, the one route kept: written aside and moved into place, the others deleted only then
+    (a crash part way had left none, or half of one, and the next export built a route nothing had judged)"""
+    import json
+    import os
+    from pathlib import Path
+    path = Path(folder) / f"route_{key}.json"
+    tmp = path.with_name(path.name + ".tmp")   # (not *.json: never taken for a route)
+    tmp.write_text(json.dumps(data), encoding="utf-8")
+    os.replace(tmp, path)
+    for old in path.parent.glob("route_*.json"):
+        if old.name != path.name:
+            old.unlink()
+
+
 def _cached_steps(db: dict, factions, folder) -> dict:
     """guide.build_steps, kept in folder by what it's built from (2026-11-23: the journey takes about a minute for both
     sides, and the export runs often while the quest data and your quest times rarely change). Each quest's planning
@@ -623,10 +657,9 @@ def _cached_steps(db: dict, factions, folder) -> dict:
         try:
             kept = json.loads(prev[0].read_text(encoding="utf-8"))["steps"]
             if all(f in kept for f in factions):
-                from .guide import NOT_LEVELLING, drop_quests, fill_objectives, plan_minutes
+                from .guide import plan_minutes
                 plan_minutes(db)
-                out = {q for q, x in (db.get("quests") or {}).items() if NOT_LEVELLING.match(str(x.get("name") or ""))}
-                kept = {k: fill_objectives(drop_quests(v, out), db.get("quests") or {}) for k, v in kept.items()}
+                kept = kept_steps(kept, db)
                 # (db: what the route is built from, as here; Quests.lua's database is another dict, build's return)
                 db["_route_pending"] = {"key": key, "folder": str(folder), "factions": list(factions), "old": kept, "db": db}
                 return kept
@@ -635,13 +668,18 @@ def _cached_steps(db: dict, factions, folder) -> dict:
     steps = build_steps(db, factions)
     try:
         folder.mkdir(parents=True, exist_ok=True)
-        for old in folder.glob("route_*.json"):   # (one kept: the newest)
-            old.unlink()
         mins = {str(q): (x.get("est"), x.get("mins"), x.get("kxp")) for q, x in (db.get("quests") or {}).items()}
-        path.write_text(json.dumps({"steps": steps, "mins": mins, "jv": JY.VERSION}), encoding="utf-8")
+        write_route(folder, key, {"steps": steps, "mins": mins, "jv": JY.VERSION})
     except OSError:
         pass
     return steps
+
+
+def kept_steps(steps: dict, db: dict) -> dict:
+    """a route of before on the data of now: less what guide.NOT_LEVELLING leaves out, its objectives as they are now"""
+    from .guide import NOT_LEVELLING, drop_quests, fill_objectives
+    out = {q for q, x in (db.get("quests") or {}).items() if NOT_LEVELLING.match(str(x.get("name") or ""))}
+    return {k: fill_objectives(drop_quests(v, out), db.get("quests") or {}) for k, v in steps.items()}
 
 
 HOME_CLASS_LEVEL = 10   # class quests up to this required level are your race's own, where the data says any race
@@ -740,6 +778,19 @@ def pre_lists(qid: int, s: dict, row) -> tuple[list[int], list[int]]:
     return pre_all, pre_any
 
 
+def rep_rows(quests: dict, f: str) -> dict:
+    """{faction: "quest[r][x]:reputation,..."} by level, the factions with 3 or more: r a repeatable one, x one for some
+    classes or races of side f only (Reps.lua asks whether you're one of them for those alone)"""
+    from .gamedata import ALLIANCE_RACES, HORDE_RACES, SKYBORNE
+    per, whole = {}, (HORDE_RACES if f == "H" else ALLIANCE_RACES) | SKYBORNE[f]
+    for q, x in sorted(quests.items(), key=lambda kv: (kv[1].get("lvl") or 0, kv[0])):
+        marks = ("r" if x.get("repeat") else "") + ("x" if x.get("cls") or (x.get("races") and x["races"] & whole != whole) else "")
+        for fac, amt in x.get("rep") or []:
+            if fac not in OTHER_SIDE_FACTIONS[f]:   # (a quest lists both sides': the game gives you your own)
+                per.setdefault(fac, []).append(f"{q}{marks}:{amt}")
+    return {fac: ",".join(v) for fac, v in per.items() if len(v) >= 3}
+
+
 def build(con, addons: str | None, drop_items: set | None = None, value_quest=None, factions=("H",),
           own_times: bool = True, own_drops: bool = True, route_cache=None, gather=None, value_steady=None,
           own_trainers: bool = True, route_steps: dict | None = None, not_in_game=None) -> dict:
@@ -818,7 +869,7 @@ def build(con, addons: str | None, drop_items: set | None = None, value_quest=No
         if races and not (races & want_races):   # your characters' factions (release plan: no longer Horde only)
             continue
         name = s.get(1)
-        if not isinstance(name, str) or not name or re.search(r"<NYI>|REUSE ?ME|^\[DEPRECATED\]", name, re.I):
+        if not isinstance(name, str) or not name or re.search(r"<NYI>|\bREUSE ?ME\b|^\[DEPRECATED\]", name, re.I):
             continue
         start, finish = _givers(row(f"X-Quest-{qid}-2")), _givers(row(f"X-Quest-{qid}-3"))
         # (no starter in Questie's data: the item the game itself says starts it, its item table's StartQuestID;
@@ -944,7 +995,7 @@ def build(con, addons: str | None, drop_items: set | None = None, value_quest=No
                 items[iid]["v"] = sellers
                 want_n |= set(sellers)
     # drop sources for tooltips: which Forever mobs drop it (Questie), with a rate (yours, else Classic's)
-    drops = {}
+    drops, shown = {}, {}   # (shown: the tooltip's, where a quest's item has better ones to hunt than the route's list)
     classic, own = _drop_rates(con)
     if not own_drops:
         own = {}
@@ -971,6 +1022,16 @@ def build(con, addons: str | None, drop_items: set | None = None, value_quest=No
             else:
                 rated.append((-1.0, nid, 2))
         rated.sort(key=lambda x: -x[0])
+        if iid not in items:   # (a quest's items as they were: the route's times are worked out from them)
+            rated = farm_first(rated, srow, lambda n: sum(len(v) for v in _spawns(row(f"X-Npc-{n}-7"), 50).values()))
+            if not rated:
+                continue
+            rated = rated[:DROP_SHOWN]
+        elif iid in (drop_items or ()):   # (the tooltip's own: "Moss Agate drops from Greater Healing Ward", 2026-12-23)
+            show = farm_first(rated, srow, lambda n: sum(len(v) for v in _spawns(row(f"X-Npc-{n}-7"), 50).values()))[:DROP_SHOWN]
+            if show:
+                shown[iid] = show
+                want_n |= {nid for _, nid, _ in show}
         drops[iid] = rated[:DROP_SOURCES]
         want_n |= {nid for _, nid, _ in drops[iid]}
     # services: spirit healers, flight masters, inns, repair, trainers, mailboxes (the guide's death helper, /gf near,
@@ -1095,7 +1156,7 @@ def build(con, addons: str | None, drop_items: set | None = None, value_quest=No
     ui = _ui_maps(addons)
     # (Goldfang's older route order, route_order, went 2026-12-16: the addon reads each quest's place on the route it
     # follows, Goldfang_Guide's GuideRouteAt; the guide review found 707 of its quests on neither levelling route)
-    db = {"quests": quests, "npcs": npcs, "objects": objects, "items": items, "drops": drops, "flights": fl,
+    db = {"quests": quests, "npcs": npcs, "objects": objects, "items": items, "drops": drops, "dropsShown": shown, "flights": fl,
           "zones": {z: zn[z] for z in sorted(used_zones) if z in zn},   # (the guide drops dungeon quests by zone name)
           "notes": db_notes}
     _home_class_quests(db)
@@ -1132,12 +1193,14 @@ def build(con, addons: str | None, drop_items: set | None = None, value_quest=No
     nodes = {}
     try:   # gathering nodes: the skill each needs and the zones with most (the profession guide)
         from .gamedata import gather_nodes
-        from .gathering_ref import node_skills, skillup_tables
+        from .gathering_ref import has_yield, node_skills, skillup_tables
         need = node_skills(skillup_tables(addons))   # (the same skills as the companion's plan: 2026-12-01)
         for name, per in gather_nodes(addons, con).items():
+            if not has_yield(name):
+                continue
             prof, skill = need[name]
             nodes[name] = node_row(prof, skill, per)
-            used_zones.update(sorted(per, key=lambda z: -per[z][0])[:NODE_ZONES])
+            used_zones.update(z for i, z in enumerate(sorted(per, key=lambda z: -per[z][0])) if i < NODE_ZONES or per[z][0] >= NODE_UP)
     except Exception:  # noqa: BLE001  (only adds)
         nodes = {}
     node_gph, zone_level = {}, {}
@@ -1173,20 +1236,16 @@ def build(con, addons: str | None, drop_items: set | None = None, value_quest=No
                      for k, v in route_steps.items() if k.split(".", 1)[0] in factions}
         else:
             steps = _cached_steps(db, factions, route_cache) if route_cache else build_steps(db, factions)
-    except Exception:  # noqa: BLE001  (the guide only adds; the quest database works without it)
-        steps = {}
+    except Exception as e:  # noqa: BLE001  (the quest database works without it)
+        # (said: a release stops on it, and a player's guide stays the one it had. Silent, it shipped quests with no
+        # guide; 2026-12-22, a review)
+        steps, db["guide_error"] = {}, f"{type(e).__name__}: {e}"
     reps = {}
-    try:   # reputation: per faction, the quests that give it ("r" after a repeatable one), for each side's guide
+    try:   # reputation: per faction, the quests that give it, for each side's guide
         from .guide import guide_quests
         for f in factions:
             mine = guide_quests(db, f, dungeons=True, repeatables=True)
-            per = {}
-            for q, x in sorted(mine.items(), key=lambda kv: (kv[1].get("lvl") or 0, kv[0])):
-                for fac, amt in x.get("rep") or []:
-                    if fac in OTHER_SIDE_FACTIONS[f]:   # a quest lists both sides' (the game gives you your own)
-                        continue
-                    per.setdefault(fac, []).append(f"{q}{'r' if x.get('repeat') else ''}:{amt}")
-            reps[f] = {fac: ",".join(v) for fac, v in per.items() if len(v) >= 3}
+            reps[f] = rep_rows(mine, f)
     except Exception:  # noqa: BLE001  (only adds)
         reps = {}
     dungeons = {}
@@ -1220,8 +1279,8 @@ def build(con, addons: str | None, drop_items: set | None = None, value_quest=No
         events = {f: event_guides(db, f) for f in factions}
     except Exception:  # noqa: BLE001  (only adds)
         events = {}
-    return {"steps": steps, "quests": quests, "npcs": npcs, "objects": objects, "items": items, "drops": drops,
-            "svc": svc, "fpq": fpq, "dungeons": dungeons, "drun": drun, "reps": reps, "nodes": nodes, "events": events, "farms": db.get("farms") or {},
+    return {"steps": steps, "guide_error": db.get("guide_error"), "quests": quests, "npcs": npcs, "objects": objects, "items": items, "drops": drops,
+            "dropsShown": shown, "svc": svc, "fpq": fpq, "dungeons": dungeons, "drun": drun, "reps": reps, "nodes": nodes, "events": events, "farms": db.get("farms") or {},
             "camps": db.get("camps") or {},   # (2026-11-25: left out here, the installed data had none and the arrow went straight)
             "notes": db.get("notes") or {},   # (2026-12-01: likewise, the release had "ns.qdb.notes = {}")
             "trig": {q: x["trig"] for q, x in quests.items() if x.get("trig")},   # (a place objective: _trigger_place)
@@ -1292,6 +1351,20 @@ def _fp_quests(flight: str, quests: dict, npcs: dict) -> dict:
 def _spraw(sp) -> str:
     """Spawns as one string, "zone:x,y,x,y|zone:x,y" (memory: decoded by the addon only when a pin or lookup needs it)."""
     return "|".join(f"{int(z)}:" + ",".join(f"{x:g},{y:g}" for x, y in pts) for z, pts in sp.items()) if sp else ""
+
+
+def _sppack(sp) -> str:
+    """Spawns as the NPCs' and objects' rows have them (quests format 2, 2026-12-22 memory pass: the coordinates as text
+    were 440 KB of the addon's memory): "zone!" then two characters a coordinate, its tenths of a percent in base 32 from
+    "0" up (QuestDB.lua's spawns reads both). A zone with one that doesn't fit so (more decimals, off the map) as text"""
+    out = []
+    for z, pts in (sp or {}).items():
+        t = [round(v * 10, 6) for p in pts for v in p[:2]]
+        if t and all(v == int(v) and 0 <= v < 1024 for v in t):
+            out.append(f"{int(z)}!" + "".join(chr(48 + int(v) // 32) + chr(48 + int(v) % 32) for v in t))
+        else:
+            out.append(_spraw({z: pts}))
+    return "|".join(out)
 
 
 def _sp(sp) -> str:
@@ -1398,7 +1471,7 @@ GUIDE_KEYS = frozenset({"steps", "dsteps", "drun", "esteps", "camps", "rep", "tr
                         "events", "notes", "trig"})
 
 
-def split_text(text: str) -> tuple[str, str]:
+def split_text(text: str, guide_fmt: int | None = None) -> tuple[str, str]:
     """a whole Quests.lua's text (render's) as (Goldfang's Quests.lua, Goldfang Guide's GuideData.lua): each
     ns.qdb.<key> assignment, and the comments just before it, in the guide's file when its key is a GUIDE_KEYS one"""
     core, guide, pending = [], [], []
@@ -1416,15 +1489,15 @@ def split_text(text: str) -> tuple[str, str]:
     head = ["-- Generated by WoWGold (python -m wowgold.addon export) from public quest data (sources and licences: CREDITS.md).",
             "-- Do not edit; it is overwritten. The levelling guide's part of Goldfang's quest database (Quests.lua).",
             WRITTEN_BY + writer_version(),
-            "local _, ns = ...", _stamp("guide"), f"ns.qdbGuideAt = {at.group(1) if at else 0}",
+            "local _, ns = ...", _stamp("guide", guide_fmt), f"ns.qdbGuideAt = {at.group(1) if at else 0}",
             "ns.qdb = ns.qdb or {}"]
     return "\n".join(core).rstrip("\n") + "\n", "\n".join(head + guide).rstrip("\n") + "\n"
 
 
-def _stamp(kind: str) -> str:
+def _stamp(kind: str, fmt: int | None = None) -> str:
     """the data format and version line (wowgold.dataformat: the addon reads only the formats it knows)"""
     from .dataformat import stamp
-    return stamp(kind).rstrip()
+    return stamp(kind, fmt=fmt).rstrip()
 
 
 WRITTEN_BY = "-- written by Goldfang "   # (+ the version: wowgold.companion's sync_addon writes the data again when it isn't its own)
@@ -1471,23 +1544,39 @@ def class_key(quests: dict) -> set:
     return out
 
 
-def render_parts(db: dict, at: int) -> tuple[str, str]:
+SIDE_RACES = {4294967373: "A", 8589934770: "H"}   # every race of a side (QuestDB.lua's SIDE_RACES; quests format 3)
+
+
+def _races(v, fmt: int | None):
+    return None if v is None else int(v) if fmt in (1, 2) else SIDE_RACES.get(int(v), int(v))
+
+
+def render_parts(db: dict, at: int, fmt: int | None = None) -> tuple[str, str]:
     """(Goldfang's Quests.lua, Goldfang Guide's GuideData.lua): split_text of render's"""
-    return split_text(render(db, at))
+    return split_text(render(db, at, fmt), guide_format(fmt))
 
 
-def render(db: dict, at: int) -> str:
-    """Quests.lua. Positional rows (memory): see the field comments."""
+def guide_format(fmt: int | None) -> int | None:
+    """the guide's format that goes with a quests format (an addon that reads quests 3 reads guide 2: they came together)"""
+    return 1 if fmt in (1, 2) else None
+
+
+def render(db: dict, at: int, fmt: int | None = None) -> str:
+    """Quests.lua. Positional rows (memory): see the field comments. fmt: the quests format (dataformat.write_format: 1
+    for an addon from before 2, its coordinates as text; 2 before a side's races were its letter and the camps packed)"""
+    from . import camps as CM
+    camps = str if fmt in (1, 2) else CM.pack
+    places = _spraw if fmt == 1 else _sppack
     L = ["-- Generated by WoWGold (python -m wowgold.addon export) from public quest data (sources and licences: CREDITS.md).",
          "-- Do not edit; it is overwritten.",
          WRITTEN_BY + writer_version(),
-         "local _, ns = ...", _stamp("quests"), f"ns.qdbAt = {int(at)}", "local Z = {}",
+         "local _, ns = ...", _stamp("quests", fmt), f"ns.qdbAt = {int(at)}", "local Z = {}",
          "ns.qdb = { zones = Z }",
          "-- quests, NPCs, objects, items and drops are packed (Pack.lua: ~24 rows a string, id=row), a row each as below",
          "-- Q[id] = {name, level, required level, zone, start {npcs, objects, items}, finish {...}, objectives {npcs, objects, items},",
          "--          all of these first, next in chain, money, xp, counts {[id] = n}, source item, any one of these first, class mask,",
          "--          gold all in (money + rewards at what they sell for + the loot of its kills), xp all in (with the kills),",
-         "--          races that can take it (bit 2^(race id - 1); empty = any), the quests it rules out (you do one of them),",
+         "--          races that can take it (bit 2^(race id - 1); A, H: a side's; empty = any), the quests it rules out (you do one of them),",
          "--          players it needs (a group or elite quest), about how many minutes it takes (the levelling route),",
          "--          the profession it needs \"skill line:rank\", the world event it belongs to (ns.qdb.events),",
          "--          a timed quest's limit in minutes, 1 for an escort, 1 when its mobs are spread over the zone (as you go),",
@@ -1503,7 +1592,7 @@ def render(db: dict, at: int) -> str:
         Q[qid] = _row(q["name"], n(q["lvl"]), n(q["req"]), n(q["zone"]), _grp(q["start"]), _grp(q["finish"]),
                                      _grp(q["obj"]), _csv(q.get("pre")), n(q.get("next")), n(q.get("money")), n(q.get("xp")),
                                      counts, n(q.get("src")), _csv(q.get("pre1")), n(q.get("cls")), n(q.get("gv")), n(q.get("gx")),
-                                     n(q.get("races")), _csv(q.get("excl")), n(q.get("grp")),
+                                     _races(q.get("races"), fmt), _csv(q.get("excl")), n(q.get("grp")),
                                      _mins(q),
                                      "%d:%d" % tuple(q["skill"]) if q.get("skill") else None,
                                      n(q.get("ev")),
@@ -1518,22 +1607,22 @@ def render(db: dict, at: int) -> str:
                                      n(q.get("craft")),   # (a crafted item it needs: _crafted_needs)
                                      ).rstrip("\t")   # (empty tail: nil; need: I's items)
     # NPCs, objects, items and drops: one TAB-separated string each (QuestDB.lua's row() splits them)
-    L.append("-- N[id] = \"name<TAB>min level<TAB>max level<TAB>zone<TAB>friendly to (H, A, AH)<TAB>spawns zone:x,y,x,y|zone:x,y"
+    L.append("-- N[id] = \"name<TAB>min level<TAB>max level<TAB>zone<TAB>friendly to (H, A, AH)<TAB>spawns zone:x,y,x,y|zone:x,y (or zone!, two characters a coordinate: _sppack)"
              "<TAB>the path it walks, zone:x,y,x,y (in order)<TAB>d downstairs, u upstairs, i inside its zone (a dungeon)\"")
     for nid, n in sorted(db.get("npcs", {}).items()):
         f = n["f"] if isinstance(n.get("f"), str) else None
         N[nid] = _row(n["name"], n["min"] and int(n["min"]), n["max"] and int(n["max"]),
-                      n["zone"] and int(n["zone"]), f, _spraw(n["spawns"]), _spraw(n.get("path")) or None,
+                      n["zone"] and int(n["zone"]), f, places(n["spawns"]), places(n.get("path")) or None,
                       FLOOR_CODE.get(n.get("fl"))).rstrip("\t")
     L.append("-- O[id] = \"name<TAB>zone<TAB>spawns<TAB>d downstairs, u upstairs, i inside its zone (a dungeon)\"")
     for oid, o in sorted(db.get("objects", {}).items()):
         fl = FLOOR_CODE.get(o.get("fl"))   # (only when it has one: the rows of before stay as they were)
-        O[oid] = _row(o["name"], o["zone"] and int(o["zone"]), _spraw(o["spawns"]), *((fl,) if fl else ()))
+        O[oid] = _row(o["name"], o["zone"] and int(o["zone"]), places(o["spawns"]), *((fl,) if fl else ()))
     L.append("-- I[id] = \"name<TAB>dropped by npc,npc<TAB>found in object,object\"")
     for iid, it in sorted(db.get("items", {}).items()):
         I[iid] = _row(it["name"] or "", _csv(it.get("n")), _csv(it.get("o")), _csv(it.get("v")))
     L.append("-- D[item] = \"npc,chance per kill (0-1; -1 unknown),source (0 Classic, 1 yours, 2 unknown),...\": who drops it")
-    for iid, rows in sorted(db.get("drops", {}).items()):
+    for iid, rows in sorted({**db.get("drops", {}), **(db.get("dropsShown") or {})}.items()):
         D[iid] = ",".join(f"{nid},{(round(r, 4) if r >= 0 else -1):g},{src}" for r, nid, src in rows)
     for key, rows in (("quests", Q), ("npcs", N), ("objects", O), ("items", I), ("drops", D)):
         L.append(f"ns.qdb.{key} = " + packed(rows))
@@ -1620,7 +1709,7 @@ def render(db: dict, at: int) -> str:
         f"{f}={{" + ",".join(f"[{int(eid)}]=" + _lua_str(" ".join(steps)) for eid, steps in sorted(es.items()) if steps) + "}"
         for f, es in sorted((db.get("events") or {}).items())) + "}")
     # hostile mobs' camps per area, "x,y,r,min,max,elite,friendly to,name;..." (wowgold.camps; Danger.lua goes round them)
-    L.append("ns.qdb.camps = {" + ",".join(f"[{int(a)}]=" + _lua_str(v) for a, v in sorted((db.get("camps") or {}).items())) + "}")
+    L.append("ns.qdb.camps = {" + ",".join(f"[{int(a)}]=" + _lua_str(camps(v)) for a, v in sorted((db.get("camps") or {}).items())) + "}")
     # what a quest needs that its objectives don't say (wowgold.questnotes): the guide's note under the step
     L.append("ns.qdb.notes = {" + ",".join(f"[{int(q)}]=" + _lua_str(v) for q, v in sorted((db.get("notes") or {}).items())) + "}")
     # a quest whose objective is a place (its trigger: an event, somewhere to find, an escort's end): "area,x,y" (the

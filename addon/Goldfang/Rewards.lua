@@ -6,14 +6,17 @@ local _, ns = ...
 local GREEN, GREY = "|cff5fbf5f", "|cff8d8b85"
 
 -- what a reward is worth to sell: copper, and where ("vendor", "AH"); nil if the game hasn't the item's details yet
-function ns.RewardValue(link)
+function ns.RewardValue(link, count)
 	if not link then return nil end
 	local _, _, _, _, _, _, _, _, _, _, sell, _, _, bind = ns.ItemInfo(link)
 	if sell == nil then return nil end
 	local id = tonumber(link:match("item:(%d+)"))
 	local ah = (bind ~= 1 and id and ns.Price) and ns.Price(id) or nil   -- (1: bound when picked up, no auction)
-	if ah and ah > (sell or 0) then return ah, "AH" end
-	return sell or 0, "vendor"
+	count = (type(count) == "number" and count > 0) and count or 1   -- (a choice can be a stack: 5 potions)
+	local net = ah and math.floor(ah * count * (ns.AH_KEEP or 0.95))   -- (what the AH leaves you)
+	sell = (sell or 0) * count
+	if net and net > sell then return net, "AH" end
+	return sell, "vendor"
 end
 
 -- the quest's choices: { {i, link, value, where, best}, ... }
@@ -22,7 +25,9 @@ function ns.RewardMarks()
 	local out, best = {}, nil
 	for i = 1, n do
 		local link = GetQuestItemLink and GetQuestItemLink("choice", i)
-		local v, where = ns.RewardValue(link)
+		local count
+		if GetQuestItemInfo then count = select(3, GetQuestItemInfo("choice", i)) end
+		local v, where = ns.RewardValue(link, count)
 		out[i] = { i = i, link = link, value = v, where = where }
 		if v and v > 0 and (not best or v > out[best].value) then best = i end
 	end

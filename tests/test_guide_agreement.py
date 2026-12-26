@@ -302,13 +302,14 @@ def test_the_map_line_goes_the_way_around_the_arrow_points_along():
     kind, head, line = arrow_and_line(L, ns)
     ends_at_the_arrow(kind, head, line, "terrain")
     assert line == [(40, 45), (40, 60), (60, 60), (60, 45)]
-    # 60 yards on along it: the arrow 150 yards on, past the bend, on the line the map keeps (and on the one it works out)
+    # 60 yards on along it: the arrow still at the bend, never past it (over the corner is what the way goes round;
+    # 2026-12-24), on the line the map keeps (and on the one it works out)
     L.execute("MOCK.px, MOCK.py = 0.40, 0.51")
     for fresh in (False, True):
         kind, head, line = arrow_and_line(L, ns, fresh=fresh)
         assert kind == "terrain" and line[0] == (40, 51) and line[1] == (40, 60)
         off, piece = _off(head, line)
-        assert off <= NEAR and piece == 2, (head, line)
+        assert off <= NEAR and piece == 1 and head == (40, 60), (head, line)
     # round the last bend, 70 yards short of the step (under Arrow.lua's ROUND_MIN, nothing in the way): the arrow
     # straight at the step, and so is the line
     L.execute("MOCK.px, MOCK.py = 0.60, 0.52")

@@ -81,7 +81,7 @@ def test_today_on_the_guide_leads_with_gold_then_the_step_then_the_goal_and_fold
 def test_the_goal_line_says_how_short_it_will_be_at_your_pace():
     L, ns = boot()
     g = ns.data["plan"]["advice"]["Tarn Ember"]["goal"]
-    g["short"], g["topupHours"] = 120000, 2.5
+    g["short"], g["topupHours"], g["projected"] = 120000, 2.5, g["target"] - 120000
     rows = today(L)
     assert rows[1]["label"] == "12g 00s short at your pace"                       # (the goal's bar)
     assert "~2.5 h of farming covers it" in rows[0]["tiles"][3]["tip"]

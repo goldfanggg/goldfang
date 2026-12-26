@@ -38,8 +38,10 @@ def _failed_lines(notes: str) -> list[str]:
     return [ln.strip() for ln in (notes or "").splitlines() if "FAILED" in ln and "will retry" not in ln]
 
 
-def problems(db: Path, now: int | None = None) -> list[dict]:
-    """[{key, title, text}] (empty when all is well)."""
+def problems(db: Path, now: int | None = None, own_prices: bool = True) -> list[dict]:
+    """[{key, title, text}] (empty when all is well). own_prices: this PC asks Blizzard for prices itself; without that
+    (most players: the price feed) it never has a snapshot, and that isn't a problem (2026-12-22, the product review: "No
+    new auction prices for a while", then "back to normal", over and over)"""
     now = int(now or time.time())
     if not db.is_file():
         return [{"key": "nodb", "title": "WoWGold: no database", "text": f"{db} is missing."}]
@@ -60,7 +62,7 @@ def problems(db: Path, now: int | None = None) -> list[dict]:
     if len(runs) >= FAIL_RUNS and all(_failed_lines(n) or s != "ok" for _, s, n in runs):
         first = (_failed_lines(runs[0][2]) or [runs[0][1]])[0]
         out.append({"key": "failing:" + first[:40], "title": f"WoWGold: {FAIL_RUNS} runs failing", "text": first[:200]})
-    if snap is None or now - int(snap) > STALE_H * 3600:
+    if (snap is not None or own_prices) and (snap is None or now - int(snap) > STALE_H * 3600):
         since = f"since {_fmt(int(snap))}" if snap else "yet"
         out.append({"key": "noah", "title": "WoWGold: no new AH data",
                     "text": f"No auction snapshot {since}. Battle.net API down, or the credentials need renewing."})

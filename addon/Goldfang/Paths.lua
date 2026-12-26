@@ -291,8 +291,9 @@ local function sampleNow()
 	-- (2026-11-22, reviewing the learning) a jump down a cliff isn't a way back up it (the stretches have no direction):
 	-- nothing is learned while you're falling, and where you land doesn't join where you jumped from. And on a boat, a
 	-- zeppelin or a lift you aren't moving yourself but your position is: not walking either. Both start afresh.
-	local falling = IsFalling and IsFalling("player")
+	local falling = known(IsFalling and IsFalling("player"))
 	local st = still()
+	if st == nil and GetUnitSpeed and prev and prev.map == map then st = prev.still end   -- (the game hides your speed at times: what it last said)
 	local moved = prev and prev.map == map and math.max(math.abs(x - prev.x), math.abs(y - prev.y)) or 0
 	local carried = st and (moved >= 1 / GRID or (prev and prev.still and moved >= 0.1 / GRID))
 	prev = { map = map, x = x, y = y, still = st }
@@ -900,8 +901,12 @@ function ns.PathVia(t)
 		-- "shouldn't the pathing just avoid those areas rather than have me walk through them?")
 		if not youIn and ns.DangerVia then
 			local hx, hy = via and via.x or t.x, via and via.y or t.y
-			local d = ns.DangerVia(map, px, py, hx, hy)
-			if d then via = { map = map, x = d.x, y = d.y, kind = "danger", camp = d.camp } end
+			-- (with a walking map its search goes round them, over ground you can walk: Arrow.lua's ns.WayTerrain. A route
+			-- you've walked before that goes through one gives way to it)
+			local mapped = ns.WayTerrain and ns.WalkHasMap and ns.WalkHasMap((ns.PlayerWorld())) and not (via and via.kind == "door")
+			local d = (via or not mapped) and ns.DangerVia(map, px, py, hx, hy)
+			if d and mapped then via = nil
+			elseif d then via = { map = map, x = d.x, y = d.y, kind = "danger", camp = d.camp } end
 		end
 	end
 	if searching then return via end   -- (not kept: asked again till the search is done)

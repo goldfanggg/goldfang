@@ -62,3 +62,14 @@ def test_a_new_player_is_welcomed_once_and_details_waits_to_be_opened():
     n = len(chat)
     L.execute("MOCK.fire('PLAYER_LOGIN')")                                    # the next login: no welcome again
     assert not any("welcome!" in m for m in list(L.execute("return MOCK.chat").values())[n:])
+
+
+def test_a_paladins_suggested_goal_asks_for_no_mount_gold():
+    L, ns = load_addon(None, setup="UnitClass = function() return 'Paladin', 'PALADIN', 2 end\nMOCK.level = 20")
+    L.execute("MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')")
+    pick = next(d for d in ns.SetupItems(ns.PlayerName()).values() if (d.title or "").startswith("Pick a goal"))
+    assert "only need gold for class training" in pick.sub
+    pick.onClick(pick)
+    assert ns.MyGoal().gold == 0 and ns.MyGoal().level == 40
+    rows = [line(d) for d in tab(L, "plan")]
+    assert any("only need gold for class training" in r for r in rows) and not any("100g" in r for r in rows)

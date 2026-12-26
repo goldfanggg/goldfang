@@ -28,7 +28,13 @@ from . import questie as Q
 WINDOW = (-1, 4)          # sections from 1 level under you to 4 over
 LIMIT = 8
 ZONE_BAND = 4             # quest-data zones: quests within this many levels of each other
+ELITE = {1, 2, 3}         # classic_npc's ranks: elite, rare elite, world boss
 BATTLEGROUNDS = {"Arathi Basin", "Warsong Gulch", "Alterac Valley"}
+
+
+# a stop worth less than this much of a level counts as this much: three hand-ins were "363g a level", first of every zone
+# (2026-12-23, the advice review)
+LEAST_LEVELS = 0.25
 
 
 def guide_sections(addons: str | None, wtf: Path | None, work: Path) -> tuple[list, list]:
@@ -62,11 +68,15 @@ class Valuer:
         return float(self.values.get(iid) or self.vendor.get(iid, 0))
 
     def kill(self, npc: int) -> tuple[float, float]:
-        """(gold, xp) a kill of this mob brings: coin + loot (Classic rates), and even-level XP."""
+        """(gold, xp) a kill of this mob brings: coin + loot (Classic rates), and even-level XP. An elite's or a boss's
+        loot is its group's, so it doesn't count (2026-12-22, the advice review: Azuregos's put Azshara at 806g a level),
+        nor does what an elemental's listed to drop (mobfarm.guess_ok)."""
         if npc not in self._ev:
-            row = self.con.execute("SELECT min, max, coin FROM classic_npc WHERE npc=?", (npc,)).fetchone()
+            row = self.con.execute("SELECT min, max, coin, rank, ctype FROM classic_npc WHERE npc=?", (npc,)).fetchone()
             lvl = ((row[0] + row[1]) / 2) if row else 0
-            gold = (row[2] or 0) + sum(r * self.values.get(i, 0.0) for i, r in C.rates(self.con, npc).items()) if row else 0.0
+            from .mobfarm import guess_ok
+            own = row and row[3] not in ELITE and guess_ok(row[4], row[2])
+            gold = (row[2] or 0) + sum(r * self.values.get(i, 0.0) for i, r in C.rates(self.con, npc).items()) if own else 0.0
             self._ev[npc] = (gold, 45 + 5 * lvl if lvl else 0)
         return self._ev[npc]
 
@@ -84,31 +94,41 @@ class Valuer:
             sh = (CURRENT.get("quests") or {}).get(str(q))
             if sh:
                 money, xp = sh[0], sh[1] or xp
+        boss = False   # (a world boss's or a raid's: not a quest you level with)
         reward = max((self.item(i) * n for i, n in json.loads(choice)), default=0.0) + sum(self.item(i) * n for i, n in json.loads(fixed))
         kg = kx = nk = 0.0
         for npc, n in json.loads(kills):
             if npc > 0:
+                boss = boss or self.is_boss(npc)
                 g, x = self.kill(npc)
                 kg, kx, nk = kg + g * n, kx + x * n, nk + n
         for iid, n in json.loads(items):
-            src = self.con.execute("SELECT npc, chance FROM classic_quest_drops WHERE item=? ORDER BY chance DESC LIMIT 1", (iid,)).fetchone()
+            # (several of an item: from a mob there's more than one of, not a rare that happens to drop it as often: 2026-12-23,
+            # the advice review, "Twisted Evils, 16g 50s" was one rare centaur's loot nineteen times over)
+            src = self.con.execute("SELECT d.npc, d.chance FROM classic_quest_drops d LEFT JOIN classic_npc n ON n.npc = d.npc WHERE d.item=? "
+                                   "ORDER BY (? > 1 AND COALESCE(n.rank, 0) > 1), d.chance DESC, d.npc LIMIT 1", (iid, n)).fetchone()
             if src and src[1] > 0:
+                boss = boss or self.is_boss(src[0])
                 k = n / (src[1] / 100)
                 g, x = self.kill(src[0])
                 kg, kx, nk = kg + g * k, kx + x * k, nk + k
         return {"quest": q, "title": title, "level": level, "zone": zone, "money": money or 0, "reward": reward,
-                "kills": nk, "killGold": kg, "xp": (xp or 0) + kx, "gold": (money or 0) + reward + kg, "own": bool(mine)}
+                "kills": nk, "killGold": kg, "xp": (xp or 0) + kx, "gold": (money or 0) + reward + kg, "own": bool(mine), "boss": boss}
+
+    def is_boss(self, npc: int) -> bool:
+        row = self.con.execute("SELECT rank FROM classic_npc WHERE npc=?", (npc,)).fetchone()
+        return bool(row) and row[0] == 3
 
 
 def _section(v: Valuer, sec: dict, quests: list, xp_level) -> dict | None:
-    rows = [r for r in (v.quest(q) for q in quests) if r and r["xp"] > 0]
+    rows = [r for r in (v.quest(q) for q in quests) if r and r["xp"] > 0 and not r["boss"]]
     if len(rows) < 3:
         return None
     gold, xp = sum(r["gold"] for r in rows), sum(r["xp"] for r in rows)
     mid = (sec["lo"] + sec["hi"]) // 2
     levels = xp / max(xp_level(mid), 1)
     return {"source": sec["source"], "name": sec["name"], "lo": sec["lo"], "hi": sec["hi"], "quests": len(rows),
-            "gold": int(gold), "xp": int(xp), "perLevel": int(gold / levels) if levels > 0 else None,
+            "gold": int(gold), "xp": int(xp), "perLevel": int(gold / max(levels, LEAST_LEVELS)) if levels > 0 else None,
             "questGold": int(sum(r["money"] for r in rows)), "rewardGold": int(sum(r["reward"] for r in rows)),
             "killGold": int(sum(r["killGold"] for r in rows)), "kills": int(sum(r["kills"] for r in rows)),
             "own": sum(1 for r in rows if r["own"])}
@@ -163,15 +183,20 @@ def sections(con, addons: str | None, wtf: Path | None, work: Path, level: int, 
     f = character_faction(con, char) or ""
     mask = {"H": HORDE_RACES | SKYBORNE["H"], "A": ALLIANCE_RACES | SKYBORNE["A"]}.get(f, HORDE_RACES | ALLIANCE_RACES | SKYBORNE["H"] | SKYBORNE["A"])
     horde = [(q, lv, zones.get(z)) for q, lv, z, races in con.execute(   # your faction's quests (both if unknown)
-        "SELECT quest, level, zone, races FROM classic_quests WHERE level > 0 AND zone > 0")
+        "SELECT quest, level, zone, races FROM classic_quests WHERE level > 0 AND zone > 0 AND (COALESCE(min, 0) < 60 OR ? >= 60)",
+        (level,))   # (one that opens at 60 doesn't get anyone there)
         if not races or races & mask]
+    # (a guide's section most of whose quests are the other side's isn't yours: "Undead Starter" to a gnome. 2026-12-23)
+    ours = {q for q, _, _ in horde}
     for s in zy:
-        if s["hi"] >= lo and s["lo"] <= hi:
-            r = _section(v, s, s["quests"], xp_level)
+        if s["hi"] >= lo and s["lo"] <= hi and sum(q in ours for q in s["quests"]) >= 0.8 * len(s["quests"]):
+            r = _section(v, s, [q for q in s["quests"] if q in ours], xp_level)
             if r:
                 out.append(r)
+    from .gamedata import HOME
+    away = HOME.get({"H": "A", "A": "H"}.get(f, ""), set())
     for s in rxp:
-        if s["hi"] >= lo and s["lo"] <= hi:
+        if s["hi"] >= lo and s["lo"] <= hi and not (s["zones"] and all(z in away for z in s["zones"])):
             qs = [q for q, lv, zn in horde if s["lo"] - 1 <= lv <= s["hi"] + 2 and any(_zone_match(z, zn) for z in s["zones"])]
             r = _section(v, s, qs, xp_level)
             if r:
@@ -189,9 +214,12 @@ def sections(con, addons: str | None, wtf: Path | None, work: Path, level: int, 
     for q, lv, zn in horde:
         if zn and zn not in INSTANCES and zn not in BATTLEGROUNDS and q not in done and not theirs(lv, zn):   # what's left for you
             r = v.quest(q)
-            if r and r["xp"] > 0:
+            if r and r["xp"] > 0 and not r["boss"]:
                 rows.append((q, lv, zn, r["gold"], r["xp"]))
-    legs = build_legs(rows, xp_level)
+    # (a capital is where quests are handed out, not where you level; the other side's lands have its guards and its quest
+    # givers. 2026-12-22, the advice review: an Undead paladin's "Best now" was Westfall, an Undead priest's Thunder Bluff)
+    from .journey import CAPITAL
+    legs = build_legs(rows, xp_level, skip_zones=CAPITAL["H"] | CAPITAL["A"] | HOME.get({"H": "A", "A": "H"}.get(f, ""), set()))
     for g in legs:
         if g["hi"] >= lo and g["lo"] <= hi:   # valued as the guide sections are (quest, reward and kill gold apart)
             r = _section(v, {"source": "Goldfang", "name": g["zone"], "lo": g["lo"], "hi": g["hi"]}, g["quests"], xp_level)
@@ -249,7 +277,7 @@ def build_legs(rows, xp_level, band: int = ZONE_BAND, skip_zones: set | None = N
                     lo, hi = cur[0][0], cur[-1][0]
                     levels = xp / max(xp_level((lo + hi) // 2), 1)
                     legs.append({"zone": zone, "lo": lo, "hi": hi, "quests": [r[1] for r in cur], "gold": int(gold),
-                                 "xp": int(xp), "perLevel": int(gold / levels) if levels > 0 else 0})
+                                 "xp": int(xp), "perLevel": int(gold / max(levels, LEAST_LEVELS)) if levels > 0 else 0})
                 cur = []
             if row is not None:
                 cur.append(row)
@@ -282,19 +310,19 @@ def plan_route(legs: list, from_level: float, to_level: int, xp_level) -> list:
     return out
 
 
-def best_rate(result: dict, level: int, goal: int) -> tuple[float, float] | None:
-    """(gold per XP, share of the XP to goal covered) over the best sections from `level` to `goal`, one per level band."""
+def usual_rate(result: dict, level: int, goal: int) -> tuple[float, float] | None:
+    """(gold per XP, share of the levels to goal covered) from `level` to `goal`: at each level, what the sections open then
+    pay on the whole. (2026-12-22, the advice review: it took the best-paying section at every level, as nobody plays: a
+    level 32 was promised 99g in 29 hours beside 84s an hour of their own)"""
     secs = [s for s in result.get("sections", []) if s["hi"] >= level and s["lo"] <= goal and s.get("perLevel")]
     if not secs:
         return None
-    gold = xp = 0.0
-    covered = set()
-    for s in sorted(secs, key=lambda s: -(s["gold"] / max(s["xp"], 1))):
-        band = set(range(max(s["lo"], level), min(s["hi"], goal) + 1))
-        if band - covered:
-            covered |= band
-            gold, xp = gold + s["gold"], xp + s["xp"]
-    return (gold / xp if xp else 0.0), len(covered) / max(1, goal - level + 1)
+    per = []
+    for lv in range(level, goal + 1):
+        here = [s for s in secs if s["lo"] <= lv <= s["hi"]]
+        if here:
+            per.append(sum(s["gold"] for s in here) / max(sum(s["xp"] for s in here), 1))
+    return (sum(per) / len(per) if per else 0.0), len(per) / max(1, goal - level + 1)
 
 
 CAL_MIN_HOURS = 1.0     # a zone counts toward the calibration after this many hours out in the world there

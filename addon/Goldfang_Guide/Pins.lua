@@ -33,6 +33,9 @@ local function add(out, kind, x, title, sub, zoneHint)
 	end
 end
 
+-- who or what gives a quest or takes it: its first NPC, else its first object (a wanted poster, a grave)
+local function whoOf(s) return s and ((s[1] and s[1][1] and ns.QNpc(s[1][1])) or (s[2] and s[2][1] and ns.QObject(s[2][1]))) or nil end
+
 -- every pin to draw, from your quest log and what you can pick up here
 function ns.BuildPins()
 	local out = {}
@@ -41,13 +44,14 @@ function ns.BuildPins()
 		local q = ns.Quest(e.id)
 		local from = #out
 		if q then
-			if e.complete then
-				local n = q.finish and q.finish[1] and q.finish[1][1] and ns.QNpc(q.finish[1][1])
+			-- (a delivery too: nothing to do, so the game never calls it complete. 2026-12-22, a review)
+			if e.complete or (ns.ReadyToHandIn and ns.ReadyToHandIn(e)) then
+				local n = whoOf(q.finish)
 				add(out, "turnin", n, e.title, "Hand in to " .. (n and n.name or "?"))
 			else
 				-- (each open objective's mob or item by place in the log or by name, ns.ObjectiveTargets: a German log's
 				-- names are never the data's, and a quest with one objective done lost every pin; 2026-11-30)
-				local open, openKeys = {}, {}
+				local open, openKeys, doneKeys = {}, {}, {}
 				local tg = ns.ObjectiveTargets and ns.ObjectiveTargets(q, e.objectives) or {}
 				-- (an open objective it can't tell on a client not in English: every pin of the quest, never too few)
 				local unknown, english = false, ns.EnglishClient()
@@ -55,7 +59,7 @@ function ns.BuildPins()
 					if not o.done then
 						open[#open + 1] = o.text or ""
 						if tg[i] then openKeys[tg[i].key] = true elseif not english then unknown = true end
-					end
+					elseif tg[i] then doneKeys[tg[i].key] = true end
 				end
 				local function wanted(key, name)
 					if #open == 0 then return false end
@@ -69,7 +73,7 @@ function ns.BuildPins()
 				end
 				for _, oid in ipairs(q.obj and q.obj[2] or {}) do
 					local o = ns.QObject(oid)
-					if o then add(out, "obj", o, e.title, o.name) end
+					if o and not doneKeys["o" .. oid] then add(out, "obj", o, e.title, o.name) end
 				end
 				for _, iid in ipairs(q.obj and q.obj[3] or {}) do
 					local it = ns.QItem(iid)
@@ -93,7 +97,7 @@ function ns.BuildPins()
 	local zone = ns.CurrentZone() or ""
 	local here = ns.AvailableQuests and ns.AvailableQuests(UnitLevel("player") or 1, zone) or {}
 	for _, q in ipairs(here) do
-		local n = q.start and q.start[1] and q.start[1][1] and ns.QNpc(q.start[1][1])
+		local n = whoOf(q.start)
 		if n then add(out, "avail", n, q.name, "From " .. n.name .. string.format(" (level %s)", q.lvl or "?")) end
 	end
 	return out
@@ -230,10 +234,12 @@ end
 -- path, shouldn't these lines follow that path?"): where you haven't walked it (Paths.lua's learned way), the walking
 -- map's (Walk.lua: WoW Forever's own terrain) when the walk is WALK_OVER times the straight line or more, as the arrow's
 -- (Arrow.lua's ROUND_OVER). Worked out a frame at a time, one leg after another (the line straight till it's done, then
--- drawn again); kept by the leg's ends' 50-yard squares. The line, or nil (straight), and true while it's being worked out
+-- drawn again); kept by the leg's ends. The line, or nil (straight), and true while it's being worked out
 -- (and when the straight line can't be walked, a ridge or a cliff across it, however little longer the way round is:
 -- Walk.lua's WalkLineOpen, 2026-12-05; WALK_MAX was 3,000, the Barrens to Sun Rock drawn straight over the hills)
-local WALK_OVER, WALK_MIN, WALK_MAX, WALK_CELL, WALK_KEEP = 1.25, 120, 6000, 50, 64
+-- (kept by its ends' WALK_CELL-yard squares: 50 before 2026-12-24, and in a city two people in one square, a wall between
+-- them, had one line for both, as the arrow did)
+local WALK_OVER, WALK_MIN, WALK_MAX, WALK_CELL, WALK_KEEP = 1.25, 120, 6000, 10, 64
 local walkLegs, walkN, walkStale = {}, 0, false
 local function walkLeg(mapID, a, b)
 	if not (ns.WalkPath and ns.WalkLater and ns.WalkBusy and ns.WorldOf and ns.MapPosOfWorld) then return nil end
@@ -241,16 +247,20 @@ local function walkLeg(mapID, a, b)
 	local cb, bn, bw = ns.WorldOf(mapID, b.x / 100, b.y / 100)
 	if not (ca and cb) or ca ~= cb then return nil end
 	local straight = math.sqrt((an - bn) ^ 2 + (aw - bw) ^ 2)
-	if straight < WALK_MIN or straight > WALK_MAX then return nil end
+	local camp = ns.CampAcross and ns.CampAcross(ca, an, aw, bn, bw, mapID) or nil
+	if straight < WALK_MIN and not camp or straight > WALK_MAX then return nil end
 	local f = math.floor
-	local key = string.format("%d:%d:%d:%d:%d", ca, f(an / WALK_CELL), f(aw / WALK_CELL), f(bn / WALK_CELL), f(bw / WALK_CELL))
+	local key = string.format("%d:%d:%d:%d:%d:%d", ca, f(an / WALK_CELL), f(aw / WALK_CELL), f(bn / WALK_CELL), f(bw / WALK_CELL),
+		UnitLevel and UnitLevel("player") or 0)   -- (the camps well over you: by your level)
 	local c = walkLegs[key]
 	if c == nil then
 		if not ns.WalkBusy("map") then
-			ns.WalkLater("map", function() return ns.WalkPath(ca, an, aw, bn, bw, true) end, function(path, len)
+			ns.WalkLater("map", function()
+				return ns.WalkPath(ca, an, aw, bn, bw, true, ns.CampsOnWay and ns.CampsOnWay(ca, an, aw, bn, bw, mapID) or nil)
+			end, function(path, len)
 				if walkN >= WALK_KEEP then walkLegs, walkN = {}, 0 end
 				walkN = walkN + 1
-				local blocked = path and ns.WalkLineOpen and ns.WalkLineOpen(ca, an, aw, bn, bw) == false
+				local blocked = camp or path and ns.WalkLineOpen and ns.WalkLineOpen(ca, an, aw, bn, bw) == false
 				walkLegs[key] = (path and len and (len >= straight * WALK_OVER or blocked)) and path or false
 				walkStale = true   -- (drawn again with it: the ticker below)
 			end)
@@ -317,8 +327,9 @@ local function wayLeg(mapID, a, b, ain)
 	line = line or { { x = a.x, y = a.y }, b }
 	if searching then return line, true end
 	if #line > 2 or ain or b.inside then return line, false end
-	local round = roundCamps(mapID, line[1], b)
-	if round then return round, false end
+	local cont = ns.WorldOf and ns.WorldOf(mapID, a.x / 100, a.y / 100)
+	local round = not (cont and ns.WalkHasMap and ns.WalkHasMap(cont)) and roundCamps(mapID, line[1], b)
+	if round then return round, false end   -- (with a walking map, its search goes round the camps: walkLeg)
 	local walk, pending = walkLeg(mapID, a, b)
 	return walk or line, pending
 end
@@ -343,7 +354,7 @@ end
 local function terrainLine(mapID, c, you, p)
 	local _, pn, pw = ns.PlayerWorld()
 	local path = c.path
-	local bk = ns.WalkNearestPiece and ns.WalkNearestPiece(path, pn, pw) or 1
+	local bk = ns.WayPiece and ns.WayPiece(c, pn, pw) or 1
 	local out = { you }
 	for i = bk + 1, #path - 1 do   -- (every bend, as walkLeg's)
 		local x, y = ns.MapPosOfWorld(mapID, c.cont, path[i][1], path[i][2], 0.5)
@@ -368,13 +379,14 @@ end
 -- so it drew a straight line while the arrow went the way around, and a learned route through a camp the arrow went
 -- round. Now: the arrow's door, learned route, camp or way around, and on from there to the step by the later legs'
 -- rules (keptLeg); straight where the arrow goes straight
+-- (returns the line; true while it's being worked out; and true when it's the arrow's walk round)
 local function arrowLeg(mapID, yx, yy, p)
 	local you = { x = yx, y = yy }
 	local via, aimAt = ns.WayFromYou(p.where)
 	local kind = via and via.kind
-	if kind == "terrain" then
+	if kind and via.world then   -- (the walking map's: round a cliff, or a camp)
 		local c = ns.WayTerrain and ns.WayTerrain(aimAt)
-		if c then return terrainLine(mapID, c, you, p), false end
+		if c then return terrainLine(mapID, c, you, p), false, true end
 	elseif kind == "route" and ns.PathLine and (via.map == mapID) then
 		local line, _, searching = ns.PathLine(mapID, yx, yy, p.x, p.y, ns.WayFound)
 		return line, searching == true
@@ -400,7 +412,7 @@ local function arrowLeg(mapID, yx, yy, p)
 	if ns.WayTerrain and aimAt then
 		local c, wait = ns.WayTerrain(aimAt)
 		-- (found since the arrow looked, a moment ago: its way, as the arrow's next look will have it)
-		if c and aimAt == p.where then return terrainLine(mapID, c, you, p), false end
+		if c and aimAt == p.where then return terrainLine(mapID, c, you, p), false, true end
 		pending = wait == true
 	end
 	return out, pending
@@ -418,7 +430,7 @@ local function fromYou(mapID, yx, yy, p)
 	if round then return round, false end
 	local c, pending = nil, false
 	if p.where and ns.WayTerrain and ns.MapPosOfWorld then c, pending = ns.WayTerrain(p.where) end
-	if c then return terrainLine(mapID, c, line[1], p), false end
+	if c then return terrainLine(mapID, c, line[1], p), false, true end
 	return line, pending
 end
 
@@ -476,32 +488,38 @@ function ns.GuideWay(mapID, onlyFirst)
 		end
 		local moved = same and math.sqrt(((yx - old.yx) / 100 * size.w) ^ 2 + ((yy - old.yy) / 100 * size.h) ^ 2)
 		local line
-		local waiting = old and old.pending and (old.found ~= found or now - old.at >= WAY_WAIT)
+		-- (or it's the arrow's walk, and the arrow has a new one)
+		local waiting = old and ((old.pending or old.walk) and old.found ~= found or old.pending and now - old.at >= WAY_WAIT)
 		-- (still on it, however far you've come along it: kept, from where you are, the part behind you dropped. It was
 		-- worked out again every WAY_MOVE yards, a learned-route search from each square you walked through, while you
 		-- were on the line it had drawn: 2026-12-15, the owner on the speed check, "wouldn't that fix reduce the amount of
 		-- things happening if they all read from the same source rather than calculating multiple times?")
+		-- (on the line as it was worked out, old.way: against the one drawn, whose first point is moved to you as you go,
+		-- you were on it wherever you went. 2026-12-24 in game, the owner swimming up Desolace's coast, "routing sucks
+		-- here": 2,683 yards drawn by way of Shadowprey, where the line began, and the arrow at 610)
 		local off, bk = math.huge, nil
-		if moved and moved >= WAY_MOVE and not waiting and old.line and #old.line >= 2 then
-			off, bk = offLine(old.line, yx, yy, size)
+		if moved and moved >= WAY_MOVE and not waiting and old.way and #old.way >= 2 then
+			off, bk = offLine(old.way, yx, yy, size)
 		end
 		if moved and moved < WAY_MOVE and not waiting then
 			line = old.line
 			line[1].x, line[1].y = yx, yy   -- (from where you are now)
 		elseif off <= WAY_ON then
 			line = { { x = yx, y = yy } }
-			for k = bk + 1, #old.line do line[#line + 1] = old.line[k] end
+			for k = bk + 1, #old.way do line[#line + 1] = old.way[k] end
 			old.line, old.yx, old.yy = line, yx, yy
 		else
 			local was = found
-			local pending
-			line, pending = fromYou(mapID, yx, yy, pts[1])
+			local pending, walk
+			line, pending, walk = fromYou(mapID, yx, yy, pts[1])
+			local worked = { { x = yx, y = yy } }
+			for k = 2, #line do worked[k] = line[k] end
 			if not old then   -- (2 maps at most: the world map's and the minimap's; 2026-12-05, the review: it kept 1)
 				local n = 0
 				for _ in pairs(yourLeg) do n = n + 1 end
 				if n >= 2 then for m in pairs(yourLeg) do if m ~= mapID then yourLeg[m] = nil end end end
 			end
-			yourLeg[mapID] = { line = line, yx = yx, yy = yy, first = first, at = now, pending = pending, found = was,
+			yourLeg[mapID] = { line = line, way = worked, walk = walk, yx = yx, yy = yy, first = first, at = now, pending = pending, found = was,
 				tx = pts[1].x, ty = pts[1].y, n = pts[1].n }
 		end
 		way.fromYou = line
@@ -539,10 +557,20 @@ end
 ns.GuideLineHost = lineHost   -- (tests)
 
 local DASH_PX, DASH_ON, DASH_MAX = 16, 0.55, 40
+-- each line's ends and look as last set, so a redraw sets only what's new: the map open, the way is drawn again each
+-- second as you walk, and only its first line moves with you (2026-12-23, the speed check)
+local lineX, lineY, lineX2, lineY2, lineLook, lineHost_ = {}, {}, {}, {}, {}, nil
+-- (and the legs past the first, drawn before it so they keep their places among the lines: one that's the same as last
+-- time, all before it being so too, is left as it is, not gone through piece by piece)
+local areasOf, areasVer, areasKept = nil, nil, {}
+local legsDrawn, legsW, legsH, legsScale = {}, nil, nil, nil
 local function drawGuide(canvas, mapID, w, h, scale)
 	local nl, nm, ns_ = 0, 0, 0
 	local segAt
 	local host = lineHost(canvas)
+	if host ~= lineHost_ then lineLook, lineHost_, legsDrawn = {}, host, {} end
+	if w ~= legsW or h ~= legsH or scale ~= legsScale then legsDrawn, legsW, legsH, legsScale = {}, w, h, scale end
+	local legsN, most = 0, MAX_SEGMENTS
 	if ns.db.settings.routeLines ~= false and mapID then
 		-- the way (ns.GuideWay, as the minimap and the arrow): from you, if you're on this map (or in a city on it)
 		local way = ns.GuideWay(mapID)
@@ -551,7 +579,7 @@ local function drawGuide(canvas, mapID, w, h, scale)
 			return segAt(a.x, a.y, b.x, b.y, alpha, walk)
 		end
 		segAt = function(ax, ay, bx, by, alpha, walk)
-			if nl >= MAX_SEGMENTS then return end
+			if nl >= most then return end
 			nl = nl + 1
 			local ln, un = lines[nl], unders[nl]
 			if not ln then
@@ -562,18 +590,27 @@ local function drawGuide(canvas, mapID, w, h, scale)
 				lines[nl], unders[nl] = ln, un
 			end
 			local t = (walk and 2 or 3) * scale
-			ln:SetThickness(t)
-			un:SetThickness(t + 3 * scale)
-			if walk then ln:SetColorTexture(0.45, 0.8, 1, alpha) else ln:SetColorTexture(1, 0.82, 0, alpha) end
-			un:SetColorTexture(0.05, 0.03, 0.01, 0.75 * alpha)
-			for _, l in ipairs({ ln, un }) do
+			local x1, y1, x2, y2 = ax / 100 * w, -ay / 100 * h, bx / 100 * w, -by / 100 * h
+			local look = (walk and -1 or 1) * (t * 100 + alpha)
+			if lineLook[nl] ~= look then
+				lineLook[nl], lineX[nl] = look, nil
+				ln:SetThickness(t)
+				un:SetThickness(t + 3 * scale)
+				if walk then ln:SetColorTexture(0.45, 0.8, 1, alpha) else ln:SetColorTexture(1, 0.82, 0, alpha) end
+				un:SetColorTexture(0.05, 0.03, 0.01, 0.75 * alpha)
+			end
+			if lineX[nl] ~= x1 or lineY[nl] ~= y1 or lineX2[nl] ~= x2 or lineY2[nl] ~= y2 then
+				lineX[nl], lineY[nl], lineX2[nl], lineY2[nl] = x1, y1, x2, y2
 				-- (anchored to the lines' own frame, their parent, which covers the canvas: anchored to the canvas, a
 				-- line of another frame's, the big map showed none; 2026-12-07 in game, 0.29.44: "lines dont show on
 				-- big map", the minimap's, anchored to their parent, fine)
-				l:SetStartPoint("TOPLEFT", host, ax / 100 * w, -ay / 100 * h)
-				l:SetEndPoint("TOPLEFT", host, bx / 100 * w, -by / 100 * h)
-				l:Show()
+				ln:SetStartPoint("TOPLEFT", host, x1, y1)
+				ln:SetEndPoint("TOPLEFT", host, x2, y2)
+				un:SetStartPoint("TOPLEFT", host, x1, y1)
+				un:SetEndPoint("TOPLEFT", host, x2, y2)
 			end
+			ln:Show()
+			un:Show()
 		end
 		-- a flight's or a boat's leg, dashed (2026-12-16, the guide review's stage 5, flights on the map): dashes about
 		-- DASH_PX apart, DASH_ON of each lit, the first at where you board and the last at where it lands; DASH_MAX at
@@ -594,16 +631,32 @@ local function drawGuide(canvas, mapID, w, h, scale)
 		-- (each leg as ns.GuideWay works it out: the learned way, the ways in and out of buildings, round camps well over
 		-- you, else on foot by the walking map; 2026-11-22, the owner: "yes draw the learned path on the map too")
 		local fromYou = way.fromYou ~= nil
-		for leg, p in ipairs(pts) do
-			local line = fromYou and way[leg] or (leg > 1 and way[leg - 1]) or nil
-			if line and host then
-				local alpha = leg == 1 and 0.9 or 0.55
-				if line.dashed then
-					dashes(line[1], line[2], alpha)
-				else
-					for i = 2, #line do seg(line[i - 1], line[i], alpha) end
+		local function drawLeg(line, alpha)
+			if line.dashed then return dashes(line[1], line[2], alpha) end
+			for i = 2, #line do seg(line[i - 1], line[i], alpha) end
+		end
+		if host then
+			local yours = fromYou and way[1] or nil
+			most = math.max(0, MAX_SEGMENTS - (yours and not yours.dashed and #yours - 1 or yours and DASH_MAX or 0))
+			local same = true
+			for leg = 2, #pts do
+				local line = fromYou and way[leg] or way[leg - 1]
+				if line and #line > 1 then
+					legsN = legsN + 1
+					same = same and legsDrawn[legsN] == line
+					if same then
+						nl = nl + #line - 1
+					else
+						local before = nl
+						drawLeg(line, 0.55)
+						legsDrawn[legsN] = not line.dashed and nl - before == #line - 1 and line or false
+					end
 				end
 			end
+			most = MAX_SEGMENTS
+			if yours then drawLeg(yours, 0.9) end
+		end
+		for _, p in ipairs(pts) do
 			-- (off the map: its line heads there, no mark out past the edge; nor where a flight, a boat, a hearth or a
 			-- teleport lands: it's no step of its own)
 			if not p.off and not p.land then
@@ -614,6 +667,7 @@ local function drawGuide(canvas, mapID, w, h, scale)
 					m.tex = m:CreateTexture(nil, "OVERLAY")
 					m.tex:SetAllPoints()
 					m.tex:SetTexture(SHADE)
+					m.tex:SetVertexColor(0.15, 0.12, 0.05, 0.85)
 					m.text = m:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
 					m.text:SetPoint("CENTER")
 					m:EnableMouse(true)
@@ -626,13 +680,16 @@ local function drawGuide(canvas, mapID, w, h, scale)
 					m:SetScript("OnLeave", function() GameTooltip:Hide() end)
 					marks[nm] = m
 				end
+				if m.n ~= p.n then m.text:SetText("|cffffd200" .. p.n .. "|r") end
 				m.n, m.title = p.n, p.title
-				m.tex:SetVertexColor(0.15, 0.12, 0.05, 0.85)
-				m.text:SetText("|cffffd200" .. p.n .. "|r")
-				m:SetSize(18 * scale, 18 * scale)
+				local x, y = p.x / 100 * w, -p.y / 100 * h
+				if m.x ~= x or m.y ~= y or m.scale ~= scale or m.canvas ~= canvas then
+					m.x, m.y, m.scale, m.canvas = x, y, scale, canvas
+					m:SetSize(18 * scale, 18 * scale)
+					m:ClearAllPoints()
+					m:SetPoint("CENTER", canvas, "TOPLEFT", x, y)
+				end
 				m:SetFrameLevel(2020)
-				m:ClearAllPoints()
-				m:SetPoint("CENTER", canvas, "TOPLEFT", p.x / 100 * w, -p.y / 100 * h)
 				m:Show()
 			end
 		end
@@ -640,7 +697,11 @@ local function drawGuide(canvas, mapID, w, h, scale)
 		local first = ns.GuideStepsCached(1)[1]
 		-- (a named mob's few places marked plainly, not a faint wash: 2026-12-18, the owner, "the highlights aren't really
 		-- too visible against the map")
-		local areas = first and ns.GuideAreas and ns.GuideAreas(first) or {}
+		-- (worked out again when the step or your log changes, not each second as you walk)
+		if ns.QuestLogEntries then ns.QuestLogEntries() end   -- (read again if it's due: then the version's today's)
+		local ver = ns.QuestLogVersion and ns.QuestLogVersion() or nil
+		if first ~= areasOf or ver ~= areasVer or not ver then areasOf, areasVer, areasKept = first, ver, first and ns.GuideAreas and ns.GuideAreas(first) or {} end
+		local areas = areasKept
 		local few = #areas > 0 and #areas <= SPOTS_PLAIN
 		for _, a in ipairs(areas) do
 			if uiMap(a.area) == mapID and ns_ < 120 then
@@ -675,6 +736,7 @@ local function drawGuide(canvas, mapID, w, h, scale)
 			end
 		end
 	end
+	for i = #legsDrawn, legsN + 1, -1 do legsDrawn[i] = nil end   -- (theirs are hidden, or another's now)
 	for i = nl + 1, #lines do lines[i]:Hide(); unders[i]:Hide() end
 	for i = nm + 1, #marks do marks[i]:Hide() end
 	for i = ns_ + 1, #shades do shades[i]:Hide() end
@@ -849,11 +911,18 @@ local stepQ, stepQAt = {}, -1
 local function currentStepQuests()
 	local now = GetTime and GetTime() or 0
 	if now - stepQAt < 1 and stepQAt >= 0 then return stepQ end
-	stepQAt, stepQ = now, {}
+	stepQAt = now
+	local was
+	was, stepQ = stepQ, {}
 	local st = ns.GuideOn and ns.GuideOn() and ns.GuidePlan and ns.GuidePlan().steps[1]   -- (the plan as it is, never a pass of its own: 2026-12-18's Details > Speed, a whole pass in one frame)
 	if st then
 		for _, q in ipairs(st.quests or { st.st and st.st.q }) do stepQ[q] = true end
 	end
+	-- (the same table while they're the same quests: pinsNear below goes by it)
+	local same = true
+	for q in pairs(stepQ) do same = same and was[q] end
+	for q in pairs(was) do same = same and stepQ[q] end
+	if same then stepQ = was end
 	return stepQ
 end
 ns.MiniStepQuests = function() stepQAt = -1; return currentStepQuests() end   -- (tests)
@@ -861,6 +930,21 @@ ns.MiniStepQuests = function() stepQAt = -1; return currentStepQuests() end   --
 local MINI_AGAIN = 1
 local miniKey, miniAt = {}, 0
 local pinsGen = 0   -- (each build of the pins: compared, not the list itself, which kept a rebuilt one alive, ~1 MB)
+-- the pins that can show on this map's minimap (the step's quests alone, with the guide on), picked again when the pins,
+-- the map or the step's quests change: every pin of every map was gone through five times a second on the move
+-- (2026-12-23, the speed check)
+local near, nearGen, nearMap, nearOnly = {}, nil, nil, nil
+local function pinsNear(mapID, only)
+	if nearGen == pinsGen and nearMap == mapID and nearOnly == only then return near end
+	near, nearGen, nearMap, nearOnly = {}, pinsGen, mapID, only
+	-- (each pin's map kept with it: 2026-12-05, the owner's profiler, every pin's looked up five times a second)
+	for _, p in ipairs(pins) do
+		local pm = p.map
+		if pm == nil then pm = uiMap(p.area) or false; p.map = pm end
+		if pm == mapID and (p.kind ~= "obj" or not only or only[p.q]) then near[#near + 1] = p end
+	end
+	return near
+end
 local function drawMinimap()
 	local n, routed = 0, false
 	local M = Minimap
@@ -896,23 +980,17 @@ local function drawMinimap()
 			k.map, k.x, k.y, k.f, k.zoom, k.radius, k.gen, miniAt = mapID, fx, fy, ff, zoom, radius, pinsGen, now
 			-- (with the guide on, a quest's spots only while it's the step you're on; without it, every quest's)
 			local only = ns.GuideOn and ns.GuideOn() and currentStepQuests()
-			-- (each pin's map kept with it when the pins were built, and the step's filter first: 2026-12-05, the owner's
-			-- profiler running round the Barrens, every pin's map looked up five times a second; past 80 nothing's drawn)
-			for _, p in ipairs(pinsOn and pins or {}) do
+			for _, p in ipairs(pinsOn and pinsNear(mapID, only) or {}) do   -- (past 80 nothing's drawn)
 				if n >= 80 then break end
-				local pm = p.map
-				if pm == nil then pm = uiMap(p.area) or false; p.map = pm end
-				if (p.kind ~= "obj" or not only or only[p.q]) and pm == mapID then
-					local dx = (p.x / 100 - px) * size.w        -- yards east
-					local dy = (p.y / 100 - py) * size.h        -- yards south
-					if rotate then dx, dy = dx * c - dy * s, dx * s + dy * c end
-					if dx * dx + dy * dy < radius * radius then
-						n = n + 1
-						local f = miniPool[n] or newPin(M, miniPool)
-						place(f, p, SIZE[p.kind] or 10, true)
-						f:ClearAllPoints()
-						f:SetPoint("CENTER", M, "CENTER", dx / radius * half, -dy / radius * half)
-					end
+				local dx = (p.x / 100 - px) * size.w        -- yards east
+				local dy = (p.y / 100 - py) * size.h        -- yards south
+				if rotate then dx, dy = dx * c - dy * s, dx * s + dy * c end
+				if dx * dx + dy * dy < radius * radius then
+					n = n + 1
+					local f = miniPool[n] or newPin(M, miniPool)
+					if f.pin == p then f:Show() else place(f, p, SIZE[p.kind] or 10, true) end   -- (its look as it was)
+					f:ClearAllPoints()
+					f:SetPoint("CENTER", M, "CENTER", dx / radius * half, -dy / radius * half)
 				end
 			end
 			drawMiniRoute(M, mapID, px, py, size, radius, half, rotate, s, c)
@@ -940,8 +1018,19 @@ local acc, lastBuild = 0, 0
 local REBUILD_GAP, urgent = 5, true
 local FRAME_BUSY = 2   -- ms of this frame Goldfang's other big jobs took: the rebuild waits a frame
 local waited = 0
+-- the quests around your level read ahead of a rebuild, NEAR_MS of a frame at a time (ns.QuestsNearReady: after a login
+-- or a new level), not in a fight nor in a frame Goldfang's other big jobs took. True once they are
+local NEAR_MS, nearing = 3, false
+local function nearStep()
+	local level = UnitLevel("player") or 1
+	if not ns.QuestsNearReady or ns.QuestsNearReady(level) or ns.AvailableKept(level, ns.CurrentZone() or "") then return true end
+	if ns.InCombat() or ns.FrameUsed and ns.FrameUsed() >= FRAME_BUSY then return false end
+	local ok, ready = pcall(ns.FrameTimed or function(f, ...) return f(...) end, ns.QuestsNearReady, level, NEAR_MS)
+	return not ok or ready ~= false
+end
 ticker:SetScript("OnUpdate", function(_, elapsed)
 	if not ns.db then return end
+	if nearing then nearing = not nearStep() end
 	acc = acc + elapsed
 	if acc < 0.2 then return end
 	acc = 0
@@ -949,7 +1038,8 @@ ticker:SetScript("OnUpdate", function(_, elapsed)
 	-- a rebuild every second while questing)
 	-- (not in a fight or inside an instance: the pins as they were till it's over or you're out, where a zone change
 	-- rebuilds them. 2026-12-09, the owner's Details > Speed: "Map pins" 35 ms mid-fight)
-	if dirty and (urgent or GetTime() - lastBuild >= REBUILD_GAP) and not ns.InCombat() and not ns.InstanceKind() then
+	if dirty and not nearing and (urgent or GetTime() - lastBuild >= REBUILD_GAP) and not ns.InCombat()
+			and not ns.InstanceKind() then
 		-- (not in a frame Goldfang's other big jobs already took, the guide's pass or the Next box: the next one,
 		-- ns.FrameUsed. 2026-12-07, the speed check: the pins and a pass's share in one frame, ~11 ms)
 		-- (three frames at most: then whatever the frame holds. Each wait claims the next frame, which the guide's pass
@@ -960,6 +1050,7 @@ ticker:SetScript("OnUpdate", function(_, elapsed)
 			if ns.FrameClaim then ns.FrameClaim() end
 			return
 		end
+		if not nearStep() then nearing = true; return end   -- (the pins as they were till it's done)
 		waited, urgent = 0, false
 		lastBuild = GetTime()
 		if not otherDirty and builtVersion and ns.QuestLogEntries and ns.QuestLogVersion then

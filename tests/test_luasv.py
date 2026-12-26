@@ -1,9 +1,10 @@
+import time
 from pathlib import Path
 
 import pytest
 
 from wowgold.apphelper import decode_line
-from wowgold.luasv import parse_savedvariables, parse_value
+from wowgold.luasv import LuaParseError, parse_savedvariables, parse_value
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -48,3 +49,20 @@ def test_real_auctionator_insights_fixture():
     for realm in db["sales"].values():
         for it in realm["items"].values():
             assert it["net"] <= it["gross"]
+
+
+def test_a_number_that_isnt_finite_reads_as_nil():
+    # one such value used to make the whole save unreadable
+    for text in ("inf", "-inf", "nan", "-nan(ind)", "nan(ind)", "1.#INF", "-1.#INF", "-1.#IND", "1.#QNAN"):
+        assert parse_savedvariables(f'DB = {{ ["a"] = {text}, ["b"] = 2 }}') == {"DB": {"a": None, "b": 2}}, text
+    assert parse_value("{nan, inf}", barewords=True) == ["nan", "inf"]   # (TSM's tokens stay text)
+
+
+def test_deep_nesting_and_unclosed_long_brackets_are_parse_errors():
+    with pytest.raises(LuaParseError):
+        parse_savedvariables("DB = " + "{" * 5000 + "}" * 5000)
+    for opening in ("[[ ", "--[[\n"):
+        start = time.perf_counter()
+        with pytest.raises(LuaParseError):
+            parse_savedvariables("DB = 1\n" + opening * 100_000)
+        assert time.perf_counter() - start < 2   # (quadratic took minutes)

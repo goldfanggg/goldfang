@@ -122,7 +122,7 @@ def test_route_lists_your_farms_and_ones_to_try_and_today_says_when_one_pays():
     t = next(r for r in rows if (r.get("title") or "").startswith("Whirlwind Stormwalker"))
     # its drop is down 18% this week: everyone farms it (sharding can't hide that)
     assert t["pill"] == "saturated" and t["sub"].startswith("Desolace · 13s 29c a kill · Elemental Air 83.7%")
-    assert "Elemental Air -18%" in t["sub"] and t.get("onClick") is None          # no /who any more
+    assert "Elemental Air down 18%" in t["sub"] and t.get("onClick") is None          # no /who any more
     u = next(r for r in rows if (r.get("title") or "").startswith("Riverglades Drake"))
     assert u["pill"] == "rate unknown" and "drops Elemental Fire ~19s 47c" in u["sub"]
     z = next(r for r in rows if r.get("title") == "Ashenvale")
@@ -147,11 +147,12 @@ def test_classic_rates_are_a_starting_guess_your_kills_take_over(con):  # noqa: 
     from wowgold import classicdb as C
     con.executescript(C.SCHEMA)
     con.execute("INSERT INTO classic_drops VALUES (11578, 7069, 0.8)")   # Classic: Elemental Air on 80% of kills
-    # 20 of your kills, the air on only 5 of them (25%): blended (5 + 0.8 x 20) / (20 + 20) = 52.5%
+    # 20 of your kills, the air on only 5 of them (25%); Forever's mobs give 65% of Classic's drops, so 52% is the guess:
+    # blended (5 + 0.52 x 20) / (20 + 20) = 38.5%
     _farm(con, 11578, 20, 60, 0, [(7069, 4)])
     x = MF.measured(con, "Tarn Ember", {7069: 2000}, {}, True)[0]
-    assert x["drops"][0]["per100"] == 52.5 and x["source"] == "your kills + Classic"
-    assert x["perKill"] == int(0.525 * 2000)
+    assert x["drops"][0]["per100"] == 38.5 and x["source"] == "your kills + Classic"
+    assert x["perKill"] == int(0.385 * 2000)
 
 
 DUMP = """CREATE TABLE `creature_template` (
@@ -199,7 +200,7 @@ def test_classic_import_works_out_drops_per_kill(con, tmp_path, monkeypatch):  #
         f.write(DUMP)
     monkeypatch.setattr(C, "DUMP_DIR", tmp_path / "cmangos")
     assert C.ensure(con)
-    r = C.rates(con, 11578)
+    r = dict(con.execute("SELECT item, per_kill FROM classic_drops WHERE npc=11578"))   # (as Classic has them)
     # 50% item; a group: 30% explicit, the other 70% to its zero-chance item (x2 average count); a reference rolled 2x at 50% x 10%
     assert r[7069] == 0.5 and r[1] == 0.3 and abs(r[2] - 1.4) < 1e-9 and abs(r[3] - 0.1) < 1e-9 and 5 not in r
     assert C.coin(con, 11578) == 20.0
@@ -343,6 +344,17 @@ def test_today_says_whether_your_grind_pays_and_where_a_better_one_is():
     assert line.startswith("Grinding Galak Wrangler: 2s 00c a kill, ~60/h = ~1g 20s/h (12 kills).")
     assert "move: Whirlwind Shredder in Desolace pays ~4g 05s/h" in line
     assert "Grinding Galak Wrangler" in strip(L.execute("return GoldfangDetailsFrame.card.route:GetText()"))
+    # a mob the prices know nothing of is named by the quest data, else "these mobs": never its number (2026-12-24, the
+    # play review: "Grinding NPC 5629")
+    L.execute("for _ = 1, 5 do table.insert(GoldfangDB.loot, { t = time(), c = GoldfangDB.sessions[#GoldfangDB.sessions].char, k = 'mob', items = {}, coin = 200, n = { [987654] = 1 } }) end")
+    ns.NpcTargetName = L.eval("function(id) return id == 987654 and 'Theramore Commando' or nil end")
+    assert strip(ns.GrindLine("Tarn Ember")).startswith("Grinding Theramore Commando: ")
+    ns.NpcTargetName = L.eval("function() return nil end")
+    assert strip(ns.GrindLine("Tarn Ember")).startswith("Grinding these mobs: ")
+    # one kill of a named mob isn't a grind (2026-12-24, the owner's screen: "Broodmother Valraxx: ~89/h est. (1 kill):
+    # keep going, it beats questing")
+    L.execute("table.insert(GoldfangDB.loot, { t = time(), c = GoldfangDB.sessions[#GoldfangDB.sessions].char, k = 'mob', items = {}, coin = 200, n = { [987655] = 1 } })")
+    assert ns.GrindLine("Tarn Ember") is None
     # nothing killed in the last 5 minutes: no verdict
     L.execute("for _, l in ipairs(GoldfangDB.loot) do l.t = l.t - 3600 end")
     assert ns.GrindLine("Tarn Ember") is None
@@ -468,3 +480,13 @@ def test_the_grind_reads_only_new_loot_and_says_what_a_fresh_read_does():
     ns.SessionGrindReset()
     assert strip(line) == strip(ns.GrindLine("Tarn Ember"))     # the same as reading them all again
     assert strip(line).startswith("Grinding")
+
+
+def test_a_drop_is_never_worth_less_than_a_vendor_pays(con, monkeypatch):  # noqa: F811
+    import pandas as pd
+    from wowgold import analytics as A
+    p = pd.DataFrame([{"item_id": 901, "price": 1000.0, "thin_market": False, "DBRegionSaleAvg": 100.0}])
+    monkeypatch.setattr(A, "current_prices", lambda c: p)
+    con.execute("INSERT INTO items(item_id, name, sell_price, status) VALUES (901, 'x', 500, 200)")
+    # listed at 10s, sells for 1s, a vendor pays 5s: 5s, not 95c
+    assert MF._values(con, None)[0][901] == 500

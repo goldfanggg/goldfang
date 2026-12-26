@@ -1,4 +1,5 @@
 import os
+import time
 from pathlib import Path
 
 import pytest
@@ -105,3 +106,56 @@ def test_a_lock_left_by_a_stopped_run_does_not_turn_the_next_run_away(tmp_path):
     with pytest.raises(SystemExit):
         with Lock(lock):
             pass
+
+
+def test_a_saved_file_unchanged_for_weeks_keeps_its_copy(tmp_path):
+    # 2026-12-22, the product review: after a week off, the only copy of the unchanged saved files was pruned, and the
+    # in-game goal, gold and recipes with it
+    from wowgold import pipeline
+    con, raw = connect(tmp_path / "db.sqlite"), tmp_path / "raw"
+    con.executemany("INSERT INTO runs(run_id, started_at, status) VALUES (?, 0, 'ok')", [(1,), (2,), (3,)])
+    for run, (stamp, names) in enumerate({"20260101-120000": ("Goldfang.lua", "DataStore.lua"),
+                                          "20260102-120000": ("Goldfang.lua",)}.items(), 1):
+        for n in names:
+            p = raw / stamp / "forever" / n
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(stamp)
+            con.execute("INSERT INTO source_files VALUES (?,?,?,?,?,?,?)", (run, n, "x", str(p), 0, 1, stamp))
+    (raw / "20260103-120000").mkdir()
+    pipeline.prune_snapshots(raw, 7, pipeline.newest_copies(con))
+    assert pipeline.latest_copy(con, "Goldfang.lua").read_text() == "20260102-120000"
+    assert pipeline.latest_copy(con, "DataStore.lua").read_text() == "20260101-120000"
+    assert not (raw / "20260101-120000" / "forever" / "Goldfang.lua").exists()   # (an older copy of it goes)
+    assert not (raw / "20260103-120000").exists()
+
+
+def test_a_copy_already_pruned_is_made_again(tmp_path):
+    from types import SimpleNamespace
+    from wowgold import pipeline
+    con, game = connect(tmp_path / "db.sqlite"), tmp_path / "game"
+    con.executemany("INSERT INTO runs(run_id, started_at, status) VALUES (?, 0, 'ok')", [(1,), (2,), (3,)])
+    game.mkdir()
+    (game / "TradeSkillMaster.lua").write_text(TSM_SV, encoding="utf-8")
+    paths = SimpleNamespace(appdata=game / "none.lua", sv=lambda n: game / n)
+    log = []
+    pipeline.step_files(con, 1, paths, tmp_path / "raw" / "a", log.append)
+    pipeline.latest_copy(con, "TradeSkillMaster.lua").unlink()
+    pipeline.step_files(con, 2, paths, tmp_path / "raw" / "b", log.append)
+    assert pipeline.latest_copy(con, "TradeSkillMaster.lua").read_text(encoding="utf-8") == TSM_SV
+    pipeline.step_files(con, 3, paths, tmp_path / "raw" / "c", log.append)
+    assert not (tmp_path / "raw" / "c").exists()                                 # (unchanged, its copy there)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows' process start times")
+def test_a_lock_from_before_a_power_cut_isnt_held_by_another_program_with_its_number(tmp_path):
+    """after a restart Windows hands out the same low numbers: this very process has the lock's number, but started
+    later than the lock was written (2026-12-22)"""
+    from wowgold.pipeline import Lock
+    p = tmp_path / "pipeline.lock"
+    p.write_text(str(os.getpid()))
+    with pytest.raises(SystemExit):   # (written by this process: a live run's)
+        Lock(p).__enter__()
+    before = time.time() - 2 * 3600
+    os.utime(p, (before, before))
+    with Lock(p):
+        assert p.read_text() == str(os.getpid())

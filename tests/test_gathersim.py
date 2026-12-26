@@ -60,6 +60,11 @@ def test_a_skin_and_a_node_are_worth_their_loot_at_the_better_of_the_vendor_and_
     assert slots == pytest.approx(1 / 10 + 0.5 / 20)
     assert T["nodes"] == [[0, 10.0, 20.0, 0.5, "Copper Vein"]]     # (an instance's spawn left out)
     assert T["respawn"] == 500                                     # (the node spawns': 5 to 11 minutes, not another's)
+    # a herb gives twice Classic's since Forever's hotfix of 2026-12-17, a scarce one the same as before
+    data["gameobject_template"] = [("1617", "Silverleaf", "3", "39", "1", "1"), ("1628", "Grave Moss", "3", "39", "1", "1")]
+    data["gameobject_loot_template"] = [("39", "2770", "100", "0", "1", "1")]
+    kind = GS.derive_tables(data, cols, prices, nodes=[])["kind"]
+    assert kind["Silverleaf"][3] == pytest.approx(10) and kind["Grave Moss"][3] == pytest.approx(5)
 
 
 def _tables(**kw):

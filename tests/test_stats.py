@@ -102,7 +102,9 @@ def test_gold_series_is_thinned_and_movers_need_real_markets(monkeypatch, con): 
     assert len(g["series"]) <= S.GOLD_POINTS and g["series"][-1]["c"] == 2 * 199000 + 5
     tr = pd.DataFrame([{"item_id": 1, "days": 3, "price_now": 500, "chg_1d": 0.1, "chg_3d": 0.3, "daily_trend": 0.1},
                        {"item_id": 2, "days": 3, "price_now": 500, "chg_1d": -0.1, "chg_3d": -0.3, "daily_trend": -0.2},
-                       {"item_id": 3, "days": 3, "price_now": 500, "chg_1d": 2.0, "chg_3d": 5.0, "daily_trend": 3.0}])   # thin
+                       {"item_id": 3, "days": 3, "price_now": 500, "chg_1d": 2.0, "chg_3d": 5.0, "daily_trend": 3.0},   # thin
+                       {"item_id": 4, "days": 3, "price_now": 24, "chg_1d": 1.0, "chg_3d": 2.0, "daily_trend": 0.9},   # 24c, 28 a day
+                       {"item_id": 5, "days": 3, "price_now": 500, "chg_1d": 0.01, "chg_3d": -0.13, "daily_trend": 0.12}])   # (falling)
     monkeypatch.setattr(A, "trends", lambda c: tr)
     prices = pd.DataFrame([{"item_id": 1, "DBRegionSoldPerDay": 100}, {"item_id": 2, "DBRegionSoldPerDay": 50},
                            {"item_id": 3, "DBRegionSoldPerDay": 2}])
@@ -127,3 +129,17 @@ def test_ledger_shows_recent_transactions_including_ones_since_the_last_run():
     assert [d["pill"] for d in led_rows] == ["bought", "sold", "expired"]          # newest first
     assert "since the companion's last run" in led_rows[0]["sub"] and led_rows[0]["value"].startswith("-4")   # 10 x 40c paid: money out
     assert "Profit by item" in text
+
+
+def test_ledger_profit_takes_off_deposits_lost_to_expired_auctions(con):  # noqa: F811
+    import time
+    now = int(time.time())
+    for t in ("tsm_sales", "tsm_buys", "tsm_expired", "tsm_cancelled"):
+        con.execute(f"DELETE FROM {t}")
+    con.execute("INSERT INTO items(item_id, name, sell_price, status) VALUES (901, 'x', 1000, 200)")
+    con.execute("INSERT INTO tsm_buys VALUES ('r','i:901',2,2,100,'b','X',?, 'Auction',0,1)", (now - 900,))
+    con.execute("INSERT INTO tsm_sales VALUES ('r','i:901',1,1,500,'a','X',?, 'Auction',0,1)", (now - 600,))
+    con.execute("INSERT INTO tsm_expired VALUES ('r','i:901',1,1,'X',?,0,1)", (now - 300,))
+    led = S.ledger(con, None, {})
+    # 500 - 100 = 400, less the expired auction's deposit (20% of 1,000)
+    assert led["total"]["profit"] == 200 and led["best"][0]["profit"] == 200

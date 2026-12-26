@@ -10,6 +10,7 @@ everything is parsed from the copy. Nothing outside this project is ever written
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import hashlib
 import json
@@ -17,11 +18,10 @@ import os
 import shutil
 import sys
 import time
-import tomllib
 from pathlib import Path
 
 from . import bnet, ingest
-from .db import connect
+from .db import KEEP_ALL_DAYS, connect, thin_history
 from .paths import discover, project_root
 
 DEFAULTS = {
@@ -48,6 +48,7 @@ DEFAULTS = {
     "api": {"region": "auto", "house_id": "auto", "ruleset": 2, "namespace": "dynamic-forever-us",
             "static_namespace": "static-forever-us", "max_new_items": 3000},
 }
+UNREADABLE_RUNS = 3   # a game file unread this many runs in a row is told (one is normal: the game may be writing it)
 ALL_STEPS = ["files", "api", "items", "prune", "backup", "report", "addon"]
 
 # name -> (how to find it, ingest function key)
@@ -69,7 +70,8 @@ def load_config(root: Path) -> dict:
     cfg = json.loads(json.dumps(DEFAULTS))
     p = root / "wowgold.toml"
     if p.exists():
-        user = tomllib.loads(p.read_text(encoding="utf-8"))
+        from . import settingsfile
+        user = settingsfile.read(root)
         for k, v in user.items():
             if isinstance(v, dict) and isinstance(cfg.get(k), dict):
                 cfg[k].update(v)
@@ -78,8 +80,10 @@ def load_config(root: Path) -> dict:
     return cfg
 
 
-def _alive(pid: int) -> bool:
-    """Is that process still running? (True when it can't be told, so a live run is never pushed aside.)"""
+def _alive(pid: int, since: float | None = None) -> bool:
+    """Is that process still running? (True when it can't be told, so a live run is never pushed aside.) since: when it
+    wrote its lock; a process that started after that is another one with its number (after a power cut, Windows gives
+    the same low numbers again at the next start, and every update was turned away for 3 hours; 2026-12-22)"""
     if pid <= 0:
         return False
     if os.name == "nt":
@@ -90,7 +94,12 @@ def _alive(pid: int) -> bool:
             return ctypes.GetLastError() == 5              # access denied: it exists; otherwise it's gone
         try:
             code = ctypes.c_ulong()
-            return not k.GetExitCodeProcess(h, ctypes.byref(code)) or code.value == 259   # STILL_ACTIVE
+            if k.GetExitCodeProcess(h, ctypes.byref(code)) and code.value != 259:   # STILL_ACTIVE
+                return False
+            t = [ctypes.c_ulonglong() for _ in range(4)]   # (created, ended, in the kernel, in the program: 100 ns since 1601)
+            if since and k.GetProcessTimes(h, *map(ctypes.byref, t)) and t[0].value:
+                return t[0].value / 1e7 - 11644473600 <= since + 60   # (a minute for a clock put right meanwhile)
+            return True
         finally:
             k.CloseHandle(h)
     try:
@@ -109,13 +118,14 @@ class Lock:
     def _stale(self) -> bool:
         # 2026-11-26: the scheduled task stops a run at 30 minutes, which leaves the lock behind; it waited 3 hours
         # to count as stale, so the next two hourly runs were turned away. Now a lock whose run has gone is stale at once.
-        if time.time() - self.path.stat().st_mtime > 3 * 3600:
+        written = self.path.stat().st_mtime
+        if time.time() - written > 3 * 3600:
             return True
         try:
             pid = int(self.path.read_text().strip() or 0)
         except (OSError, ValueError):
             return False
-        return pid > 0 and not _alive(pid)                     # (no pid yet: a run is just starting)
+        return pid > 0 and not _alive(pid, written)                     # (no pid yet: a run is just starting)
 
     def __enter__(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -127,7 +137,12 @@ class Lock:
                 fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
             else:
                 raise SystemExit(f"another pipeline run holds {self.path}")
-        os.write(fd, str(os.getpid()).encode())
+        try:
+            os.write(fd, str(os.getpid()).encode())
+        except OSError:   # (a full drive: an empty lock would read as a run just starting, for 3 hours)
+            os.close(fd)
+            self.path.unlink(missing_ok=True)
+            raise
         os.close(fd)
         return self
 
@@ -145,7 +160,33 @@ def latest_copy(con, name: str) -> Path | None:
     return Path(r[0]) if r and Path(r[0]).exists() else None
 
 
-def step_files(con, run_id: int, paths, snap_dir: Path, log, reingest: bool = False) -> None:
+def newest_copies(con) -> set[Path]:
+    """the copy in use of each file (kept however old: a file that hasn't changed since has no other)"""
+    return {p for (name,) in con.execute("SELECT DISTINCT name FROM source_files").fetchall() if (p := latest_copy(con, name))}
+
+
+def unreadable(root: Path) -> dict:
+    """{file: how many runs in a row it couldn't be read}"""
+    try:
+        got = json.loads((root / "work" / "unreadable.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+def note_unreadable(root: Path, failed: set) -> None:
+    """this run's unread files counted; any other file's count starts again"""
+    before, p = unreadable(root), root / "work" / "unreadable.json"
+    if not failed:
+        p.unlink(missing_ok=True)
+        return
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({n: int(before.get(n) or 0) + 1 for n in failed}), encoding="utf-8")
+
+
+def step_files(con, run_id: int, paths, snap_dir: Path, log, reingest: bool = False) -> set:
+    """copy and read the game's files; returns the names that couldn't be read"""
+    failed: set = set()
     copies: dict[str, Path] = {}
     for name, kind in SOURCES:
         src =paths.appdata if kind == "appdata" else paths.sv(name)
@@ -154,7 +195,7 @@ def step_files(con, run_id: int, paths, snap_dir: Path, log, reingest: bool = Fa
             continue
         data = src.read_bytes()
         sha = hashlib.sha256(data).hexdigest()
-        if sha == _last_sha(con, name):
+        if sha == _last_sha(con, name) and latest_copy(con, name):   # (its copy still there: prune_snapshots took it)
             log(f"  {name}: unchanged")
             continue
         snap_dir.mkdir(parents=True, exist_ok=True)
@@ -179,6 +220,7 @@ def step_files(con, run_id: int, paths, snap_dir: Path, log, reingest: bool = Fa
             con.execute("DELETE FROM source_files WHERE run_id=? AND name=?", (run_id, label))
             con.commit()
             log(f"  {label}: FAILED ({type(e).__name__}: {e}); will retry next run")
+            failed.add(label)
 
     mt = lambda name: int(paths.sv(name).stat().st_mtime) if paths.sv(name).exists() else int(time.time())
     if "AppData.lua" in copies:
@@ -202,6 +244,7 @@ def step_files(con, run_id: int, paths, snap_dir: Path, log, reingest: bool = Fa
     for name in ("Ledgerwright.lua", "Goldfang.lua"):
         if name in copies:
             attempt(name, lambda name=name: ingest.ingest_addon(con, copies[name]))
+    return failed
 
 
 def main(argv=None) -> int:
@@ -235,7 +278,8 @@ def main(argv=None) -> int:
                 log(f"files (client {paths.client}, account {paths.account.name}):")
                 if not paths.saved_variables.is_dir():
                     log("  no saved game data yet: log in to World of Warcraft once with Goldfang on, then this fills in")
-                step_files(con, run_id, paths, root / cfg["raw_dir"] / stamp / "forever", log, a.reingest)
+                note_unreadable(root, step_files(con, run_id, paths, root / cfg["raw_dir"] / stamp / "forever", log,
+                                                 a.reingest))
             client = None
             if "api" in steps or "items" in steps:
                 try:
@@ -259,6 +303,11 @@ def main(argv=None) -> int:
                     _S.download(region_now, sh.get("server", _S.DEFAULT_SERVER), root)
                 except Exception as e:  # noqa: BLE001
                     log(f"share: download skipped ({type(e).__name__}: {e})")
+            elif not sh.get("enabled"):
+                try:   # (an upload still waiting for its answer isn't kept once sharing is off: PRIVACY.md)
+                    _S.sharing_off(root, sh.get("server", _S.DEFAULT_SERVER))
+                except Exception as e:  # noqa: BLE001
+                    log(f"share: {type(e).__name__}: {e}")
             # the reports you wrote in game and ticked to send (2026-11-28): sharing on or off, each asks for itself
             if "api" in steps:
                 try:
@@ -277,7 +326,7 @@ def main(argv=None) -> int:
             # no keys of your own: the price feed (2026-11-25, the owner: players won't make API keys). Set afresh each run:
             # the tray app runs this in one process, and a feed gone past 30 days mustn't carry on (2026-11-26 review)
             _A0.FEED, _A0.FEED_AT, _A0.FEED_USED, _A0.FEED_REGION, _A0.FEED_HIST = {}, 0, False, {}, {}
-            _A0.FEED_LOCKOUT, _A0.FEED_VARS = {}, {}
+            _A0.FEED_LOCKOUT, _A0.FEED_VARS, _A0.FEED_FLIPS = {}, {}, {}
             feed = {}
             # (with keys of your own but no TSM: the feed too, for its region-wide figures; 2026-11-26. And with characters
             # on another ruleset: its auction house's prices are the feed's, 2026-11-27)
@@ -291,6 +340,7 @@ def main(argv=None) -> int:
                     log(f"prices: feed download skipped ({type(e).__name__}: {e})")
                 feed = _PF.load(region_now, root)
             house = resolve_house(root, cfg, con, client, log, feed, region_now)
+            _A0.HOUSE_SIDE = _house_side(house, feed) if house else None
             if house:
                 from . import analytics as _A
                 _A.HOUSE_ID = house     # everything after this (report, addon export) reads your house
@@ -303,10 +353,18 @@ def main(argv=None) -> int:
                     _A.FEED_HIST = _PF.hist_for(feed, house)   # (used only where your own snapshots have none)
                     _A.FEED_HOURS = _PF.hours_for(feed, house)
                     _A.FEED_LOCKOUT = _PF.lockout_of(feed)   # (the region's, measured across its houses)
+                    _A.FEED_FLIPS = _PF.flips_for(feed, house)   # (used only without listings of your own)
                     _A.FEED_VARS = _PF.vars_for(feed, house)   # (each version's price; your own snapshots' first)
                     _A.FEED_AT = int(((feed.get("houses") or {}).get(str(house)) or {}).get("at") or feed.get("at") or 0)
                     if _A.FEED:
                         log(f"prices: the price feed for your auction house ({len(_A.FEED)} items; {_PF.SOURCE})")
+            elif feed and not _A0.USE_TSM:
+                # your auction house isn't known yet (no visit): the region's figures alone (2026-12-22: a new player's price
+                # file was empty, and it put away the region prices the addon came with)
+                from . import pricefeed as _PF
+                _A0.FEED_REGION, _A0.FEED_AT = _PF.region_rows(feed), int(feed.get("at") or 0)
+                _A0.FEED_LOCKOUT = _PF.lockout_of(feed)
+                log("prices: your region's, from the price feed, until you've opened your auction house")
             if feed and others:
                 resolve_ruleset_houses(root, con, feed, others, house, log)
             if client and "api" in steps and house:
@@ -354,10 +412,18 @@ def main(argv=None) -> int:
                     log(f"items: Questie names FAILED ({type(e).__name__}: {e})")
             if "prune" in steps:
                 n_api = bnet.prune_raw(root / cfg["api_raw_dir"], min(cfg["keep_api_raw_days"], bnet.API_TTL_DAYS))
-                n_raw = prune_snapshots(root / cfg["raw_dir"], cfg["keep_raw_days"])
+                n_raw = prune_snapshots(root / cfg["raw_dir"], cfg["keep_raw_days"], newest_copies(con))
                 # Battle.net API terms: no API data older than 30 days, in the database or the weekly reports
                 gone = bnet.prune_api_data(con)
+                # (the TSM app's data: only the newest of each kind is read, each download added all of it again)
+                con.execute("DELETE FROM apphelper_values WHERE block_id NOT IN "
+                            "(SELECT MAX(block_id) FROM apphelper_blocks GROUP BY tag, realm)")
                 con.commit()
+                # your own AH scans and what your bags held: every one for 30 days, then one a day (2026-12-22)
+                thin = thin_history(con)
+                if any(thin.values()):
+                    log(f"prune: history over {KEEP_ALL_DAYS} days kept one a day: {thin['scans']} scan rows, "
+                        f"{thin['inventory']} bag rows removed")
                 # deleted rows can linger in free pages until the file is rewritten: compact it, at most once a day
                 mark = root / "data" / ".last_vacuum"
                 if (gone["snapshots"] or gone["items"] or gone["listings"]) and (
@@ -376,6 +442,17 @@ def main(argv=None) -> int:
                     log(daily(root / cfg["db_path"], root / cfg["backup_dir"], int(cfg["keep_backups"])))
                 except Exception as e:  # never let a backup break data collection
                     log(f"backup: FAILED ({type(e).__name__}: {e})")
+            # what each item is, from the files the companion ships, where Blizzard's API never said (no keys of your own)
+            if "report" in steps or "addon" in steps:
+                try:
+                    from . import itemfacts
+                    n = itemfacts.fill(con, str(discover(cfg["install_dir"], cfg["account"]).addons))
+                    con.commit()
+                    if n:
+                        log(f"items: {n} known from the companion's own files (no Blizzard API keys)")
+                except Exception as e:  # noqa: BLE001  (names and kinds: the run goes on without them)
+                    con.rollback()
+                    log(f"items: the companion's own files FAILED ({type(e).__name__}: {e})")
             if "report" in steps:
                 try:
                     from .report import write_weekly
@@ -406,7 +483,9 @@ def main(argv=None) -> int:
                         dryrun = None
                     out = export(root, cfg, con=con)
                     log(f"addon: {out or 'Goldfang not installed in the game yet: Setup in the companion installs it'}")
-                    from .addon import load_match
+                    from .addon import FAILED, load_match
+                    for what in FAILED if out else ():
+                        log(f"addon: couldn't work out {what}")
                     from .dataformat import ADDON_NEWER, words
                     match = load_match(root)
                     if words(match):   # (the addon there isn't this companion's version: what was kept)
@@ -424,6 +503,7 @@ def main(argv=None) -> int:
                 except Exception as e:
                     log(f"addon: FAILED ({type(e).__name__}: {e})")
         except Exception as e:
+            con.rollback()   # (never half of a step, an auction snapshot with no prices say, which then read as current)
             status = f"error: {type(e).__name__}: {e}"
             log(status)
             raise
@@ -489,6 +569,36 @@ def _house_region() -> str | None:
     return r if isinstance(r, str) else None
 
 
+def _normal_side(con) -> str | None:
+    """"H" or "A": the one faction of your characters on the Normal ruleset, whose auction house this is (None: both, or
+    not known)"""
+    from . import analytics as A, rulesets as RS
+    from .gamedata import character_faction
+    try:
+        left = A.gone(con)
+        sides = {character_faction(con, c) for c, r in RS.by_character(con).items() if r == "Normal" and c not in left} - {None}
+    except Exception:  # noqa: BLE001  (an older database)
+        return None
+    return sides.pop() if len(sides) == 1 else None
+
+
+def _house_side(house: int, feed: dict | None, noted: bool = True) -> str | None:
+    """the faction a house belongs to: by its name in the feed ("Horde Auction House"), else (noted: the Normal ruleset's)
+    as data/house.json has it"""
+    from .paths import project_root
+    name = str((((feed or {}).get("houses") or {}).get(str(house)) or {}).get("name") or "")
+    for word, side in (("Horde", "H"), ("Alliance", "A")):
+        if word in name:
+            return side
+    if not noted:
+        return None
+    try:
+        got = json.loads((project_root() / "data" / "house.json").read_text(encoding="utf-8"))
+        return got.get("faction") if got.get("faction") in ("H", "A") else None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
 def resolve_house(root: Path, cfg: dict, con, client, log, feed: dict | None = None, region: str | None = None) -> int | None:
     """Your auction house: wowgold.toml's api.house_id if it's a number, else data/house.json, else found now from your
     AH visits (bnet.detect_house, once; then kept in data/house.json); without API keys, from the price feed's houses
@@ -503,7 +613,14 @@ def resolve_house(root: Path, cfg: dict, con, client, log, feed: dict | None = N
     if cached and region and was and was != region:
         log(f"api: your auction house was found in the {was.upper()} region, you now play in the {region.upper()}: "
             f"finding it again")
-        cached = None
+        cached = A.HOUSE_ID = None
+    # (2026-12-22: nor after you moved to the other faction, whose auction house has other prices)
+    side = _normal_side(con)
+    if cached and side and side != (_house_side(cached, feed) or side):
+        log("api: your auction house is the other faction's: finding yours")
+        cached = A.HOUSE_ID = None
+    else:
+        side = None
     if cached:
         return cached
     if not client and not feed:
@@ -512,10 +629,10 @@ def resolve_house(root: Path, cfg: dict, con, client, log, feed: dict | None = N
     from .groups import characters
     try:
         if client:
-            r = bnet.detect_house(con, client, account_faction(con, characters(con)), cfg["api"]["ruleset"], cfg["api"]["namespace"])
+            r = bnet.detect_house(con, client, side or account_faction(con, characters(con)), cfg["api"]["ruleset"], cfg["api"]["namespace"])
         else:
             from .pricefeed import detect
-            r = detect(con, feed)
+            r = detect(con, feed, faction=side)
     except Exception as e:  # noqa: BLE001
         log(f"api: finding your auction house FAILED ({type(e).__name__}: {e})")
         return None
@@ -527,6 +644,13 @@ def resolve_house(root: Path, cfg: dict, con, client, log, feed: dict | None = N
     got = {"house_id": r["house"], "found": int(time.time()), "score": r.get("score"), "scores": r.get("scores")}
     if region:
         got["region"] = region
+    if _normal_side(con):
+        got["faction"] = _normal_side(con)
+    # the other rulesets' houses stay, in the same region (resolve_ruleset_houses finds them again after a move)
+    with contextlib.suppress(OSError, ValueError, AttributeError):
+        had = json.loads(out.read_text(encoding="utf-8"))
+        if had.get("rulesets") and region == (had.get("region") or region):
+            got["rulesets"] = had["rulesets"]
     out.write_text(json.dumps(got), encoding="utf-8")
     log(f"api: your auction house is {r['house']} ({r.get('reason')}, score {r.get('score')})")
     return r["house"]
@@ -537,7 +661,7 @@ def resolve_ruleset_houses(root: Path, con, feed: dict, rulesets: list, normal_h
     prices"): data/house.json's "rulesets", else found now from what that ruleset's characters saw at the AH
     (pricefeed.detect over the feed's houses of their faction, the other rulesets' left out), then kept there.
     {ruleset: house or None}"""
-    from . import rulesets as RS
+    from . import analytics as _A, rulesets as RS
     from .gamedata import character_faction
     from .pricefeed import detect
     path = root / "data" / "house.json"
@@ -556,11 +680,13 @@ def resolve_ruleset_houses(root: Path, con, feed: dict, rulesets: list, normal_h
             return None
     known = RS.by_character(con)
     out, changed = {}, False
+    left = _A.gone(con)
     for rs in rulesets:
-        if kept(rs):
+        sides = {character_faction(con, c) for c, r in known.items() if r == rs and c not in left} - {None}
+        # (the other faction's now, by the house's name in the feed: found again, as resolve_house does)
+        if kept(rs) and (len(sides) != 1 or _house_side(kept(rs), feed, noted=False) in (None, *sides)):
             out[rs] = kept(rs)
             continue
-        sides = {character_faction(con, c) for c, r in known.items() if r == rs} - {None}
         taken = {h for h in [normal_house] + [kept(o) for o in rulesets if o != rs] + list(out.values()) if h}
         try:
             r = detect(con, feed, ruleset=rs, faction=sides.pop() if len(sides) == 1 else None, taken=taken)
@@ -595,8 +721,11 @@ def prune_reports(reports: Path, keep_days: int) -> int:
     return n
 
 
-def prune_snapshots(raw_root: Path, keep_days: int) -> int:
-    """Remove pipeline-created snapshot folders (YYYYMMDD-HHMMSS) older than keep_days."""
+def prune_snapshots(raw_root: Path, keep_days: int, keep: set[Path] | None = None) -> int:
+    """Remove pipeline-created snapshot folders (YYYYMMDD-HHMMSS) older than keep_days, but for the files in `keep`
+    (newest_copies: 2026-12-22, the product review: after a week off, the only copy of the unchanged saved files went, and
+    your in-game goal, gold and recipes with it)."""
+    keep = {p.resolve() for p in keep or ()}
     if not raw_root.is_dir():
         return 0
     cutoff = dt.datetime.now() - dt.timedelta(days=keep_days)
@@ -607,8 +736,14 @@ def prune_snapshots(raw_root: Path, keep_days: int) -> int:
         except ValueError:
             continue
         if d.is_dir() and when < cutoff:
-            shutil.rmtree(d)
-            n += 1
+            files = [p for p in d.rglob("*") if p.is_file()]
+            if not any(p.resolve() in keep for p in files):
+                shutil.rmtree(d)
+                n += 1
+                continue
+            for p in files:
+                if p.resolve() not in keep:
+                    p.unlink()
     return n
 
 

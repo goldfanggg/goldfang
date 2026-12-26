@@ -31,7 +31,7 @@ local MOUNT_LEVEL, MOUNT_SPEED = 40, 1.6   -- (wowgold.routetime's: riding from 
 local FAR = 1500            -- yards: a long trip, GuideOrder's (ns.HEARTH_FAR: a hand-in by you before one)
 local FP_NEAR, INN_NEAR = 450, 300   -- yards: a flight master or innkeeper this close is "here"
 local HOME_SAME = 4   -- map percent: your home within this of an inn is that inn
-local RUN, FLY = 7, 30      -- yards a second on foot, on a flight
+local RUN, FLY = 7, 23      -- yards a second on foot, on a flight
 local HEARTH_SECS = 30      -- the hearthstone's cast and the load
 local SWITCH_SECS = 60      -- seconds: how much quicker another way must be before a step's travel choice changes
 local BOAT_SECS = 240       -- a zeppelin or boat: the wait and the crossing
@@ -51,7 +51,10 @@ local function placeKey(w)   -- (a step's place, to the map percent: what a trav
 	return string.format("%s:%d:%d", tostring(w.map or w.area), math.floor(w.x or 0), math.floor(w.y or 0))
 end
 
--- the docks (public facts: the zone and where on its map), both ways; side H, A or B (anyone)
+-- the docks (public facts: the zone and where on its map), both ways; side H, A or B (anyone). Held to the game's own
+-- list of where each boat stops (tools/map_world.py --boats, tests/test_mapworld.py). 2026-12-24, the play review: the two
+-- at Menethil Harbor were the wrong way round, and Forever's own were missing: Stormwind's harbor, Southshore, the
+-- Riverglades and Zephras Isle; Teldrassil's and Feathermoon's too, with no way on foot
 local TRANSPORT = {
 	{ side = "H", what = "the zeppelin to Undercity", from = { 14, 50.8, 13.6 }, to = { 85, 60.7, 58.8 } },
 	{ side = "H", what = "the zeppelin to Orgrimmar", from = { 85, 60.7, 58.8 }, to = { 14, 50.8, 13.6 } },
@@ -61,10 +64,24 @@ local TRANSPORT = {
 	{ side = "H", what = "the zeppelin to Undercity", from = { 33, 31.4, 29.5 }, to = { 85, 61.9, 59.0 } },
 	{ side = "B", what = "the boat to Booty Bay", from = { 17, 63.7, 38.6 }, to = { 33, 25.9, 73.1 } },
 	{ side = "B", what = "the boat to Ratchet", from = { 33, 25.9, 73.1 }, to = { 17, 63.7, 38.6 } },
-	{ side = "A", what = "the boat to Theramore", from = { 11, 4.6, 57.1 }, to = { 15, 71.6, 56.4 } },
-	{ side = "A", what = "the boat to Menethil Harbor", from = { 15, 71.6, 56.4 }, to = { 11, 4.6, 57.1 } },
-	{ side = "A", what = "the boat to Auberdine", from = { 11, 5.0, 63.4 }, to = { 148, 32.4, 43.8 } },
-	{ side = "A", what = "the boat to Menethil Harbor", from = { 148, 32.4, 43.8 }, to = { 11, 5.0, 63.4 } },
+	{ side = "A", what = "the boat to Theramore", from = { 11, 5.0, 63.4 }, to = { 15, 71.6, 56.4 } },
+	{ side = "A", what = "the boat to Menethil Harbor", from = { 15, 71.6, 56.4 }, to = { 11, 5.0, 63.4 } },
+	{ side = "A", what = "the boat to Auberdine", from = { 11, 4.6, 57.1 }, to = { 148, 32.4, 43.8 } },
+	{ side = "A", what = "the boat to Menethil Harbor", from = { 148, 32.4, 43.8 }, to = { 11, 4.6, 57.1 } },
+	{ side = "A", what = "the boat to Southshore", from = { 11, 4.6, 57.1 }, to = { 267, 50.7, 70.4 } },
+	{ side = "A", what = "the boat to Auberdine", from = { 267, 50.7, 70.4 }, to = { 148, 32.4, 43.8 } },
+	{ side = "A", what = "the boat to Auberdine", from = { 1519, 21.8, 56.9 }, to = { 148, 30.5, 40.9 } },
+	{ side = "A", what = "the boat to Stormwind", from = { 148, 30.5, 40.9 }, to = { 1519, 21.8, 56.9 } },
+	{ side = "A", what = "the boat to Auberdine", from = { 141, 54.9, 96.8 }, to = { 148, 33.2, 40.1 } },
+	{ side = "A", what = "the boat to Teldrassil", from = { 148, 33.2, 40.1 }, to = { 141, 54.9, 96.8 } },
+	{ side = "A", what = "the ferry to the Feralas shore", from = { 357, 31.0, 39.8 }, to = { 357, 43.3, 42.8 } },
+	{ side = "A", what = "the ferry to Feathermoon Stronghold", from = { 357, 43.3, 42.8 }, to = { 357, 31.0, 39.8 } },
+	{ side = "B", what = "the boat to the Riverglades", from = { 440, 68.6, 23.0 }, to = { 16591, 80.6, 54.6 } },
+	{ side = "B", what = "the boat to Tanaris", from = { 16591, 80.6, 54.6 }, to = { 440, 68.6, 23.0 } },
+	{ side = "A", what = "the skyship to Zephras Isle", from = { 36, 12.8, 51.2 }, to = { 16593, 65.8, 83.8 } },
+	{ side = "A", what = "the skyship to Dalaran", from = { 16593, 65.8, 83.8 }, to = { 36, 12.8, 51.2 } },
+	{ side = "H", what = "the airship to Zephras Isle", from = { 215, 34.3, 26.1 }, to = { 16593, 57.8, 81.0 } },
+	{ side = "H", what = "the airship to Mulgore", from = { 16593, 57.8, 81.0 }, to = { 215, 34.3, 26.1 } },
 }
 
 local function side() return ns.Side() or "H" end   -- (the Horde's when the game won't say)
@@ -94,29 +111,7 @@ end
 
 local between = ns.YardsBetween   -- (Common.lua)
 
--- whether you can ride (2026-12-06: riding at 40 costs 100 g with the first mount, so not every 40 rides; the
--- play-through and the route builder ride once the money covers it): from MOUNT_LEVEL, once you've been seen mounted
--- or the game says you know a riding spell (Apprentice Riding and up, where the client has them), kept per character
--- in the travel store. Can't tell: on foot
-local RIDING_SPELLS = { 33388, 33391, 34090, 34091 }
-local function canRide()
-	local lvl = UnitLevel and UnitLevel("player")
-	if type(lvl) ~= "number" or lvl < MOUNT_LEVEL then return false end
-	local t = ns.db and store() or {}
-	if t.rides then return true end
-	local up = IsMounted and IsMounted()
-	if up == true then
-		t.rides = true
-		return true
-	end
-	for _, id in ipairs(RIDING_SPELLS) do
-		if (IsPlayerSpell and IsPlayerSpell(id) == true) then
-			t.rides = true
-			return true
-		end
-	end
-	return false
-end
+local canRide = ns.CanRide   -- (Common.lua since 2026-12-23: the Gold page asks too)
 ns.TravelCanRide = canRide   -- (tests)
 
 -- yards a second you go on foot: running, riding once you can (the play-through's and the route builder's pace)
@@ -467,17 +462,59 @@ end
 -- (each pair's seconds kept, by the flight masters' own tables (flightMasters' list is the session's): the straight
 -- line doesn't change, and your times only when Learn.lua's version of them does)
 local pairSecs, pairV = setmetatable({}, { __mode = "k" }), nil
-local function flightSecs(f, t)
+-- how long the flights are by the game's own flight paths (FlightData.lua, tools/map_world.py): seconds from flight master
+-- a to b, stop by stop over the flight paths you know (flyKnown); false: no such flight for you yet; nil: not on the
+-- chart. 2026-12-24, the play review: a flight had been its straight line at 30 yards a second, right for one hop and
+-- 1.7 times too quick for one with stops, and any two you know were taken for joined
+local chart, flyKnown, flyRows = nil, {}, {}
+local function chartSecs(a, b)
+	if not chart then
+		chart = {}
+		for f, t, s in (ns.flightLegs or ""):gmatch("(%d+)>(%d+)=(%d+)") do
+			f = tonumber(f)
+			chart[f] = chart[f] or {}
+			chart[f][tonumber(t)] = tonumber(s)
+		end
+		ns.flightLegs = nil
+	end
+	if not (chart[a] and chart[b]) then return nil end
+	local row = flyRows[a]
+	if not row then
+		row = { [a] = 0 }
+		local done = {}
+		while true do
+			local at, best
+			for id, s in pairs(row) do
+				if not done[id] and (id == a or flyKnown[id]) and (not best or s < best) then at, best = id, s end
+			end
+			if not at then break end
+			done[at] = true
+			for id, s in pairs(chart[at] or NONE) do
+				if not row[id] or best + s < row[id] then row[id] = best + s end
+			end
+		end
+		flyRows[a] = row
+	end
+	return row[b] or false
+end
+-- (a flight master's row of them: asked for once, then read by the ones who go over every pair)
+local function flightRow(f)
 	local v = ns.LearnFlyVersion and ns.LearnFlyVersion() or 0
 	if v ~= pairV then pairSecs, pairV = setmetatable({}, { __mode = "k" }), v end
 	local row = pairSecs[f]
 	if not row then row = {}; pairSecs[f] = row end
+	return row
+end
+local function flightSecs(f, t)
+	local row = flightRow(f)
 	local s = row[t]
 	if s == nil then
 		s = ns.LearnedFlightTime and ns.LearnedFlightTime(f.id, t.id)
 		if not s then
 			local d = between(f, t)
-			s = d and (d / FLY + FLY_OVER) or false
+			local by = d and chartSecs(f.id, t.id)
+			if by == nil then by = d and d / FLY or false end
+			s = by and by + FLY_OVER or false
 		end
 		row[t] = s
 	end
@@ -514,11 +551,15 @@ local function quickest(a, b, known, straight, spd, cap)
 	for i, f in ipairs(known) do
 		local fa = fromA[i + 1]
 		if fa and (not fly or fa / spd < fly) then
-			for j, t in ipairs(known) do
-				if t ~= f then
-					local tb, fs = fromB[j], flightSecs(f, t)
-					if tb and fs then
-						local s = fa / spd + fs + tb / spd
+			local row, fas = flightRow(f), fa / spd
+			for j = 1, #known do
+				local tb, t = fromB[j], known[j]
+				-- (the flight's time only when the walks alone don't lose already)
+				if tb and t ~= f and (not fly or fas + tb / spd < fly) then
+					local fs = row[t]
+					if fs == nil then fs = flightSecs(f, t) end
+					if fs then
+						local s = fas + fs + tb / spd
 						if not fly or s < fly then fly, ff, ft = s, f, t end
 					end
 				end
@@ -554,11 +595,16 @@ local function flyFloor(a, b, known, spd)
 	local best
 	for i, f in ipairs(known) do
 		if from[i] and (not best or from[i] / spd < best) then
-			for j, t in ipairs(known) do
-				local fs = t ~= f and to[j] and flightSecs(f, t)
-				if fs then
-					local s = from[i] / spd + fs + to[j] / spd
-					if not best or s < best then best = s end
+			local row, fas = flightRow(f), from[i] / spd
+			for j = 1, #known do
+				local tb, t = to[j], known[j]
+				if tb and t ~= f and (not best or fas + tb / spd < best) then
+					local fs = row[t]
+					if fs == nil then fs = flightSecs(f, t) end
+					if fs then
+						local s = fas + fs + tb / spd
+						if not best or s < best then best = s end
+					end
 				end
 			end
 		end
@@ -589,7 +635,17 @@ local function knownMasters()
 		return knownList
 	end
 	local out = {}
-	for _, fm in ipairs(fms) do if ns.KnowsFlight(fm, true) then out[#out + 1] = fm end end
+	local same = true
+	for _, fm in ipairs(fms) do
+		if ns.KnowsFlight(fm, true) then
+			out[#out + 1] = fm
+			same = same and flyKnown[fm.id] == true
+		end
+	end
+	if not (same and knownList and #knownList == #out) then   -- (another one known: the flights worked out again)
+		flyKnown, flyRows, pairSecs = {}, {}, setmetatable({}, { __mode = "k" })
+		for _, fm in ipairs(out) do flyKnown[fm.id] = true end
+	end
 	knownList, kFms, kNodes, kTaxi, kStore, kN, kAt = out, fms, nodeCache, C_TaxiMap, t, n, at
 	return out
 end
@@ -710,7 +766,7 @@ do
 end
 
 -- the step's why: each way's time, the one taken first (2026-12-05, the owner: "is walking to this trainer from camp
--- taurajo genuinely faster than flying"), e.g. "Fly ~2 min (Omusa Thunderhorn → Thunder Bluff) · walk ~6 min · hearth
+-- taurajo genuinely faster than flying"), e.g. "Fly ~2 min (Omusa Thunderhorn → Thunder Bluff) · or walk ~6 min · hearth
 -- on cooldown". c: { walk, fly, ff, ft, hearth (seconds), hearthNote (words in place of the hearth's time), teleport
 -- (seconds), teleTo (where it lands), boat, boatWhat }
 local function mins(secs) return "~" .. math.max(1, math.floor(secs / 60 + 0.5)) .. " min" end
@@ -743,7 +799,12 @@ local function whyLine(pick, c)
 	for _, k in ipairs({ "fly", "walk", "hearth", "teleport", "boat" }) do
 		if k ~= pick then
 			local secs = c[k]
-			if not (won and secs and secs >= won and secs - won < 60) then add(k) end
+			if not (won and secs and secs >= won and secs - won < 60) then
+				-- ("or": 2026-12-22, the advice review: "Zeppelin ~15 min · walk ~51 min" read as both, one after the other)
+				local before = #parts
+				add(k)
+				if secs and #parts > before then parts[#parts] = "or " .. parts[#parts] end
+			end
 		end
 	end
 	local line = table.concat(parts, " · ")
@@ -793,9 +854,17 @@ local tpOut = {}
 local function teleports()
 	if not IsPlayerSpell then return NONE end
 	for k in pairs(tpOut) do tpOut[k] = nil end
-	local runes
+	local runes, me
+	-- (not one that lands about where you stand, nearer than what it has to save: from here the walk is the ground's, from
+	-- a landing a straight line, so in Ironforge's halls it said "Teleport to Ironforge" at the very spot it lands, over
+	-- and over. 2026-12-24, the play review)
+	local function here(tp)
+		if me == nil then me = myPoint() or false end
+		local d = me and between(me, tp.pt)
+		return d and d < (TELE_SECS + HEARTH_SAVES) * pace()
+	end
 	for _, tp in ipairs(TELEPORTS) do
-		if (tp.side == "B" or tp.side == side()) and IsPlayerSpell(tp.spell) == true then
+		if (tp.side == "B" or tp.side == side()) and IsPlayerSpell(tp.spell) == true and not here(tp) then
 			if tp.rune and runes == nil then
 				runes = C_Item and C_Item.GetItemCount and C_Item.GetItemCount(TELE_RUNE) or 0
 			end
@@ -804,7 +873,6 @@ local function teleports()
 	end
 	return tpOut
 end
-ns.TravelTeleports = teleports   -- (tests)
 -- where your hearth lands you: your inn's spot (the map's line goes on from there; 2026-12-16, the guide review's stage 5,
 -- flights on the map: a teleport's landing was known, the hearth's not)
 local function homeTo(home)
@@ -853,6 +921,22 @@ function ns.TravelSteps(target, here, log)
 				local y = ns.ArrowBearing(from)
 				if y then y = y + (between(to, target) or 0) end
 				if fc == pc and toc == tc and y and (not by or y < by) then best, by = tr, y end
+			end
+		end
+		-- (no crossing straight there: the one to where another goes on from. 2026-12-24: Zephras Isle, one ship out)
+		if not best then
+			for _, tr in ipairs(TRANSPORT) do
+				local d = (tr.side == "B" or tr.side == side()) and dockOf(tr)
+				local y = d and d.fc == pc and d.tc ~= pc and ns.ArrowBearing(d.from)
+				if y then
+					for _, on in ipairs(TRANSPORT) do
+						local e = (on.side == "B" or on.side == side()) and dockOf(on)
+						if e and e.fc == d.tc and e.tc == tc then
+							local all = y + (between(d.to, e.from) or 0) + BOAT_SECS * RUN + (between(e.to, target) or 0)
+							if not by or all < by then best, by = tr, all end
+						end
+					end
+				end
 			end
 		end
 		-- (your teleport to that continent, when it lands nearer than the crossing gets you, straight lines both: 2026-12-13)
@@ -912,6 +996,11 @@ function ns.TravelSteps(target, here, log)
 			-- crossings landing at their docks, 1.2-3.9 h quicker to 60 for every race); skipped, the crossing itself
 			-- (2026-11-26 review: a skipped flight hid the dock step too)
 			local s = flyToward(from, best.what)
+			if not s then   -- (a boat to that dock first: Teldrassil's to Auberdine, for the ship to Stormwind. 2026-12-24)
+				local f = ns.TravelSteps(from, here, log)
+				f = f and f[#f]
+				if f and f.special and f.special.kind == "boat" then s = f end
+			end
 			if not s then
 				s = special("boat", "boat" .. best.what, "Take " .. best.what, from, "your next step is on another continent")
 				if s then s.special.to = pt(best.to) end
@@ -1002,24 +1091,42 @@ function ns.TravelSteps(target, here, log)
 	local fromHome, homeReady, _
 	if hearthMay then fromHome, _, _, homeReady = quickest(home, target, homeLegs, plain, spd, cap) end
 	if ns.GuideSlice then ns.GuideSlice("travel: from your hearth") end
+	-- (the teleport whose landing gets you there soonest, on foot or by a flight from it. Picked by straight lines, then the
+	-- way from its landing measured as yours is, on the ground: with a straight line from there and the ground from here,
+	-- Stormwind said "Teleport to Ironforge" and Ironforge "Teleport to Stormwind", in turns. 2026-12-24, the play review)
+	local tele, teleTp, teleReady
+	local function teleWay(straight)
+		tele, teleTp, teleReady = nil, nil, true
+		for _, tp in ipairs(tps) do
+			tp.secs = quickest(tp.pt, target, homeLegs, true, spd)
+			tp.ground = straight or nil
+		end
+		for _ = 1, #tps + 1 do
+			local at
+			for _, tp in ipairs(tps) do
+				if tp.secs and (not at or tp.secs < at.secs) then at = tp end
+			end
+			if not at then return end
+			if at.ground then
+				tele, teleTp = TELE_SECS + at.secs, at
+				return
+			end
+			local s2, _, _, ok = quickest(at.pt, target, homeLegs, nil, spd, cap)
+			if not ok then teleReady = false; return end
+			at.secs, at.ground = s2, true
+		end
+	end
+	if teleMay then teleWay(plain) end
+	if ns.GuideSlice then ns.GuideSlice("travel: your teleports") end
 	-- (both sides the same way, walks or straight lines: one worked out and the other not tipped it either way)
-	if not ready or (hearthMay and homeReady == false) then
+	if not ready or (hearthMay and homeReady == false) or teleReady == false then
 		secs, mine, theirs, _, walkS, flyS, ff, ft = quickest(me, target, legs, true, spd)
 		if hearthMay then fromHome = quickest(home, target, homeLegs, true, spd) end
+		if teleMay then teleWay(true) end
 	end
 	local walkT = walkS or yards / spd
 	secs = secs or walkT
 	local hearth = hearthMay and fromHome and (HEARTH_SECS + fromHome) or nil
-	-- (the teleport whose landing gets you there soonest, on foot or by a flight from it: straight lines, as no walk on
-	-- the ground is searched from a landing; a teleport taken saves minutes, not seconds)
-	local tele, teleTp
-	if teleMay then
-		for _, tp in ipairs(tps) do
-			local s2 = quickest(tp.pt, target, homeLegs, true, spd)
-			if s2 and (not tele or TELE_SECS + s2 < tele) then tele, teleTp = TELE_SECS + s2, tp end
-		end
-		if ns.GuideSlice then ns.GuideSlice("travel: your teleports") end
-	end
 	local c = { walk = walkT, fly = flyS, ff = ff, ft = ft, teleport = tele, teleTo = teleTp and teleTp.name }
 	if have and home and left and left > 0 then c.hearthNote = "hearth on cooldown (" .. mins(left) .. ")" end
 	-- (the hearth only when it saves a real amount, and nothing in the next hour of the route is a better use of it)
@@ -1076,7 +1183,11 @@ function ns.TravelSteps(target, here, log)
 	if tele and tele + minSaves <= math.min(hearth or math.huge, flyT or math.huge, walkT) then pick = "teleport" end
 	-- the choice shown sticks for this step: the other way only once it's SWITCH_SECS quicker, or this one can't be done
 	-- (2026-12-04: "Fly to The Barrens" and "Hearth to The Crossroads" three seconds apart at the flight master)
+	-- (a teleport shown sticks as that city's, not as the next one's: landed in Ironforge, "Teleport to Stormwind" and back
+	-- again. 2026-12-24, the play review)
+	if chosen and chosen.kind == "teleport" and chosen.tp ~= teleTp then chosen = nil end
 	pick = ns.TravelPick(placeKey(target), pick, { hearth = hearth, fly = flyT, walk = walkT, teleport = tele })
+	chosen.tp = teleTp
 	if pick == "teleport" then
 		local s = teleStep(teleTp, whyLine("teleport", c))
 		if s then out[#out + 1] = s end
@@ -1193,7 +1304,6 @@ local function hearthUse(p0, ups, known, readyIn, minSaves)
 	end
 	return nil
 end
-ns.GuideHearthUse = hearthUse   -- (tests)
 
 -- is the inn your home already (by where the game put you when you bound)
 local function isHome(home, inn)

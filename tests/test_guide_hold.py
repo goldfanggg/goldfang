@@ -248,3 +248,33 @@ def test_dying_with_a_mob_targeted_counts_it():
     d = L.eval("function(ns) return ns.db.deaths[ns.CharKey()][20] end")(ns)
     assert d.n == 2 and d.lv == 25
     assert ns.GuideHeldAt(100, "c", 25)[0] == 27
+
+
+def test_a_flight_taken_for_a_quest_released_in_its_zone_is_still_for_it_where_you_land():
+    # 2026-12-24, the play review: in Booty Bay with only a held quest left in Stranglethorn it was released, and the way
+    # there a flight to Duskwood; landed, out of Stranglethorn, it was held again and the guide flew back for the route's
+    # next zone: "Fly to Duskwood" and "Fly to Booty Bay" five times in a row, for 3 of 14 characters
+    quests = {**QUESTS, 304: _q("Far Off", 6, 52, zone=17)}
+    L, ns = boot(6, steps="z400 a300 t300 z17 a304 t304", quests=quests)
+    assert first(ns).startswith("Accept Seeking Refuge")                 # (nothing else left here: released)
+    land = "C_Map.GetBestMapForUnit = function() return 1411 end"
+    L.execute(land)                                                      # (walked out of the zone: the route's next)
+    ns.GuideInvalidate()
+    assert first(ns) == "Accept Far Off"
+    L, ns = boot(6, steps="z400 a300 t300 z17 a304 t304", quests=quests)
+    assert first(ns).startswith("Accept Seeking Refuge")
+    L.execute(land)
+    ns.ArrowBearing = L.eval("function(w) return w and 3000 end")        # (farther than STICK_NEAR)
+    fly = L.table(st=L.table(k="fly"))
+    ns.GuideTripNote(fly, 400, 400)                                      # (flown out of it for that quest: still that)
+    ns.GuideInvalidate()
+    assert first(ns).startswith("Accept Seeking Refuge")
+    ns.GuideInvalidate()
+    assert first(ns).startswith("Accept Seeking Refuge") and ns.GuideTripFor() == 400
+    L.execute("C_Map.GetBestMapForUnit = function() return 1441 end")    # (there: the trip's over)
+    ns.GuideInvalidate()
+    assert first(ns).startswith("Accept Seeking Refuge") and ns.GuideTripFor() is None
+    ns.GuideTripNote(fly, 400, 400)                                      # (a trip long ago isn't one)
+    L.execute(land + "; MOCK.gametime = (MOCK.gametime or 100) + 700")
+    ns.GuideInvalidate()
+    assert first(ns) == "Accept Far Off"

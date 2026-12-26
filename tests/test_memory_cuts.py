@@ -88,7 +88,7 @@ def test_a_quest_needing_an_item_only_a_profession_makes_is_marked_through_a_cha
 def test_copied_sessions_turn_ins_and_deposits_go_too_but_not_sales_or_an_open_session():
     L, ns = load_addon(None)
     now = L.eval("MOCK.now")
-    old = now - 10 * DAY
+    old = now - 20 * DAY                       # (10 days old: kept short, for the weekly card and your pace)
     L.execute(f"""local ns = ...
       ns.data = {{ copied = {{ chars = {{ ['Tarn Ember'] = {{ s = {now}, q = {now}, d = {now} }} }} }} }}
       local db = {{
@@ -103,3 +103,23 @@ def test_copied_sessions_turn_ins_and_deposits_go_too_but_not_sales_or_an_open_s
     assert [s.stop for s in db.sessions.values()] == [None]          # (the open one stays: it's still being played)
     assert len(list(db.quests.values())) == 0 and len(list(db.deposits.values())) == 0
     assert len(list(db.outcomes.values())) == 1                       # (two trophies count two months of sales)
+
+
+def test_what_you_did_after_the_save_the_companion_read_counts_though_its_file_is_newer(tmp_path):
+    """2026-12-22, the product review: the companion writes its file each hour for the prices, from the last logout's save.
+    An auction that ended between the two was in neither its counts nor the addon's"""
+    con = D.connect(tmp_path / "t.sqlite")
+    for start, stop in ((100, 900), (1000, 2000)):
+        con.execute("INSERT INTO addon_sessions (character, start, stop) VALUES ('Tarn Ember', ?, ?)", (start, stop))
+    assert A._copied(con)["chars"] == {"Tarn Ember": {"s": 1000, "e": 2000}}
+    L, ns = load_addon(None)
+    L.execute("""local ns = ...
+      ns.db = { chars = { ["Tarn Ember - Doomhowl"] = {}, ["Lira Ember - Doomhowl"] = {} },
+        outcomes = { { i = 2589, t = 1900, r = "sold" }, { i = 2589, t = 2500, r = "sold" }, { i = 2589, t = 3500, r = "expired" } } }
+      ns.data = { generated = 3000, items = { [2589] = { tr = 4, ok = 4 } },
+        copied = { chars = { ["Tarn Ember"] = { s = 1000, e = 2000 }, ["Lira Ember"] = { e = 1500 }, ["Oro Ember"] = { e = 2900 } } } }""", ns)
+    assert ns.ReadUntil() == 2000                                     # (Oro's another account's: its own save)
+    assert tuple(ns.SellStats(2589)) == (6, 5, 1)
+    # an older companion's file says nothing of it: since it was written, as before
+    L.execute("local ns = ...; ns.data = { generated = 3000, items = ns.data.items }", ns)
+    assert ns.ReadUntil() == 3000 and tuple(ns.SellStats(2589)) == (5, 4, 1)

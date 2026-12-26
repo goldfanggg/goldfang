@@ -50,6 +50,33 @@ def test_a_teleport_close_to_the_walk_is_walked():
     assert not _first(ns).title.startswith("Teleport")
 
 
+def test_no_teleport_to_where_you_already_stand():
+    """a mage in Ironforge, the way out long: "Teleport to Ironforge" at the spot it lands, four times over (2026-12-24)"""
+    for x, y, says in ((None, None, False), (51.5, 30.0, True)):
+        L, ns = _boot(3000, ground=2.5)
+        _know(L, 10)   # (no flight there)
+        _mage(L, ns)
+        if x is None:   # (it lands where you are)
+            for tp in ns.TELEPORTS.values():
+                if tp.spell == 3567:
+                    tp.pt.area, tp.pt.x, tp.pt.y = 400, L.eval("MOCK.px") * 100, L.eval("MOCK.py") * 100
+        assert _first(ns).title.startswith("Teleport") == says, (x, y)
+
+
+def test_a_teleport_done_does_not_stick_as_the_next_citys():
+    """landed in one city, the other's a near tie: the way on, not "Teleport to Undercity", then "to Orgrimmar", in turns"""
+    L, ns = _boot(3000, ground=2.5)
+    _know(L, 10, 11)
+    _mage(L, ns, spells=(3567, 3563))
+    by = {tp.spell: tp for tp in ns.TELEPORTS.values()}
+    by[3563].pt.area, by[3563].pt.x, by[3563].pt.y = 17, 51.5, 34.0
+    assert _first(ns).title == "Teleport to Orgrimmar"
+    # (that one landed where you are now; the other doesn't save enough to be picked anew, only by sticking)
+    by[3567].pt.area, by[3567].pt.x, by[3567].pt.y = 400, 45.7, 50.7
+    L.eval("function(ns) ns.TravelTune = { saves = 200 } end")(ns)
+    assert not _first(ns).title.startswith("Teleport")
+
+
 def test_the_mount_quests_cover_the_planners_and_are_first_only_for_a_race_that_can_take_the_last():
     """GuideOrder.lua's MOUNT_QUESTS (each step: its chain's last quest) and wowgold.goldmethods' CLASS_MOUNT_QUESTS_40
     (the last ones) say the same"""

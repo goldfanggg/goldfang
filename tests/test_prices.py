@@ -50,13 +50,27 @@ def test_packed_tables_read_like_plain_ones_at_half_the_memory():
 
 def test_prices_lua_lists_every_priced_item_compactly():
     text = W.render_prices_lua(PRICES, {2772: (-0.12, 48), 999: (0.01, 48)}, at=1794700000)
-    assert '2772=311,330,244,1760.4,900,290,-0.12' in text
+    assert '2772=311,330,244,1760,900,290,-.12' in text
     assert '999=50,,50,0.4' in text                           # trailing unknowns dropped; a 1% trend isn't worth a field
     assert "\\n5=" not in text
     L, ns = lua_with_pack()
     L.eval("loadstring")(text, "@Prices.lua")("Goldfang", ns)
-    assert ns.prices[2772] == "311,330,244,1760.4,900,290,-0.12" and ns.pricesAt == 1794700000
+    assert ns.prices[2772] == "311,330,244,1760,900,290,-.12" and ns.pricesAt == 1794700000
     assert ns.prices[999] == "50,,50,0.4" and ns.prices[5] is None and ns.prices[27] is None
+
+
+def test_numbers_are_written_short_and_the_game_reads_them_the_same():
+    # 2026-12-22: Prices.lua is in memory all session. Whole numbers come back exactly, whatever their zeros
+    L, _ = lua_with_pack()
+    num = L.eval("function(s) return tonumber(s) end")
+    for n in (0, 5, 100, 1000, 99900, 250000, 12345000, 1000001, 3519000, -30000):
+        assert num(W.short(n)) == n and len(W.short(n)) <= len(str(n)), n
+    assert W.short(250000) == "25e4" and W.short(8500) == "8500"
+    for v in (-0.06, 0.05, 0.5, -0.994, 0.996, 1.0, 1.25, -1.0, 10.06):
+        assert abs(num(W.short_share(v)) - v) <= 0.0051, v
+    assert [W.short_sold(v) for v in (0, 0.4, 3.24, 9.9, 10, 77.8, 9000)] == ["0", "0.4", "3.2", "9.9", "10", "78", "9000"]
+    text = W.render_rules_lua({7: dict(mn=8326, nm=21000, mx=250000, uc=0, g="A", op="B")})
+    assert "7=8326\t21e3\t25e4" in text
 
 
 def test_tooltip_and_price_work_for_items_only_prices_lua_knows():
@@ -98,6 +112,15 @@ def test_posting_rules_price_the_ah_panel_like_tsm():
     assert ns.AHPostPrice(2772, None) == 420         # nobody else selling: normal
     assert ns.AHPostPrice(2589, 100) == 99           # no undercut in the rule: 1c
     assert "Filtered Search (High Deposit): min" in strip(ns.PostRuleNote(2772))   # the rule that prices it
+    # 2026-12-20, the owner: "why is the suggested price so much lower than auctioneer?" A version of gear worth 4.09x
+    # the item (Pathfinder Footpads of the Bandit: 1g 02s against 24s 94c): the rule's normal and max go with it, like
+    # its min, so alone it posts at 4.09 x normal (was its own min), and a dear listing is capped at 4.09 x max
+    s = 4.09
+    assert ns.AHPostPrice(2772, None, s) == round(420 * s)      # nobody else selling: the version's normal
+    assert ns.AHPostPrice(2772, 3000, s) == 3000                 # under its max now (1000 x 4.09): 1c under, uc 0
+    assert ns.AHPostPrice(2772, 9000, s) == round(1000 * s)      # above it: the version's max
+    assert ns.AHPostPrice(2772, 600, s) is None                  # under the version's min (166 x 4.09): hold
+    assert "normal 17s 18c" in strip(ns.PostRuleNote(2772, s)) and "(x4.1 for this version)" in strip(ns.PostRuleNote(2772, s))
     # 2026-12-05 (memory): each group and operation written once, the rows naming them by number; an older file's rows
     # (all six fields) read as before
     assert rules.count("Filtered Search") == 1 and rules.count("Low Deposit") == 1

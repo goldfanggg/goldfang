@@ -225,16 +225,16 @@ def test_copper_ore_in_the_bank_is_taken_out_and_smelted_not_bought():
     steps = steps_of(crafting_rows(L))
     assert steps["Take from the bank"]["sub"] == "Copper Ore x30"
     assert steps["Smelt"]["sub"] == "Copper Bar x30"
-    assert "Buy on the AH" not in steps
+    assert "Check prices, then buy on the AH" not in steps
     assert L.eval("GoldfangDB.known['Tarn Ember - CAMWOW US1 Realm 5 PvE'][2657]") is True   # (the companion learns it)
     # 20 ore: 20 smelted, the other 10 bars bought
     L.execute("MOCK.bankcounts[2770] = 20")
     steps = steps_of(crafting_rows(L))
-    assert steps["Smelt"]["sub"] == "Copper Bar x20" and steps["Buy on the AH"]["sub"] == "Copper Bar x10"
+    assert steps["Smelt"]["sub"] == "Copper Bar x20" and steps["Check prices, then buy on the AH"]["sub"] == "Copper Bar x10"
     # the game says you don't know Smelt Copper: bars are bought
     L.execute("MOCK.known[2657] = nil; GoldfangDB.known = nil")
     steps = steps_of(crafting_rows(L))
-    assert "Smelt" not in steps and steps["Buy on the AH"]["sub"] == "Copper Bar x30"
+    assert "Smelt" not in steps and steps["Check prices, then buy on the AH"]["sub"] == "Copper Bar x30"
 
 
 def test_an_alts_ore_is_mailed_over_before_buying():
@@ -246,7 +246,7 @@ def test_an_alts_ore_is_mailed_over_before_buying():
     # (2026-12-14: the alts' counts are the companion's last look, and the title says how old)
     mail = next(v for k, v in steps.items() if k.startswith("Mail from your alts"))
     assert mail["sub"] == "Copper Ore x12 (Bank Ember)" and "(counts from" in mail["title"]
-    assert steps["Smelt"]["sub"] == "Copper Bar x22" and steps["Buy on the AH"]["sub"] == "Copper Bar x8"
+    assert steps["Smelt"]["sub"] == "Copper Bar x22" and steps["Check prices, then buy on the AH"]["sub"] == "Copper Bar x8"
 
 
 def test_cooking_says_keep_the_meat_as_you_go_and_buy_only_the_spices():
@@ -257,7 +257,7 @@ def test_cooking_says_keep_the_meat_as_you_go_and_buy_only_the_spices():
     steps = steps_of(rows)
     assert steps["Keep as you go"]["sub"] == "Stringy Wolf Meat x5"
     assert steps["Buy from a trade supplies vendor"]["sub"] == "Mild Spices x5"
-    assert "Buy on the AH" not in steps
+    assert "Check prices, then buy on the AH" not in steps
     assert steps["Make Spiced Wolf Meat until 80 (about 5)"]
 
 
@@ -277,7 +277,7 @@ def test_clicking_a_profession_opens_its_own_page_with_the_others_folded():
     assert heads[0] == "Cooking 125/150" and "Blacksmithing 40/75" in heads
     # its trainer rank: Expert at 125 is a book from a vendor (on Your professions, the tab you clicked it on, since
     # 2026-12-11: it was on both tabs)
-    assert any(strip(i.title or "").startswith("Get Expert now: the Expert Cookbook") for i in items)
+    assert any(strip(i.title or "").startswith("Get Expert now: the book \"Expert Cookbook\"") for i in items)
     assert not any((r.get("title") or "").startswith("Get Expert now") for r in rows)
     # Blacksmithing below, folded: one row, a click unfolds it
     show = next(r for r in rows if r.get("title") == "Show Blacksmithing")
@@ -310,6 +310,8 @@ def test_the_trainer_line_names_the_nearest_trainer_and_points_the_arrow():
     # the Fishing row says where to fish at your skill
     f = ns.FishingSpots(80)
     assert [z.name for z in f.good.zones.values()] == ["The Barrens", "Silverpine Forest"] and f.next.at == 125
+    # (your side's zones, your continent's first: 2026-12-24, an orc sent to fish in Redridge and Duskwood)
+    assert [z.name for z in ns.FishingSpots(155).good.zones.values()] == ["Stonetalon Mountains", "Ashenvale", "Hillsbrad Foothills"]
 
 
 def test_the_panel_beside_the_profession_window_says_the_next_recipe_and_picks_it():
@@ -434,7 +436,7 @@ def test_a_rank_that_is_a_book_names_its_vendor_and_never_sends_you_to_the_train
     # Booty Bay is on the other continent: named, no arrow
     ns.NearestService = L.eval("function(kind) MOCK.asked = kind; return nil end")
     fish = ns.ProfessionTrainerLine(L.eval("{ name = 'Fishing', rank = 150, max = 150 }"))
-    assert fish.text == "Get Expert now: the Expert Fishing - The Bass and You, from Old Man Heming, Stranglethorn Vale"
+    assert fish.text == "Get Expert now: the book \"Expert Fishing - The Bass and You\", from Old Man Heming, Stranglethorn Vale"
     assert "not the trainer" in fish.tip and fish.onClick is None
     # the Professions page's Fishing row: never the arrow to a fishing trainer
     ns.Near = L.eval("function(what) MOCK.near = what end")
@@ -444,7 +446,7 @@ def test_a_rank_that_is_a_book_names_its_vendor_and_never_sends_you_to_the_train
     ns.NearestService = L.eval("function(kind) if kind == 'Book16072' then return { area = 405, x = 26.17, y = 69.65, who = 'Wulan' }, 900 end end")
     ns.ArrowOverride = L.eval("function(t, who) MOCK.arrowTo = who end")
     cook = ns.ProfessionTrainerLine(L.eval("{ name = 'Cooking', rank = 150, max = 150 }"))
-    assert cook.text == "Get Expert now: the Expert Cookbook, from Wulan, Desolace" and "Click: the arrow to Wulan." in cook.tip
+    assert cook.text == "Get Expert now: the book \"Expert Cookbook\", from Wulan, Desolace" and "Click: the arrow to Wulan." in cook.tip
     cook.onClick()
     assert L.eval("MOCK.arrowTo") == "Wulan"
     assert "from Wulan, Desolace" in ns.ProfessionLine() or "Cooking" not in ns.ProfessionLine()
@@ -544,3 +546,11 @@ def test_a_character_without_a_crafting_profession_sees_the_comparison_open():
     rows = crafting_rows(L)
     assert any(r.get("title") == "Alchemy" for r in rows) and any(r.get("title") == "Tailoring" for r in rows)
     assert not any(r.get("title") == "Compare every profession" for r in rows)
+
+
+def test_the_panel_on_its_own_follows_your_bags():
+    L, ns = boot()
+    ns.ProfCoachOpen("Cooking")                      # (from the guide box's row, no profession window)
+    L.execute("local ns = ...; MOCK.drawn = 0; ns.ProfCoachRefresh = function() MOCK.drawn = MOCK.drawn + 1 end", ns)
+    L.execute("MOCK.fire('BAG_UPDATE_DELAYED')")
+    assert L.eval("MOCK.drawn") == 1

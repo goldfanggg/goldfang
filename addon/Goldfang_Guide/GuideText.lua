@@ -73,7 +73,6 @@ local function needFirst(Q, entry)
 		if it and it.name ~= "" and ((it.npcs and #it.npcs > 0) or (it.objects and #it.objects > 0)) then return it end
 	end
 end
-ns.GuideNeedFirst = needFirst
 
 -- an item in your bags that the hand-in needs used first, by its name (2026-11-29 in game, the owner, at Deathguard
 -- Falgan for A Lesson in Divinity: "I thought an alliance player had killed him and was waiting for him to respawn,
@@ -90,7 +89,6 @@ local function useFirst(q)
 		end
 	end
 end
-ns.GuideUseFirst = useFirst
 
 -- "Loot Samuel's Remains first" (from a mob) or "Get ... first" (found in something)
 -- (the words in the client's language, the names as the game says them: Goldfang's Locale.lua, 2026-12-13)
@@ -195,8 +193,16 @@ function ns.GuideWhere(st, entry)
 					end
 					if #fits > 0 then break end
 				end
-				for _, n in ipairs(fits) do npcCand(n, "i" .. iid, it.name) end
-				for _, oid in ipairs(it.objects or {}) do local o = ns.QObject(oid); if o then cands[#cands + 1] = o; goal[#cands] = "i" .. iid; gname[#cands] = it.name end end
+				-- (an herb or ore you can't gather: bought, at the nearest auctioneer, when there's a price for it)
+				local each = #(it.objects or {}) > 0 and ns.CantGather and ns.CantGather(iid) and ns.Price and ns.Price(iid)
+				local ah = each and ns.NearestService and ns.NearestService("ah", true)   -- (by the straight line: no walk searched)
+				if ah then
+					local n = math.max(1, (Q.counts and Q.counts[iid] or 1) - (C_Item and C_Item.GetItemCount and C_Item.GetItemCount(iid) or 0))
+					npcCand({ name = ah.who, spawns = { [ah.area] = { ah.x, ah.y } } }, "i" .. iid, it.name)
+					buy[#cands] = TF("{1} at the auction house (~{2})", (n > 1 and (n .. " ") or "") .. itemShown(iid, it.name), ns.UI.PlainShort(each * n))
+				end
+				for _, n in ipairs(ah and {} or fits) do npcCand(n, "i" .. iid, it.name) end
+				for _, oid in ipairs(ah and {} or it.objects or {}) do local o = ns.QObject(oid); if o then cands[#cands + 1] = o; goal[#cands] = "i" .. iid; gname[#cands] = it.name end end
 				-- (one nothing drops: a vendor of your faction's that sells it, "Buy Coarse Thread": 2026-11-28 in game)
 				if #(it.npcs or {}) == 0 and #(it.objects or {}) == 0 then
 					local mine = ns.Side() or "H"
@@ -495,17 +501,23 @@ function ns.GuideWhere(st, entry)
 	return pt
 end
 
--- where a step's objectives are, every spawn (the map shades them): { {area, x, y}, ... }; none for accept/hand-in
+-- where a step's open objectives are, every spawn (the map shades them): { {area, x, y}, ... }; none for accept/hand-in
 function ns.GuideAreas(step)
 	local out = {}
 	if not step or not step.st or step.st.k ~= "c" then return out end
 	for _, q in ipairs(step.quests or { step.st.q }) do
 		local Q = ns.Quest(q)
-		local things = {}
-		for _, nid in ipairs(Q and Q.obj and Q.obj[1] or {}) do things[#things + 1] = ns.QNpc(nid) end
-		for _, oid in ipairs(Q and Q.obj and Q.obj[2] or {}) do things[#things + 1] = ns.QObject(oid) end
+		local things, done = {}, {}
+		-- (not one you've finished: its mobs stayed shaded with the other's; 2026-12-22, a review)
+		local objs
+		for _, e in ipairs(Q and ns.QuestLogEntries and ns.QuestLogEntries() or {}) do if e.id == q then objs = e.objectives; break end end
+		for i, t in pairs(objs and ns.ObjectiveTargets(Q, objs) or {}) do
+			if objs[i] and objs[i].done then done[t.key] = true end
+		end
+		for _, nid in ipairs(Q and Q.obj and Q.obj[1] or {}) do things[#things + 1] = not done["n" .. nid] and ns.QNpc(nid) or nil end
+		for _, oid in ipairs(Q and Q.obj and Q.obj[2] or {}) do things[#things + 1] = not done["o" .. oid] and ns.QObject(oid) or nil end
 		for _, iid in ipairs(Q and Q.obj and Q.obj[3] or {}) do
-			local it = ns.QItem(iid)
+			local it = not done["i" .. iid] and ns.QItem(iid) or nil
 			for k, nid in ipairs(it and it.npcs or {}) do if k <= 3 then things[#things + 1] = ns.QNpc(nid) end end
 			for k, oid in ipairs(it and it.objects or {}) do if k <= 2 then things[#things + 1] = ns.QObject(oid) end end
 		end
@@ -541,6 +553,13 @@ local function chainPart(Q)
 	c = (n > 1 or (N and N.name == Q.name)) and n or false
 	GS.partCache[Q.id] = c
 	return c or nil
+end
+
+-- a list's name for a quest, its part of a chain of the same name said: nine rows of "The Tome of Divinity"
+-- (2026-12-24, the play review)
+function ns.QuestPartName(q, name)
+	local part = chainPart(ns.Quest(q))
+	return part and (name .. " " .. ns.TF("(part {1})", part)) or name
 end
 
 -- a name's words for "is the quest's name news next to its objective": lower case, no 's or plural s, 4 letters or more
@@ -687,7 +706,6 @@ local function dataWords(Q, where, label)
 	return (objectiveWords(Q, nm, label, nil, nil,
 		{ kind = kind, id = id, drop = (kind == "i" and x.npcs and #x.npcs > 0) or nil }, true))
 end
-ns.GuideDataWords = dataWords   -- (tests)
 
 -- a step of several objectives on the Next box: one a line, in the step's order (the first is the one it goes for),
 -- at most STEP_LINES lines, the last "+N more" past that (2026-11-27, the owner, from a screenshot: "Loot Kreenig
@@ -764,7 +782,9 @@ function ns.GuideText(st, entry)
 			return TF("Accept {1} (for later)", name), (where and where.who and TF("from {1}", where.who) or "")
 				.. (zone and (" · " .. TF("do it in {1}", zone)) or "") .. (hard and (" · " .. hard) or ""), where
 		end
-		return TF("Accept {1}", name), (where and where.who and TF("from {1}", where.who) or "") .. (place and (" · " .. place) or ""), where
+		-- (a poster named as its quest: "Accept Dangerous! | from Dangerous!", 2026-12-24)
+		local who = where and where.who and where.who ~= (Q and Q.name) and where.who ~= name and TF("from {1}", where.who) or ""
+		return TF("Accept {1}", name), who .. (place and ((who ~= "" and " · " or "") .. place) or ""), where
 	elseif st.k == "t" then
 		local si = startItemStep(st, entry)
 		if si then return startItemWords(si, where, label or name, tags, place) end
@@ -802,6 +822,7 @@ function ns.GuideText(st, entry)
 	if need then   -- (an item it needs first: that, from where it comes)
 		title, lines, whom = needWords(need, where) .. tags, nil, (where and where.who or "") .. " · " .. TF("for {1}", label or name)
 	elseif where and where.buy then   -- (an item a vendor sells and nothing drops: buy it)
+		hard = ""
 		title, lines, whom = TF("Buy {1}", where.buy) .. tags, nil, (where.who or T("a vendor")) .. " · " .. TF("for {1}", label or name)
 	elseif where and where.summons then   -- (a target an object summons: the object first, GuideWhere)
 		title, lines = TF("Use the {1}: {2} appears", where.who or T("object"), where.summons) .. tags, nil

@@ -118,7 +118,7 @@ def test_a_chain_of_quests_of_one_name_says_which_part():
     assert ns.GuideSteps(1)[1].title == "Accept Vile Familiars"                        # not a chain: no part
 
 
-def test_the_step_youre_on_wraps_to_two_lines_and_the_rest_stay_one():
+def test_the_step_youre_on_wraps_to_three_lines_and_the_rest_to_two():
     # 2026-11-25 review: the Next box cut a long step's end off, and the end is the count
     L, ns = _words_boot(setup="""MOCK.fonts = {}
       local make = CreateFrame
@@ -145,7 +145,8 @@ def test_the_step_youre_on_wraps_to_two_lines_and_the_rest_stay_one():
     # hand in A Lesson in Divinity"; the box's test of the 20 step kinds checks they fit, tests/test_next_box_step2.py)
     two = [t for t in titles if t.startswith("3w:")]
     assert len(two) == 1 and "Accept Vile Familiars" in two[0]                 # the step you're on
-    assert all(t.startswith("1:") for t in titles if t not in two)              # every other row: one line
+    # (every other row: one line, a second only when its text needs it. 2026-12-23: a row cut off said "(ab...")
+    assert all(t.startswith(("1:", "2w:")) for t in titles if t not in two)
 
 
 # ------------------------------------------------------------------------------------------------ class quests
@@ -488,3 +489,21 @@ def test_gf_why_saves_what_the_guide_was_thinking():
     L.eval("function(ns) ns.LearnFlight(42) end")(ns)
     L.execute("SlashCmdList.GOLDFANG('why')")
     assert ns.db.why[len(ns.db.why)].travel.fp[42]
+
+
+def test_a_stop_kept_between_passes_says_its_place_once():
+    # 2026-12-23, the advice review: "In The Barrens: stop 1 of 7 · In The Barrens: stop 1 of 7 · You'll come back here
+    # later", the inn's step being kept and its words put in front again each pass
+    quests = {**DB["quests"], 777: _q("The Adventurer", 25, 10)}
+    L, ns = boot_with_steps("z400 a100 c100 a101 c101 t100 t101", quests)
+    L.globals().GoldfangNS = ns
+    L.execute("""local ns = GoldfangNS
+      local kept = { st = { k = 'home', q = 0 }, key = 'home', special = { title = 'Make this inn your home',
+        sub = '', where = { area = 400, x = 41.0, y = 46.0, who = 'Innkeeper' }, why = 'a long stretch here' } }
+      ns.HomeStep = function() return kept end
+      MOCK.log = { { id = 777, title = 'The Adventurer', complete = true, objs = {} } }
+      MOCK.px, MOCK.py = 0.445, 0.495""")
+    for _ in range(3):
+        ns.GuideInvalidate()
+        why = next(s.why for s in ns.GuideSteps(3).values() if s.title == "Make this inn your home")
+        assert why.count("stop") == 1 and why.endswith("a long stretch here")

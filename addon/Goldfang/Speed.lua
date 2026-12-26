@@ -26,6 +26,20 @@
 -- its budget (OWN_KB, tests/test_dryrun.py) and these took ~45 KB compiled.
 local _, ns = ...
 
+-- Goldfang's shared table in two parts, the first NAMES in ns itself, the rest behind it: a table over 1,024 names is
+-- given 2,048 slots, 40 KB more, and there were 1,192 (2026-12-23). Read and set as one, ns.X, wherever X is
+do
+	local NAMES, n, more = 1000, 0, {}
+	setmetatable(ns, { __index = more, __newindex = function(t, k, v)
+		if n < NAMES and v ~= nil and more[k] == nil then
+			n = n + 1
+			rawset(t, k, v)
+		else
+			more[k] = v
+		end
+	end })
+end
+
 -- (shared with the parts compiled later)
 local P = { SLOW_MS = 5, KEEP = 3, MAX_TAGS = 40, wrapped = setmetatable({}, { __mode = "k" }), marks = {} }
 local SLOW_MS = P.SLOW_MS
@@ -50,6 +64,39 @@ local function part(name)
 	return m
 end
 P.part, ns.SpeedPart = part, part
+
+-- a whole file that's rarely needed (a page you open, /gf check, Report a problem), kept as text without its
+-- indentation and comment lines till one of its functions (names, spaces between) is first called: text takes a third
+-- of the memory the compiled file does, for everyone from the login. 2026-12-26: four files, ~130 KB. The file's code is
+-- as any other's, between [==[ and ]==], its first line its own `local _, ns = ...`; nothing of it may be read at load
+function ns.LaterFile(name, names, code)
+	code = ("\n" .. code):gsub("\n[\t ]+", "\n"):gsub("\n%-%-[^\n]*", "")
+	local stubs = {}
+	local function load()
+		if not code then return end
+		local c, was = code, {}
+		code = nil
+		for i, s in ipairs(stubs) do was[i] = s[1][s[2]] end
+		assert(loadstring(c, "=Goldfang " .. name))("Goldfang", ns)
+		-- (one that something put its own in place of meanwhile stays that)
+		for i, s in ipairs(stubs) do if was[i] ~= s[3] then s[1][s[2]] = was[i] end end
+		stubs = nil
+	end
+	for fn in names:gmatch("%S+") do
+		-- ("P.weekItems": one of a table of ns the files share)
+		local tbl, key = fn:match("^(%w+)%.(%w+)$")
+		local at = tbl and ns[tbl] or ns
+		key = key or fn
+		local stub
+		stub = function(...)
+			load()
+			if at[key] == stub then error("Goldfang " .. name .. ": no " .. fn, 0) end
+			return at[key](...)
+		end
+		at[key] = stub
+		stubs[#stubs + 1] = { at, key, stub }
+	end
+end
 
 -- ------------------------------------------------------------------------- timing (compiled: it runs in play)
 -- a slow one, d ms, noted by the "note" part (ev: an event's name, added to the tag only now)
@@ -268,7 +315,7 @@ local PASSES = { GuidePassStep = "Guide: working out the steps", GuideChanged = 
 	WalkPump = "Walking routes", SampleCrowd = "Every 10 s: mobs and players near" }
 function W.passes()
 	for name, tag in pairs(PASSES) do
-		local fn = rawget(ns, name)
+		local fn = ns[name]
 		if type(fn) == "function" and not P.wrapped[fn] then ns[name] = ns.Timed(tag, fn) end
 	end
 end

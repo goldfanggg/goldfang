@@ -45,3 +45,15 @@ def test_a_name_with_code_in_it_is_only_a_name():
 def test_a_dry_run_still_runs():
     r = D.run(D.SRC, None, src=D.SRC)
     assert not r["errors"], r["errors"][:3]
+
+
+def test_a_loaded_file_cant_talk_the_bytecode_check_round():
+    # 2026-12-22, the PC security review: the check asked the globals type and string.byte, which a file can replace
+    import lupa.lua51 as lupa
+    made = lupa.LuaRuntime(encoding=None).eval(b"string.dump(function() return 'ran' end)")
+    chunk = "".join(f"\\{b:03d}" for b in made)
+    for lie in ("type = function() return 'x' end", "string.byte = function() return 0 end",
+                "getmetatable('').__index = { byte = function() return 0 end }"):
+        L = D.runtime()
+        f, err = L.execute(f"pcall(function() {lie} end); return loadstring(\"{chunk}\")")
+        assert f is None and "binary" in err, lie

@@ -13,10 +13,17 @@ local HEAVY_DAYS = 14              -- per-minute, loot-window and gathering rows
                                    -- 2026-11-29 memory pass, the owner: "do the memory follow-up too")
 -- ...and at most HEAVY_MAX of each (2026-11-27: 20,000 and 15,000, ~10 MB at the caps; the companion reads them hourly)
 local HEAVY_MAX = 5000
+-- (auction outcomes had no cap, only their 60 days: the newest this many, 50 a day over those days. The companion keeps
+-- every one it has read, for the advice scorecard; the trophies count up to 100. 2026-12-22)
+local OUTCOMES_MAX = 3000
 -- ...but what the companion has already copied into its database (Data.lua's copied: each character's newest row of
 -- each log it has) goes once it's COPIED_KEEP old: the week a guild goal and the bounty look back over stays
 -- (2026-12-10, the owner: "do all" of the memory cuts; two weeks of each was ~1.4 MB on the owner's account)
 local COPIED_KEEP = 8 * 86400
+-- (a copied session past that stays SESSION_KEEP all the same, as a string of what the weekly card and your gold an hour
+-- read, db.oldSessions: last week's card reaches back 14 days, your gold an hour too. 2026-12-22, the product review:
+-- with the companion, the card lost the week's first days)
+local SESSION_KEEP = 15 * 86400
 -- live prices (the AH's cheapest, from price scans and Snipe): the last LIVE_DAYS, the LIVE_MAX most recent items.
 -- Snipe auto-scan sees every item on the AH, so unpruned it reached 6,400 items (~1 MB) by 2026-11-16; the companion
 -- keeps the full history in its database.
@@ -89,7 +96,44 @@ function ns.PruneMerchantSeen(db, now)
 	end
 end
 
+-- what vendors have (Vendor.lua): the VENDORS_KEPT you visited last, two months at most
+local VENDORS_KEPT = 120
+function ns.PruneVendorStock(db, now)
+	if type(db.vendorStock) ~= "table" then return end
+	local l = {}
+	for npc, v in pairs(db.vendorStock) do
+		local t = type(v) == "string" and tonumber(v:match("^(%d+):"))
+		if t and now - t <= 60 * 86400 then l[#l + 1] = { npc, t } else db.vendorStock[npc] = nil end
+	end
+	table.sort(l, function(a, b) return a[2] > b[2] end)
+	for i = VENDORS_KEPT + 1, #l do db.vendorStock[l[i][1]] = nil end
+end
+
+-- "start;stop;startMoney;stopMoney;fieldMoney;loot;ownMoney;char" (the name last: it has spaces)
+local function oldString(s, log)
+	local loot = s.lootWorth
+	if not loot then   -- (guarded: this runs as the addon loads)
+		local ok, v = pcall(ns.LootEarned, s.char, s.start, s.stop, log)
+		loot = ok and math.floor(v) or 0
+	end
+	return string.format("%d;%d;%d;%d;%d;%d;%d;%s", s.start, s.stop or s.last or s.start, s.startMoney or 0,
+		s.stopMoney or s.lastMoney or s.startMoney or 0, s.fieldMoney or 0, loot, s.ownMoney or 0, s.char)
+end
+function ns.OldSession(r)
+	local start, stop, m0, m1, field, loot, own, char = tostring(r):match("^(%d+);(%d+);(%d+);(%d+);(%-?%d+);(%d+);(%-?%d+);(.*)$")
+	if not start then return nil end
+	return { start = tonumber(start), stop = tonumber(stop), startMoney = tonumber(m0), stopMoney = tonumber(m1),
+		fieldMoney = tonumber(field), lootWorth = tonumber(loot), ownMoney = tonumber(own), char = char }
+end
+
 function ns.PruneCopied(db, now)
+	if db.oldSessions then
+		local out = {}
+		for _, r in ipairs(db.oldSessions) do
+			if (tonumber(tostring(r):match("^%d+")) or 0) >= (now or time()) - SESSION_KEEP then out[#out + 1] = r end
+		end
+		db.oldSessions = #out > 0 and out or nil
+	end
 	local cp = ns.data and ns.data.copied
 	if type(cp) ~= "table" then return end
 	local chars = type(cp.chars) == "table" and cp.chars or {}
@@ -108,16 +152,30 @@ function ns.PruneCopied(db, now)
 		for i, r in ipairs(out) do list[i] = r end
 	end
 	local function field2(r) return type(r) == "string" and r:match("^[^;]*;([^;]*)") or (type(r) == "table" and r.c) or nil end
+	-- (sessions, quest turn-ins and deposits too, 2026-12-11; an open session never: it's the one you're playing)
+	local function charOf(r) return type(r) == "table" and (r.char or r.c) or nil end
+	-- (sessions first: what a session looted is worked out from the loot log while it's still there)
+	if type(db.sessions) == "table" then
+		local out = {}
+		for _, s in ipairs(db.sessions) do
+			local c = type(s) == "table" and s.stop and chars[name(s.char) or ""]
+			if c and c.s and s.start and s.start < cutoff and s.start <= c.s then
+				-- (a moment's session with no money either way, a /reload's: nothing to keep)
+				if s.start >= (now or time()) - SESSION_KEEP and (s.stop - s.start >= 60 or (s.fieldMoney or 0) ~= 0) then
+					db.oldSessions = db.oldSessions or {}
+					db.oldSessions[#db.oldSessions + 1] = oldString(s, db.loot or {})
+				end
+			else
+				out[#out + 1] = s
+			end
+		end
+		if #out ~= #db.sessions then
+			for i = 1, math.max(#db.sessions, #out) do db.sessions[i] = out[i] end
+		end
+	end
 	keep(db.minutes, "m", field2)
 	keep(db.loot, "l", field2)
 	keep(db.gathered, "g", function(r) return type(r) == "table" and r.char or nil end)
-	-- (sessions, quest turn-ins and deposits too, 2026-12-11; an open session never: it's the one you're playing)
-	local function charOf(r) return type(r) == "table" and (r.char or r.c) or nil end
-	if type(db.sessions) == "table" then
-		local open = {}
-		for _, s in ipairs(db.sessions) do if type(s) == "table" and not s.stop then open[s] = true end end
-		keep(db.sessions, "s", function(r) return not open[r] and charOf(r) or nil end)
-	end
 	keep(db.quests, "q", charOf)
 	keep(db.deposits, "d", charOf)
 	-- scans: the companion's has them; the newest stays (the AH panel's last look)
@@ -146,11 +204,11 @@ local function liveParse(l)
 end
 
 -- the AH prices seen on the ruleset you're on (2026-11-27: each ruleset has its own auction houses): db.live the Normal
--- ruleset's (as before the split), db.liveSets[ruleset] each other's. make: create it if it isn't there
+-- ruleset's (as before the split), db.liveSets[ruleset] each other's, the other faction's too (ns.SettleHouse). make: create it if it isn't there
 function ns.LiveTable(make)
 	local db = ns.db
 	if not db then return nil end
-	local rs = ns.Ruleset and ns.Ruleset() or "Normal"
+	local rs = ns.HouseKey and ns.HouseKey() or "Normal"
 	if rs == "Normal" then
 		if make then db.live = db.live or {} end
 		return db.live
@@ -210,6 +268,13 @@ function ns.KeptChanged() if keptKey then keptKey, keptFrom = keptKey + 1, keptF
 
 -- ------------------------------------------------------------------------- helpers
 
+-- "1,240" (the website and the companion write it so; the addon said 1240g, 2026-12-22)
+function ns.Commas(n)
+	if n < 1000 then return n end
+	local s = string.format("%.0f", n)
+	return (s:reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", ""))
+end
+
 function ns.Money(copper)
 	if not copper then return "-" end
 	copper = floor(copper + 0.5)
@@ -217,7 +282,7 @@ function ns.Money(copper)
 	if copper < 0 then sign, copper = "-", -copper end
 	local g, s, c = floor(copper / 10000), floor(copper / 100) % 100, copper % 100
 	if g > 0 then
-		return string.format("%s%dg %02ds %02dc", sign, g, s, c)
+		return string.format("%s%sg %02ds %02dc", sign, ns.Commas(g), s, c)
 	elseif s > 0 then
 		return string.format("%s%ds %02dc", sign, s, c)
 	end
@@ -230,8 +295,17 @@ function ns.MoneyShort(copper)
 	if math.abs(copper) < 10000 then return ns.Money(copper) end
 	local sign = copper < 0 and "-" or ""
 	local s = floor(math.abs(copper) / 100 + 0.5)
-	return string.format("%s%dg %02ds", sign, floor(s / 100), s % 100)
+	return string.format("%s%sg %02ds", sign, ns.Commas(floor(s / 100)), s % 100)
 end
+
+-- an estimate, in copper, to what it's worth saying: whole gold from 10g, 10 silver from 1g, a silver from 10s
+-- ("about 12g 86s an hour" claimed more than any estimate knows; 2026-12-22, the product review)
+function ns.RoundAbout(c)
+	c = c or 0
+	local by = c >= 100000 and 10000 or c >= 10000 and 1000 or c >= 1000 and 100 or 1
+	return floor(c / by + 0.5) * by
+end
+function ns.MoneyAbout(c) return ns.MoneyApprox(ns.RoundAbout(c)) end
 
 -- how long ago a time was: "just now" (under a minute, or a PC clock behind it), "12 min ago", "3h ago", "2d ago"; "a while
 -- ago" for no time (2026-12-08: four ways, one in minutes only, "1440 min ago" for a day; two callers asked for this
@@ -247,7 +321,11 @@ end
 
 -- "1g 20s", "50s", "75c", "2g", "0" -> copper (nil if unreadable)
 function ns.ParseMoney(str)
-	str = (str or ""):lower():gsub("%s+", "")
+	-- (the no-break spaces first: lower() and %s can change one of their bytes alone, by the machine's locale)
+	str = (str or ""):gsub("\194\160", ""):gsub("\226\128[\137\175]", ""):lower():gsub("%s+", "")
+	-- (thousands marks, "1,000g" or "1.000g": only before three digits, so "1.5g" stays unreadable)
+	local n
+	repeat str, n = str:gsub("([1-9]%d*)[,.](%d%d%d)%f[%D]", "%1%2") until n == 0
 	if str == "" then return nil end
 	if str:match("^%d+$") then return tonumber(str) * 10000 end   -- bare number = gold
 	local total, matched = 0, false
@@ -297,6 +375,11 @@ function ns.ItemName(itemID)
 	end
 	return n or ("item " .. itemID)
 end
+-- a planned craft's name: the game's, else the plan's own till the game has it
+function ns.CraftName(c)
+	local n = ns.ItemName(c.item)
+	return (type(n) ~= "string" or n:match("^item %d+$")) and c.name or n
+end
 
 -- a name asked for above has come: the windows on screen again (once, a moment later: items come in bursts)
 do
@@ -311,13 +394,18 @@ do
 		C_Timer.After(0.5, function()
 			due = false
 			if GoldfangDetailsFrame and GoldfangDetailsFrame:IsShown() and ns.RefreshDetails then pcall(ns.RefreshDetails) end
-			if ns.RefreshTracker then pcall(ns.RefreshTracker) end
+			-- (each does nothing while its panel is closed. 2026-12-24: the auction house, mail and vendor panels kept "item 3611")
+			for _, k in ipairs({ "RefreshTracker", "RefreshAH", "RefreshMail", "RefreshVendor", "ProfCoachRefresh" }) do
+				if ns[k] then pcall(ns[k]) end
+			end
 		end)
 	end)
 end
 
 function ns.Print(msg)
-	DEFAULT_CHAT_FRAME:AddMessage("|cffd4af37Goldfang|r: " .. tostring(msg))
+	msg = tostring(msg)
+	if ns.gfTaken then msg = msg:gsub("/gf%f[^%w]", "/goldfang") end   -- (another addon has /gf: ns.ClaimShortSlash)
+	DEFAULT_CHAT_FRAME:AddMessage("|cffd4af37Goldfang|r: " .. msg)
 end
 
 -- On Forever, UnitName("player") returns the first name and the surname separately (as other
@@ -329,13 +417,16 @@ function ns.PlayerName()
 	nameKept, nameKey, nameFn = ns.PlayerNameNow(), key, UnitName
 	return nameKept
 end
+local nameSeen   -- (your name doesn't change: kept for a moment the game doesn't say it, as on a loading screen)
 function ns.PlayerNameNow()
 	local name, surname = UnitName("player")
+	if type(name) ~= "string" then return nameSeen end
 	if surname and surname ~= "" then
 		local sep = Constants and Constants.CharacterNameSeparatorConsts
 			and Constants.CharacterNameSeparatorConsts.CHARACTERNAME_SURNAME_SEPARATOR or " "
-		return name .. sep .. surname
+		name = name .. sep .. surname
 	end
+	nameSeen = name
 	return name
 end
 
@@ -441,8 +532,39 @@ charRuleset = function(name)
 	return type(known) == "table" and known[name] or "Normal"
 end
 
--- on the ruleset you're on (you always are)
+-- a character you deleted, forgotten in Settings > Bank and alts (GoldfangDB.gone: name -> when): the game never says one is
+-- gone, and its last gold and bags counted for good. The companion leaves it out too (analytics.gone)
+function ns.Gone(name) return ns.db and ns.db.gone and ns.db.gone[name] and true or false end
+function ns.SetGone(name, on)
+	if not ns.db or type(name) ~= "string" or name == ns.PlayerName() then return end
+	ns.db.gone = ns.db.gone or {}
+	ns.db.gone[name] = on and time() or nil
+	if not next(ns.db.gone) then ns.db.gone = nil end
+	local g = ns.GoalSetting and ns.GoalSetting()
+	if on and g and g.character == name and ns.ResetGoal then ns.ResetGoal() end
+	if ns.HeldChanged then ns.HeldChanged() end
+	if ns.RefreshPlan then ns.RefreshPlan() end
+end
+
+-- up to when the companion has read your save: the end of the last session in it, any of your characters'. Not when it
+-- wrote its file: that's also each hour's prices while you play, and what you'd sold since the save was then in neither
+-- (2026-12-22, the product review). An older companion's file doesn't say: when it was written, as before
+local readData, readKept
+function ns.ReadUntil()
+	if readData == ns.data and readKept then return readKept end
+	local cp, last = ns.data and ns.data.copied, 0
+	local chars = type(cp) == "table" and type(cp.chars) == "table" and cp.chars or {}
+	for key in pairs(ns.db and ns.db.chars or {}) do   -- (this account's: another's save is another file)
+		local c = type(key) == "string" and chars[key:match("^(.-) %- ") or key]
+		if c and type(c.e) == "number" and c.e > last then last = c.e end
+	end
+	readData, readKept = ns.data, last > 0 and last or (ns.data and ns.data.generated) or 0
+	return readKept
+end
+
+-- on the ruleset you're on (you always are), and not a character you've had forgotten
 function ns.SameRuleset(name)
+	if ns.Gone(name) then return false end
 	return ns.CharRuleset(name) == (ns.Ruleset() or "Normal")
 end
 
@@ -525,15 +647,19 @@ local function InitDB()
 		for i = 1, #list do list[i] = nil end
 		for i = from, #out do list[#list + 1] = out[i] end
 	end
-	for _, list in ipairs({ db.sessions, db.deposits, db.quests, db.outcomes, db.purchases, db.vendorSales }) do
+	for _, list in ipairs({ db.sessions, db.deposits, db.quests, db.purchases, db.vendorSales }) do
 		prune(list, KEEP_SECONDS)
 	end
+	prune(db.outcomes, KEEP_SECONDS, OUTCOMES_MAX)
 	-- (the gathering log too: only the companion reads it, ~430 KB at 60 days. 2026-11-29 memory pass)
 	prune(db.gathered, HEAVY_DAYS * 86400, HEAVY_MAX)
 	prune(db.minutes, HEAVY_DAYS * 86400, HEAVY_MAX)
 	prune(db.loot, HEAVY_DAYS * 86400, HEAVY_MAX)
 	ns.PruneCopied(db, now)
 	ns.PruneMerchantSeen(db, now)
+	ns.PruneVendorStock(db, now)
+	ns.PruneMarket(db, now)
+	ns.PruneGuild(db)
 	-- (older saved data: a table a row, made strings: ns.MinuteString, ns.LootString)
 	for i, r in ipairs(db.minutes) do if type(r) == "table" then db.minutes[i] = ns.MinuteString(r) end end
 	for i, r in ipairs(db.loot) do if type(r) == "table" then db.loot[i] = ns.LootString(r) end end
@@ -626,6 +752,40 @@ function ns.IsMe(who)
 	local mine = ns.PlayerName and ns.ShortName(ns.PlayerName()) or nil
 	return who == mine or who == known(UnitName and UnitName("player"))
 end
+-- a character's side, "Alliance" or "Horde", as its last login recorded it (GoldfangDB.chars); nil when nobody has
+-- (kept for the moment, as CharRuleset's: asked for each mail, alt and bank line)
+local sidesKey, sides = nil, {}
+local charFaction
+function ns.CharFaction(name)
+	local kk = ns.keptKey
+	if not kk or kk ~= sidesKey then sidesKey, sides = kk, {} end
+	local f = sides[name or false]
+	if f == nil then f = charFaction(name) or false; sides[name or false] = f end
+	return f or nil
+end
+charFaction = function(name)
+	local f
+	if name == ns.PlayerName() then f = known(UnitFactionGroup and UnitFactionGroup("player")) end
+	if not f and type(name) == "string" then
+		local prefix, best = name .. " - ", -1
+		for key, r in pairs(ns.db and ns.db.chars or {}) do
+			if type(key) == "string" and key:find(prefix, 1, true) == 1 and type(r) == "table" and r.faction and (r.t or 0) > best then
+				f, best = r.faction, r.t or 0
+			end
+		end
+	end
+	return (f == "Alliance" or f == "Horde") and f or nil
+end
+-- two of your characters can mail each other: the same ruleset and the same side (Forever has no mail across factions;
+-- 2026-12-22, the product review: "Mail 6 AH items" to a bank character of the other side). A side nobody has recorded
+-- counts as the same, so data saved before loses nothing. from: you, unless said
+function ns.CanMail(name, from)
+	from = from or ns.PlayerName()
+	if ns.Gone(name) or ns.CharRuleset(name) ~= ns.CharRuleset(from) then return false end
+	local a, b = ns.CharFaction(name), ns.CharFaction(from)
+	return not (a and b and a ~= b)
+end
+
 -- your side as the quest data spells it: "A", "H", or nil when the game won't say (2026-12-08: ~15 copies, most making
 -- anything but the Alliance the Horde); a caller that wants a side whatever says so at the call (ns.Side() or "H")
 -- (kept for the moment, ns.KeptKey: ~10 asks a frame, the guide's, the arrow's and the pins'. 2026-12-08)
@@ -694,7 +854,6 @@ local function NoteLive()
 	local lvl, xp = UnitLevel("player"), UnitXP("player")
 	if type(lvl) == "number" and lvl >= (s.lastLevel or 0) then s.lastLevel, s.lastXP = lvl, xp end
 end
-ns.NoteLive = NoteLive
 
 local function Heartbeat()
 	local s = ns.session
@@ -709,7 +868,7 @@ function ns.SessionStats()
 	local s = ns.session
 	if not s then return nil end
 	local hours = math.max((time() - s.start) / 3600, 1 / 60)
-	local delta = GetMoney() - s.startMoney
+	local delta = GetMoney() - s.startMoney - (s.ownMoney or 0)   -- (not moves to or from your own characters)
 	return delta, delta / hours, time() - s.start
 end
 
@@ -725,6 +884,8 @@ ns.AH_KEEP = AH_KEEP
 local SHIPPED_REGIONS, OWN_FRESH = { [1] = "us", [3] = "eu" }, 2 * 86400
 function ns.UseShippedPrices()
 	local snap = ns.pricesShipped
+	-- (the companion's prices in: the snapshot isn't read, and it was kept all session, ~400 KB; 2026-12-23)
+	if ns.pricesAt then ns.pricesShipped = nil end
 	if type(snap) ~= "table" or ns.pricesAt then return false end
 	local r = GetCurrentRegion and SHIPPED_REGIONS[GetCurrentRegion()]
 	local build = r and snap[r]
@@ -774,8 +935,9 @@ end
 -- they're in time order: the look goes back from the newest, reads only a row's time till it's in the window, and stops
 -- at the first older than it (2026-12-08: the session's earnings, the last session and the brag line each had their
 -- own; the brag line decoded the whole log every time)
-function ns.LootEarned(char, from, to)
-	local loot, log = 0, ns.db and ns.db.loot or {}
+function ns.LootEarned(char, from, to, log)
+	log = log or ns.db and ns.db.loot or {}   -- (log: before ns.db is set, at the pruning)
+	local loot = 0
 	for i = #log, 1, -1 do
 		local t = ns.RowTime(log[i]) or 0
 		if t < from then break end
@@ -872,12 +1034,92 @@ local function AtMarket()
 	return marketClosedAt ~= nil and GetTime() - marketClosedAt < MARKET_GRACE
 end
 
+-- Money between your own characters is a move, not earned or spent (2026-12-22, the product review: gold mailed over
+-- from another of yours counted toward your goal, which already had it, and in your gold an hour; mailed to your bank,
+-- it counted as lost). The mailbox's own calls say what's coming or going; the money change that matches is booked on
+-- the session as ownMoney, signed. A sale's mail, a stranger's COD or gift: not yours, counted as before. (A trade is
+-- never with one of your own: one account has one character on at a time)
+local OWN_WAIT, POSTAGE_MAX = 30, 30 * 13   -- (seconds for the server's answer; 30c a mail and each attachment)
+local ownDue = {}
+function ns.OwnCharacter(who)
+	who = known(who)
+	if type(who) ~= "string" then return false end
+	who = (who:match("^([^%-]+)") or who):lower()
+	if who == (ns.PlayerName() or ""):lower() then return false end
+	for key in pairs(ns.db and ns.db.chars or {}) do
+		local n = type(key) == "string" and key:match("^(.-) %- ")
+		if n and n:lower() == who then return true end
+	end
+	for n in pairs(ns.data and ns.data.plan and ns.data.plan.gold or {}) do
+		if type(n) == "string" and n:lower() == who then return true end
+	end
+	return false
+end
+local function expectOwn(key, amount, slack, transit, sale)
+	for _, d in ipairs(ownDue) do
+		if d.key == key and d.amount == amount then d.t = GetTime() return end   -- (clicked twice)
+	end
+	ownDue[#ownDue + 1] = { key = key, amount = amount, slack = slack, t = GetTime(), transit = transit, sale = sale }
+end
+local function takeOwn(delta)
+	for i = #ownDue, 1, -1 do
+		if GetTime() - ownDue[i].t > OWN_WAIT then table.remove(ownDue, i) end
+	end
+	for i, d in ipairs(ownDue) do
+		if delta <= d.amount and delta >= d.amount - d.slack then
+			table.remove(ownDue, i)
+			return d
+		end
+	end
+end
+-- sent, and its sender logged out since, before the companion's figures: in neither's gold there, so the goal counts it
+-- as it arrives (ns.ownTransit, ns.GoalNow; 2026-12-22, the second review). Money mail lasts 30 days: days left says when
+local function inTransit(sender, days)
+	local made = ns.data and ns.data.generated and ns.ReadUntil()
+	if not (made and known(days)) then return nil end
+	local sent, prefix = time() - (30 - days) * 86400 - 60, (sender:match("^([^%-]+)") or sender):lower() .. " - "
+	for _, s in ipairs(ns.db.sessions) do
+		if s.stop and s.stop >= sent and s.stop <= made and (s.char or ""):lower():find(prefix, 1, true) == 1 then
+			return true
+		end
+	end
+end
+local function mailTaken(index)
+	local _, _, sender, _, money, cod, days = GetInboxHeaderInfo(index)
+	money, cod = known(money) or 0, known(cod) or 0
+	-- (an auction's gold: earned, but the goal had it among your goods already. ns.GoalNow)
+	if money > 0 and GetInboxInvoiceInfo and known((GetInboxInvoiceInfo(index))) == "seller" then
+		expectOwn("sale" .. index, money, 0, nil, true)
+		return
+	end
+	if not ns.OwnCharacter(sender) then return end
+	if cod > 0 then expectOwn("cod" .. index, -cod, 0)
+	elseif money > 0 then expectOwn("take" .. index, money, 0, inTransit(sender, days)) end
+end
+local function mailSent(to)
+	local money = known(GetSendMailMoney()) or 0
+	if money > 0 and ns.OwnCharacter(to) then expectOwn("send", -money, POSTAGE_MAX) end
+end
+if hooksecurefunc then
+	for _, call in ipairs({ "TakeInboxMoney", "TakeInboxItem", "AutoLootMailItem" }) do
+		if _G[call] then hooksecurefunc(call, function(index) pcall(mailTaken, index) end) end
+	end
+	if SendMail and GetSendMailMoney then hooksecurefunc("SendMail", function(to) pcall(mailSent, to) end) end
+end
+
 local function OnMoney()
 	local m = GetMoney()
 	local s = ns.session
 	if s then s.lastMoney = m end
-	if s and moneyBefore and m ~= moneyBefore then
-		local delta = m - moneyBefore
+	local delta = s and moneyBefore and m - moneyBefore or 0
+	local own = delta ~= 0 and takeOwn(delta)
+	if own and own.sale then
+		s.saleMoney = (s.saleMoney or 0) + own.amount
+	elseif own then
+		s.ownMoney, delta = (s.ownMoney or 0) + own.amount, delta - own.amount   -- (postage is left)
+		if own.transit then ns.ownTransit = (ns.ownTransit or 0) + own.amount end
+	end
+	if delta ~= 0 then
 		if AtMarket() then
 			s.marketMoney = (s.marketMoney or 0) + delta
 		elseif MERCHANT and openKinds[MERCHANT] then
@@ -1003,6 +1245,7 @@ end)
 -- each character as the game says it is (release plan section 1: faction, realm and class from the game, not assumed)
 local function NoteCharacter()
 	ns.db.chars = ns.db.chars or {}
+	if ns.db.gone then ns.db.gone[ns.PlayerName()] = nil end   -- (forgotten by mistake, or its name used again)
 	local race = UnitRace and select(3, UnitRace("player")) or nil
 	local class = UnitClass and select(2, UnitClass("player")) or nil
 	ns.db.chars[ns.CharKey()] = { faction = UnitFactionGroup and UnitFactionGroup("player") or nil, race = race, class = class,
@@ -1013,10 +1256,12 @@ local function NoteCharacter()
 end
 
 On("PLAYER_LOGIN", function()
-	if ns.PickRulesetSets then ns.PickRulesetSets() end
+	pcall(ns.ClaimShortSlash)
+	if ns.PickRulesetSets then ns.PickRulesetSets(); ns.NoteOtherHouse() end
 	if ns.UseShippedPrices then ns.UseShippedPrices() end   -- (no companion prices: the release's snapshot)   -- (Pack.lua: when the ruleset wasn't known as the files loaded)
 	if ns.KeepYourPart then pcall(ns.KeepYourPart) end   -- (the quest data's other side and other classes: QuestDB.lua)
 	pcall(NoteCharacter)
+	if ns.SettleHouse then pcall(ns.SettleHouse) end   -- (whose auction house your scans are of: Pack.lua)
 	StartSession()
 	moneyBefore = GetMoney()
 	ns.Rebaseline()
@@ -1049,6 +1294,8 @@ On("PLAYER_LOGOUT", function()
 		s.stop = time()
 		s.last, s.stopMoney = s.stop, s.lastMoney
 		s.stopLevel, s.stopXP = s.lastLevel, s.lastXP
+		local ok, loot = pcall(ns.LootEarned, s.char, s.start)   -- (for db.oldSessions, PruneCopied)
+		if ok and loot > 0 then s.lootWorth = math.floor(loot) end
 	end
 end)
 On("PLAYER_XP_UPDATE", function() NoteLive() end)
@@ -1104,7 +1351,31 @@ end
 
 -- ------------------------------------------------------------------------- slash commands
 
-SLASH_GOLDFANG1, SLASH_GOLDFANG2 = "/gf", "/goldfang"
+SLASH_GOLDFANG1 = "/goldfang"
+-- /gf too, at login, unless another addon has it (2026-12-21, the rival research: GatherForever registers /gf as well, and
+-- with two owners the chat box gives it to whichever it reads last). With it taken, our chat lines say /goldfang instead
+-- (ns.Print) and one line says so, once.
+local function slashOwner(cmd)
+	for name in pairs(SlashCmdList) do
+		if name ~= "GOLDFANG" then
+			local i, word = 1, _G["SLASH_" .. name .. "1"]
+			while word do
+				if type(word) == "string" and word:lower() == cmd then return name end
+				i = i + 1
+				word = _G["SLASH_" .. name .. i]
+			end
+		end
+	end
+end
+function ns.ClaimShortSlash()
+	ns.gfTaken = slashOwner("/gf") ~= nil
+	if not ns.gfTaken then SLASH_GOLDFANG2 = "/gf" return end
+	if ns.db and not ns.db.gfTakenSaid then
+		ns.db.gfTakenSaid = true
+		ns.Print("another addon also uses /gf, so Goldfang's command is /goldfang. The minimap button opens Goldfang too.")
+	end
+end
+function ns.Slash() return ns.gfTaken and "/goldfang" or "/gf" end
 -- the levelling guide's commands (Goldfang Guide, its own addon since 2026-11-29): without it, they say where it is
 local GUIDE_CMDS = { guide = true, stay = true, steps = true, leaveout = true, unskip = true, path = true, dungeon = true,
 	event = true, events = true, rep = true, group = true, dungeons = true, cleanup = true, catchup = true, skip = true, arrow = true }

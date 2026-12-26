@@ -38,6 +38,7 @@ local SECTIONS = {
 	-- (Professions has Crafting as a tab since 2026-12-11: they both showed your rank and the next trainer)
 	{ key = "professions", label = "Professions", group = "Gold" },
 	{ key = "route", label = "Where gold pays", group = "Gold" },   -- (your rates, questing by gold, mob farms: it was "Route")
+	{ key = "farming", label = "Your farming", group = "Gold" },   -- (your kills, drops and farm sessions: FarmPage.lua, 2026-12-26)
 	{ key = "guide", label = "Guide", guide = true, group = "Leveling" },
 	{ key = "quests", label = "Quest search", group = "Leveling" },
 	{ key = "dungeons", label = "Dungeons", guide = true, group = "Leveling" },
@@ -129,7 +130,9 @@ local function sectionItems(key, me, money)
 		if not (ns.data and ns.data.plan) then
 			return key == "plan" and (ns.AddonOnlyPlan and ns.AddonOnlyPlan(me) or {}) or (ns.AddonOnlyToday and ns.AddonOnlyToday(me) or {})
 		end
-		if ns.SummaryText then ns.SummaryText(me, money) end   -- (the model Today is built from)
+		-- (the model Today is built from. After a guide pass the guide box's own, worked out at most every few seconds: on
+		-- the move with the window open it was made again each pass. 2026-12-23, the speed check)
+		if ns.SummaryText and not (ns.detailsKeep and ns.PlanKept and ns.PlanKept(me)) then ns.SummaryText(me, money) end
 		if key == "today" then return ns.P and ns.P.todayFull and ns.P.todayFull(me) or {} end
 		return run("plan")
 	end
@@ -164,6 +167,7 @@ local function sectionItems(key, me, money)
 		if ns.data and ns.data.plan and ns.SummaryText and not ns.summaryModel then pcall(ns.SummaryText, me, money) end
 		return ns.GoldItems and ns.GoldItems() or {}
 	end
+	if key == "farming" then return ns.FarmItems and ns.FarmItems() or {} end
 	if key == "hoard" then return ns.HoardItems and ns.HoardItems() or {} end   -- (Hoard.lua, 2026-12-10)
 	if key == "trophies" then return ns.TrophyItems and ns.TrophyItems() or {} end   -- (Fun.lua, 2026-11-30)   -- (Gold.lua; works without the companion)
 	if key == "speed" then return ns.SpeedPart and ns.SpeedPart("show").items() or {} end   -- (Speed.lua, 2026-12-06)
@@ -191,7 +195,7 @@ local function sectionItems(key, me, money)
 		return ns.TabbedPage("market", all, MARKET_TABS, MARKET_TAB_OF,
 			"What the auction house is doing, and what it means for what you hold.")
 	elseif key == "characters" then
-		return concat(run("alts"), pick(market, { "Other characters" }), pick(stats, { "What you hold", "Your most valuable goods" }))
+		return concat(ns.OwnedItems and ns.OwnedItems() or {}, run("alts"), pick(market, { "Other characters" }), pick(stats, { "What you hold", "Your most valuable goods" }))
 	elseif key == "review" then
 		local all = concat(run("week"), ns.ScorecardItems and ns.ScorecardItems(ns.PlayerName()) or {}, pick(stats, nil, STATS_ELSEWHERE))
 		return ns.ReviewPage and ns.ReviewPage(all) or all   -- (tiles and tabs, 2026-12-10: Review.lua)

@@ -19,7 +19,6 @@ local MACRO_MAX = 255   -- characters of a button's macro the game runs
 -- starred whether or not the game takes a mark off when it's set twice, and whatever you had targeted when the macro was
 -- made (2026-12-05; the "!1" the row and the bar macro had is gone with it)
 local STAR = "\n/tm [@target,exists] 0\n/tm [@target,exists,nodead] 1"
-ns.GUIDE_STAR = STAR   -- (tests)
 
 local function macroName(n)
 	n = tostring(n or ""):gsub("%c", " "):gsub("[%[%];]", "")

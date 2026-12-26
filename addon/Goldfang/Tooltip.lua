@@ -33,7 +33,7 @@ end
 
 -- Each version's price (2026-12-19, the owner on two tooltips: "why doesnt the tool tip ref the item, different versions
 -- are worth different prices"): an item with random suffixes, "of the Bear" or "of the Eagle", is priced per version
--- where the companion has seen enough of it (Prices.lua's ns.priceVars: "variant=price;variant=price" an item). A
+-- where the companion has seen enough of it (Prices.lua's ns.priceVars, wowgold.addon.render_vars). A
 -- version is the item link's bonus ids, sorted and joined by "," (Forever's links carry the same ids as the auction
 -- data: item:14113::::::::17:1491:::1:12745 is bonus 12745)
 function ns.VariantKey(link)
@@ -54,6 +54,16 @@ function ns.VariantKey(link)
 	return table.concat(ids, ",")
 end
 
+-- a one-id version as the two characters the companion writes it in (wowgold.addon.var_key), nil when it's written in full
+local CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+local function versionCode(key)
+	local n = tonumber(key)
+	n = n and n - 12000
+	if not n or n < 0 or n >= 62 * 62 then return nil end
+	local a, b = math.floor(n / 62) + 1, n % 62 + 1
+	return CHARS:sub(a, a) .. CHARS:sub(b, b)
+end
+
 -- the price of the version a link is: price, or nil and true when the item has priced versions but not this one (too
 -- few seen: the item's price is for all of them), or nil when the item has none
 function ns.VariantPrice(itemID, link)
@@ -61,8 +71,19 @@ function ns.VariantPrice(itemID, link)
 	if type(row) ~= "string" then return nil end
 	local key = ns.VariantKey(link)
 	if key then
-		for k, m in row:gmatch("([^;=]+)=(%d+)") do
-			if k == key then return tonumber(m) end
+		-- ("481b=KdKe;65b=Kf": 4g 81s for two versions, 65s for one; or "12718=6500", written in full, as every one was
+		-- before 0.29.124)
+		local code = versionCode(key)
+		for left, right in row:gmatch("([^;=]+)=([^;]+)") do
+			if left == key then return tonumber(right) end
+			local figures, zeros = left:match("^(%d%d?%d?)(%l?)$")
+			if code and figures then
+				for i = 1, #right - 1, 2 do
+					if right:sub(i, i + 1) == code then
+						return tonumber(figures) * 10 ^ (zeros ~= "" and zeros:byte() - 96 or 0)
+					end
+				end
+			end
 		end
 	end
 	return nil, true
@@ -97,7 +118,7 @@ local function approx(c)
 	c = math.floor((c or 0) + 0.5)
 	local sign = c < 0 and "-" or ""
 	c = math.abs(c)
-	if c >= 1000000 then return sign .. math.floor(c / 10000 + 0.5) .. "g" end
+	if c >= 1000000 then return sign .. ns.Commas(math.floor(c / 10000 + 0.5)) .. "g" end
 	if c >= 10000 then
 		local s = math.floor(c / 100 + 0.5)
 		local g = math.floor(s / 100)
@@ -116,12 +137,20 @@ function ns.PriceHistory(itemID)
 	local pi = ns.PriceInfo(itemID)
 	if not (pi and pi.low and pi.high) then return nil end
 	local t = pi.trend or 0
+	-- (today's price outside the week's: part of it. 2026-12-23, the advice review: "Market 78c ... 7 days low 1s 17c, steady")
+	local it = ns.data and ns.data.items and ns.data.items[itemID]
+	local p = it and it.p
+	if p and p > 0 and p < pi.low * (1 - STEADY) then return p, pi.high, t < STEADY and "falling" or "rising", t <= -STEADY and t or nil end
+	if p and p > pi.high * (1 + STEADY) then return pi.low, p, t > -STEADY and "rising" or "falling", t >= STEADY and t or nil end
 	return pi.low, pi.high, (t >= STEADY and "rising") or (t <= -STEADY and "falling") or "steady", pi.trend
 end
 -- the tooltip's line: "7 days", "low 22s · high 31s · rising +12%"
-function ns.HistoryLine(itemID)
+-- (range: only the low and high, where the AH price line says which way it's going: "rising +114%" over "AH price down 55%
+-- in 7 days", the plan's prices and the price file's from different hours. 2026-12-24, the play review)
+function ns.HistoryLine(itemID, range)
 	local lo, hi, dir, t = ns.PriceHistory(itemID)
 	if not lo then return nil end
+	if range then return { "7 days", "low " .. approx(lo) .. " · high " .. approx(hi) } end
 	local col = (dir == "rising" and GREEN) or (dir == "falling" and RED) or GREY
 	return { "7 days", "low " .. approx(lo) .. " · high " .. approx(hi) .. " · " .. col .. dir ..
 		((dir ~= "steady" and t) and string.format(" %+d%%", math.floor(t * 100 + 0.5)) or "") .. "|r" }
@@ -194,8 +223,31 @@ end
 -- Who drops it (Quests.lua: the public Forever quest data, with your own rate once you've looted enough of that mob, else
 -- Classic's; 2026-11-15): up to 3 lines "Galak Scout (25-26, Thousand Needles)" "12%".
 local DROP_LINES = 3
+-- (your own first, from Kills.lua: "32% (24 of 75) yours", and "rough" of a few corpses; 2026-12-26. A rough one doesn't
+-- replace the data's: only from ROUGH_OK looted)
+local ROUGH_OK = 20
+local function ownDrops(itemID, dr)
+	local mine = ns.MyDrops and ns.MyDrops(itemID) or {}
+	if #mine == 0 then return dr end
+	local known, out = {}, {}
+	for k = 1, #(dr or {}), 3 do known[dr[k]] = dr[k + 1] end
+	local taken = {}
+	for _, m in ipairs(mine) do
+		if m.n >= ROUGH_OK or (known[m.npc] or -1) < 0 then
+			taken[m.npc] = true
+			out[#out + 1] = { m.npc, m.rate, m, m.score }
+		end
+	end
+	for k = 1, #(dr or {}), 3 do
+		if not taken[dr[k]] then out[#out + 1] = { dr[k], dr[k + 1], dr[k + 2], dr[k + 1], k } end
+	end
+	table.sort(out, function(a, b) if a[4] ~= b[4] then return a[4] > b[4] end return (a[5] or 0) < (b[5] or 0) end)
+	local flat = {}
+	for _, o in ipairs(out) do flat[#flat + 1] = o[1]; flat[#flat + 1] = o[2]; flat[#flat + 1] = o[3] end
+	return flat
+end
 function ns.DropLines(itemID)
-	local dr = ns.QDrops and ns.QDrops(itemID)
+	local dr = ownDrops(itemID, ns.QDrops and ns.QDrops(itemID))
 	if not dr then return nil end
 	local lines = {}
 	for k = 1, #dr, 3 do
@@ -203,8 +255,10 @@ function ns.DropLines(itemID)
 		local n = ns.QNpc and ns.QNpc(dr[k])
 		if n then
 			local rate, src = dr[k + 1], dr[k + 2]
-			local r = rate < 0 and (GREY .. "?|r") or rate >= 1 and string.format("%.1f a kill", rate) or pct(rate)
-			if src == 1 then r = GREEN .. r .. "|r" .. GREY .. " yours|r" end
+			local r = rate < 0 and (GREY .. "chance not known|r") or rate >= 1 and string.format("%.1f a kill", rate) or pct(rate)
+			if type(src) == "table" then
+				r = GREEN .. pct(rate) .. "|r" .. GREY .. string.format(" yours, %d of %d%s|r", src.hits, src.n, src.sure == "rough" and " (rough)" or "")
+			elseif src == 1 then r = GREEN .. r .. "|r" .. GREY .. " yours|r" end
 			local lv = n.min and ((n.max and n.max ~= n.min) and (n.min .. "-" .. n.max) or tostring(n.min)) or "?"
 			local zone = ns.QWhere and select(2, ns.QWhere(n)) or n.zone
 			lines[#lines + 1] = { (#lines == 0 and "Drops from " or "  ") .. n.name .. GREY .. " (" .. lv .. ((zone and ns.ZoneName(zone)) and (", " .. ns.ZoneName(zone)) or "") .. ")|r", r }
@@ -214,6 +268,17 @@ function ns.DropLines(itemID)
 end
 
 local function withDrops(lines, itemID)
+	-- (what your characters hold and can craft, Holdings.lua, 2026-12-21: before who drops it)
+	local hl = ns.HeldLines and ns.HeldLines(itemID)
+	if hl then
+		lines = lines or {}
+		for _, l in ipairs(hl) do lines[#lines + 1] = l end
+	end
+	local ok, why = pcall(ns.KeptWhy, itemID)
+	if ok and why then
+		lines = lines or {}
+		lines[#lines + 1] = { "Kept", why }
+	end
 	local dl = ns.DropLines(itemID)
 	if not dl then return lines end
 	lines = lines or {}
@@ -239,6 +304,9 @@ function ns.TooltipLines(itemID, link)
 		local vl = variantLine(itemID, link, pi and pi.price)
 		if vl then lines[#lines + 1] = vl end
 		for _, l in ipairs(pi and priceOnlyLines(pi, itemID) or {}) do lines[#lines + 1] = l end
+		-- (auction, vendor or disenchant: Disenchant.lua, 2026-12-21)
+		local best = ns.VerdictLine and ns.VerdictLine(itemID, (pi and pi.price) or price)
+		if best then lines[#lines + 1] = best end
 		return withDrops(#lines > 0 and lines or nil, itemID)
 	end
 	local lines = {}
@@ -251,11 +319,16 @@ function ns.TooltipLines(itemID, link)
 		local c = capLine(itemID, it.p)
 		if c then table.insert(lines, c) end
 	end
-	if it.fl then
-		local right = ns.Money(it.fl)
+	local best = ns.VerdictLine and ns.VerdictLine(itemID, it.p)   -- (Disenchant.lua, 2026-12-21)
+	if best then table.insert(lines, best) end
+	-- (the AH panel's own min, your posting rule's or what you paid when those are more: it said "at least 1s 20c, ok" of
+	-- what the Post tab held at 2s 8c. 2026-12-23, the advice review)
+	local fl = it.fl and (ns.Floor and ns.Floor(itemID) or it.fl)
+	if fl then
+		local right = ns.Money(fl)
 		local live = ns.LivePrice and ns.LivePrice(itemID)
 		if live then
-			right = right .. GREY .. "  (AH " .. ns.Money(live) .. ")|r " .. (live >= it.fl and (GREEN .. "ok") or (RED .. "hold")) .. "|r"
+			right = right .. GREY .. "  (AH " .. ns.Money(live) .. ")|r " .. (live >= fl and (GREEN .. "ok") or (RED .. "hold")) .. "|r"
 		end
 		table.insert(lines, { "Post at least", right })
 	end
@@ -282,22 +355,31 @@ function ns.TooltipLines(itemID, link)
 		end
 		table.insert(lines, { "Your auctions", right })
 	end
-	local hist = ns.HistoryLine(itemID)   -- the 7-day low and high (Prices.lua), above the plan's trend and its advice
-	if hist then table.insert(lines, hist) end
 	local trend = ns.TrendText and ns.TrendText(itemID)
+	local hist = ns.HistoryLine(itemID, trend ~= nil)   -- the 7-day low and high (Prices.lua), above the plan's trend and its advice
+	if hist then table.insert(lines, hist) end
+	-- (not "sell now" on what the Post tab keeps for your own climb. 2026-12-23, the advice review)
+	local risen = ns.Risen and ns.Risen(itemID)
+	local toVendor = best ~= nil and ns.ItemVerdict(itemID, it.p) == "vendor"
+	local sell = risen and (toVendor and "a vendor pays about as much" or (ns.CraftKeep and (ns.CraftKeep(ns.PlayerName()) or {})[itemID] or 0) > 0 and "rises fall back" or "sell now, rises fall back")
 	if trend then
 		table.insert(lines, { "AH price", ((it.td or 0) < 0 and RED or GREEN) .. trend .. "|r" ..
-			(ns.Falling(itemID) and (GREY .. ": dipped, tends to bounce: hold a day|r") or "") ..
-			(ns.Risen and ns.Risen(itemID) and (GREY .. ": up 10%+ in 2 days, rises fall back: sell now|r") or "") })
-	elseif ns.Risen and ns.Risen(itemID) then
+			(ns.Falling(itemID) and (GREY .. ": " .. (toVendor and "a vendor pays about as much" or ns.DipWords(itemID)) .. "|r") or "") ..
+			(risen and (GREY .. ((it.td or 0) < 0 and ", but up 10%+ in the last 2: " or ": ") .. sell .. "|r") or "") })
+	elseif risen then
 		table.insert(lines, { "AH price", GREEN .. string.format("up %d%% in 2 days", math.floor((it.rise or 0) * 100 + 0.5)) .. "|r" ..
-			GREY .. ": rises fall back, sell now|r" })
+			GREY .. ": " .. sell .. "|r" })
 	end
-	if it.cp then
+	if it.cp and math.abs(it.cp) >= 0.5 then   -- (not "+0c each")
 		local col = it.cp >= 0 and GREEN or RED
 		table.insert(lines, { "Craft", col .. (it.cp >= 0 and "+" or "") .. ns.Money(it.cp) .. "|r each" .. (it.cb and (GREY .. " (" .. it.cb .. ")|r") or "") })
 	end
-	if it.f then
+	-- (nor "post now" on what's kept; nor what the AH price line above says already: 2026-12-23, "dipped, tends to bounce:
+	-- hold a day" and "Dipped 10%+: tends to bounce, hold a day before selling" one over the other)
+	local said = it.f and ((risen and it.f:find("^Up ")) or (trend and ns.Falling(itemID) and it.f:find("^Dipped")))
+	if it.f and not trend and ns.Falling(itemID) and it.f:find("^Dipped") and not toVendor then
+		table.insert(lines, { "AH price", GREY .. ns.DipWords(itemID) .. "|r" })
+	elseif it.f and not said and not toVendor and not (sell == "rises fall back") then
 		table.insert(lines, { it.f, "" })
 	end
 	if it.xp == 1 then
@@ -316,7 +398,13 @@ local function OnTooltipSetItem(tooltip, data)
 		local ok, _, l = pcall(tooltip.GetItem, tooltip)
 		link = ok and l or nil
 	end
+	if ns.SayPriceButton then ns.SayPriceButton(tooltip, id, link) end   -- (SayPrice.lua: a clicked link's window only)
 	local lines = ns.TooltipLines(id, link)
+	local writ = ns.WritLines and ns.WritLines(id)   -- (Writs.lua: a Craftsman's Writ only)
+	if writ then
+		for _, l in ipairs(lines or {}) do writ[#writ + 1] = l end
+		lines = writ
+	end
 	if not lines or #lines == 0 then return end
 	tooltip:AddLine(GOLD .. "Goldfang|r")
 	for _, l in ipairs(lines) do
@@ -462,7 +550,6 @@ local function addCraftLines(tt, kind, index, reagent)
 	for i, l in ipairs(lines) do tt:AddLine((i == 1 and (GOLD .. "Goldfang:|r ") or "  ") .. l, 0.8, 0.8, 0.8) end
 	if tt.Show then tt:Show() end
 end
-ns.CraftTooltip = addCraftLines   -- (tests)
 if hooksecurefunc and GameTooltip then
 	for _, h in ipairs({ { "SetTradeSkillItem", "trade" }, { "SetCraftItem", "craft" }, { "SetCraftSpell", "craft" },
 		{ "SetRecipeResultItem", "recipe" } }) do

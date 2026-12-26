@@ -299,6 +299,10 @@ def test_the_companion_reads_each_rulesets_goal_and_an_old_save_file_is_normals(
                   '["Normal"] = { ["name"] = "Mount at 40", ["gold"] = 1000000, ["level"] = 40, ["at"] = 1794000000 }, '
                   '["PvP"] = { ["name"] = "Epic at 60", ["character"] = "Tarn Ember", ["gold"] = 10000000, ["level"] = 60, ["at"] = 1794500000 }, '
                   '["RP"] = { ["at"] = 1794600000, ["reset"] = true } } } }', encoding="utf-8")
+    # a class whose quest gives the mount: 0 gold and a chosen character is a goal, "back to the default" isn't one
+    free = {"name": "Mount at 40", "character": "Lira Ember", "gold": 0, "level": 40, "at": 5}
+    assert W._game_goal(free) == {"target": 0, "at": 5, "source": "game", "name": "Mount at 40", "character": "Lira Ember", "level": 40}
+    assert W._game_goal({"at": 5, "reset": True}) == {"at": 5} == W._game_goal({"at": 5, "gold": 0})
     g = W.goals_from_game(sv)
     assert g["PvP"] == {"target": 10000000, "at": 1794500000, "source": "game", "name": "Epic at 60", "character": "Tarn Ember", "level": 60}
     assert g["Normal"]["name"] == "Mount at 40" and g["RP"] == {"at": 1794600000}
@@ -333,3 +337,71 @@ def test_the_companion_plans_two_rulesets_for_two_goals(con, addons, tmp_path, m
                   '["at"] = 1794500000 } } } }', encoding="utf-8")
     goals = W.current_goals(con, {})
     assert goals["PvP"]["level"] == 20 and goals["PvP"]["noLevel"] and goals["Normal"]["name"] == "Mount at 40"
+
+
+def test_with_no_goal_set_the_companions_default_follows_the_goal_characters_level(con, tmp_path, monkeypatch):  # noqa: F811
+    """2026-12-21 (the addon-only review past 40; the owner: "yes do both and build it"): with no goal in Goldfang's
+    Settings and none in the config, a goal character under 40 plans for riding at 40, one of 40 or over for the epic
+    mount at 60 at Mount money's gold for 60 (settings.goal60), as the game's ns.DefaultGoal does. A goal set anywhere
+    is kept as it is."""
+    _two_rulesets(con)
+    sv = tmp_path / "Goldfang.lua"
+    sv.write_text('GoldfangDB = { ["settings"] = { ["goal60"] = 12000000, ["goals"] = { ["Normal"] = { ["at"] = 1794600000, '
+                  '["reset"] = true } } } }', encoding="utf-8")
+    monkeypatch.setattr(W, "_save_file", lambda con: sv)
+    goals = W.current_goals(con, {})
+    assert (goals["Normal"]["name"], goals["Normal"]["level"]) == ("Mount at 40", 40)   # (Lira Ember: 30)
+    con.execute("INSERT INTO character_xp VALUES ('Lira Ember', ?, 45, 0, 8800, 3600)", (T0 + 60,))
+    goals = W.current_goals(con, {})
+    assert (goals["Normal"]["name"], goals["Normal"]["target"], goals["Normal"]["level"]) == ("Epic mount at 60", 12000000, 60)
+    assert W.current_goal(con, {}, "Normal")["name"] == "Epic mount at 60"
+    assert goals["PvP"]["name"] == "Mount at 40"                                       # (Tarn Ember: 20)
+    # a goal set in the game, or in the config, stays
+    assert W.current_goals(con, {"goal": {"name": "Mount at 40", "gold": "100g", "level": 40}})["Normal"]["name"] == "Mount at 40"
+    sv.write_text('GoldfangDB = { ["settings"] = { ["goals"] = { ["Normal"] = { ["name"] = "Bags", ["gold"] = 50000, ["level"] = 40, '
+                  '["at"] = 1794500000 } } } }', encoding="utf-8")
+    assert W.current_goals(con, {})["Normal"]["name"] == "Bags"
+
+
+def test_no_mail_to_your_character_of_the_other_side():
+    """2026-12-22, the product review: Forever has no mail across factions. A side nobody recorded counts as the same"""
+    L, ns = boot()
+    L.execute("""UnitFactionGroup = function() return "Horde" end
+      GoldfangDB.chars["Vault Ember - "].faction = "Alliance" """)
+    assert not ns.CanMail("Vault Ember") and ns.BankCharacter() is None
+    L.execute("""GoldfangDB.chars["Vault Ember - "].faction = "Horde" """)
+    assert ns.CanMail("Vault Ember") and ns.BankCharacter() == "Vault Ember"
+    L.execute("""GoldfangDB.chars["Vault Ember - "].faction = nil""")
+    assert ns.CanMail("Vault Ember") and not ns.CanMail("Bank Ember")                # (Bank Ember: another ruleset)
+
+
+def test_the_companions_errands_never_mail_across_factions(con, addons):  # noqa: F811
+    con.executemany("INSERT INTO addon_characters (character, faction) VALUES (?,?)",
+                    [("Tarn Ember", "H"), ("Vault Ember", "A"), ("Oro Ember", "H")])
+    LEATHER = 2318
+    chars = {"Tarn Ember": {}, "Vault Ember": {}, "Oro Ember": {}}
+    plans = {"Tarn Ember": {"Leatherworking": {"from": 55, "capNow": 75,
+                                              "matsNow": [{"item": LEATHER, "qty": 40, "vendor": False}]}}}
+    inv = pd.DataFrame([("Vault Ember", "bags", LEATHER, 30), ("Oro Ember", "bags", LEATHER, 10)],
+                       columns=["character", "location", "item_id", "quantity"])
+    prices = pd.DataFrame({"price": {LEATHER: 300}, "DBRegionSaleAvg": {LEATHER: 300}, "DBRegionSoldPerDay": {LEATHER: 5000},
+                           "name": {LEATHER: "Light Leather"}})
+    out = AL.plans(con, addons, chars, inv, plans, [], prices, {"Vault Ember": 30000, "Oro Ember": 30000}, "Tarn Ember")
+    to = lambda c: [(t["kind"], t["to"]) for t in out[c]["todo"] if t["kind"] in ("mail", "gold")]
+    assert to("Vault Ember") == [] and to("Oro Ember") == [("mail", "Tarn Ember"), ("gold", "Tarn Ember")]
+
+
+def test_a_crafts_reagents_never_come_from_a_character_of_the_other_side(con, addons):  # noqa: F811
+    """2026-12-22, the product review: "make: Lira Ember (Mining)" for a mat that could never be mailed over"""
+    chars = {"Tarn Ember": {"Blacksmithing": {"rank": 105, "max": 150, "spells": {2663}}},
+             "Lira Ember": {"Mining": {"rank": 118, "max": 150, "spells": {2657}}}}
+    con.execute("INSERT INTO apphelper_blocks VALUES (9,'AUCTIONDB_REGION_SALE','Forever-US',1,3,1)")
+    con.executemany("INSERT INTO apphelper_values VALUES (9,?, 'DBRegionSoldPerDay', 30.0)", [(f"i:{i}",) for i in (2770, 2840, 2853)])
+    con.executemany("INSERT INTO addon_characters (character, faction) VALUES (?,?)", [("Tarn Ember", "H"), ("Lira Ember", "A")])
+
+    def bar():
+        crafts = W.build_data(con, addons, chars)["plan"]["crafts"]
+        return next(r for c in crafts if c["name"] == "Copper Bracers" for r in c["reagents"] if r["item"] == 2840)
+    assert "make" not in bar()
+    con.execute("UPDATE addon_characters SET faction='H' WHERE character='Lira Ember'")
+    assert bar()["make"] == "Lira Ember (Mining)"

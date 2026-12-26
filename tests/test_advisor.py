@@ -1,4 +1,5 @@
 import re
+import time
 
 import pytest
 
@@ -44,14 +45,15 @@ def test_flips_use_commodities_and_current_prices(con):  # noqa: F811
     con.execute("INSERT INTO ah_snapshots VALUES (100, 114, 'commodities', ?, ?, 2, NULL, 1)", (T0 + 10 * 86400,) * 2)
     con.execute("INSERT INTO ah_item_stats VALUES (100, ?, 2, 60, 50, 60, 100, 60, NULL, NULL, NULL, NULL)", (ORE,))
     con.executemany("INSERT INTO ah_last_listings VALUES (114, ?, ?, ?, ?, ?, 'LONG')",
-                    [("commodities", 1, ORE, 10, 50.0), ("commodities", 2, ORE, 50, 100.0), ("items", 3, BRACERS, 1, 1.0)])
+                    [("commodities", 1, ORE, 10, 45.0), ("commodities", 2, ORE, 50, 100.0), ("items", 3, BRACERS, 1, 1.0)])
     con.execute("INSERT INTO apphelper_blocks VALUES (50,'AUCTIONDB_REGION_SALE','Forever-US',1,1,1)")
     con.executemany("INSERT INTO apphelper_values VALUES (50, ?, ?, ?)",
                     [(f"i:{ORE}", "DBRegionSaleAvg", 400.0), (f"i:{ORE}", "DBRegionSoldPerDay", 100.0),
                      (f"i:{BRACERS}", "DBRegionSaleAvg", 5000.0), (f"i:{BRACERS}", "DBRegionSoldPerDay", 100.0)])
     o = V.opt_flips(con, budget=10_000)
     assert o is not None and o.verdict == "consider"
-    # the ore listing at 50c is cheap against today's median (100c); the 1c bracers (gear) is ignored
+    # the ore at 45c is a flip against what it's listed at today (60c, 57c after the cut); the 1c bracers (gear) is ignored
+    assert (o.gold, o.hours, o.capital) == (10 * 57 - 450, None, 450)
     assert o.steps[0] == "Goldfang AH panel > Flip: Copper Ore x10"   # the bracers (gear) left out
 
 
@@ -82,8 +84,8 @@ def test_plan_shows_goal_ranked_options_and_steps():
     t = re.sub(r"\|c[0-9a-f]{8}|\|r", "", ns.PlanText(None, 2478))
     assert "Goal: Mount at 40  10g 12s 79c of 100g 00s 00c (10%)" in t
     assert "aim for ~91s 58c per hour played" in t
-    assert "[do] Mine Tin Veins  (~1g 30s 20c/h, est.)" in t
-    assert "[not yet] Level Blacksmithing to 150  (+88s 66c, needs 11g 48s 55c)" in t
+    assert "[do] Mine Tin Veins  (~1g 30s/h, est.)" in t
+    assert "[not yet] Level Blacksmithing to 150  (+89s, needs 11g 48s 55c)" in t
     assert "[needed] Level to 40" in t
     assert "Oro Ember: visit the Skinning trainer" in t and "Then: Mine Tin Veins; sell ore raw" in t
 
@@ -325,3 +327,52 @@ def test_what_your_profession_climbs_use_isnt_mount_money(monkeypatch):
     assert nw["total"] == pytest.approx(100000 + nw["liquid_goods"])
     # more than you hold: all of it kept, never below nothing
     assert V.net_worth(None, reserved={2770: 1000})["liquid_goods"] == pytest.approx(10000 * 0.95)
+
+
+def test_a_character_with_nothing_to_sell_still_has_a_plan(con, addons):  # noqa: F811
+    """2026-12-22, the product review: some goods on one character, none to sell in another's bags, and that one's whole
+    plan failed ("KeyError: 'item_id'"), goal and all"""
+    con.execute("INSERT INTO inventory_snapshots (character, observed_at, location, item_id, quantity) "
+                "VALUES ('Bank Ember', ?, 'auction returns', 2840, 5)", (int(time.time()),))
+    assert not V.A.inventory_value(con).empty
+    assert V.opt_sell_inventory(con, "Lira Ember") is None and V.opt_sell_inventory(con, "Nobody Ember") is None
+    a = V.advise(con, addons, {}, "Lira Ember")
+    assert a["goal"]["target"] > 0 and a["failed"] == []
+
+
+def test_one_way_to_make_gold_that_fails_never_takes_the_plan(con, addons, monkeypatch):  # noqa: F811
+    from wowgold import addon as AD
+    whole = {o["key"] for o in V.advise(con, addons, {}, "Lira Ember")["options"]}
+
+    def broken(*a, **k):
+        raise KeyError("item_id")
+    monkeypatch.setattr(V, "opt_flips", broken)
+    monkeypatch.setattr(V, "opt_investments", broken)
+    a = V.advise(con, addons, {}, "Lira Ember")
+    assert a["goal"]["target"] > 0 and len(a["failed"]) == 2 and a["failed"][0].startswith("flips: KeyError")
+    assert {o["key"] for o in a["options"]} <= whole
+    # the log's lines: what failed and for how many, no names
+    plan = {"advice": {"Lira Ember": a, "Tarn Ember": dict(a)}, "raid": {"error": "ValueError: x"}, "flips": {"list": []}}
+    lines = AD.failed_parts({"Normal": {"plan": plan}, "PvP": {}})
+    assert lines == ["advice: flips: KeyError: 'item_id' (2 characters)", "advice: professions: KeyError: 'item_id' (2 characters)",
+                     "raid: ValueError: x"]
+    assert not any("Ember" in x for x in lines)
+    # the goal's route and another ruleset's goals too (2026-12-22, a review: neither reached the log)
+    plan = {"advice": {"Lira Ember": {"goal": {"routeError": "KeyError: 'x'"}}, "Tarn Ember": {"goal": None}},
+            "goalIdeas": {"error": "E"}, "goalIdeasSets": {"Normal": {"error": "E"}, "PvP": {"error": "F"}}}
+    assert AD.failed_parts({"Normal": {"plan": plan}}) == ["advice: route: KeyError: 'x'", "goalIdeas: E", "goalIdeasSets: F"]
+
+
+def test_questing_toward_a_level_you_have_goes_on_to_60():
+    """2026-12-22, the product review: "Quest toward level 40" at 40 and at 60, until the companion's next run"""
+    for level, want in ((26, "Quest toward level 40"), (40, "Quest toward level 60"), (59, "Quest toward level 60"), (60, None)):
+        L, ns = load_addon(ADVICE_DATA)
+        L.execute(f"UnitLevel = function() return {level} end; MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')")
+        t = re.sub(r"\|c[0-9a-f]{8}|\|r", "", ns.SummaryText(None, 2478))
+        assert (want in t) if want else ("toward level" not in t), (level, t)
+        # and once the companion has run at that level, which left no quest step at all
+        L.execute("""local ns, lv = ...; local a = ns.data.plan.advice[ns.PlayerName()]; a.goal.level = lv""", ns, level)
+        t = re.sub(r"\|c[0-9a-f]{8}|\|r", "", ns.SummaryText(None, 2478))
+        assert (want in t) if want else ("toward level" not in t), (level, t)
+        L.execute("""local ns = ...; ns.data.plan.advice[ns.PlayerName()].goal.owner = "Oro Ember" """, ns)
+        assert ("evel up" in ns.SummaryText(None, 2478)) == (level < 60)       # (another character's goal: no "Level up" at 60)

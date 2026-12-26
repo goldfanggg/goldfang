@@ -76,16 +76,48 @@ local walkCache = {}   -- kind -> { at, cx, cy, best, by }
 local PLACE = 3
 local placed = {}
 local AREAS, SPOTS = 262144, 4096   -- (an area id and a spawn's number under these: a which)
+-- class trainers with little to teach: the starting areas' stop at level 6 (a hunter of 20 sent back to the Valley of
+-- Trials), and those who teach a mage's portals alone. Classic's trainer lists (2026-12-23, the advice review)
+local STARTER, PORTALS = {}, {}
+for _, r in ipairs({ { 895, 895 }, { 911, 912 }, { 915, 916 }, { 925, 926 }, { 459, 460 }, { 2122, 2124 }, { 3059, 3062 },
+	{ 3153, 3157 }, { 3593, 3597 }, { 198, 198 }, { 375, 375 }, { 837, 837 }, { 944, 944 }, { 2119, 2119 }, { 2126, 2126 },
+	{ 3707, 3707 }, { 5884, 5884 } }) do for i = r[1], r[2] do STARTER[i] = true end end
+for _, i in ipairs({ 2485, 2489, 2492, 4165, 5957, 5958 }) do PORTALS[i] = true end
+-- a zone's level, for how dangerous it is: a capital has none (its quests' levels made Ironforge "60": a dwarf of 10 kept
+-- from the class quest there as too dangerous, half an hour more to 60. 2026-12-23, the advice review's play-through)
+local CAPITAL = { [1637] = true, [1638] = true, [1497] = true, [1519] = true, [1537] = true, [1657] = true }
+function ns.ZoneLevel(area)
+	local zl = area and not CAPITAL[area] and ns.qdb and ns.qdb.zoneLevel
+	return zl and zl[area] or nil
+end
+local FAR_OVER = 10   -- levels over you from which a zone waits (a paladin of 10 sent to Duskwood)
+-- the level to go to a zone from, when it's FAR_OVER over yours; else nil
+-- (Moonglade is safe, and a druid teleports there from 10: Bear Form's quests waited till 45, 3 h more to 60 for a night
+-- elf druid. 2026-12-23, the play-through on the shipped route)
+local MOONGLADE = 493
+function ns.ZoneOver(area, level)
+	if area == MOONGLADE and UnitClass and select(2, UnitClass("player")) == "DRUID" then return nil end
+	local z = ns.ZoneLevel(area)
+	return z and z > level + FAR_OVER and z - FAR_OVER or nil
+end
+-- (no trainer in such a zone either: a shaman of 15 in Silverpine sent to the Swamp of Sorrows. 2026-12-23)
+local function tooFar(kind, area)
+	return kind:find("^%u") and ns.ZoneOver(area, UnitLevel and UnitLevel("player") or 60) ~= nil   -- (trainers have a capital)
+end
+local function teaches(kind, id)
+	return not (kind:find("^Class") and (PORTALS[id] or STARTER[id] and (UnitLevel and UnitLevel("player") or 1) > 7))
+end
 local function placesOf(kind, cont, side)
 	local fn = C_Map and C_Map.GetWorldPosFromMapPos
 	local p = placed[kind]
-	if p and p.fn == fn and p.cont == cont and p.side == side then return p end
+	local old = UnitLevel and UnitLevel("player") or 1   -- (which trainers count goes by your level)
+	if p and p.fn == fn and p.cont == cont and p.side == side and p.old == old then return p end
 	local list = ns.ServiceList(kind)
-	p = { fn = fn, cont = cont, side = side, list = list }
+	p = { fn = fn, cont = cont, side = side, list = list, old = old }
 	for idx, thing in ipairs(list) do
-		if not thing.f or thing.f:find(side, 1, true) then
+		if (not thing.f or thing.f:find(side, 1, true)) and teaches(kind, thing.id) then
 			for area, pts in pairs(thing.spawns) do
-				for i = 1, #pts - 1, 2 do
+				for i = 1, tooFar(kind, area) and 0 or #pts - 1, 2 do
 					local j = (i + 1) / 2
 					if area >= 0 and area < AREAS and area % 1 == 0 and j < SPOTS then
 						local c, n, w = ns.WorldPos({ area = area, x = pts[i], y = pts[i + 1] })
@@ -100,7 +132,7 @@ local function placesOf(kind, cont, side)
 	end
 	-- (the list at its own size, ns.FitArray, with what it's for)
 	local fit = ns.FitArray(p, #p)
-	if fit ~= p then fit.fn, fit.cont, fit.side, fit.list = fn, cont, side, list end
+	if fit ~= p then fit.fn, fit.cont, fit.side, fit.list, fit.old = fn, cont, side, list, old end
 	placed[kind] = fit
 	return fit
 end
@@ -113,6 +145,26 @@ local function placeOf(p, k)
 	local thing = p.list[(rest - area) / AREAS]
 	local pts = thing.spawns[area]
 	return area, pts[2 * j - 1], pts[2 * j], thing
+end
+-- one of a kind on another continent, when none you can use is on this one: your side's capital's first. (2026-12-23, the
+-- advice review: a Horde engineer in Tirisfal told "visit the Engineering trainer for Expert", who's in Orgrimmar, and
+-- not where)
+function ns.FarService(kind, any)
+	local side, best = mine(), nil
+	for _, thing in ipairs(ns.ServiceList(kind)) do
+		if (not thing.f or thing.f:find(side, 1, true)) and teaches(kind, thing.id) then
+			for area, pts in pairs(thing.spawns) do
+				if pts[2] and (any or not tooFar(kind, area)) and (not best or CAPITAL[area] and not CAPITAL[best.area]
+					or (CAPITAL[area] == CAPITAL[best.area] and area < best.area)) then
+					best = { area = area, x = pts[1], y = pts[2], who = thing.name }
+				end
+			end
+		end
+	end
+	if not best and not any then return ns.FarService(kind, true) end   -- (none but in a zone far over you: there, then)
+	-- (sea: it's known to be on another one; inside a dungeon the game doesn't say where you are)
+	local pc = ns.PlayerWorld and ns.PlayerWorld()
+	return best, best ~= nil and pc ~= nil and ns.WorldPos(best) ~= pc
 end
 local NEAR_KEEP = 16   -- each kind's nearest places kept (twice WALK_FEW: the nearest still among them after a walk)
 local nearKept = {}    -- kind -> { p, n, w (where looked from), cut (yards to the nearest not kept), ks }
@@ -265,10 +317,12 @@ end
 
 -- the arrow pointing somewhere other than the guide: { t, title, why, clear = "arrive" }; nil gives it back to the guide
 function ns.ArrowOverride(t, title, why, clear)
+	local old = ns.arrowOverride
 	ns.arrowOverride = t and { t = t, title = title, why = why, clear = clear } or nil
 	if ns.GuideChanged then ns.GuideChanged() end
 	-- (the arrow is Goldfang Guide's: without it, the place in chat; 2026-12-05, the review: the click did nothing)
-	if t and not ns.HasGuide and ns.Print then
+	-- (a ghost's is pointed again every 2 seconds: said once)
+	if t and not ns.HasGuide and ns.Print and not (clear == "alive" and old and old.title == title and old.t.x == t.x) then
 		local zone = (t.area and ns.ZoneName and ns.ZoneName(t.area)) or t.zone or ""
 		title = title or "There"
 		if zone ~= "" and not title:find(zone, 1, true) then title = title .. ", " .. zone end
@@ -406,11 +460,11 @@ end
 
 -- your bank character (/gf bank): the one to mail AH items to, nil if you are it or have none. Only one on your
 -- ruleset (2026-11-27 on the owner's PvP-ruleset priest: "Mail 6 AH items to Bank Ember", a Normal character: the game
--- refuses mail between rulesets, ns.Ruleset)
+-- refuses mail between rulesets, ns.Ruleset) and side (2026-12-22, the product review: ns.CanMail)
 function ns.BankCharacter()
 	local me = ns.PlayerName and ns.PlayerName()
 	for name, role in pairs(ns.db and ns.db.roles or {}) do
-		if role == "bank" and name ~= me and ns.SameRuleset(name) then return name end
+		if role == "bank" and name ~= me and ns.CanMail(name) then return name end
 	end
 end
 
@@ -422,6 +476,9 @@ local function nearestMerchant()
 	end
 	return best, by, bk
 end
+
+local function grays(n) return n == 1 and ns.TF("{1} gray", n) or ns.TF("{1} grays", n) end
+local function slots(n) return n == 1 and ns.TF("{1} bag slot", n) or ns.TF("{1} bag slots", n) end
 
 local function townLine()
 	local free, greys, value = ns.BagState()
@@ -437,29 +494,33 @@ local function townLine()
 	local sell = wantSell and m and my <= RESTOCK_NEAR
 	local fix = wantFix and r and ry <= RESTOCK_NEAR
 	if fix and (sell or (greys > 0 and free and free <= BAGS_LOW)) then   -- (a repairer buys greys too)
-		return string.format("Repair (gear at %d%%) and sell %d gray%s (%s) at %s, %d yd", math.floor(worn * 100), greys,
-			greys == 1 and "" or "s", ns.UI.Plain(ns.Money(value)), r.who or "?", math.floor(ry + 0.5)), r, "repair"
+		return ns.TF("Repair (gear at {1}%) and sell {2} ({3}) at {4}, {5} yd", math.floor(worn * 100), grays(greys),
+			ns.UI.Plain(ns.Money(value)), r.who or "?", math.floor(ry + 0.5)), r, "repair"
 	end
 	if fix then
-		return string.format("Repair (gear at %d%%) at %s, %d yd", math.floor(worn * 100), r.who or "?", math.floor(ry + 0.5)), r, "repair"
+		return ns.TF("Repair (gear at {1}%) at {2}, {3} yd", math.floor(worn * 100), r.who or "?", math.floor(ry + 0.5)), r, "repair"
 	end
 	if sell then
-		return string.format("Sell %d gray%s (%s) at %s, %d yd%s", greys, greys == 1 and "" or "s", ns.UI.Plain(ns.Money(value)),
-			m.who or "?", math.floor(my + 0.5), free <= BAGS_LOW and string.format(": %d bag slot%s free", free, free == 1 and "" or "s") or ""), m, mk
+		return ns.TF("Sell {1} ({2}) at {3}, {4} yd", grays(greys), ns.UI.Plain(ns.Money(value)), m.who or "?",
+			math.floor(my + 0.5)) .. (free <= BAGS_LOW and ns.TF(": {1} free", slots(free)) or ""), m, mk
 	end
 	local bank = ns.BankCharacter()
 	if bank and ns.ForTheAH then
 		local stacks, net = ns.ForTheAH()
 		local mb, mby = ns.NearestService("mail")
 		if #stacks > 0 and (#stacks >= BANK_MIN or (free and free <= BAGS_LOW)) and mb and mby <= RESTOCK_NEAR then
-			return string.format("Mail %d AH item%s to %s (~%s) at the mailbox, %d yd", #stacks, #stacks == 1 and "" or "s", bank,
-				ns.UI.Plain(ns.Money(net)), math.floor(mby + 0.5)), mb, "mail"
+			-- (an auctioneer about as near: the plan has you post things yourself, so not "mail them" as well. 2026-12-23,
+			-- the owner's Gold tab said both, 35 yards from one. Looked for only here, with goods to mail: a search
+			-- through the spawns, +30% work in a camp when it ran every time)
+			local _, ahy = ns.NearestService("ah")
+			local n = #stacks
+			if not (ahy and ahy <= RESTOCK_NEAR) then return ns.TF("Mail {1} to {2} (~{3}) at the mailbox, {4} yd", n == 1 and ns.TF("{1} AH item", n) or ns.TF("{1} AH items", n),
+				bank, ns.UI.Plain(ns.Money(net)), math.floor(mby + 0.5)), mb, "mail" end
 		end
 	end
 	-- (grays to sell: said here; none, the bags row says it with the cheapest stack, Bags.lua. 2026-12-13, two rows at once)
 	if free and ((greys > 0 and free <= BAGS_LOW) or (free <= BAGS_FULL and not (ns.BagsRow and ns.BagsRow()))) then
-		return string.format("%d bag slot%s left%s", free, free == 1 and "" or "s",
-			greys > 0 and string.format(": sell %d gray%s at the next vendor", greys, greys == 1 and "" or "s") or ""), nil
+		return ns.TF("{1} left", slots(free)) .. (greys > 0 and ns.TF(": sell {1} at the next vendor", grays(greys)) or ""), nil
 	end
 end
 
@@ -500,7 +561,7 @@ realRestock = function()
 		if ammo < 200 then
 			local t, yards = ns.NearestService("ammo")
 			if t and yards <= RESTOCK_NEAR then
-				return string.format("Ammo low (%d) · %s, %d yd", ammo, t.who or "?", math.floor(yards + 0.5)), t, "ammo"
+				return ns.TF("Ammo low ({1}) · {2}, {3} yd", ammo, t.who or "?", math.floor(yards + 0.5)), t, "ammo"
 			end
 		end
 	end
@@ -508,7 +569,7 @@ realRestock = function()
 	if food and food < 5 then
 		local t, yards = ns.NearestService("food")
 		if t and yards <= RESTOCK_NEAR then
-			return string.format("Food low (%d) · %s, %d yd", food, t.who or "?", math.floor(yards + 0.5)), t, "food"
+			return ns.TF("Food low ({1}) · {2}, {3} yd", food, t.who or "?", math.floor(yards + 0.5)), t, "food"
 		end
 	end
 end

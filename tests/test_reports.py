@@ -233,3 +233,37 @@ def test_a_report_cant_hide_a_link_or_move_your_terminal():
                              install="inst1abc", received=1))
     assert "](" not in m["embeds"][0]["description"].replace(chr(92) + "](", "")
     assert safe_text("a\x1b[8mhidden\x9b‮b​c\nd") == "a[8mhiddenbc\nd"
+
+
+def test_a_report_cuts_between_letters_and_masks_whole_names_only():
+    L, ns = _addon()
+    r = ns.ReportSave("bug", "a" + "ж" * 1500, "", False)
+    assert r.what == "a" + "ж" * 1500
+    assert ns.ReportSave("bug", "a" + "ж" * 2500, "", False).what == "a" + "ж" * 1999
+    L.execute("UnitName = function(u) if u == 'party1' then return 'Al' end return 'Tarn', 'Ember' end")
+    L.execute("local ns = ...; ns.GuideOn = function() return true end; ns.GuideSteps = function() "
+              "return { { title = 'Alliance: Al hasnt got it', sub = '' } } end", ns)
+    ctx = list(ns.ReportContext("bug").values())
+    assert any("Alliance: <party member> hasnt" in c for c in ctx), ctx
+
+
+def test_a_report_the_server_wont_take_holds_up_no_other(tmp_path, monkeypatch):
+    """2026-12-23: one too big (413) stopped every later one, each run; and Russian took three times the room, escaped"""
+    import urllib.error
+    con = D.connect(tmp_path / "c.sqlite")
+    for i, what in ((1, "big"), (2, "\u041a\u0430\u0440\u0442\u0430 " * 90)):
+        con.execute("INSERT INTO addon_reports VALUES (?, ?, 'bug', '0.29.0', ?, '', '[]', 1)", (f"r{i}", i, what))
+    sent = []
+
+    def ask(req, timeout=0):
+        sent.append(req.data)
+        if b'"r1"' in req.data:
+            raise urllib.error.HTTPError(req.full_url, 413, "too big", {}, None)
+        return __import__("contextlib").nullcontext(__import__("io").BytesIO(b'{"ok": true}'))
+    monkeypatch.setattr(share, "credentials", lambda *a: ("a" * 24, "tok"))
+    monkeypatch.setattr(share.net, "urlopen", ask)
+    monkeypatch.setattr(share.net, "read", lambda r, n: r.read())
+    assert share.send_reports(con, "http://127.0.0.1:9", tmp_path / "c")["sent"] == 1
+    assert len(sent) == 2 and "\u041a\u0430\u0440\u0442\u0430".encode() in sent[1]
+    share.send_reports(con, "http://127.0.0.1:9", tmp_path / "c")
+    assert len(sent) == 2                                             # (neither again)

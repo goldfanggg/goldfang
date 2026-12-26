@@ -317,3 +317,32 @@ def test_progress_reads_counts_or_the_text():
     L, ns = boot()
     e = L.eval("{ id = 1, objectives = { { text = 'Scouts slain: 3/4', done = false }, { done = true } } }")
     assert ns.CatchUpProgress(e) == pytest.approx((0.75 + 1) / 2)
+
+
+def test_the_flight_paths_part_ends_once_you_have_them_all():
+    # 2026-12-22, the product review: "0 flight paths on your way" stayed on the card till "Got it"
+    L, ns = boot()
+    L.execute(FLIGHT, ns)
+    ns.GuideSteps(3)
+    ns.CatchUpStart()
+    for _ in range(3):
+        ns.CatchUpSkip()
+        if rec(L, ns).part == "travel":
+            break
+    assert rec(L, ns).part == "travel"
+    ns.LearnFlight(99)
+    box(L, ns)
+    assert rec(L, ns).s == "done"
+
+
+def test_the_second_click_drops_only_what_the_first_named():
+    L, ns = boot()
+    take = lambda q: L.execute(f"for i = #MOCK.log, 1, -1 do if MOCK.log[i].id == {q} then table.remove(MOCK.log, i) end end")
+    take(321)
+    ns.CatchUpStart()
+    ns.CatchUpDrop()                                                 # names the 11
+    take(316)
+    L.execute(f"table.insert(MOCK.log, {_entry(321, 1, 8)})")        # taken since: not named
+    ns.CatchUpKeep(320, True)
+    ns.CatchUpDrop()
+    assert sorted(L.eval("MOCK.dropped").values()) == sorted(set(GRAY + OFF) - {316, 320, 321})

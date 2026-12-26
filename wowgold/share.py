@@ -40,6 +40,8 @@ from __future__ import annotations
 
 import gzip
 import base64
+import bisect
+import functools
 import json
 import os
 import re
@@ -115,7 +117,7 @@ def state(root: Path | None = None) -> dict:
     s = {}
     for _ in range(3):
         try:
-            s = json.loads(p.read_text(encoding="utf-8"))
+            s = net.read_dict(p)
             break
         except FileNotFoundError:
             break
@@ -160,19 +162,25 @@ def _level_at(con):
     obs = {}
     for c, t, lv in con.execute("SELECT character, observed_at, level FROM character_xp WHERE level IS NOT NULL ORDER BY observed_at"):
         obs.setdefault(c, []).append((t, lv))
+    # (and the levels its sessions say, start and end: 2026-12-23)
+    try:
+        own = con.execute("SELECT character, start, level, stop, stop_level FROM addon_sessions ORDER BY start").fetchall()
+    except Exception:  # noqa: BLE001  (a database from before them)
+        own = []
+    for c, a, lv, z, lv2 in own:   # (a session cut off can end on a wrong, lower level)
+        obs.setdefault(c, []).extend((t, v) for t, v in ((a, lv), (z, lv2 if (lv2 or 0) >= (lv or 0) else None)) if t and v)
+    for xs in obs.values():
+        xs.sort()
+    times = {c: [t for t, _ in xs] for c, xs in obs.items()}
 
     def at(c, t):
-        best = None
-        for ot, lv in obs.get(c, []):
-            if ot <= t:
-                best = lv
-            else:
-                return best or lv
-        return best
+        xs = obs.get(c)
+        return xs[max(bisect.bisect_right(times[c], t) - 1, 0)][1] if xs else None   # (before the first: the first)
     return at
 
 
 LEARNED_KINDS = ("paths", "doors", "mobs", "places", "questtimes")
+MAX_SHARED_SCANS = 100_000  # scanned prices in an upload, the newest (the server takes 200,000 rows and 8 MB unpacked)
 MAX_SHARED_PATHS = 20_000   # walked stretches shared, the most walked (the server's MAX_INSTALL_PATHS)
 
 
@@ -188,7 +196,7 @@ def bundle(con, last: dict | None = None, now: int | None = None, parts=None, se
     changed since the one sent (sent_learned: its learned_hash; 2026-11-28, the owner: more than once a day, with the
     whole set ~28 KB): then "learned" is 1 and the server replaces its copy."""
     from . import analytics as A
-    from .gamedata import account_faction
+    from .gamedata import account_faction, character_faction
     from .groups import characters
     last = last or {}
     now = int(now or time.time())
@@ -199,16 +207,22 @@ def bundle(con, last: dict | None = None, now: int | None = None, parts=None, se
         b["region"] = (con.execute("SELECT region FROM addon_characters WHERE region IS NOT NULL LIMIT 1").fetchone() or [None])[0]
     except Exception:  # noqa: BLE001
         b["region"] = None
+    # (the newest MAX_SHARED_SCANS: a first upload with weeks of scans was past what the server reads, each time bigger)
     b["scans"] = [[t // 3600 * 3600, i, m, q] for t, i, m, q in con.execute(
-        "SELECT t, item_id, min, qty FROM addon_scans WHERE t > ? AND ruleset = ? ORDER BY t", (since("scans"), A.RULESET))]
+        "SELECT * FROM (SELECT t, item_id, min, qty FROM addon_scans WHERE t > ? AND ruleset = ? AND min > 0 ORDER BY t DESC LIMIT ?) "
+        "ORDER BY t", (since("scans"), A.RULESET, MAX_SHARED_SCANS))]
     # sale prices to 3 significant figures (2026-11-15 review: an exact price could be matched to your auction)
     # (sales on this house's ruleset only: another ruleset's are another auction house's, 2026-11-27)
     from . import rulesets as RS
     known = RS.by_character(con)
-    b["sales"] = [[t // 86400 * 86400, i, _sig3(int(round((money or 0) / max(qty or 1, 1)))) if r == "sold" else None, (r or "?")[0]]
+    # (nor those of a character of the other faction, which sells at an auction house of its own; 2026-12-22, the review)
+    side = functools.lru_cache(None)(lambda c: character_faction(con, c))
+    here = lambda c: known.get(c, RS.NORMAL) == A.RULESET and not (A.HOUSE_SIDE and side(c) not in (None, A.HOUSE_SIDE))   # noqa: E731
+    takings = A.sale_takings(con)   # (without the deposit handed back: on cheap items it was much of the price)
+    b["sales"] = [[t // 86400 * 86400, i, _sig3(int(round(takings(i, qty, money) / max(qty or 1, 1)))) if r == "sold" else None, (r or "?")[0]]
                   for c, t, i, qty, r, money in con.execute(
                       "SELECT character, t, item_id, qty, result, money FROM addon_outcomes WHERE t > ? AND item_id > 0", (since("sales"),))
-                  if known.get(c, RS.NORMAL) == A.RULESET]
+                  if here(c)]
     b["quests"] = [[q, m, x, _band(level(c, t))] for c, t, q, x, m in con.execute(
         "SELECT character, t, quest_id, xp, money FROM addon_quests WHERE t > ?", (since("quests"),))]
     kills, drops = {}, {}
@@ -232,7 +246,7 @@ def bundle(con, last: dict | None = None, now: int | None = None, parts=None, se
         h = (secs or 0) / 3600
         r[0] += h
         r[1] += max(money or 0, 0)
-        r[2] += xp or 0
+        r[2] += max(xp or 0, 0)
         if rx is not None:   # (the minutes that recorded it: their rested XP and their XP)
             r[3], r[4] = (r[3] or 0) + rx, (r[4] or 0) + (xp or 0)
         if g is not None:    # (the group's size and, in an instance, those in it with you, times the hours; and the hours)
@@ -243,7 +257,7 @@ def bundle(con, last: dict | None = None, now: int | None = None, parts=None, se
     # (2026-12-07, added at the end, the server reads the first six: the rested XP and the XP of the minutes that recorded
     # it, the group's size and those inside with you times the hours, and the hours with the group's size known)
     b["rates"] = [[z, lv, kind, round(h, 3), g, x, rx, rk, rnd(pg), rnd(pi), rnd(ph)]
-                  for (z, lv, kind), (h, g, x, rx, rk, pg, pi, ph) in rates.items() if h > 0]
+                  for (z, lv, kind), (h, g, x, rx, rk, pg, pi, ph) in rates.items() if h > 0 and lv is not None]   # (the server can't keep one with no level)
     # (crowding isn't sent: the server didn't use it; 2026-11-15 review)
     # Goldfang's own errors (release plan section 8: error reports), with your characters' names and any folder paths out
     names = _names(con)
@@ -311,7 +325,7 @@ def clean_error(message: str, names: list, limit: int = 500) -> str:
     m = re.sub(r"\b[^\s#@]{2,12}#\d{4,6}\b", "<battletag>", m)
     m = re.sub(r"[\w.+-]+@[\w-]+(\.[\w-]+)+", "<email>", m)
     for n in names:
-        for part in {n, n.split()[0]}:
+        for part in {n, *n.split()[:1]}:
             if len(part) >= 3:
                 m = re.sub(r"\b" + re.escape(part) + r"\b", "<character>", m)
     return m[:limit]
@@ -344,6 +358,19 @@ def summary(b: dict) -> str:
     return ", ".join(f"{len(b.get(p) or [])} {p}" for p in parts) + f" (house {b.get('house')}, region {b.get('region')})"
 
 
+def last_sent(root: Path | None = None) -> int | None:
+    """when an upload last got through, None for never (the state file only read, no id made). "last" isn't it: that
+    moves on for an upload given up too"""
+    try:
+        s = net.read_dict(_state_path(root or project_root()))
+        if isinstance(s.get("sent_at"), int):
+            return s["sent_at"] or None
+        last = s.get("last")   # (sent by a companion from before sent_at)
+        return max((int(v) for v in last.values() if isinstance(v, (int, float))), default=None) if isinstance(last, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
 def mark_sent(s: dict, b: dict) -> dict:
     """every part marked to b's time, sent or turned off (one turned off isn't sent later, when it's turned on)"""
     s.setdefault("last", {})
@@ -352,30 +379,151 @@ def mark_sent(s: dict, b: dict) -> dict:
     return s
 
 
-def upload(con, server: str = DEFAULT_SERVER, root: Path | None = None, parts=None) -> dict:
-    """Send what's new since the last upload, of the kinds in parts (PARTS' keys; all when None). Returns the server's
-    answer; marks the parts sent on success. Nothing at all to share: nothing sent ({"ok": True, "skipped": ...})"""
-    server = _safe_server(server)
+# an upload whose answer never came may have been stored, and what it held is added up on the server: sent afresh, it
+# counted twice (2026-12-22, the review). So each is kept here with an id until the server answers, and sent again as it
+# was; the server adds an id once. One at most (MAX_BUNDLE), for PENDING_DAYS and one try more. Unless
+# the server refused it, what it held is never bundled again: given up, or a kind of it turned off, its time counts as sent
+PENDING_DAYS = 7
+RESEND_DAYS = 28   # (past this, not even once more: the server forgets an id after KEEP_UPLOAD_IDS_DAYS, 30)
+
+
+def _pending_path(root: Path | None) -> Path:
+    return (root or project_root()) / "data" / "share_pending.json"
+
+
+def _drop_pending(root: Path | None) -> None:
+    try:
+        _pending_path(root).unlink(missing_ok=True)
+    except OSError:   # (held open for a moment: it goes, or runs out, next time)
+        pass
+
+
+def _keep_pending(p: dict, root: Path | None) -> None:
+    path = _pending_path(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(dict(p, body=base64.b64encode(p["body"]).decode())), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _pending(server: str, root: Path | None) -> dict | None:
+    """the upload still waiting for its answer, or None: none, unreadable, another install's or server's, or one already
+    marked sent (each: dropped)"""
+    if not _pending_path(root).is_file():
+        return None
     s = state(root)
+    try:
+        p = json.loads(_pending_path(root).read_text(encoding="utf-8"))
+        ok = (p["install"] == s.get("install") and p["server"] == server and isinstance(p["at"], int)
+              and isinstance(p["to"], int) and p["to"] > max([0, *(s.get("last") or {}).values()])
+              and re.fullmatch(r"[0-9a-f]{32}", p["id"]) and set(p["parts"]) <= set(PARTS))
+        p["body"] = base64.b64decode(p["body"])
+        ok = ok and 0 < len(p["body"]) <= MAX_BUNDLE
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        ok = False
+    if not ok:
+        _drop_pending(root)
+    return p if ok else None
+
+
+def _give_up(p: dict, root: Path | None) -> None:
+    """the kept upload deleted, and its time marked as sent: the server may have it already (2026-12-22, the review:
+    bundled again, it counted twice)"""
+    s = state(root)
+    s.setdefault("sent_at", last_sent(root) or 0)   # (given up isn't sent)
+    save_state(mark_sent(s, p), root)
+    _drop_pending(root)
+
+
+def sharing_off(root: Path | None = None, server: str = DEFAULT_SERVER) -> None:
+    """sharing is off (all of it, or every kind): an upload still waiting for its answer is given up"""
+    p = _pending(_safe_server(server), root)
+    if p:
+        _give_up(p, root)
+
+
+def _without(p: dict, parts: set, root: Path | None) -> dict:
+    """the kept upload with the kinds turned off since taken out, in the file too. Under the same id: a server that has
+    the whole of it adds nothing, one that hasn't gets only what's still shared"""
+    b = json.loads(gzip.decompress(p["body"]))
+    for kind in kinds_of(PARTS) - kinds_of(parts):
+        if kind in b:
+            b[kind] = []
+    p = dict(p, parts=sorted(set(p["parts"]) & set(parts)))
+    if not any(b.get(k) for k in LEARNED_KINDS):   # ("learned" with none of it: the server would empty its copy)
+        b.pop("learned", None)
+        p["learned_hash"] = None
+    p["body"] = gzip.compress(json.dumps(b, separators=(",", ":")).encode())
+    _keep_pending(p, root)
+    return p
+
+
+def _send_pending(p: dict, token: str, server: str, root: Path | None) -> dict:
+    """send it; marked sent once the server has it. Kept for the next run when no answer came or the server is busy;
+    dropped when the server won't take it (an answer of 400 to 499, but not too many today or a token it doesn't know)"""
+    req = urllib.request.Request(server + "/v1/upload", data=p["body"], method="POST",
+                                 headers={"Content-Type": "application/json", "Content-Encoding": "gzip",
+                                          "X-Install": p["install"], "X-Token": token, "X-Upload-Id": p["id"]})
+    try:
+        with net.urlopen(req, timeout=60) as r:
+            ans = json.loads(net.read(r, 1_000_000))
+    except urllib.error.HTTPError as e:
+        if 400 <= e.code < 500 and e.code not in (403, 429):
+            _drop_pending(root)
+        raise
+    s = state(root)
+    if isinstance(ans.get("token"), str) and ans["token"]:   # (the server no longer had this install: registered again)
+        s["token"] = ans["token"]
+    if p.get("learned_hash"):
+        s["learned_hash"] = p["learned_hash"]
+    s["sent_at"] = int(time.time())
+    save_state(mark_sent(s, p), root)
+    _drop_pending(root)
+    return ans
+
+
+def upload(con, server: str = DEFAULT_SERVER, root: Path | None = None, parts=None) -> dict:
+    """Send what's new since the last upload, of the kinds in parts (PARTS' keys; all when None), after one whose answer
+    never came, if any (_pending). Returns the server's answer; marks the parts sent on success. Nothing at all to share:
+    nothing sent ({"ok": True, "skipped": ...})"""
+    server = _safe_server(server)
     if parts is not None and not parts:
+        sharing_off(root, server)
+        s = state(root)
+        s.setdefault("sent_at", last_sent(root) or 0)
+        save_state(mark_sent(s, {"to": int(time.time())}), root)   # (a kind turned on later starts from then)
         return {"ok": True, "skipped": "every kind of sharing is turned off"}
+    install, token = credentials(root, server)   # (a token first: with the first upload's answer lost, so was its token)
+    now = int(time.time())
+    p = _pending(server, root)
+    age = abs(now - p["at"]) // 86400 if p else 0
+    if p and age >= RESEND_DAYS:
+        _give_up(p, root)
+    elif p:
+        if parts is not None and not set(p["parts"]) <= set(parts):
+            p = _without(p, parts, root)
+        try:
+            _send_pending(p, token, server, root)
+        except Exception:
+            if _pending_path(root).is_file():   # (not now; refused for good: dropped, and what's new goes below)
+                if age >= PENDING_DAYS:
+                    _give_up(p, root)
+                raise
+    s = state(root)
     b = bundle(con, s.get("last"), parts=parts, sent_learned=s.get("learned_hash"))
     sent = dict(b, to=b["to"] // 3600 * 3600)      # the hour, not the exact second (b["to"] marks what was sent)
     sent.pop("_learned_hash", None)
     body = gzip.compress(json.dumps(sent, separators=(",", ":")).encode())
     if len(body) > MAX_BUNDLE:
         raise ValueError(f"upload too big ({len(body) // 1024} KB): send more often")
-    req = urllib.request.Request(server + "/v1/upload", data=body, method="POST",
-                                 headers={"Content-Type": "application/json", "Content-Encoding": "gzip",
-                                          "X-Install": s["install"], "X-Token": s.get("token") or ""})
-    with net.urlopen(req, timeout=60) as r:
-        ans = json.loads(net.read(r, 1_000_000))
-    if ans.get("token"):
-        s["token"] = ans["token"]
-    if b.get("_learned_hash"):
-        s["learned_hash"] = b["_learned_hash"]
-    save_state(mark_sent(s, b), root)
-    return ans
+    p = {"id": secrets.token_hex(16), "install": install, "server": server, "at": now, "to": b["to"],
+         "parts": sorted(PARTS if parts is None else parts), "learned_hash": b.get("_learned_hash"),
+         "body": body}
+    try:
+        _keep_pending(p, root)
+    except OSError:   # (no room or no right to write: sent all the same, as before)
+        pass
+    return _send_pending(p, token, server, root)
 
 
 REPORTS_A_RUN = 5   # (the server takes 10 an install a day)
@@ -424,8 +572,15 @@ def account_status(root: Path | None = None, server: str = DEFAULT_SERVER) -> di
         if isinstance(j, dict) and isinstance(j.get("id"), str) and j["id"].isalnum() and len(j["id"]) <= 16 \
                 and isinstance(j.get("t"), int):
             joins.append({"id": j["id"], "t": j["t"], "how": j.get("how") if j.get("how") in ("move", "bnet") else ""})
-    return {"bnet": ans.get("bnet") is True, "pcs": int(ans.get("pcs") or 1),
-            "id": pid if isinstance(pid, str) and pid.isalnum() and len(pid) <= 16 else "", "joins": joins[:10]}
+    # (and the Battle.net accounts linked to it lately: 2026-12-22, the review; a server from before sends none)
+    links = [{"t": x["t"]} for x in ans.get("links") or [] if isinstance(x, dict) and isinstance(x.get("t"), int)]
+    # (and when this PC itself joined the account it's in, lately: None when it didn't, or from a server from before)
+    m = ans.get("moved")
+    moved = {"t": m["t"], "how": m.get("how") if m.get("how") in ("move", "bnet", "out") else ""} \
+        if isinstance(m, dict) and isinstance(m.get("t"), int) else None
+    return {"moved": moved, "bnet": ans.get("bnet") is True, "pcs": int(ans.get("pcs") or 1),
+            "id": pid if isinstance(pid, str) and pid.isalnum() and len(pid) <= 16 else "", "joins": joins[:10],
+            "links": links[:10]}
 
 
 def bnet_sign_in(root: Path | None = None, server: str = DEFAULT_SERVER, port: int = 0) -> str:
@@ -490,7 +645,7 @@ class BnetCatcher:
                     title, text = (("Not signed in", "This sign-in was started on another PC, so nothing was changed. "
                                     "If you didn't start it, someone may have sent you their link: ignore it.")
                                    if e.code == 403 else ("Not signed in", "That sign-in ran out. Start it again from "
-                                                          "the companion's Settings."))
+                                                          "the companion's Account page."))
                 except Exception:  # noqa: BLE001
                     catcher.result = {"ok": False, "code": 0}
                     title, text = "Not signed in", "Couldn't reach Goldfang just now. Try again in a minute."
@@ -566,14 +721,15 @@ def send_reports(con, server: str = DEFAULT_SERVER, root: Path | None = None) ->
     for rid, t, kind, version, what, expected, ctx in rows[:REPORTS_A_RUN]:
         body = json.dumps({"id": rid, "t": int(t or 0) // 3600 * 3600, "kind": kind, "version": version,   # (the hour)
                            "what": clean_error(what, names, 2000), "expected": clean_error(expected or "", names, 1000),
-                           "ctx": [clean_error(x, names, 300) for x in json.loads(ctx or "[]")]}).encode()
+                           "ctx": [clean_error(x, names, 300) for x in json.loads(ctx or "[]")]},
+                          ensure_ascii=False).encode("utf-8", "replace")   # (escaped, Russian took three times the room)
         req = urllib.request.Request(server + "/v1/report", data=body, method="POST",
                                      headers={"Content-Type": "application/json", "X-Install": install, "X-Token": token})
         try:
             with net.urlopen(req, timeout=60) as r:
                 json.loads(net.read(r, 64_000))
         except urllib.error.HTTPError as e:
-            if e.code == 400:   # (one the server won't take: not again)
+            if e.code in (400, 413):   # (one the server won't take: not again, or it held up every later one)
                 done.add(rid)
                 continue
             break   # (too many today, or the server's down: the next run)
@@ -646,9 +802,10 @@ def credentials(root: Path | None = None, server: str = DEFAULT_SERVER) -> tuple
     return s["install"], s["token"]
 
 
-def rotate_token(root: Path | None = None, server: str = DEFAULT_SERVER) -> None:
+def rotate_token(root: Path | None = None, server: str = DEFAULT_SERVER) -> bool:
     """Log out everywhere (2026-12-19, the security review's L3): the server gives this install a new token, the old one
-    stops working, and every dashboard login on any browser or phone ends. The new token is kept as the old was (DPAPI).
+    stops working, and every dashboard login on any browser or phone ends, with unused move codes and Battle.net links.
+    The new token is kept as the old was (DPAPI). True when a Battle.net link ended (sign in again to have it back).
     Raises if the server can't be reached or says no; the token kept is then the old one, unchanged"""
     server = _safe_server(server)
     install, token = credentials(root, server)
@@ -662,6 +819,7 @@ def rotate_token(root: Path | None = None, server: str = DEFAULT_SERVER) -> None
     s = state(root)
     s["token"] = new
     save_state(s, root)
+    return ans.get("bnet") is True
 
 
 def forget_token(root: Path | None = None) -> None:
@@ -960,6 +1118,9 @@ def board_payload(db: dict, con, install: str, prev_on=(), now: int | None = Non
     chars, on, notes, day_rows, find_rows = [], [], [], [], []
     hoard = (db or {}).get("hoard") if isinstance(db, dict) else None
     hoard = hoard if isinstance(hoard, dict) else {}
+    # (a find from while the PC's clock was ahead: left out, or everything found later counted as sent; 2026-12-23)
+    ahead = (now or time.time()) + 300
+    hoard_since = hoard_since if (hoard_since or 0) <= ahead else 0   # (all again: the server has each once)
     for key, v in sorted(board.items(), key=lambda kv: str(kv[0])):
         if not isinstance(v, dict) or v.get("on") is not True:
             continue
@@ -986,7 +1147,7 @@ def board_payload(db: dict, con, install: str, prev_on=(), now: int | None = Non
                       round(float(st.get("hours") or 0), 2), bounty_streak(bounty.get(key), today)])
         day_rows += [[cid, d, min(max(lv, 1), 60), earned, min(hours, 24.0)] for d, lv, earned, hours in days.get(char, ())]
         for item, f in hoard.items():
-            if isinstance(f, dict) and f.get("c") == key and isinstance(f.get("t"), (int, float)) and f["t"] > hoard_since:
+            if isinstance(f, dict) and f.get("c") == key and isinstance(f.get("t"), (int, float)) and hoard_since < f["t"] <= ahead:
                 try:
                     find_rows.append([cid, int(item), int(f["t"])])
                 except (TypeError, ValueError):

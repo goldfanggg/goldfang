@@ -22,7 +22,7 @@ for name in ([[SetPoint SetText SetScript Hide CreateFontString SetTextColor Set
   SetFrameLevel GetFrameLevel IsMouseOver RegisterForClicks SetAlpha GetAlpha Disable Enable IsEnabled SetMaxLetters
   SetTextInsets SetHitRectInsets GetName SetParent GetLeft GetRight GetTop GetBottom GetCenter SetToplevel Raise Lower
   SetStartPoint SetEndPoint SetThickness GetEffectiveScale GetZoom SetMaxLines SetClampRectInsets SetOrientation
-  SetValueStep NumLines SetTradeSkillItem SetCraftItem SetCraftSpell GetFrameStrata]]):gmatch("%S+") do
+  SetValueStep NumLines SetTradeSkillItem SetCraftItem SetCraftSpell GetFrameStrata IsTruncated]]):gmatch("%S+") do
 	API[name] = true
 end
 FrameMT.__index = function(t, k)

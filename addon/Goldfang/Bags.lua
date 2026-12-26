@@ -66,20 +66,27 @@ local function questItems(q)
 	end
 	return l
 end
+-- (item -> the quest that wants it, a list when more than one does, 0 for one the route wants later: ns.QuestKeep)
 local function questNeeds()
-	local out = {}
+	local out, seen = {}, {}
 	local function addQuest(q)
-		for _, iid in ipairs(questItems(q) or {}) do out[iid] = true end
+		for _, iid in ipairs(questItems(q) or {}) do
+			local v = out[iid]
+			if not v then out[iid] = q
+			elseif type(v) == "table" then if v[#v] ~= q then v[#v + 1] = q end
+			elseif v ~= q then out[iid] = { v, q } end
+		end
 	end
-	for _, e in ipairs(ns.QuestLogEntries and ns.QuestLogEntries() or {}) do addQuest(e.id) end
-	local seen = {}
+	for _, e in ipairs(ns.QuestLogEntries and ns.QuestLogEntries() or {}) do
+		if e.id and not seen[e.id] then seen[e.id] = true; addQuest(e.id) end
+	end
 	for _, t in ipairs(ns.GuideTodo and ns.GuideTodo() or {}) do
 		local q = t.st and t.st.q
 		if q and q > 0 and not seen[q] then seen[q] = true; addQuest(q) end
 	end
 	-- (and what the route's quests will want within a few levels: Guide.lua's ns.GuideSoonItems, Goldfang Guide on)
 	if ns.GuideSoonItems and not (ns.GuideOn and not ns.GuideOn()) then
-		for iid in pairs(ns.GuideSoonItems() or {}) do out[iid] = true end
+		for iid in pairs(ns.GuideSoonItems() or {}) do out[iid] = out[iid] or 0 end
 	end
 	return out
 end
@@ -88,6 +95,7 @@ end
 -- sold at a vendor the route needed soon)
 -- (worked out again only when your quest log changes or the guide's steps do: its to-do list is a new table each pass)
 local needsSet, needsTodo, needsDirty = nil, nil, true
+local keepOf = {}   -- (item -> how many quests want: ns.QuestKeep)
 local leftCache = {}   -- (item -> no quest needs it any more: leftover, below)
 local anyLeft = nil    -- (the leftover BagsRow shows, or false: none; nil, not worked out since your bags or quests changed)
 -- (and the least worth one it shows when it's always on or your bags are nearly full, the same way: every redraw of the
@@ -108,17 +116,67 @@ do
 end
 function ns.QuestNeedsItem(id)
 	local todo = ns.GuideTodo and ns.GuideTodo() or false
-	if needsDirty or not needsSet or todo ~= needsTodo then needsSet, needsTodo, needsDirty = questNeeds(), todo, false end
-	return needsSet[id] == true
+	if needsDirty or not needsSet or todo ~= needsTodo then needsSet, needsTodo, needsDirty, keepOf = questNeeds(), todo, false, {} end
+	return needsSet[id] ~= nil
+end
+
+-- how many of an item those quests want in all: 0 when none does, math.huge when the quest data doesn't say. (2026-12-23,
+-- the advice review: 20 Bolts of Runecloth kept off the AH for a quest that takes 4)
+function ns.QuestKeep(id)
+	if not ns.QuestNeedsItem(id) then return 0 end
+	if keepOf[id] then return keepOf[id] end
+	local n, seen, first = 0, {}, nil
+	local function add(q)
+		if not q or q <= 0 or seen[q] then return end
+		seen[q] = true
+		for _, iid in ipairs(questItems(q) or {}) do
+			if iid == id then
+				local Q = ns.Quest(q)
+				n = n + (Q.counts and Q.counts[id] or math.huge)
+				first = first or q
+				return
+			end
+		end
+	end
+	local v = needsSet[id]
+	for _, q in ipairs(type(v) == "table" and v or { v }) do add(q) end
+	if ns.GuideSoonFor and not (ns.GuideOn and not ns.GuideOn()) then
+		for _, q in ipairs(ns.GuideSoonFor(id)) do add(q) end
+	end
+	keepOf[id], keepOf[-id] = n, first
+	return n
+end
+
+-- why what you hold of an item isn't in the steps to sell, for its tooltip: "4 for the quest Bolts for Battle", "30 for
+-- your crafting", or nil. (2026-12-23, the advice review: 26 Runecloth in the bank, 1g 20s, and not a word of why)
+function ns.KeptWhy(id)
+	local it = ns.data and ns.data.items and ns.data.items[id]
+	-- (food, potions, ammo and tools: never in a step to sell, and nothing said why. 2026-12-23, 43 Healing Potions)
+	if it and it.ns and ns.ForSale(id) == 0 and (C_Item.GetItemCount(id, true, false, true, true) or 0) > 0 then return "for you to use" end
+	local held = it and it.p and C_Item.GetItemCount(id, true, false, true, true) or 0
+	if held <= 0 then return nil end
+	local out = {}
+	local quest = ns.QuestKeep(id)
+	if quest > 0 then
+		local Q = keepOf[-id] and ns.Quest(keepOf[-id])
+		out[1] = (quest < held and (quest .. " ") or "") .. "for " .. (Q and Q.name and ("the quest " .. Q.name) or "a quest")
+	end
+	local craft = ns.CraftKeep and (ns.CraftKeep(ns.PlayerName()) or {})[id] or 0
+	local b = craft > 0 and quest < held and ns.BoughtKept and ns.BoughtKept(id)
+	if b then
+		out[#out + 1] = string.format("%d you bought at %s each, for %s from %d", b.qty, ns.UI.Plain(ns.MoneyShort(b.unit)), b.prof, b.at)
+		craft = craft - b.qty
+	end
+	if craft > 0 and quest < held then
+		out[#out + 1] = (craft < held and (string.format("%d ", craft)) or "") .. "for your crafting"
+	end
+	return out[1] and table.concat(out, ", ") or nil
 end
 
 -- what your plan and professions use: the crafts' reagents, what your professions hold back, the vendor mats they need,
 -- what the plan mails to an alt
 local function planNeeds()
-	local out = {}
-	for _, c in ipairs(ns.data and ns.data.plan and ns.data.plan.crafts or {}) do
-		for _, r in ipairs(c.reagents or {}) do out[r.item] = true end
-	end
+	local out = ns.PlanMats()
 	local me = ns.PlayerName and ns.PlayerName()
 	if me then
 		local ok, res = pcall(function() return ns.CraftKeep and (ns.CraftKeep(me)) end)
@@ -228,6 +286,8 @@ end
 -- only, and could list an item the guide's route wants soon); nil: not looked at yet (full: looked at now)
 function ns.BagsLeftover(id, full) return leftover(id, questNeeds(), full) end
 
+function ns.IsTool(id) return TOOLS[id] == true end   -- (a profession's tool: never one to sell)
+
 -- why an item in your bags is kept whatever it's worth, or nil (it can be suggested)
 local function kept(bag, slot, c, quest, plan)
 	local id = c.itemID
@@ -290,24 +350,35 @@ end
 
 -- what in your bags is worth taking to the auction house (2026-11-29, the owner: "work on all" of the gold-while-
 -- levelling ideas: "sell these here" and "keep for the AH, worth about X", and an AH stop in a city): unbound stacks
--- that sell there every day for clearly more than a vendor pays (AH_OVER_VENDOR, after the cut), that nothing of yours
+-- that sell there every day for more than a vendor pays (ns.VendorIsBest: after the cut and the deposits lost, the rule the
+-- Gold page posts by; it was 1.25 times the vendor here: "Post Star Ruby x3" on one page, "1 item for the AH" without
+-- them on the next. 2026-12-23, the advice review), that nothing of yours
 -- needs (quests, your plan's crafts, things you use) and that your own posts haven't shown to come back unsold.
 -- { {item, qty, value}, ... } biggest first, and their total. Worked out again only when your bags change.
-local AH_OVER_VENDOR = 1.25
 local forAH, forAHTotal
 function ns.BagsForAH()
 	if forAH then return forAH, forAHTotal end
 	local out, total = {}, 0
 	local bags = ns.TradableBagCounts and ns.TradableBagCounts() or {}
 	local quest, plan = questNeeds(), planNeeds()
-	local reserved = (ns.CraftKeep and ns.PlayerName) and (ns.CraftKeep(ns.PlayerName())) or {}
+	local day   -- (today's plan, made once, when a mat of its crafts is in your bags)
 	for id, n in pairs(bags) do
+		-- (what's over what your climbs and your other characters need, as the Gold page posts it: 29 Iron Ore it posts were
+		-- "nothing to sell" here for a climb that takes a few. 2026-12-22, the advice review)
+		if plan[id] and ns.SpareOf and ns.data and ns.data.plan and ns.data.plan.crafts then
+			if day == nil then
+				local ok, p = pcall(ns.BuildPlan, GetMoney and GetMoney() or 0, ns.PlayerName())
+				day = ok and p or false
+			end
+			local over = day and ns.SpareInBags(id, day, n) or 0
+			if over > 0 then n, plan[id] = over, nil end
+		end
 		local it = ns.data and ns.data.items and ns.data.items[id]
+		if it and it.ns then n = math.min(n, ns.ForSale(id)) end   -- (yours to use, but for what you made to sell)
 		local unit = ahUnit(id)
-		local vendor = (ns.VendorPrice and ns.VendorPrice(id)) or 0
 		local verdict = ns.PostVerdict and ns.PostVerdict(id)
-		if n > 0 and unit > 0 and unit >= vendor * AH_OVER_VENDOR and not TOOLS[id] and not quest[id] and not plan[id]
-			and not reserved[id] and not (it and it.ns) and verdict ~= "vendor" then
+		if n > 0 and unit > 0 and not ns.VendorIsBest(id, unit / ns.AH_KEEP, n) and not TOOLS[id] and not quest[id] and not plan[id]
+				and verdict ~= "vendor" then
 			local v = math.floor(unit * n + 0.5)
 			out[#out + 1] = { item = id, qty = n, value = v }
 			total = total + v
@@ -325,8 +396,17 @@ do
 end
 
 -- "6 items, about 4g 20s (Linen Cloth x20, Copper Ore x12...)" for what BagsForAH lists, or nil
-function ns.BagsForAHText(maxNames)
-	local list, total = ns.BagsForAH()
+-- (now: without what's held a day, dipped: "Holding a day: Firebloom x43" above "Post what's in your bags: Dreamfoil,
+-- Firebloom". 2026-12-23, the advice review)
+function ns.BagsForAHNow()
+	local out, total = {}, 0
+	for _, x in ipairs((ns.BagsForAH())) do
+		if not (ns.DipWaits and ns.DipWaits(x.item)) then out[#out + 1] = x; total = total + x.value end
+	end
+	return out, total
+end
+function ns.BagsForAHText(maxNames, now)
+	local list, total = (now and ns.BagsForAHNow or ns.BagsForAH)()
 	if #list == 0 then return nil end
 	local names = {}
 	for i, x in ipairs(list) do
@@ -335,7 +415,7 @@ function ns.BagsForAHText(maxNames)
 	end
 	return string.format("%d item%s, about %s (%s%s)", #list, #list == 1 and "" or "s",
 		ns.UI and ns.UI.PlainShort(total) or tostring(total), table.concat(names, ", "),
-		#list > #names and ", ..." or "")
+		#list > #names and string.format(" and %d more", #list - #names) or "")
 end
 
 local function merchantOpen() return ns.VendorOpen and ns.VendorOpen() or false end

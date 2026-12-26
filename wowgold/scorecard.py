@@ -36,24 +36,34 @@ def _df(con, q, args=()):
     return pd.read_sql_query(q, con, params=args)
 
 
-def resale(con, addons, dep_rate: float, dep_min: int = 0, now: int | None = None) -> dict:
-    fr = O.flip_results(con, addons, dep_rate, dep_min, days=30) or {}
+def resale(con, addons, dep_rate: float, dep_min: int = 0, now: int | None = None, keep=None) -> dict:
+    fr = O.flip_results(con, addons, dep_rate, dep_min, days=30, keep=keep) or {}
     out = {"by": {k: {x: (round(v[x]) if isinstance(v.get(x), float) else v.get(x)) for x in ("bought", "sold", "profit")}
                   for k, v in (fr.get("by") or {}).items()}}
-    # expected vs got: each purchase with an expected unit, against the next sales of that item (mail money / qty)
-    buys = _df(con, "SELECT t, item_id, qty, unit, expect FROM addon_purchases WHERE expect IS NOT NULL ORDER BY t")
-    if buys.empty:
+    # expected vs got: each purchase with an expected unit, against the sales that follow it, oldest purchase first and no
+    # more than was bought (2026-12-22, the product review: what you farmed and sold later counted as the flip's)
+    q = ",".join("?" * len(O.RESOLD))
+    buys = _df(con, f"SELECT character, t, item_id, qty, unit, expect FROM addon_purchases WHERE expect IS NOT NULL OR source IN ({q}) "
+                    "ORDER BY t", O.RESOLD)
+    sales = _df(con, "SELECT character, t, item_id, qty, money FROM addon_outcomes WHERE result='sold' AND money > 0 AND qty > 0 ORDER BY t")
+    if keep is not None:
+        buys, sales = (d[d["character"].map(keep)] if not d.empty else d for d in (buys, sales))
+    if not buys["expect"].notna().any():
         out["expect"] = {"n": 0}
         return out
-    sales = _df(con, "SELECT t, item_id, qty, money FROM addon_outcomes WHERE result='sold' AND money > 0 AND qty > 0 ORDER BY t")
-    ratios = []
-    for b in buys.itertuples():
-        s = sales[(sales["item_id"] == b.item_id) & (sales["t"] > b.t)]
-        if not s.empty:
-            got = float(s["money"].sum()) / float(s["qty"].sum())          # net of the cut, as the mail pays it
-            ratios.append(got / (float(b.expect) * (1 - A.AH_CUT)))
+    vsell = O._vendor_sell(con, addons)
+    ratios, expected = [], int(buys["expect"].notna().sum())
+    for iid, b in buys.groupby("item_id"):
+        lots = [{"t": r.t, "left": int(r.qty or 1), "expect": r.expect, "n": 0, "got": 0.0} for r in b.itertuples()]
+        for s in sales[sales["item_id"] == iid].itertuples():
+            each = (float(s.money) - A.deposit(dep_rate, dep_min, vsell(int(iid)), int(s.qty))) / int(s.qty)   # (net of the
+            need = int(s.qty)                                                                       # cut; the deposit isn't takings)
+            for lot in lots:
+                take = min(lot["left"], need) if lot["t"] < s.t else 0
+                lot["left"], lot["n"], lot["got"], need = lot["left"] - take, lot["n"] + take, lot["got"] + take * each, need - take
+        ratios += [x["got"] / x["n"] / (float(x["expect"]) * (1 - A.AH_CUT)) for x in lots if x["n"] and x["expect"] and x["expect"] == x["expect"]]
     out["expect"] = {"n": len(ratios), "ratio": round(sum(ratios) / len(ratios), 2) if ratios else None,
-                     "waiting": int(len(buys) - len(ratios))}
+                     "waiting": expected - len(ratios)}
     return out
 
 
@@ -73,9 +83,11 @@ def posts(con, now: int | None = None) -> dict:
     hist = _df(con, f"SELECT s.item_id, sn.last_modified AS t, s.market_unit FROM ah_item_stats s JOIN ah_snapshots sn "
                     f"ON sn.snapshot_id = s.snapshot_id WHERE sn.house_id=? AND s.market_unit > 0 AND s.item_id IN ({q}) "
                     f"ORDER BY sn.last_modified", (A.HOUSE_ID, *items))
-    sold = pd.concat([_df(con, f"SELECT item AS item_id, time AS t FROM tsm_sales WHERE item IN ({q})", tuple(items)),
+    tx = A.tsm_transactions(con, goldfang=False)   # (its items read "i:2853": never equal to an item's number)
+    tsm = lambda name: tx[name][["item_id", "time"]].rename(columns={"time": "t"}) if not tx[name].empty else pd.DataFrame(columns=["item_id", "t"])
+    sold = pd.concat([tsm("tsm_sales"),
                       _df(con, f"SELECT item_id, t FROM addon_outcomes WHERE result='sold' AND item_id IN ({q})", tuple(items))])
-    back = pd.concat([_df(con, f"SELECT item AS item_id, time AS t FROM tsm_expired WHERE item IN ({q})", tuple(items)),
+    back = pd.concat([tsm("tsm_expired"), tsm("tsm_cancelled"),
                       _df(con, f"SELECT item_id, t FROM addon_outcomes WHERE result IN ('expired', 'cancelled') AND item_id IN ({q})",
                           tuple(items))])
     by_item = {int(i): g for i, g in hist.groupby("item_id")}
@@ -175,9 +187,12 @@ def _liquid(con) -> set:
     return {int(i) for i in p.loc[p["DBRegionSoldPerDay"].fillna(0) >= LIQUID, "item_id"]}
 
 
-def build(con, addons, dep_rate: float, dep_min: int = 0) -> dict:
+def build(con, addons, dep_rate: float, dep_min: int = 0, keep=None, normal: bool = True) -> dict:
+    """keep: only these characters' purchases and sales (rulesets.keeper). normal: False on another ruleset, whose posts
+    can't be told apart: the record of them names no character, and they're the Normal ruleset's by far"""
     out = {"minSample": MIN_SAMPLE}
-    for key, fn in (("resale", lambda: resale(con, addons, dep_rate, dep_min)), ("posts", lambda: posts(con)), ("calls", lambda: calls(con, liquid=_liquid(con)))):
+    for key, fn in (("resale", lambda: resale(con, addons, dep_rate, dep_min, keep=keep)),
+                    ("posts", lambda: posts(con) if normal else {"n": 0, "buckets": []}), ("calls", lambda: calls(con, liquid=_liquid(con)))):
         try:
             out[key] = fn()
         except Exception as e:  # noqa: BLE001  (each check stands alone)

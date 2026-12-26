@@ -30,6 +30,7 @@ PRIVATE = {"tools/perf_report.py", "tools/rename_characters.py", "tools/pull_bac
            # (the walking map's builders: they read the game's own files on the owner's PC; WalkData.lua, what they make,
            # ships. 2026-12-01)
            "tools/casc.py", "tools/terrain.py", "tools/models.py", "tools/zone_maps.py", "tools/startitems.py",
+           "tools/forever_quests.py", "tests/test_forever_quests.py",   # (reads the game's own files, 2026-12-23)
            "tools/route_check.py",   # (the route check: it plays the private play-through, 2026-12-02)
            "tools/why.py",           # (/gf why played again: it plays the private play-through, 2026-12-02)
            "tools/route_explore.py", # (route ways played through: the private play-through, 2026-12-03)
@@ -58,7 +59,14 @@ PRIVATE = {"tools/perf_report.py", "tools/rename_characters.py", "tools/pull_bac
            "docs/route-redesign.md", "tools/route_bench.py", "tools/route_plot.py",
            "tools/playthrough.py", "tests/test_playthrough.py",
            # the price feed's region-figure research (2026-11-26)
-           "tools/region_check.py"}
+           "tools/region_check.py",
+           # the play and advice reviews' tools (2026-12-26): they read the game's own files on the owner's PC, or play the
+           # private play-through; nothing in the app or its build uses them
+           "tools/map_world.py", "tools/inside_ways.py", "tools/cooldowns.py", "tools/leg_check.py", "tools/screens.py",
+           "tools/arrow_walk.py", "tools/advice_audit.py", "tools/advice_forward.py", "tools/panel_audit.py", "tools/play_climb.py",
+           "tools/play_evening.py", "tools/play_goal.py", "tools/play_messy.py", "tools/play_steady.py", "tools/play_wants.py",
+           "tools/route_play.py", "tests/test_mapworld.py", "tests/test_screens.py", "tests/test_arrow_walk.py",
+           "tests/test_panel_check.py", "tests/test_play_evening.py", "tests/test_route_play.py", "tests/test_models.py"}
 # also kept out: copies of real SavedVariables and TSM's data (tests skip without them), and TSM-profile material
 PRIVATE_DIRS = ("tests/fixtures/", "docs/audit/", "exports/",
                 "reports/", "research_notes/", ".claude/",   # the owner's own research and tool settings
@@ -124,7 +132,7 @@ def main(argv) -> int:
         print("nothing changed since the published version")
         return 0
     msg = message or "Goldfang: a gold planner for WoW Forever, its companion and shared database"
-    run("commit", "-q", "-m", msg + "\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>")
+    run("commit", "-q", "-m", msg + "\n\nCo-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>")
     n = len(run("ls-files").stdout.splitlines())
     commits = run("log", "--format=%an <%ae>").stdout.splitlines()
     print(f"{dest}: {n} files, {len(commits)} commit(s), authors: {sorted(set(commits))}")

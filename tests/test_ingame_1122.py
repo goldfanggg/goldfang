@@ -23,8 +23,8 @@ def test_the_other_sides_factions_are_never_in_your_reputation_list():
     assert 2586 in QD.OTHER_SIDE_FACTIONS["H"] and 2587 in QD.OTHER_SIDE_FACTIONS["A"]
     assert {72, 47, 69} <= QD.OTHER_SIDE_FACTIONS["H"] and {76, 68, 81} <= QD.OTHER_SIDE_FACTIONS["A"]
     assert not QD.OTHER_SIDE_FACTIONS["H"] & QD.OTHER_SIDE_FACTIONS["A"]
-    import inspect
-    assert "OTHER_SIDE_FACTIONS[f]" in inspect.getsource(QD.build)
+    quests = {i: {"lvl": i, "rep": [(72, 10), (76, 20)]} for i in range(1, 4)}      # Stormwind and Orgrimmar
+    assert set(QD.rep_rows(quests, "H")) == {76} and set(QD.rep_rows(quests, "A")) == {72}
 
 
 ROUTE = """plan = { questRoute = { ["Tarn Ember"] = { xph = 16000, sections = {}, route = {

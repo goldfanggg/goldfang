@@ -236,7 +236,8 @@ def test_each_common_step_kind_fits_the_250px_box(kind, step, objs):
     btn_w = sum(x.frame.GetWidth(x.frame) or 44 for x in L.execute(BUTTONS).values())
     assert tw(L, status.title._text) <= W_BODY - btn_w - 8, kind
     # about one height whatever the step: the card and the context share 4 lines
-    assert b.lines <= 6 and box.body._h <= 190, (kind, b.lines, box.body._h)
+    # (200: a context row takes two lines when its text needs them, never cut off. 2026-12-23)
+    assert b.lines <= 6 and box.body._h <= 200, (kind, b.lines, box.body._h)
 
 
 def test_the_checklist_folds_whats_done_and_keeps_counts_on_the_right():
@@ -273,6 +274,11 @@ def test_the_loop_strip_reads_accept_loop_hand_in_then_the_next_hub():
     from tests.test_next_box import click
     click(L, chips[1].frame)
     assert L.eval("MOCK.picked") == "quests" and L.eval("GoldfangDB") and ns.questPick == 101
+    # a step that's no quest (a flight path, a trainer: q 0) opens the guide's page, not an empty quest
+    draw(L, ns, dict(st=dict(k="train", q=0), title="Train your class", where=W("Thork", 40)))
+    card = L.eval("function() for _, f in ipairs(MOCK.frames) do if f._parent == GoldfangTracker.body and f.hl and f.hl._shown then return f end end end")()
+    click(L, card)
+    assert L.eval("MOCK.picked") == "guide" and ns.questPick is None
 
 
 def test_the_loop_strip_has_the_step_time_on_its_hover_and_the_card_the_walk_time():

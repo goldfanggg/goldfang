@@ -12,7 +12,7 @@
 :root {
   --bg: #0b0907; --rail: #100d0b; --card: #161210; --card-2: #1d1814; --hover: #231d18;
   --line: rgba(255, 238, 214, 0.07); --line-2: rgba(255, 238, 214, 0.12);
-  --text: #eee6d8; --muted: #9b907f; --faint: #6f6658;
+  --text: #eee6d8; --muted: #9b907f; --faint: #8d8271;
   --gold: #e2b24f; --gold-hi: #f3c869; --gold-soft: rgba(226, 178, 79, 0.12); --gold-line: rgba(226, 178, 79, 0.35);
   --ok: #7cc46a; --ok-soft: rgba(124, 196, 106, 0.12); --warn: #e0a043; --warn-soft: rgba(224, 160, 67, 0.12);
   --bad: #e57a5f; --bad-soft: rgba(229, 122, 95, 0.12);
@@ -27,6 +27,7 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 .note, .box, .sel, .status span, .tell p, .d { user-select: text; -webkit-user-select: text; cursor: text; }
 :focus-visible { outline: 2px solid var(--gold-hi); outline-offset: 2px; }
 .hide { display: none !important; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }   /* (for screen readers) */
 a { color: var(--gold); text-decoration: none; cursor: pointer; } a:hover { color: var(--gold-hi); }
 p { margin: 0 0 10px; }
 .app { display: grid; grid-template-columns: 208px 1fr; height: 100%; }
@@ -148,11 +149,11 @@ main { overflow-y: auto; min-height: 0; }
 
 input.path { flex: 1; min-width: 0; background: var(--bg); border: 1px solid var(--line-2); border-radius: var(--r-sm); padding: 8px 10px;
   font: 12.5px Consolas, monospace; color: var(--text); outline: none; user-select: text; -webkit-user-select: text; }
-input.path:focus { border-color: var(--gold-line); }
+input.path:focus { border-color: var(--gold); box-shadow: 0 0 0 1px var(--gold); }
 .line { display: flex; gap: 8px; align-items: center; }
 textarea { width: 100%; flex: 1; min-height: 120px; resize: none; background: var(--bg); color: var(--text); border: 1px solid var(--line-2);
   border-radius: var(--r-sm); font: 13.5px/1.5 var(--sans); padding: 10px 12px; outline: none; user-select: text; -webkit-user-select: text; }
-textarea:focus { border-color: var(--gold-line); }
+textarea:focus { border-color: var(--gold); box-shadow: 0 0 0 1px var(--gold); }
 .meter { display: flex; height: 8px; border-radius: 4px; overflow: hidden; gap: 2px; margin: 10px 0 8px; }
 .meter i { display: block; min-width: 3px; }
 .legend { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 18px; font-size: 12.5px; color: var(--muted); }
@@ -175,6 +176,18 @@ ul.new { margin: 6px 0 0; padding-left: 18px; color: var(--muted); font-size: 12
 .wiz h1 { font: 600 24px/1.2 var(--display); margin: 0; }
 .wiz p { color: var(--muted); }
 .wizbar { display: flex; justify-content: space-between; margin-top: auto; padding-top: 4px; }
+/* something that couldn't be saved: said over the page's foot, whatever page is open */
+.toast { position: fixed; right: 26px; bottom: 20px; max-width: 420px; background: #2a1712; border: 1px solid var(--bad); color: #f6cfc3;
+  border-radius: var(--r-sm); padding: 10px 14px; font-size: 13px; z-index: 20; }
+/* Windows' own settings: less motion, and contrast themes (which take the backgrounds away, and with them a switch's state) */
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+@media (forced-colors: active) {
+  .tg span::after { background: ButtonText; } .tg input:checked + span { forced-color-adjust: none; background: Highlight; border-color: Highlight; }
+  .tg input:checked + span::after { background: HighlightText; }
+  .menu button.on { outline: 2px solid Highlight; outline-offset: -2px; }
+  .chart .bar, .meter i, .legend i { forced-color-adjust: none; } .steps i.on { background: Highlight; } .steps i { background: GrayText; }
+  input.path:focus, textarea:focus, .tg input:focus-visible + span { outline: 2px solid Highlight; }
+}
 ::-webkit-scrollbar { width: 8px; } ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: rgba(236, 228, 212, 0.16); border-radius: 4px; } ::-webkit-scrollbar-thumb:hover { background: rgba(232, 184, 74, 0.45); }
 </style>
@@ -186,6 +199,7 @@ ul.new { margin: 6px 0 0; padding-left: 18px; color: var(--muted); font-size: 12
   <nav class="menu" id="menu" aria-label="Pages">
     <button data-p="overview"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>Overview</button>
     <button data-p="week"><svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Your week</button>
+    <button data-p="alerts"><svg viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 1 1 12 0v5l2 2H4z"/><path d="M10 21h4"/></svg>Alerts</button>
     <button data-p="sharing"><svg viewBox="0 0 24 24"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"/></svg>Sharing</button>
     <button data-p="account"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg>Account</button>
     <button data-p="updates"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>Updates</button>
@@ -250,6 +264,10 @@ ul.new { margin: 6px 0 0; padding-left: 18px; color: var(--muted); font-size: 12
     <div class="row"><button class="btn gold" id="doneok">Got it</button></div></div>
   <div class="tell hide" id="joincard" aria-live="polite"><b>A PC joined your account</b><p id="jointext"></p>
     <div class="row"><button class="btn gold" id="joinok">That was me</button><button class="btn" id="joinsee">See my PCs</button></div></div>
+  <div class="tell hide" id="linkcard" aria-live="polite"><b>Battle.net was linked to your account</b><p id="linktext"></p>
+    <div class="row"><button class="btn gold" id="linkok">That was me</button><button class="btn" id="linkno">It wasn't me</button></div></div>
+  <div class="tell hide" id="movecard" aria-live="polite"><b>This PC changed accounts</b><p id="movetext"></p>
+    <div class="row"><button class="btn gold" id="moveok">That was me</button><button class="btn" id="moveno">It wasn't me</button></div></div>
   <div class="tell hide" id="matchbox"><div class="note" id="matchnote"></div>
     <div class="row hide" id="matchrow"><button class="btn" id="matchget">Get beta builds</button></div></div>
   <div class="note bad hide" id="crashline"></div>
@@ -266,7 +284,7 @@ ul.new { margin: 6px 0 0; padding-left: 18px; color: var(--muted); font-size: 12
         <div title="Items your plan found cheap on the auction house to buy and resell: the Flips tab in game"><div class="k">Flips waiting</div><div class="v big" id="planflips"></div><div class="s">The Flips tab at the auction house</div></div>
       </div>
       <div class="divider"></div>
-      <div class="goal" title="The gold still needed for your goal, and the hours it takes at the gold you make out in the world"><div class="k" id="plangoal">Goal</div><div class="v" id="planmount"></div><div class="s" id="planhours"></div></div>
+      <div class="goal" title="The gold still needed for your goal, and whether what you make out in the world gets you there in time"><div class="k" id="plangoal">Goal</div><div class="v" id="planmount"></div><div class="s" id="planhours"></div></div>
     </div>
   </div>
   <div class="hide" id="ovweek" style="display:flex;flex-direction:column;gap:14px">
@@ -294,8 +312,8 @@ ul.new { margin: 6px 0 0; padding-left: 18px; color: var(--muted); font-size: 12
       <div class="card" title="Gold from your auctions that sold in the last 7 days"><div class="k">Auction gold</div><div class="v" id="wkauct"></div><div class="s">From auctions that sold</div></div>
     </div>
     <div class="card">
-      <div class="k" style="margin-bottom:10px">Gold earned out in the world each day <span style="margin-left:auto">Point at a day for its gold</span></div>
-      <div class="chart tall" id="wkchart" role="img" aria-label="Gold earned out in the world each day, the last 14 days"></div><div class="days" id="wkdays"></div>
+      <div class="k" style="margin-bottom:10px">Gold earned out in the world each day, the last 14 days <span style="margin-left:auto">Point at a day for its gold</span></div>
+      <div class="chart tall" id="wkchart" aria-hidden="true"></div><ul class="sr" id="wkchartsr" aria-label="Gold earned out in the world each day, the last 14 days"></ul><div class="days" id="wkdays"></div>
     </div>
     <div class="note" id="wkcompare"></div>
     <div class="grid g2" id="wkdetail">
@@ -304,6 +322,30 @@ ul.new { margin: 6px 0 0; padding-left: 18px; color: var(--muted); font-size: 12
     </div>
     <div class="note" id="wkdetailnote"></div>
   </div>
+</section>
+
+<!-- Alerts (wowgold.alerts) -->
+<section id="alerts" class="page hide">
+  <div class="head"><h1>Alerts</h1><span class="sub" id="alertline"></span>
+    <div class="right"><button class="btn" id="alerttest">Send a test</button></div></div>
+  <div class="list">
+    <div class="item master"><div class="ic"><svg viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 1 1 12 0v5l2 2H4z"/><path d="M10 21h4"/></svg></div>
+      <div class="grow"><div class="t">Price alerts while you're away</div><div class="d">Goldfang checks the auction house every half hour while the game is closed and tells you once about each find. Your PC has to be on.</div></div>
+      <div class="end"><label class="tg"><input type="checkbox" id="alerton" aria-label="Price alerts while you're away"><span></span></label></div></div>
+    <div class="item sub" id="alertcheaprow"><div class="grow"><div class="t">Something I watch is cheap</div><div class="d">Listed at 20% or more under its usual price, or at the price you set for it. Add items in the game: Details &gt; Gold &gt; Watch an item.</div></div>
+      <div class="end"><label class="tg"><input type="checkbox" id="alertcheap" aria-label="Something I watch is cheap"><span></span></label></div></div>
+    <div class="item sub" id="alertunderrow"><div class="grow"><div class="t">My auctions are undercut</div><div class="d">Someone listed the same item for less than yours. Goldfang can't see from here whether yours has already sold.</div></div>
+      <div class="end"><label class="tg"><input type="checkbox" id="alertunder" aria-label="My auctions are undercut"><span></span></label></div></div>
+  </div>
+  <div class="note" id="alertnote" aria-live="polite"></div>
+  <div class="card">
+    <div class="k" style="margin-bottom:8px">Your own Discord channel (optional)</div>
+    <div class="line" id="hookadd"><input class="path" id="hook" type="password" autocomplete="off" spellcheck="false" maxlength="250" placeholder="Paste your channel's webhook address" aria-label="Discord webhook address"><button class="btn gold" id="hooksave">Save</button></div>
+    <div class="line hide" id="hookset"><div style="flex:1;font-size:13.5px" id="hookline"></div><button class="btn" id="hookremove">Remove</button></div>
+    <div class="note" id="hooknote" style="margin-top:8px" aria-live="polite"></div>
+    <div class="note" id="hookhow" style="margin-top:8px">In Discord, open your channel's settings, then Integrations &gt; Webhooks &gt; New Webhook &gt; Copy Webhook URL. Your PC posts straight to that channel, and the address is kept encrypted on this PC.</div>
+  </div>
+  <div class="card hide" id="alertrecent"><div class="k">Latest alerts</div><div class="rows" id="alertrows"></div></div>
 </section>
 
 <!-- Sharing -->
@@ -352,6 +394,8 @@ ul.new { margin: 6px 0 0; padding-left: 18px; color: var(--muted); font-size: 12
 <section id="updates" class="page hide">
   <div class="head"><h1>Updates</h1><span class="sub" id="updline"></span>
     <div class="right"><button class="btn" id="checkupd">Check for updates</button></div></div>
+  <div class="card hide" id="updwhy"><div class="line"><div class="note bad" style="flex:1" id="updwhytext"></div>
+    <button class="btn" id="upddl">Open the download page</button></div></div>
   <div class="list">
     <div class="item"><div class="ic"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg></div>
       <div class="grow"><div class="t">Keep Goldfang up to date by itself</div><div class="d">The companion and the addon</div></div>
@@ -386,7 +430,7 @@ ul.new { margin: 6px 0 0; padding-left: 18px; color: var(--muted); font-size: 12
   <div class="list">
     <div class="item"><div class="grow"><div class="t">Start with Windows</div><div class="d">Keeps your data fresh for your next login</div></div>
       <div class="end"><label class="tg"><input type="checkbox" id="startup2" aria-label="Start with Windows"><span></span></label></div></div>
-    <div class="item"><div class="grow"><div class="t">Show notifications</div><div class="d">Updates, sharing changes and problems</div></div>
+    <div class="item"><div class="grow"><div class="t">Show notifications</div><div class="d">Updates, price alerts, sharing changes and problems</div></div>
       <div class="end"><label class="tg"><input type="checkbox" id="notify" aria-label="Show notifications"><span></span></label></div></div>
   </div>
   <div class="card">
@@ -419,18 +463,41 @@ ul.new { margin: 6px 0 0; padding-left: 18px; color: var(--muted); font-size: 12
 
 </main>
 </div>
+<div class="toast hide" id="toast" role="alert"></div>
 
 <script>
 const $ = (id) => document.getElementById(id);
 const api = () => window.pywebview.api;
 let S = null, view = null, draft = {};
-const SETUP = ["setup1", "setup2", "setup3"], PAGES = ["overview", "week", "sharing", "account", "updates", "settings", "help"];
-const SETTINGS = ["sharing", "account", "updates", "settings", "help"];   // (the pages with your settings on them)
+// one call to the companion that always answers {ok, msg} (2026-12-22: an error in it left Finish greyed out for good, saying
+// "Installing the addon...", with nothing to do but close the window)
+async function ask(name, ...args) {
+  try { const r = await api()[name](...args); if (r) return r; } catch (e) { /* said below */ }
+  return { ok: false, failed: true, msg: "Something went wrong there. Try again, and if it keeps happening, tell us on the Help page." };
+}
+// a setting changed: saved, or said that it wasn't (the switch then goes back to what's really set)
+let toastT = null;
+function toast(text) {
+  $("toast").textContent = text;
+  $("toast").classList.remove("hide"); clearTimeout(toastT); toastT = setTimeout(() => $("toast").classList.add("hide"), 9000);
+}
+async function save(name, ...args) {
+  try { await api()[name](...args); } catch (e) {
+    toast("Goldfang couldn't save that change. Check that the disk isn't full, then try again.");
+  }
+  await refresh();
+}
+// every other button (Refresh now, the report, a link...): one that failed did nothing you could see (2026-12-22)
+window.addEventListener("unhandledrejection", () =>
+  toast("That didn't work. Try again, and if it keeps happening, tell us on the Help page."));
+const SETUP = ["setup1", "setup2", "setup3"], PAGES = ["overview", "week", "alerts", "sharing", "account", "updates", "settings", "help"];
+const SETTINGS = ["alerts", "sharing", "account", "updates", "settings", "help"];   // (the pages with your settings on them)
 
 function show(v) {
   for (const id of [...SETUP, ...PAGES]) $(id).classList.toggle("hide", id !== v);
   $("app").classList.toggle("setup", SETUP.includes(v));
-  document.querySelectorAll("#menu button").forEach(b => b.classList.toggle("on", b.dataset.p === v));
+  document.querySelectorAll("#menu button").forEach(b => { const on = b.dataset.p === v; b.classList.toggle("on", on);
+    if (on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current"); });
   const moved = view !== v;
   view = v;
   if (moved) $("main").scrollTop = 0;
@@ -520,6 +587,7 @@ function yourWeek(W, D) {
   }
   const days = W.days || [];
   bars($("wkchart"), days, true); bars($("ovchart"), days, false);
+  $("wkchartsr").replaceChildren(...[...$("wkchart").children].map(b => { const l = document.createElement("li"); l.textContent = b.dataset.tip; return l; }));
   $("wkdays").replaceChildren(...days.map((d, i) => { const s = document.createElement("span");
     s.textContent = i === days.length - 1 ? "Today" : new Date(d.day * 1000).toLocaleDateString(undefined, {weekday: "short", timeZone: "UTC"}); return s; }));
   const C = W.compare;
@@ -537,11 +605,12 @@ function planNow(P) {
   const nm = document.createElement("b"); nm.textContent = P.char; $("planfor").append(nm);
   $("planbest").textContent = P.best ? coinOf(P.best.gph) : "not rated yet";
   if (P.best) { const u = document.createElement("span"); u.className = "unit"; u.textContent = " an hour"; $("planbest").append(u); }
-  $("planbestwhat").textContent = P.best ? P.best.title : "";
+  $("planbestwhat").textContent = P.best ? P.best.title : "Rated from your own play, after a session or two";
   $("planflips").textContent = P.flips;
   $("plangoal").textContent = P.goal || "Goal";
-  $("planmount").textContent = P.ready ? "You have the gold for it" : goldOf(P.need) + " to go";
-  $("planhours").textContent = !P.ready && P.hours != null ? "about " + hoursOf(P.hours) + " of play at your pace" : "";
+  $("planmount").textContent = P.bought ? "You have it: pick your next goal in the game" : P.ready ? "You have the gold for it" : goldOf(P.need) + " to go" + (P.training ? ", with the training on the way" : "");
+  $("planhours").textContent = P.ready ? "" : P.level ? (P.short > 0 ? "At your pace you'd reach level " + P.level + " about " + goldOf(P.short) + " short"
+    : "On track: at your pace you'll have it by level " + P.level) : P.hours != null ? "about " + hoursOf(P.hours) + " of play at your pace" : "";
 }
 // a time with its day when it isn't today ("3:59 PM", "Yesterday 3:59 PM", "Mon 3:59 PM", "Dec 2 3:59 PM")
 function when(t) {
@@ -565,7 +634,11 @@ function age(s) {
 function folderNote(el, r, quiet) { el.textContent = r.msg || ""; el.className = "note" + (r.ok ? " ok" : quiet && !r.path ? "" : " bad"); }
 
 async function refresh() {
-  S = await api().state();
+  try { S = await api().state(); }
+  catch (e) {   // (nothing to show at all: say so instead of an empty window; the next look, 4 seconds on, tries again)
+    if (!S) { show("overview"); document.querySelector(".status").className = "status bad"; $("statustext").textContent = "The companion couldn't read its own files. Quit Goldfang from the tray, by the clock, and start it again."; }
+    return;
+  }
   $("ver").textContent = "Companion " + S.version + (S.early ? " · Beta" : "");
   $("foot").textContent = S.busy ? "Updating…" : "";
   if (!S.setup) { if (!view || !SETUP.includes(view)) startSetup(); return; }
@@ -594,7 +667,8 @@ async function refresh() {
   const sent = S.reports_sent ? ` · ${S.reports_sent} report${S.reports_sent > 1 ? "s" : ""} sent` : "";
   const onoff = document.createElement("b"); onoff.textContent = S.share ? "On" : "Off";
   $("shareline").replaceChildren(onoff, S.share
-    ? ": " + (S.parts.filter(p => S.parts_on.includes(p.key)).map(p => p.short).join(", ") || "nothing ticked") + sent
+    ? ": " + (S.parts.filter(p => S.parts_on.includes(p.key)).map(p => p.short).join(", ") || "nothing ticked") +
+      (S.parts_on.length ? (S.share_last ? " · last sent " + when(S.share_last) : " · nothing sent yet") : "") + sent
     : sent);
   $("reportthis").classList.toggle("hide", S.busy || level !== "bad");
   $("runnow").disabled = S.busy;
@@ -608,10 +682,10 @@ function startSetup() {
   $("wow").value = draft.wow; folderNote($("wownote"), S.wow_check, true);
   show("setup1");
 }
-$("browse").onclick = async () => { const r = await api().pick_folder(); if (r.path) { $("wow").value = r.path; folderNote($("wownote"), r); } };
-$("wow").onchange = async () => folderNote($("wownote"), await api().check_folder($("wow").value));
+$("browse").onclick = async () => { const r = await ask("pick_folder"); if (r.path) { $("wow").value = r.path; folderNote($("wownote"), r); } };
+$("wow").onchange = async () => folderNote($("wownote"), await ask("check_folder", $("wow").value));
 $("next1").onclick = async () => {
-  const r = await api().check_folder($("wow").value); folderNote($("wownote"), r);
+  const r = await ask("check_folder", $("wow").value); folderNote($("wownote"), r);
   if (!r.ok) return;
   draft.wow = $("wow").value; draft.install = $("install").checked;
   $("share").checked = draft.share;
@@ -627,7 +701,7 @@ $("finish").onclick = async () => {
   draft.startup = $("startup").checked;
   // (2026-12-20, the companion review: say what Finish is doing, not just a greyed button)
   $("finish").disabled = true; $("finishnote").className = "note"; $("finishnote").textContent = draft.install ? "Installing the addon…" : "Saving your choices…";
-  const r = await api().finish_setup(draft);
+  const r = await ask("finish_setup", draft);
   $("finish").disabled = false;
   if (!r.ok) { $("finishnote").className = "note bad"; $("finishnote").textContent = r.msg; return; }
   $("finishnote").textContent = "";
@@ -664,28 +738,54 @@ async function accountLine() {
   $("bnetin").textContent = a.bnet ? "Sign in again" : "Sign in with Battle.net";
   $("bnetin").className = a.bnet ? "btn" : "btn gold";
   const j = (a.joins || [])[0];
-  $("joinline").textContent = j ? joinWords(j) + " If that wasn't you, open My dashboard and remove it under Your PCs." : "";
-  $("joinline").classList.toggle("hide", !j);
+  $("joinline").textContent = (a.moved ? moveWords(a) + " " : "") +
+    (j ? joinWords(j) + " If that wasn't you, open My dashboard and remove it under Your PCs." : "");
+  $("joinline").classList.toggle("hide", !j && !a.moved);
   return a;
 }
 // a PC that joined your account (2026-12-20, the security review: a join was silent): on the Overview once, and on the
 // Account page for 30 days
-function joinWords(j) {
-  const how = j.how === "bnet" ? " by signing in with Battle.net" : j.how === "move" ? " with a move code" : "";
-  return "A PC (" + j.id + ") joined your account on " + new Date(j.t * 1000).toLocaleString("en-US",
-    {month: "short", day: "numeric", hour: "numeric", minute: "2-digit"}) + how + ".";
+function howWords(j) {
+  return j.how === "bnet" ? " by signing in with Battle.net" : j.how === "move" ? " with a move code" : "";
 }
-let joinT = 0;
+function joinWords(j) {
+  return "A PC (" + j.id + ") joined your account on " + whenAt(j.t) + howWords(j) + ".";
+}
+// (this PC itself: 2026-12-22, whoever copied its key could move it into their account. A new key first, or they'd do it
+// again; then it leaves that account by being removed there)
+function moveWords(a) {
+  if (a.moved.how === "out") return "This PC was taken out of the Goldfang account it was in on " + whenAt(a.moved.t) + ". It keeps working, in an account of its own. If you didn't do that, get a new key on the Account page.";
+  return "This PC joined another Goldfang account on " + whenAt(a.moved.t) + howWords(a.moved) + ". If that wasn't you, the other PCs in that account can see your dashboard: get a new key on the Account page, then open My dashboard and remove this PC (" + a.id + ") under Your PCs.";
+}
+function whenAt(t) {
+  return new Date(t * 1000).toLocaleString("en-US", {month: "short", day: "numeric", hour: "numeric", minute: "2-digit"});
+}
+let joinT = 0, linkT = 0, moveT = 0;
 async function joinCheck() {
   let a = null;
   try { a = await api().account_status(); } catch (e) { return; }
-  if (!a || !a.ok || !a.new_join || !a.joins.length) return;
+  if (!a || !a.ok) return;
+  if (a.new_link && a.links.length) {   // (2026-12-22: whoever's Battle.net it is can open your dashboard)
+    linkT = a.links[0].t;
+    $("linktext").textContent = "A Battle.net account was linked to your Goldfang account on " + whenAt(linkT) + ". If that wasn't you, it can see your dashboard: get a new key on the Account page, which unlinks it.";
+    $("linkcard").classList.remove("hide");
+  }
+  if (a.new_move) {
+    moveT = a.moved.t;
+    $("movetext").textContent = moveWords(a);
+    $("movecard").classList.remove("hide");
+  }
+  if (!a.new_join || !a.joins.length) return;
   joinT = a.joins[0].t;
   $("jointext").textContent = joinWords(a.joins[0]) + " If you didn't add it, it can see your dashboard: remove it there.";
   $("joincard").classList.remove("hide");
 }
 $("joinok").onclick = () => { $("joincard").classList.add("hide"); api().seen_join(joinT); };
 $("joinsee").onclick = () => { $("joincard").classList.add("hide"); api().seen_join(joinT); api().open_dashboard(); };
+$("linkok").onclick = () => { $("linkcard").classList.add("hide"); api().seen_link(linkT); };
+$("linkno").onclick = () => { $("linkcard").classList.add("hide"); api().seen_link(linkT); go("account"); $("newkey").focus(); };
+$("moveok").onclick = () => { $("movecard").classList.add("hide"); api().seen_move(moveT); };
+$("moveno").onclick = () => { $("movecard").classList.add("hide"); api().seen_move(moveT); go("account"); $("newkey").focus(); };
 $("bnetin").onclick = async () => {
   $("bnetin").disabled = true;
   let r;
@@ -699,6 +799,7 @@ $("bnetin").onclick = async () => {
     tries += 1;
     let a = null;
     try { a = await api().account_status(); } catch (e) { a = null; }
+    if (a && a.ok && a.bnet && a.new_link) api().seen_link(a.links[0].t);   // (your own sign-in, just now)
     if ((a && a.ok && a.bnet) || tries >= 60 || view !== "account") { clearInterval(bnetWait); if (view === "account") accountLine(); }
   }, 5000);
 };
@@ -732,7 +833,7 @@ let keyAsk = false;
 $("newkey").onclick = async () => {
   if (!keyAsk) {
     keyAsk = true;
-    $("newkeynote").textContent = "This gives this PC a new key, so a copy of its Goldfang files can't share as you or open your dashboard any more. Every browser is logged out of your dashboard. Your data, stats and leaderboard places are kept. Click New key again to go ahead.";
+    $("newkeynote").textContent = "This gives this PC a new key, so a copy of its Goldfang files can't share as you or open your dashboard any more. Every browser is logged out of your dashboard. Battle.net is unlinked from your account too, so sign in with it again afterward if you use it. Move codes you haven't used stop working. Your data, stats and leaderboard places are kept. Click New key again to go ahead.";
     return;
   }
   keyAsk = false;
@@ -750,15 +851,16 @@ function reportOpen(prefill) {
 }
 $("reportthis").onclick = () => reportOpen("The companion says: " + ($("statustext").textContent || ""));
 $("reportsee").onclick = async () => {
-  const r = await api().report_preview($("reporttext").value);
-  const b = $("reportbox"); b.className = "box pre"; b.textContent = r.text;
+  const r = await ask("report_preview", $("reporttext").value);
+  const b = $("reportbox"); b.className = "box pre"; b.textContent = r.text || r.msg;
 };
 $("reportsend").onclick = async () => {
   if (!$("reporttext").value.trim()) { $("reportnote").className = "note bad"; $("reportnote").textContent = "Write a line or two about what went wrong first."; return; }
   $("reportsend").disabled = true; $("reportnote").className = "note"; $("reportnote").textContent = "Sending…";
-  const r = await api().send_report($("reporttext").value);
+  const r = await ask("send_report", $("reporttext").value);
   $("reportsend").disabled = false;
-  $("reportnote").className = "note " + (r.ok ? "ok" : "bad"); $("reportnote").textContent = r.msg;
+  $("reportnote").className = "note " + (r.ok ? "ok" : "bad");
+  $("reportnote").textContent = r.failed ? "It wasn't sent. Try again in a minute, or copy what you wrote and post it on Discord." : r.msg;
   const b = $("reportbox");
   if (r.ok) { $("reporttext").value = ""; b.classList.add("hide"); }
   else if (r.copy) { b.className = "box pre"; b.textContent = r.copy; }
@@ -779,10 +881,11 @@ function diskLine(d) {
     s.append(sw, k[0].toUpperCase() + k.slice(1), b); return s; }));
   $("diskline").textContent = big.length ? "" : `Goldfang's data folder uses ${gb(d.bytes || 0)}.`;
 }
-async function diskMeasure() { $("diskline").textContent = "Measuring…"; diskLine(await api().disk_use()); }
+async function diskMeasure() { $("diskline").textContent = "Measuring…"; const d = await ask("disk_use");
+  if (d.failed) $("diskline").textContent = "Goldfang couldn't measure its data folder just now."; else diskLine(d); }
 $("freespace").onclick = async () => {
   $("freespace").disabled = true; $("diskline").textContent = "Freeing up space…";
-  const r = await api().free_space(); $("freespace").disabled = false;
+  const r = await ask("free_space"); $("freespace").disabled = false;
   if (r.bytes != null) diskLine(r);
   $("diskline").textContent = r.msg || "";
 };
@@ -791,12 +894,14 @@ $("moveask").onclick = () => { $("movebox").classList.toggle("hide"); if (!$("mo
 document.querySelectorAll("a:not([href])").forEach(a => { a.tabIndex = 0; a.setAttribute("role", "link"); });
 document.addEventListener("keydown", e => {
   if (e.key === "Enter" && e.target.matches && e.target.matches("a[role=link]")) { e.preventDefault(); e.target.click(); }
+  if (e.target.matches && e.target.matches("textarea, input.path")) return;   // (Esc while writing a report left the page)
   if (e.key === "Escape" && view && !SETUP.includes(view) && view !== "overview") { go("overview"); refresh(); }
 });
 function fillSettings(first) {
   if (first) { $("wow2").value = S.wow_dir || ""; $("wownote2").textContent = ""; $("previewbox").classList.add("hide"); }
   $("share2").checked = S.share; $("startup2").checked = S.startup; $("autoupdate").checked = S.auto_update;
   $("notify").checked = S.notifications !== false;
+  alertsPage(first);
   const ac = S.account;   // (which account's saved files are read)
   $("acctnote").textContent = !ac ? "" : ac.count > 1
     ? `Reading account ${ac.name}, ${ac.fixed ? "the one set in wowgold.toml" : "the one played last"} (${ac.count} on this PC).`
@@ -807,8 +912,10 @@ function fillSettings(first) {
   const u = S.update || {};
   $("updline").textContent = u.checking ? "Checking…" : u.status === "current" ? `Up to date (${S.version})`
     : u.status === "downloading" ? `Downloading ${u.latest}…` : u.status === "installing" ? `Installing ${u.latest}…`
-    : u.status === "downloaded" ? `${u.latest} downloaded` : u.status === "error" ? "Couldn't check just now: it tries again within the hour" : "";
+    : u.status === "downloaded" ? `${u.latest} downloaded` : "";
   $("updline").className = "sub" + (u.status === "current" && !u.checking ? " okt" : "");
+  const why = u.checking ? "" : u.problem || "";   // (what went wrong, by cause: companion.update_words)
+  $("updwhytext").textContent = why; $("updwhy").classList.toggle("hide", !why);
   const un = $("updnotes"); un.textContent = "";
   if ((u.notes || []).length && u.latest) {
     const h = document.createElement("div"); h.className = "k"; h.textContent = `What's new in ${u.latest}`; un.appendChild(h);
@@ -817,24 +924,64 @@ function fillSettings(first) {
     un.appendChild(ul);
   }
   un.classList.toggle("hide", !un.firstChild);
-  parts($("parts2"), S.parts_on, S.share, async (k, on) => { await api().set_part(k, on); refresh(); });
+  parts($("parts2"), S.parts_on, S.share, (k, on) => save("set_part", k, on));
 }
-$("browse2").onclick = async () => { const r = await api().pick_folder(); if (r.path) { $("wow2").value = r.path; folderNote($("wownote2"), await api().set_folder(r.path)); } };
-$("wow2").onchange = async () => folderNote($("wownote2"), await api().set_folder($("wow2").value));
-$("reinstall").onclick = async () => folderNote($("wownote2"), await api().install_addon());
-$("share2").onchange = async () => { await api().set_share($("share2").checked); refresh(); };
-$("startup2").onchange = async () => { await api().set_startup($("startup2").checked); refresh(); };
-$("preview").onclick = async () => { const b = $("previewbox"); b.textContent = await api().preview(); b.classList.remove("hide"); };
+// price alerts (wowgold.alerts): off until turned on
+function alertsPage(first) {
+  const a = S.alerts; if (!a) return;
+  if (first) { $("hook").value = ""; $("hooknote").textContent = ""; $("alertnote").className = "note"; }
+  $("alerton").checked = a.on; $("alertcheap").checked = a.cheap; $("alertunder").checked = a.undercut;
+  for (const [box, row] of [["alertcheap", "alertcheaprow"], ["alertunder", "alertunderrow"]]) {
+    $(box).disabled = !a.on; $(row).classList.toggle("off", !a.on);
+  }
+  const n = (k, one, many) => k === 1 ? "1 " + one : k + " " + many;
+  $("alertline").textContent = !a.on ? "Off" : a.playing ? "Waiting until you close the game"
+    : !a.checked ? "Looking now…" : `Watching ${n(a.watching, "item", "items")} and ${n(a.auctions, "auction", "auctions")}. Last looked ${when(a.checked)}`;
+  const quiet = a.on && S.notifications === false;
+  if (!$("alertnote").classList.contains("said")) $("alertnote").textContent = !a.on ? "" : a.note ? a.note
+    : quiet && !a.discord ? "Show notifications is off in Settings, so alerts have nowhere to go. Turn it on, or add a Discord channel."
+    : quiet ? "Show notifications is off in Settings, so alerts only go to Discord."
+    : a.checked && !a.watching && !a.auctions ? "You aren't watching anything and have no auctions up yet, so there's nothing to tell you about." : "";
+  $("hookadd").classList.toggle("hide", !!a.discord); $("hookhow").classList.toggle("hide", !!a.discord);
+  $("hookset").classList.toggle("hide", !a.discord);
+  $("hookline").textContent = a.discord ? `Alerts go to your channel (webhook ending ${a.discord})` : "";
+  if (a.gone && !$("hooknote").textContent) { $("hooknote").className = "note bad"; $("hooknote").textContent = "Discord says your last webhook is gone, so alerts stopped going there. Paste a new one to start again."; }
+  $("alertrecent").classList.toggle("hide", !a.recent.length);
+  $("alertrows").replaceChildren(...a.recent.slice(0, 3).map(r => {
+    const d = document.createElement("div"), t = document.createElement("span"), b = document.createElement("b");
+    t.textContent = r.text.split("\n").join(" · "); b.textContent = when(r.t); b.style.whiteSpace = "nowrap"; d.append(t, b); return d; }));
+}
+for (const [id, key] of [["alerton", "on"], ["alertcheap", "cheap"], ["alertunder", "undercut"]])
+  $(id).onchange = () => save("set_alerts", key, $(id).checked);
+$("alerttest").onclick = async () => {
+  $("alerttest").disabled = true; const r = await ask("test_alert"); $("alerttest").disabled = false;
+  $("alertnote").textContent = r.msg; $("alertnote").className = "note said " + (r.ok ? "ok" : "bad");
+};
+$("hooksave").onclick = async () => {
+  if (!$("hook").value.trim()) { $("hooknote").textContent = "Paste the webhook's address first."; $("hooknote").className = "note"; return; }
+  $("hooksave").disabled = true; $("hooknote").className = "note"; $("hooknote").textContent = "Sending a message to your channel…";
+  const r = await ask("set_webhook", $("hook").value); $("hooksave").disabled = false;
+  $("hooknote").textContent = r.msg; $("hooknote").className = "note " + (r.ok ? "ok" : "bad");
+  if (r.ok) $("hook").value = ""; refresh();
+};
+$("hookremove").onclick = async () => { const r = await ask("set_webhook", ""); $("hooknote").textContent = r.msg; $("hooknote").className = "note"; refresh(); };
+$("browse2").onclick = async () => { const r = await ask("pick_folder"); if (r.path) { $("wow2").value = r.path; folderNote($("wownote2"), await ask("set_folder", r.path)); } };
+$("wow2").onchange = async () => folderNote($("wownote2"), await ask("set_folder", $("wow2").value));
+$("reinstall").onclick = async () => folderNote($("wownote2"), await ask("install_addon"));
+$("share2").onchange = () => save("set_share", $("share2").checked);
+$("startup2").onchange = () => save("set_startup", $("startup2").checked);
+$("preview").onclick = async () => { const b = $("previewbox"); const t = await ask("preview"); b.textContent = t.msg || t; b.classList.remove("hide"); };
 $("datafolder").onclick = () => api().open_data_folder();
-$("autoupdate").onchange = async () => { await api().set_auto_update($("autoupdate").checked); refresh(); };
-$("notify").onchange = async () => { await api().set_notifications($("notify").checked); refresh(); };
+$("autoupdate").onchange = () => save("set_auto_update", $("autoupdate").checked);
+$("notify").onchange = () => save("set_notifications", $("notify").checked);
 $("checkupd").onclick = async () => { await api().check_updates(); refresh(); };
+$("upddl").onclick = () => api().open_link("https://goldfang.gg/download.html");
 // test builds: what it means first, then on (2026-12-04, the owner: "self opt in but give a reasonable notification")
 $("early").onchange = async () => {
   if ($("early").checked) { $("early").checked = false; $("earlybox").classList.remove("hide"); $("earlybox").scrollIntoView({ block: "nearest" }); return; }
-  await api().set_early(false); refresh();
+  await save("set_early", false);
 };
-$("earlyyes").onclick = async () => { $("earlybox").classList.add("hide"); await api().set_early(true); refresh(); };
+$("earlyyes").onclick = async () => { $("earlybox").classList.add("hide"); await save("set_early", true); };
 $("earlyno").onclick = () => $("earlybox").classList.add("hide");
 $("quit").onclick = () => api().quit();
 for (const [id, url] of [["site", "https://goldfang.gg"], ["discord", "https://discord.gg/FWYU4E5hZf"],

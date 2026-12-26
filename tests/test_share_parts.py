@@ -56,6 +56,9 @@ def test_each_kind_is_shared_only_when_its_setting_is_on(tmp_path):
     assert len(kinds) == len(set(kinds)) and {"scans", "sales", "quests", "pace", "kills", "errors"} <= set(kinds)
     # nothing on: nothing sent, not even a request
     assert share.upload(con, "https://example.invalid", tmp_path, parts=set())["skipped"]
+    # and what was recorded while every kind was off isn't sent once one is on again
+    later = share.bundle(con, share.state(tmp_path)["last"], parts=set(share.PARTS))
+    assert later["scans"] == [] and later["quests"] == [] and later["kills"] == []
 
 
 def test_a_kind_turned_off_isnt_sent_later_when_turned_on(tmp_path):
@@ -160,3 +163,19 @@ def test_kill_pace_says_how_many_characters_are_behind_each_figure(tmp_path):
     [m] = K.measured(con)
     assert m["chars"] == 2 and m["kills"] == 7 + 5 and m["cls"] == "WARRIOR" and m["band"] == 10
     assert K.rows(con) == [["WARRIOR", 10, 12, m["mean"], m["median"]]]   # (what's shared: unchanged, no names)
+
+
+def test_the_other_factions_sales_are_not_shared_as_your_auction_houses(tmp_path, monkeypatch):
+    """2026-12-22, the review: an upload names one auction house, and each faction has its own"""
+    from wowgold import analytics as A
+    con = _con(tmp_path)
+    con.execute("UPDATE addon_characters SET faction='H'")
+    con.execute("INSERT INTO addon_characters (character, faction, level) VALUES ('Lira Ember', 'A', 20)")
+    for who, money in (("Tarn Ember", 1000), ("Lira Ember", 9000), ("Oro Ember", 1100)):   # (Oro: a side nobody noted)
+        con.execute("INSERT INTO addon_outcomes VALUES (?,?,?,?,?,?,?)", (who, "k", 100, 2772, 1, "sold", money))
+    con.commit()
+    prices = lambda: sorted(p for _, _, p, _ in share.bundle(con, {})["sales"])   # noqa: E731
+    monkeypatch.setattr(A, "HOUSE_SIDE", None)
+    assert len(prices()) == 3
+    monkeypatch.setattr(A, "HOUSE_SIDE", "H")
+    assert prices() == [1000, 1100]

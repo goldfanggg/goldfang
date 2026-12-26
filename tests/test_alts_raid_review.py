@@ -87,18 +87,24 @@ def test_alt_plans_mail_mats_to_who_levels_with_them_and_spare_gold_to_the_goal(
     prices = pd.DataFrame({"price": {LEATHER: 30, MEAT: 120, ORE: 50}, "DBRegionSaleAvg": {LEATHER: 28, MEAT: 124, ORE: 50},
                            "DBRegionSoldPerDay": {LEATHER: 5000, MEAT: 900, ORE: 2000},
                            "name": {LEATHER: "Light Leather", MEAT: "Stringy Wolf Meat", ORE: "Copper Ore"}})
-    gold = {"Tarn Ember": 27000, "Oro Ember": 300, "Lira Ember": 7600, "Bank Ember": 12000}
+    gold = {"Tarn Ember": 27000, "Oro Ember": 300, "Lira Ember": 17600, "Bank Ember": 12000}
     out = AL.plans(con, addons, chars, inv, plans, [], prices, gold, "Tarn Ember")
     lira = out["Lira Ember"]["todo"]
     assert lira[0] == {"kind": "mail", "title": "Mail Light Leather x34 to Oro Ember", "sub": "For Leatherworking 55 to 75",
                         "item": LEATHER, "qty": 34, "to": "Oro Ember", "value": 34 * 28}
     # Oro is capped at 75 Skinning and can't pay both trainers: Lira covers the gap first, then the rest goes to Tarn
     gold_lines = [(t["to"], t["value"]) for t in lira if t["kind"] == "gold"]
-    assert gold_lines == [("Oro Ember", 700), ("Tarn Ember", 7600 - 2000 - 700)]
+    assert gold_lines == [("Oro Ember", 700), ("Tarn Ember", 17600 - 2000 - 700)]
+    # (under a gold toward the goal isn't worth the letter: 2026-12-23, the advice review, "Mail 39s 52c to Cy Frost")
+    few = AL.plans(con, addons, chars, inv, plans, [], prices, dict(gold, **{"Lira Ember": 7600}), "Tarn Ember")["Lira Ember"]["todo"]
+    assert [(t["to"], t["value"]) for t in few if t["kind"] == "gold"] == [("Oro Ember", 700)]
     assert [t["title"] for t in lira if t["kind"] == "sell"] == ["Sell Stringy Wolf Meat x17"]   # the 1 ore is too little
     oro = out["Oro Ember"]["todo"]
     assert oro[0]["kind"] == "train" and oro[0]["title"] == "Train Journeyman Skinning" and oro[0]["urgent"]
-    assert {t["title"] for t in oro if t["kind"] == "train"} == {"Train Journeyman Skinning", "Train Journeyman Leatherworking"}
+    assert {t["title"] for t in oro if t["kind"] == "train"} == {"Train Journeyman Skinning"}   # (Leatherworking at 55 of 75: not yet, 2026-12-23)
+    # a few copper short of the fee is a kill or two away, not a letter ("Mail 55c to Lira Ember", the audit, 2026-12-22)
+    near = AL.plans(con, addons, chars, inv, plans, [], prices, dict(gold, **{"Oro Ember": 945}), "Tarn Ember")["Lira Ember"]["todo"]
+    assert [(t["to"], t["value"]) for t in near if t["kind"] == "gold"] == [("Tarn Ember", 15600)]
     # Bank Ember buys to resell: its gold is flip capital, so nothing to mail
     assert out["Bank Ember"]["trader"] and not [t for t in out["Bank Ember"]["todo"] if t["kind"] == "gold"]
 
@@ -244,6 +250,17 @@ def line(d):
     return " | ".join(str(d[k]) for k in ("header", "note", "title", "sub", "text", "pill", "value") if d.get(k))
 
 
+def test_the_character_youre_on_shows_what_it_has_now():
+    """2026-12-22, the product review: your own row had the level, gold and ranks of the companion's last run"""
+    L, ns = boot(ALTS)
+    L.execute("UnitLevel = function() return 37 end; GetMoney = function() return 123400 end; "
+              "local ns = ...; ns.LiveProfessions = function() return { Mining = { rank = 151, max = 225 } } end", ns)
+    rows = tab(L, "alts")
+    i = next(i for i, d in enumerate(rows) if d.get("header") == "Tarn Ember (you)")
+    assert rows[i]["note"].startswith("level 37 · 12g 34s")
+    assert [(t.label, t.value) for t in rows[i + 1]["tiles"].values()] == [("Mining", "151/225")]
+
+
 def test_alts_tab_lists_each_characters_errands_you_first():
     L, ns = boot(ALTS)
     rows = tab(L, "alts")
@@ -317,6 +334,10 @@ def test_week_counts_resale_as_profit_after_what_you_paid(con, addons):  # noqa:
     r = RV.week(con, addons, {}, 0.2, now=now)
     src = {s["key"]: s for s in r["sources"]}
     assert src["ah_resale"]["takings"] == 8000 and src["ah_resale"]["cost"] == 10000 and src["ah_resale"]["gold"] == -2000
+    # three more of it sold than was ever bought: those came from play, not from a resale that cost nothing
+    con.execute("INSERT INTO tsm_sales VALUES ('Normal', 'i:4000', 1, 3, 4000, 'x', 'Bank Ember', ?, 'Auction', 0, 1)", (now - 50,))
+    src = {s["key"]: s for s in RV.week(con, addons, {}, 0.2, now=now)["sources"]}
+    assert src["ah_resale"]["takings"] == 8000 and src["ah_other"]["gold"] == 12000 and src["ah_other"]["n"] == 3
 
 
 def test_market_tab_lists_what_you_supply_for_raid_week():
@@ -373,3 +394,47 @@ def test_your_own_mail_errand_goes_by_what_you_hold_now():
     assert "Mail Light Leather x12 to Oro Ember" in strip(ns.SummaryText("Lira Ember", 100000))   # what you have
     L.execute("MOCK.counts[2318] = 50")
     assert "Mail Light Leather x34 to Oro Ember" in strip(ns.SummaryText("Lira Ember", 100000))   # as planned
+
+
+def test_raid_stock_up_buys_no_more_than_is_listed_and_counts_the_minimum_deposit(con, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(O, "price_trends", lambda c, days=7: {POT: (0.0, 48)})
+    monkeypatch.setattr(O, "dips", lambda c: {})
+    monkeypatch.setattr(O, "rises", lambda c: {})
+    p = _raid_prices().assign(listed_qty=4, buy_price=110.0)   # no listings of its own (the price feed's houses)
+    got = next(x for x in RP.watch(con, None, {}, 0.0, prices=p)["list"] if x["item"] == POT)
+    # the cap is 6, 4 are listed at 1s 10c; each nets 1s 90c: 4 x 190 - 440
+    assert (got["qty"], got["cost"], got["profit"]) == (4, 440, 320)
+    # a 1s minimum on the one auction of 6, lost 1 time in 9: 190 - 11/6 = 188.1, under the 25% asked at 151 a unit
+    p = _raid_prices().assign(buy_price=151.0, price=151)
+    kept = next(x for x in RP.watch(con, None, {}, 0.0, prices=p)["list"] if x["item"] == POT)
+    less = next(x for x in RP.watch(con, None, {}, 0.0, prices=p, dep_min=100)["list"] if x["item"] == POT)
+    assert kept["verdict"] == "buy" and less["verdict"] == "watch"
+
+
+def test_a_craft_two_of_yours_can_make_gets_its_materials_once(con, addons):  # noqa: F811
+    """2026-12-22, the product review: each was mailed the whole lot. The one who already holds most of them makes it"""
+    prices = pd.DataFrame([{"item_id": BAR, "price": 5000.0, "DBRegionSaleAvg": 5000.0, "DBRegionSoldPerDay": 50.0, "name": "Bar"}]).set_index("item_id")
+    inv = pd.DataFrame([{"character": "Tarn Ember", "item_id": BAR, "location": "bags", "quantity": 60},
+                        {"character": "Lira Ember", "item_id": BAR, "location": "bags", "quantity": 3}])
+    crafts = [{"name": "Thing", "who": "Bank Ember, Lira Ember", "suggest": 10, "reagents": [{"item": BAR, "qty": 2}]}]
+    out = AL.plans(con, addons, {}, inv, {}, crafts, prices, {}, None)
+    mails = [(c, t["to"], t["qty"]) for c, p in out.items() for t in p["todo"] if t["kind"] == "mail"]
+    assert mails == [("Tarn Ember", "Lira Ember", 17)]   # (it holds 3 of the 20)
+
+
+def test_a_character_forgotten_in_game_counts_nowhere(con, monkeypatch):  # noqa: F811
+    """2026-12-22, the product review: a deleted character's last gold and bags counted for good"""
+    from wowgold import addon as W
+    from wowgold import advisor
+    from wowgold import analytics as A
+    con.executemany("INSERT INTO gold_observations (character, observed_at, copper, source) VALUES (?, ?, 5000000, 'goldfang')", [("Gone Ember", T0), ("Tarn Ember", T0)])
+    con.execute("INSERT INTO character_xp VALUES ('Gone Ember', ?, 11, 0, 8800, 3600)", (T0,))
+    con.execute("INSERT INTO inventory_snapshots (character, observed_at, location, item_id, quantity) VALUES ('Gone Ember', ?, 'bags', ?, 7)", (T0, BAR))
+    seen = lambda: ("Gone Ember" in W.alt_gold(con), "Gone Ember" in advisor.levels(con), "Gone Ember" in set(A.inventory_value(con)["character"]))
+    assert seen() == (True, True, True)
+    monkeypatch.setattr(A, "_goldfang_db", lambda c: {"gone": {"Gone Ember": 1797970000}})
+    assert seen() == (False, False, False)
+    assert "Tarn Ember" in W.alt_gold(con)                                           # (the others still do)
+    for odd in ({"gone": [1]}, {"gone": "x"}, {}, None):                    # (a save with something else there)
+        monkeypatch.setattr(A, "_goldfang_db", lambda c, odd=odd: odd)
+        assert seen() == (True, True, True)

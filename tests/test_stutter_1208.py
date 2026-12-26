@@ -31,7 +31,9 @@ def test_nothing_worked_out_in_a_fight_waits_for_the_fight_to_end():
     assert L.eval("MOCK.passCount") == 0                                   # (was a whole pass in that frame)
     L.execute("InCombatLockdown = function() return false end")
     ns.GuideRedo()
-    assert L.eval("MOCK.passCount") == 1                                   # (out of it: as before)
+    assert L.eval("MOCK.passCount") == 0 and ns.GuideWarming()             # (out of it: on its way, a frame at a
+    ns.GuidePassStep(1e9)                                                  # time; it was all in that frame till 2026-12-26)
+    assert not ns.GuideWarming() and len(ns.GuideSteps(3)) > 0
 
 
 def test_a_stretch_of_the_pass_over_its_budget_is_noted_by_name():

@@ -231,7 +231,13 @@ end
 local function sync(r, clicked)
 	if not (r and r.s == "on" and r.part) then return end
 	local part = r.part
-	if part ~= "travel" and not needs(r, part) then
+	-- (the flight paths too, once the guide has its steps to say which are on your way: with none yet, after a /reload,
+	-- there'd seem to be none to get. 2026-12-22, the product review: "0 flight paths on your way" stayed till "Got it")
+	if part == "travel" then
+		local todo = ns.GuideTodo and ns.GuideTodo()
+		if not (todo and todo[1]) then return end
+	end
+	if not needs(r, part) then
 		r.res = r.res or {}
 		r.res[part] = r.res[part] or "done"
 		if advance(r, PART_AT[part] + 1) then routeChanged(clicked) end
@@ -292,20 +298,31 @@ end
 
 -- "Drop these N": the first click asks, a second within ASK_FOR drops them all (the game's abandon, one quest at a time
 -- by its ID: Guide.lua's ns.AbandonNow, as the box's own Drop row). Not in a fight
-local dropAskAt
+local dropAskAt, dropNamed   -- (the quests the first click named: the second drops those, not what the list is by then)
 function ns.CatchUpDropPending() return dropAskAt ~= nil and (now() - dropAskAt) <= ASK_FOR end
+-- the named ones still in your log and not kept since
+local function stillNamed()
+	local keep, inLog, out = (rec() or {}).keep or {}, {}, {}
+	for _, e in ipairs(ns.QuestLogEntries and ns.QuestLogEntries() or {}) do inLog[e.id] = true end
+	for _, u in ipairs(dropNamed or {}) do
+		if inLog[u.e.id] and not keep[u.e.id] then out[#out + 1] = u end
+	end
+	return out
+end
 function ns.CatchUpDrop()
-	local list = plan().drop
+	local pending = ns.CatchUpDropPending()
+	local list = pending and stillNamed() or plan().drop
 	if #list == 0 then return 0 end
-	if not ns.CatchUpDropPending() then
-		dropAskAt = now()
+	if not pending then
+		dropAskAt, dropNamed = now(), {}
+		for i, u in ipairs(list) do dropNamed[i] = u end
 		if C_Timer and C_Timer.After then
 			C_Timer.After(ASK_FOR + 0.5, function() if ns.RefreshTracker then pcall(ns.RefreshTracker) end end)
 		end
 		if ns.RefreshTracker then ns.RefreshTracker() end
 		return 0
 	end
-	dropAskAt = nil
+	dropAskAt, dropNamed = nil, nil
 	if InCombatLockdown and InCombatLockdown() then
 		if ns.Print then ns.Print("Starting from here: dropping waits till you're out of combat. Click Drop again then.") end
 		return 0
@@ -400,13 +417,13 @@ function ns.CatchUpCard()
 	local part, title, current, tip, buttons = r.part, nil, nil, { "Starting from here" }, {}
 	local skip = { text = "Skip", onClick = function() ns.CatchUpSkip() end, tip = { "Skip this part", "On to the next" } }
 	if part == "drop" then
-		local list = plan().drop
+		local asked = ns.CatchUpDropPending()
+		local list = asked and stillNamed() or plan().drop
 		local n = #list
 		title = string.format("Drop %d %s the guide won't use", n, n == 1 and "quest" or "quests")
 		current = "Drop " .. firstNames(list, 2, function(u) return u.e.title or ("quest " .. u.e.id) end)
 		for _, u in ipairs(list) do tip[#tip + 1] = (u.e.title or ("quest " .. u.e.id)) .. ": " .. u.why end
 		tip[#tip + 1] = "Keep one: Details > Guide. Dropped quests can usually be taken again from whoever gave them."
-		local asked = ns.CatchUpDropPending()
 		buttons[1] = { text = asked and string.format("Yes, drop %d", n) or string.format("Drop these %d", n),
 			onClick = function() ns.CatchUpDrop() end,
 			tip = { asked and "Click again to drop them" or "Drop them all", asked and "Leave it to keep them." or

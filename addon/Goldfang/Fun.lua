@@ -393,7 +393,6 @@ local BESTS = {
 }
 local BEST_HOUR_AFTER = 1800   -- seconds into a session before its gold an hour counts (a lucky first minute isn't a rate)
 local saidThisSession = {}
-ns.BESTS = BESTS
 
 local function bests()
 	ns.db.bests = ns.db.bests or {}
@@ -599,7 +598,6 @@ local function rankWords(m)
 	if m.label then return string.format("%s, %d pts", m.label, m.lp or 0) end
 	return string.format("placement %d of %d", m.placement or 0, m.of or 5)
 end
-ns.RankWords = rankWords
 
 function ns.RankedNews()
 	local m = ns.RankedMine()
@@ -1275,7 +1273,7 @@ function ns.WeekSummary(from, to)
 	if not db then return nil end
 	-- (kept a minute for the same week and logs: Details > Trophies asks each time it's drawn)
 	local key = table.concat({ from, to, #(db.sessions or {}), #(db.loot or {}), #(db.outcomes or {}), #(db.hourRuns or {}),
-		#(db.levelsUp or {}) }, ":")
+		#(db.levelsUp or {}), #(db.oldSessions or {}) }, ":")
 	local t = GetTime and GetTime() or 0
 	if weekKept and key == weekKey and t - weekAt < 60 then return weekKept end
 	weekKept, weekKey, weekAt = ns.WeekSummaryNow(from, to), key, t
@@ -1286,17 +1284,20 @@ function ns.WeekSummaryNow(from, to)
 	local x = { from = from, to = to, coin = 0, loot = 0, sold = 0, sales = 0, levels = 0, plans = 0, paid = 0,
 		finds = {}, trophies = {}, chars = 0 }
 	local seen = {}
-	for _, s in ipairs(db.sessions or {}) do
+	-- old: one of db.oldSessions (the copied ones, their loot worked out as they went there: Core.lua's PruneCopied)
+	local function add(s, old)
 		local st = type(s) == "table" and s.start or 0
 		if st >= from and st < to and ourChar(s.char) then
 			local coin = math.max(0, s.fieldMoney or 0)
-			local loot = ns.LootEarned(s.char, st, math.min(s.stop or to, to))
+			local loot = old and s.lootWorth or ns.LootEarned(s.char, st, math.min(s.stop or to, to))
 			x.coin, x.loot = x.coin + coin, x.loot + loot
 			local secs = math.max(0, math.min(s.stop or to, to) - st)
 			if coin + loot > 0 and (not x.best or coin + loot > x.best.earned) then x.best = { earned = coin + loot, secs = secs } end
 			if not seen[s.char] then seen[s.char], x.chars = true, x.chars + 1 end
 		end
 	end
+	for _, s in ipairs(db.sessions or {}) do add(s) end
+	for _, r in ipairs(db.oldSessions or {}) do add(ns.OldSession(r), true) end
 	for _, o in ipairs(db.outcomes or {}) do
 		if type(o) == "table" and o.r == "sold" and (o.t or 0) >= from and (o.t or 0) < to and (not o.c or ourChar(o.c)) then
 			x.sold, x.sales = x.sold + (o.m or 0), x.sales + 1

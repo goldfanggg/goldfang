@@ -29,7 +29,6 @@ local HUB_NEAR = 150    -- yards: a quest to take this near you comes before obj
 local HANDIN_NEAR = 150   -- yards: a quest ready to hand in this close comes first (you're in town)...
 local HANDIN_DETOUR = 0.3 -- ...or farther, when stopping there on the way to the next step adds this share of that walk
 ns.HANDIN_NEAR = HANDIN_NEAR   -- (the catch-up card's finish part counts its hand-ins as near the same: CatchUp.lua)
-ns.GuideHandinDetour = function(v) HANDIN_DETOUR = v end   -- (the play-through's experiments)
 
 -- (TAKE_NEAR 150 -> 300, 2026-12-03: with RED_GAP 5, 0.1 to 0.4 h quicker to 60 for each of the four races; solo the same)
 local TAKE_FAR, TAKE_NEAR, TAKE_SCAN = 600, 300, 40   -- yards, yards, steps: a quest to take this near first (GuideSteps)
@@ -44,6 +43,8 @@ local OBJ_WIDE = 250   -- yards: objectives this near go first when the step is 
 -- step within CLASS_PASS of them (else after the zone's steps): so never ahead of the step you're at
 local CLASS_HERE, CLASS_PASS = 300, 300
 local CLASS_SCAN = 40   -- route steps looked at for where it passes a class quest (each is a where worked out)
+-- (...and one in a zone far over you waits, ns.ZoneOver: 2026-12-23, the advice review: a paladin of 10 in Dun Morogh sent
+-- to Duskwood once done where they stood)
 local CLASS_FAR_SCAN = 400   -- ...and for one in another zone, the route's steps until it gets there (2026-12-01)
 -- ...but your class mount's quests at 40 (a paladin's Warhorse, a warlock's Felsteed: no gold and no riding needed, the
 -- mount and its riding with them; wowgold.goldmethods' CLASS_MOUNT_QUESTS_40 the last of each, these the whole chains)
@@ -64,6 +65,7 @@ local function mountStep(st)
 	local Q = last and ns.Quest and ns.Quest(last)
 	return Q ~= nil and not (Q.races and ns.RaceIn and not ns.RaceIn(Q.races))
 end
+GS.IsMountStep = mountStep   -- (Guide.lua: "it gives you your mount")
 
 -- training before a long trip (where else training goes: GuideTrain.lua's TRAIN_HERE, TRAIN_BEHIND)
 -- ...or first when the trainer's within TRAIN_TRIP yards and the route's next step is TRAIN_TRIP_X times as far or more (or
@@ -345,7 +347,6 @@ local function hearthFirst(order, log)
 	order[1].hearthFirst = back and ("on the way: then back to " .. where .. ", as the route goes there after")
 		or ("nearer from here: then hearth to " .. where)
 end
-ns.GuideHearthFirst = hearthFirst   -- (tests)
 ns.GuideHearthFirstSet = function(on) GS.HEARTH_FIRST = on; hfKeep = nil end   -- (tests, the play-through's experiments)
 ns.guideForgets = ns.guideForgets or {}
 table.insert(ns.guideForgets, function() hfKeep = nil end)   -- (a choice you made: Guide.lua's GuideDecided)
@@ -608,7 +609,23 @@ local function nearestOf(key, todo, log)
 	end
 	return best
 end
-ns.GuideZoneStick = { share = STICK_SHARE, look = STICK_LOOK, near = STICK_NEAR, reset = function() lastZone = nil end }   -- (tests)
+-- The zone a flight, the hearth or a teleport was for, till you're in it (or TRIP_FOR seconds have gone by): it stays the
+-- one you're working on however far the landing is, and a quest held for its camp but released there stays released
+-- (Guide.lua). 2026-12-24, the play review: flown from Booty Bay to Duskwood for a quest in the north of Stranglethorn,
+-- the guide, out of Stranglethorn, held the quest again and said "Fly to Booty Bay" for the boat to Desolace, and there
+-- "Fly to Duskwood" again: five flights in a row, for 3 of 14 characters
+local TRIP_FOR = 600
+local trip   -- { key = the zone's, at = when the step was last shown }
+function ns.GuideTripNote(first, key, here)
+	local k = first and first.st and first.st.k
+	if k == "fly" or k == "hearth" or k == "teleport" then trip = { key = key, at = GetTime() }
+	elseif trip and trip.key == here then trip = nil end
+end
+function ns.GuideTripFor()
+	if trip and GetTime() - trip.at > TRIP_FOR then trip = nil end
+	return trip and trip.key
+end
+ns.GuideZoneStick = { share = STICK_SHARE, look = STICK_LOOK, near = STICK_NEAR, reset = function() lastZone, trip = nil, nil end }   -- (tests)
 
 -- a zone over the sea with only THIN_QUESTS or fewer of its quests open isn't a crossing of its own while the route has a
 -- zone on your side of the sea with THIN_ALT or more open within its next THIN_AHEAD steps: that zone first, and the
@@ -620,7 +637,22 @@ ns.GuideZoneStick = { share = STICK_SHARE, look = STICK_LOOK, near = STICK_NEAR,
 -- h quicker each, the Horde the same to 0.1 h); time to 25 the same. Tried: 3 and 4 (1174.1, the Horde up to 5 h
 -- slower: a capital's hand-ins put off), 1 (1172.5), THIN_ALT 5, 10, 12 (1180.6, 1179.6, 1177.5), THIN_AHEAD 120, 400,
 -- 1000 (1174.1 with 3, 1171.1, 1171.1); from level 40 only (3: 1180.8)
-local THIN_QUESTS, THIN_ALT, THIN_AHEAD = 2, 8, 200
+-- Nor is one you've outgrown, or your starting zone, with none of its quests in your log: someone who gets the guide at
+-- 10 or 14 away from where their race begins, whose route starts with what's left there (2026-12-23, the advice review:
+-- an undead of 14 in Orgrimmar sent by zeppelin to Tirisfal's quests of 8 to 12, with 22 open in the Barrens next door).
+-- OUTGROWN: its open quests are this many levels under you, on average
+local THIN_QUESTS, THIN_ALT, THIN_AHEAD, OUTGROWN = 2, 8, 200, 4
+local function leftBehind(L, todo, log, level, start)
+	local n, sum = 0, 0
+	for _, t in ipairs(todo) do
+		if t.key == L.key and t.st and t.st.q then
+			if log and log[t.st.q] then return false end
+			local Q = not start and ns.Quest and ns.Quest(t.st.q)
+			if Q and Q.lvl then n, sum = n + 1, sum + Q.lvl end
+		end
+	end
+	return start or n > 0 and sum / n <= (level or 0) - OUTGROWN
+end
 local function legPlace(t, log)
 	local w = t.where
 	if not w and ns.GuideText then
@@ -629,8 +661,8 @@ local function legPlace(t, log)
 	end
 	return w
 end
-local function thinFar(L, legs, todo, log)
-	if not (L and L.area and L.n <= THIN_QUESTS and ns.WorldPos and ns.PlayerWorld) then return nil end
+local function thinFar(L, legs, todo, log, level, start)
+	if not (L and L.area and ns.WorldPos and ns.PlayerWorld) then return nil end
 	local mc = ns.PlayerWorld()
 	local w, i0
 	for _, t in ipairs(todo) do
@@ -641,6 +673,7 @@ local function thinFar(L, legs, todo, log)
 	end
 	local lc = w and ns.WorldPos(w)
 	if not (mc and lc and lc ~= mc and i0) then return nil end
+	if L.n > THIN_QUESTS and not leftBehind(L, todo, log, level, start) then return nil end
 	for _, t in ipairs(todo) do
 		if t.i > i0 + THIN_AHEAD then break end
 		local A = legs[t.key]
@@ -677,7 +710,7 @@ function ns.GuideChooseZone(legs, todo, here, level, name, log)
 	if prev and prev ~= cur and prev.area then
 		local dPrev = nearestOf(prev.key, todo, log)
 		local dHere = cur and nearestOf(cur.key, todo, log)
-		if dPrev and dPrev <= STICK_NEAR and not (dHere and dHere < STICK_SHARE * dPrev) then cur, stuck = prev, true end
+		if dPrev and (dPrev <= STICK_NEAR or ns.GuideTripFor() == prev.key) and not (dHere and dHere < STICK_SHARE * dPrev) then cur, stuck = prev, true end
 	end
 	local pinned = stays()[ns.PlayerName and ns.PlayerName() or "?"]
 	local perLevel = function(L) return xpMax > 0 and ns.MoneyShort and ns.MoneyShort(L.rate * xpMax) or nil end
@@ -701,6 +734,8 @@ function ns.GuideChooseZone(legs, todo, here, level, name, log)
 	-- in Westfall to Elwynn, the speed check's skip 88% more work: 12 stays)
 	elseif start and (start == cur or level < 12) then
 		chosen, why = start, "your starting zone, " .. name(start)
+		local alt = start ~= cur and thinFar(start, legs, todo, log, level, true)
+		if alt then chosen, why = alt, "next on your route on this side of the sea, " .. name(alt) end
 	elseif JOURNEY then
 		-- the route is one journey (2026-11-23, wowgold.journey: the owner, "it should flow though the zones"): what's
 		-- left here first, then the route's next zone in its order; no switching to another zone that pays a bit more
@@ -710,10 +745,10 @@ function ns.GuideChooseZone(legs, todo, here, level, name, log)
 		elseif todo[1] then
 			chosen = legs[todo[1].key]
 			why = "next on your route, " .. name(chosen)
-			local alt = thinFar(chosen, legs, todo, log)
+			local alt = thinFar(chosen, legs, todo, log, level)
 			if alt then
 				why = "next on your route on this side of the sea, " .. name(alt) .. ": " .. name(chosen)
-					.. " has only a quest or two open, done when the route next crosses"
+					.. (chosen.n <= THIN_QUESTS and " has only a quest or two open" or " is for lower levels") .. ", done when the route next crosses"
 				chosen = alt
 			end
 		end
@@ -821,6 +856,7 @@ function ns.GuideClassPlaces(order, clsHere, clsAway, zoneEnd, log)
 			end
 			at = at or first
 		end
+		local over = c.where and not c.train and not mount and ns.ZoneOver(c.where.area, UnitLevel and UnitLevel("player") or 60)
 		local _, _, why = nil, nil, nil
 		if not at and c.where and ns.ArrowBearing then _, _, why = ns.ArrowBearing(c.where) end
 		if now1[#now1] == c then
@@ -832,7 +868,7 @@ function ns.GuideClassPlaces(order, clsHere, clsAway, zoneEnd, log)
 			now1[#now1 + 1] = c
 		elseif c.train then   -- (behind: after this place; else when the route passes a trainer)
 			if c.special.behind then tail[#tail + 1] = c else far[#far + 1] = c end
-		elseif why == "on another continent" then
+		elseif why == "on another continent" or over then
 			-- (when the route takes you there: 2026-11-25, the play-through, a Troll shaman at 23 in the Barrens
 			-- was sent by zeppelin to Alterac for Grant's Shield's accept and straight back)
 			far[#far + 1] = c
@@ -901,22 +937,48 @@ function ns.GuideTakeNear(order, handinsHere, log, here)
 		end
 		if reach then
 			local pick, pd
-			for k = first + 1, math.min(#order, first + TAKE_SCAN) do
-				local t = order[k]
+			local function whereOf(t)
+				local _, _, w = ns.GuideText(t.st, log[t.st.q])
+				return t.where or w
+			end
+			local function takeable(t)   -- where it's taken, or nil: not one to take on the way out
 				-- (not a timed or escort quest: taking it starts the clock, or the escort, and the step after is
 				-- a walk away)
 				local Q = not t.special and t.st.k == "a" and t.key ~= "class" and ns.Quest(t.st.q)
-				if Q and not (Q.timer or Q.escort) then
-					local _, _, w = ns.GuideText(t.st, log[t.st.q])
-					w = t.where or w
-					local y = w and w.area == here and ns.ArrowBearing(w)
-					if y and y <= reach and (not pd or y < pd) then pick, pd = k, y end
-				end
+				local w = Q and not (Q.timer or Q.escort) and whereOf(t)
+				return w and w.area == here and w or nil
+			end
+			local places = {}   -- (looked up once: for the count below too)
+			for k = first + 1, math.min(#order, first + TAKE_SCAN) do
+				local w = takeable(order[k])
+				local y = w and ns.ArrowBearing(w)
+				if w then places[#places + 1] = { t = order[k], w = w } end
+				if y and y <= reach and (not pd or y < pd) then pick, pd = k, y end
 			end
 			if pick then
 				local t = table.remove(order, pick)
 				t.takeNear, t.pullThr = true, reach
 				table.insert(order, first, t)
+				-- (how many there are with those beside that one, and beside those: each comes up as the one before is taken. The
+				-- list had one and then the class quest across the sea, with four more to take at the Sepulcher. Only counted:
+				-- moved up with it, 14 characters came to 60 four hours later in all, auto-accept and the round of a town's
+				-- stops going by the list. 2026-12-24, the play review)
+				local from
+				for _, p in ipairs(places) do
+					p.c, p.n, p.x = ns.WorldPos(p.w)
+					if p.t == t then from = p end
+				end
+				t.takeCount = 1
+				while from and nlog0 + t.takeCount < ns.QuestLogMax() do
+					local best, bd
+					from.seen = true
+					for _, p in ipairs(places) do
+						local y = p.c and p.c == from.c and not p.seen and (p.n - from.n) ^ 2 + (p.x - from.x) ^ 2
+						if y and y <= reach * reach and (not bd or y < bd) then best, bd = p, y end
+					end
+					from = best
+					if best then t.takeCount = t.takeCount + 1 end
+				end
 			end
 		end
 	end
@@ -1062,11 +1124,14 @@ function ns.GuideClockFirst(order, log)
 		elseif q and running[q] and not t.special and t.st.k ~= "a" then t.placed = "timed"; table.insert(front, keep + 1 + (#front - keep), t)
 		else rest[#rest + 1] = t end
 	end
+	local skipped = GS.skips()
 	for q, Q in pairs(failed) do
-		if Q ~= false then   -- (an escort: skipped above)
+		-- (an escort: skipped above; one you skipped: no step to take it again, or Skip did nothing and the arrow stayed
+		-- on it. 2026-12-22, the product review)
+		if Q ~= false and not skipped[q] then
 		local _, _, w = ns.GuideText({ k = "a", q = q }, nil)
 		table.insert(front, keep + 1, { st = { k = "redo", q = q }, key = "redo", special = {
-			title = "Take " .. (Q and Q.name or "the quest") .. " again",
+			title = ns.TF("Take {1} again", ns.LocalQuest(q, Q and Q.name or "the quest")),
 			sub = (w and w.who) and ("abandon it, then " .. w.who) or "abandon it in your quest log, then take it again",
 			where = w, why = "it failed" .. ((Q and Q.timer) and " (its time ran out)" or "")
 				.. ": abandon it in your quest log and its giver gives it again" } })

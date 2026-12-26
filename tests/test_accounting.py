@@ -137,3 +137,45 @@ def test_the_cheapest_other_listing_counts_stacks_not_only_single_items():
       { auctionID = 2, buyoutAmount = 2797, quantity = 5, itemKey = { itemID = 15869 }, owners = { 'Other' } },
       { auctionID = 3, buyoutAmount = 3497, quantity = 1, itemKey = { itemID = 15869 }, owners = { 'player' }, containsOwnerItem = true } }""")
     assert ns.LowestItem(L.eval("{ itemID = 15869 }")) == 2750
+
+
+def test_what_you_paid_on_one_ruleset_is_no_floor_on_another():
+    L, ns = boot()
+    L.execute("""local ns = ...
+      ns.Ruleset = function() return 'Normal' end
+      ns.RecordBought(2772, 1000, 1, 'flip')
+      ns.db.bought[2840] = { unit = 1000, t = time() }      -- (saved before rulesets were told apart: anyone's, so a floor for all)
+      ns.Ruleset = function() return 'PvP' end
+      ns.RecordBought(2589, 500000, 1, 'flip')""", ns)
+    assert ns.Floor(2589) is not None and ns.Floor(2772) is None and ns.CostFloor(2772) is None
+    assert ns.CostFloor(2840) is not None
+    L.execute("local ns = ...; ns.Ruleset = function() return 'Normal' end;", ns)
+    assert ns.Floor(2589) is None and ns.Floor(2772) is not None and ns.CostFloor(2840) is not None
+
+
+def test_old_buys_and_dips_go_at_login():
+    L, ns = load_addon(None, setup=SETUP)
+    L.execute("""local day = 86400
+      GoldfangDB = { bought = { [1] = { unit = 5, t = MOCK.now - day }, [2] = { unit = 5, t = MOCK.now - 20 * day },
+        ['PvP:3'] = { unit = 5, t = MOCK.now - 20 * day } }, dips = { [1] = MOCK.now - day, [2] = MOCK.now - 30 * day } }
+      MOCK.fire('ADDON_LOADED', 'Goldfang')""")
+    assert set(L.eval("GoldfangDB.bought").keys()) == {1} and set(L.eval("GoldfangDB.dips").keys()) == {1}
+
+
+def test_a_newer_cheaper_buy_leaves_an_old_buys_floor_on_every_ruleset():
+    # 2026-12-22, a review: a 10g buy saved before rulesets were told apart, then a 10s one: the floor fell a hundredfold
+    L, ns = boot()
+    L.execute("""local ns = ...
+      RS = 'PvP'; ns.Ruleset = function() return RS end
+      ns.db.bought = { [2840] = { unit = 100000, t = time() - 3 * 86400 } }""", ns)
+    before = ns.CostFloor(2840)
+    ns.RecordBought(2840, 1000, 1, "flip")                  # on PvP
+    assert ns.CostFloor(2840) == before
+    L.execute("RS = 'Normal'")
+    ns.RecordBought(2840, 1000, 1, "flip")                  # and on Normal, whose entry the old one was
+    assert ns.CostFloor(2840) == before
+    L.execute("RS = 'PvP'")
+    assert ns.CostFloor(2840) == before
+    # past its 14 days it counts no more: what was paid since does
+    L.execute("local ns = ...; local t = time; time = function() return t() + 12 * 86400 end", ns)
+    assert ns.Bought(2840).unit == 1000

@@ -335,6 +335,18 @@ In game:
     deposits you'd expect to lose, with a 15% margin) and within your spare gold after `/gf reserve` is flagged. The
     prices come from the pipeline for every item that sells 5+ a day region-wide, isn't thin and isn't oversupplied,
     and isn't sold by a vendor (`opportunities.snipe_prices`).
+    * The Buy tab's price check (0.29.128, CheckPrices.lua and `ns.CheckStart` in AH.lua): searches only, one every second or
+      two from a click, for the mats on the list and what the plan's crafts sell. The listings are kept 6 hours in
+      `GoldfangDB.checked[house]`; `ns.BuildPlan` weighs each craft at what its next mats cost there, and a crafting
+      stretch's mat is bought as far as it stays within the max on average. The Buy tab asks again after 15 minutes.
+    * Make or buy (0.29.129): `addon.makes_worth` puts how to make a mat, with what its inputs cost, on the plan's reagents
+      (`own`; `keep` when the inputs sell for more than the mat). `ns.BuildPlan` takes the cheaper way for each craft, at the
+      checked prices when there are any; `craftBatch` (Crafting.lua) does it for a stretch, from the mats' `buy` rows.
+    * The bait guard (0.29.123): `opportunities.usual_lows` is the price each item's cheapest listing was at or under in
+      25% of the week's hourly snapshots; flips and snipe prices hold the resale price so only a listing 5%+ under it
+      clears the margin. AH.lua also keeps "first:last seen:lowest" per item at its deal price from your own scans
+      (`GoldfangDB.snipeCheap[ruleset]`) and says so on a deal after 4 hours; it hides nothing. Prices over a day old
+      need the 40% margin.
     * Trade goods (commodities): the next click searches the item live and applies the flip rule to its listings
       (resale capped 1c under the listings left after your buy, at most 10% of a day's region sales, never your own
       listings), then get the price and buy, and its min is raised to what you paid. No deal: it says why (for
@@ -456,6 +468,8 @@ The addon logs to `GoldfangDB` (account-wide SavedVariables, 60 days kept), whic
   only reads: tooltip data (`TooltipDataProcessor.AddTooltipPostCall`), AH search results, owned auctions, inbox
   headers and merchant items, all APIs that work on Forever. It hooks no Blizzard functions and touches no
   secure frames.
+* Say price in chat (`SayPrice.lua`, 0.29.124) fills the chat box (`ChatFrameUtil.OpenChat`) and never sends: a test keeps
+  `SendChatMessage` out of the addon. Its button is a frame of Goldfang's own under `ItemRefTooltip`.
 * It guards tooltip data with `issecretvalue` for Midnight-era secret values.
 * Every API it uses was checked against code that runs on Forever's 16001 client.
 
@@ -551,6 +565,16 @@ data folder in its menu. First run opens a setup: the WoW folder (found for you)
 API keys (kept as your Windows environment variables), sharing (off unless ticked), start with Windows. Data lives in
 `%LOCALAPPDATA%\Goldfang`. `GoldfangCompanion.exe --run-once [pipeline args]` runs once without the tray;
 `--selftest <folder>` checks a build. Run from source: `python -m wowgold.companion`.
+
+### Price alerts (`wowgold/alerts.py`)
+
+Off until turned on (`[alerts]` in `wowgold.toml`: `on`, `cheap`, `undercut`). `Tray.loop` calls `check_prices` every
+`alerts.EVERY` (30 min) while no `Wow.exe` runs: it fetches the price feed (an unchanged one comes back empty), compares
+the watch list (`GoldfangDB.settings.watch`) and the active auctions with each auction house your characters use, and
+says each thing once (`decide`). Items sold in versions are left out, since the cheapest listing is any version's. Item
+names come from `GoldfangDB.itemNames` (`ns.KeepNames`), because a PC without API keys has none. State and the webhook
+(encrypted with DPAPI) are in `data/alerts.json`. A Windows notification holds 255 characters and pystray drops a longer
+one without an error, so `message` takes a limit. `python -m wowgold.alerts` prints what it would say and sends nothing.
 
 ### Shared database (local test server)
 

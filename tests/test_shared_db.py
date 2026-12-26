@@ -112,7 +112,7 @@ def test_publishes_only_what_enough_installs_agree_on(tmp_path):
     assert "4100" in out["drops"] and "9999" not in out["drops"]
     assert abs(out["drops"]["4100"]["items"]["2589"] - (per // 2) / per) < 0.01
     assert out["rates"][0]["gph"] == 10500 and out["rates"][0]["installs"] == 3   # median of 10000/10500/11000 per hour
-    assert out["prices"]["114"]["2772"][0] == 291 and out["sales"]["2772"]["sold"] == 3
+    assert out["prices"]["114"]["2772"] == [291, 40] and out["sales"]["2772"] == {"sold": 3, "expired": 0, "cancelled": 0, "unit": 300}
     assert out["contributors"] == 4 and "inst0" not in json.dumps(out)
 
 
@@ -147,12 +147,12 @@ def test_shared_drops_and_quests_are_used_over_classic(tmp_path):
     con = D.connect(tmp_path / "t.sqlite")
     con.executescript(C.SCHEMA)
     con.execute("INSERT INTO classic_drops VALUES (4100, 2589, 0.5)")
-    assert C.rates(con, 4100) == {2589: 0.5}
+    assert C.rates(con, 4100) == {2589: 0.5 * C.FOREVER_CLOTH}
     share.CURRENT.clear()
     share.CURRENT.update({"drops": {"4100": {"corpses": 180, "items": {"2589": 0.2, "4306": 0.1}}}, "quests": {"4904": [1500, 2600, 3]}})
     try:
         r = C.rates(con, 4100)
-        assert abs(r[2589] - (0.2 * 180 + 0.5 * 20) / 200) < 1e-9 and abs(r[4306] - 0.09) < 1e-9
+        assert abs(r[2589] - (0.2 * 180 + 0.5 * C.FOREVER_CLOTH * 20) / 200) < 1e-9 and abs(r[4306] - 0.09) < 1e-9
     finally:
         share.CURRENT.clear()
 
@@ -229,3 +229,92 @@ def test_player_address_behind_the_web_server():
     assert client_ip("127.0.0.1", "6.6.6.6, 203.0.113.9", True) == "203.0.113.9"   # the web server's entry, not the forged one
     assert client_ip("203.0.113.9", "6.6.6.6", True) == "203.0.113.9"             # not from the proxy: header ignored
     assert client_ip("127.0.0.1", "203.0.113.9", False) == "127.0.0.1"            # not behind a proxy: header ignored
+
+
+def test_an_unknown_level_never_costs_the_upload(tmp_path, capsys):
+    """2026-12-23, the live server: 3 of the 4 newest installs shared nothing for days. An hour out in the world with no
+    level known couldn't be stored, and the whole upload failed, every hour; every field that may be empty is tried here"""
+    st = Store(tmp_path / "s.sqlite")
+    up = {"v": 1, "region": "us", "house": 114, "to": 1, "scans": [[int(__import__("time").time()), 2771, 5, None]],
+          "sales": [[0, 2772, None, "e"]], "quests": [[783, None, None, None]], "errors": [["x", None, 1]],
+          "rates": [["Durotar", None, "field", 0.5, 100, 900], ["Durotar", 5, "field", 1.0, 200, 900]],
+          "slow": [[None, "X", 12.0, 1, None, None, None, None, None, None]],
+          "learned": 1, "places": [["n", 5, 14, 40, 50, None]], "questtimes": [[783, None, None, None]]}
+    assert st.accept("a1", "", json.dumps(up).encode())[0] == 200
+    assert st.con.execute("SELECT zone, band, hours FROM rates").fetchall() == [("Durotar", 5, 1.0)]
+    assert st.con.execute("SELECT COUNT(*) FROM quests").fetchone()[0] == 1
+    def full(*a):                                               # (one that can't be stored is said in the log, without whose)
+        raise __import__("sqlite3").IntegrityError("NOT NULL constraint failed: rates.band")
+    st._history = full
+    assert st.accept("a2", "", _bundle(kills=[[4100, 20]]))[0] == 500
+    err = capsys.readouterr().err
+    assert "upload not stored: IntegrityError: NOT NULL constraint failed: rates.band" in err and "a2" not in err
+
+
+def test_the_upload_knows_your_level_without_another_addon(tmp_path):
+    con = D.connect(tmp_path / "w.sqlite")
+    con.executemany("INSERT INTO addon_sessions (character, start, stop, level, stop_level) VALUES (?,?,?,?,?)",
+                    [("Tarn Ember", 1000, 5000, 11, 12), ("Oro Stone", 1000, None, None, None)])
+    con.executemany("INSERT INTO addon_minutes (character, t, field_secs, xp, money, zone) VALUES (?,?,?,?,?,?)",
+                    [("Tarn Ember", 1060, 60, 100, 5, "Durotar"), ("Oro Stone", 1060, 60, 100, 5, "Durotar")])
+    con.execute("INSERT INTO addon_quests (character, t, quest_id, xp, money) VALUES ('Tarn Ember', 2000, 783, 100, 40)")
+    b = share.bundle(con)
+    assert [r[:3] for r in b["rates"]] == [["Durotar", 10, "field"]] and b["quests"] == [[783, 40, 100, 10]]
+
+
+def test_one_number_out_of_range_costs_its_row_not_the_upload(tmp_path):
+    """2026-12-23: a price of 0 in one scan refused everything a player had sent, every hour; mostly wrong is still refused"""
+    now = 1_800_000_000
+    st = Store(tmp_path / "s.sqlite")
+    up = {"v": 1, "region": "us", "house": 4, "scans": [[now, 2770, 0, 5], [now, 2771, 90, 5]], "kills": [[0, 3], [4100, 5], [4101, 6]],
+          "quests": [[4904, 1200, 2450, 25], [4905, -10, 100, 25]], "errors": [["x.lua:1: boom", "0.29.1", 10 ** 8]],
+          "rates": [["Durotar", 5, "field", 1.0, 10, -4], ["Durotar", 10, "field", 1.0, 10, 40]]}
+    assert st.accept("a1", "", json.dumps(up).encode(), now=now)[0] == 200
+    rows = lambda q: st.con.execute(q).fetchall()   # noqa: E731
+    assert rows("SELECT item, min FROM scans") == [(2771, 90)] and rows("SELECT quest FROM quests") == [(4904,)]
+    assert rows("SELECT npc FROM kills ORDER BY npc") == [(4100,), (4101,)] and rows("SELECT band FROM rates") == [(10,)]
+    assert rows("SELECT n FROM errors") == [(10 ** 7,)]
+    assert st.accept("a2", "", json.dumps(dict(up, kills=[[0, 3], [-1, 5], [4101, 6]])).encode(), now=now)[0] == 400
+    assert st.accept("a5", "", json.dumps(dict(up, week=[[60, 2 * 10 ** 11, 3.0]])).encode(), now=now)[0] == 200   # (a very rich week)
+    twice = dict(up, learned=1, questtimes=[[783, "1", 0, 0], [783, "2", 0, 0]], doors=[[1, 2, 3], [1, 2, 4]])
+    assert st.accept("a3", "", json.dumps(twice).encode(), now=now)[0] == 200   # (the same quest listed twice: the later one)
+    assert rows("SELECT minutes FROM learn_quests") == [("2",)]
+    odd = dict(up, errors=[["x\ud800\x1b[2J.lua:1: boom", "0.\ud80029", 1]])   # (half a character, a terminal code)
+    assert st.accept("a4", "", json.dumps(odd).encode(), now=now)[0] == 200
+    assert rows("SELECT message, version FROM errors WHERE install='a4'") == [("x[2J.lua:1: boom", "0.29")]
+
+
+def test_weeks_of_scans_fit_in_a_first_upload(tmp_path, monkeypatch):
+    """a companion that had never got through sent every scan it had, more each hour, past what the server reads"""
+    from wowgold import db as D
+    from wowgold import share
+    con = D.connect(tmp_path / "w.sqlite")
+    from wowgold import analytics as A
+    con.executemany("INSERT INTO addon_scans (t, item_id, min, qty, ruleset) VALUES (?,?,?,?,?)",
+                    [(T, i, i % 7, 5, A.RULESET) for T in (3600 * 10, 3600 * 20) for i in range(1, 50)])
+    monkeypatch.setattr(share, "MAX_SHARED_SCANS", 60)
+    got = share.bundle(con)["scans"]
+    assert len(got) == 60 and all(m > 0 for _, _, m, _ in got)        # (no price: nothing to send)
+    assert sum(t == 3600 * 20 for t, *_ in got) == 42 and got[0][0] <= got[-1][0]
+
+
+def test_a_level_gained_in_a_session_and_one_cut_off(tmp_path):
+    from wowgold import db as D
+    from wowgold import share
+    con = D.connect(tmp_path / "w.sqlite")
+    con.execute("INSERT INTO character_xp (character, observed_at, level) VALUES ('Tarn', 9000, 12)")
+    con.executemany("INSERT INTO addon_sessions (character, start, stop, level, stop_level) VALUES ('Tarn',?,?,?,?)",
+                    [(1000, 9000, 1, 12), (10000, 11000, 12, 1)])
+    at = share._level_at(con)
+    assert at("Tarn", 500) == 1 and at("Oro", 500) is None
+    assert at("Tarn", 1500) == 1 and at("Tarn", 9500) == 12 and at("Tarn", 12000) == 12
+
+
+def test_an_upload_given_up_isnt_one_sent(tmp_path):
+    from wowgold import share
+    share.save_state(dict(share.state(tmp_path), last={"scans": 500}), tmp_path)
+    share._give_up({"to": 900}, tmp_path)
+    assert share.last_sent(tmp_path) == 500 and share.state(tmp_path)["last"]["scans"] == 900
+    (tmp_path / "b").mkdir()
+    share.upload(None, "http://127.0.0.1:9", tmp_path / "b", parts=set())    # (every kind turned off: nothing went)
+    assert share.last_sent(tmp_path / "b") is None

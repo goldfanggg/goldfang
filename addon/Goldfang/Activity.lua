@@ -269,6 +269,9 @@ function ns.SessionGrind(ev, pace)
 	if not last or time() - last.t > 300 then return nil end
 	local npc = next(last.n)
 	local m = by[npc]
+	-- (a grind is a few of the same: one Broodmother Valraxx was "~89/h est. = ~3g 30s/h: keep going, it beats questing",
+	-- and she's one named mob. 2026-12-24, the play review)
+	if m.corpses < GRIND_MIN then return nil end
 	local est = ev and ev[npc]   -- { k = copper per kill, n = name } (packed records: Pack.lua)
 	local perKill, src
 	if m.corpses >= GRIND_MIN then
@@ -293,7 +296,7 @@ function ns.SessionGrind(ev, pace)
 	end
 	close()
 	local kph = (n >= GRIND_MIN and secs > 0) and (n * 3600 / secs) or pace or 30
-	return { npc = npc, name = (est and est.n) or ns.npcNames[npc] or ("NPC " .. npc), corpses = m.corpses, perKill = perKill,
+	return { npc = npc, name = (est and est.n) or (ns.NpcTargetName and ns.NpcTargetName(npc)) or "these mobs", corpses = m.corpses, perKill = perKill,
 		kph = kph, measuredPace = n >= GRIND_MIN, gph = perKill * kph, source = src }
 end
 
@@ -444,7 +447,10 @@ local function Finish(which)
 	end
 	local coin = math.max(0, GetMoney() - l.money)
 	if any or coin > 0 or l.npcs then
-		table.insert(ns.db.loot, ns.LootString({ t = l.t, c = ns.CharKey(), k = l.kind, items = items, coin = coin, z = l.zone, n = l.npcs }))
+		local row = { t = l.t, c = ns.CharKey(), k = l.kind, items = items, coin = coin, z = l.zone, n = l.npcs }
+		table.insert(ns.db.loot, ns.LootString(row))
+		if ns.KillNote then pcall(ns.KillNote, row) end   -- (your own drop chances: Kills.lua)
+		if ns.FarmNote then pcall(ns.FarmNote, row) end   -- (a farm session running: Farm.lua)
 		if any and ns.OnLooted then pcall(ns.OnLooted, items) end   -- (Gold.lua: "worth keeping")
 	end
 end
@@ -501,6 +507,7 @@ if f.RegisterUnitEvent then pcall(f.RegisterUnitEvent, f, "UNIT_SPELLCAST_SUCCEE
 else pcall(f.RegisterEvent, f, "UNIT_SPELLCAST_SUCCEEDED") end
 f:SetScript("OnEvent", function(_, event, ...)
 	if event == "PLAYER_LOGIN" then
+		if ns.KillsReady then pcall(ns.KillsReady) end
 		XPGained(); RestedUsed()       -- baselines
 		lastTick = GetTime()
 		C_Timer.NewTicker(10, function()

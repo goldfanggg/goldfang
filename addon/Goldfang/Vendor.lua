@@ -22,16 +22,25 @@ local secret = ns.Secret
 local function name(item) return ns.ItemName(item) end
 function ns.VendorOpen() return merchantOpen end   -- (Bags.lua: a click sells only at a vendor)
 
-local function planReagents()
-	local out = {}
-	for _, c in ipairs(ns.data and ns.data.plan and ns.data.plan.crafts or {}) do
-		for _, r in ipairs(c.reagents or {}) do out[r.item] = true end
+-- How many of `qty` go in whole stacks from your bags: a click sells a stack ("Vendor instead: Copper Bar x1", of 20).
+function ns.WholeStacks(item, qty)
+	local n = 0
+	for bag = 0, 4 do
+		for slot = 1, C_Container.GetContainerNumSlots(bag) or 0 do
+			local info = ns.BagSlot(bag, slot)
+			local k = info and info.itemID == item and not info.isBound and (info.stackCount or 1) or 0
+			if n + k <= qty then n = n + k end
+		end
 	end
-	return out
+	return n
 end
 
--- Why a vendor is the better buyer for this bag slot, or nil to keep it.
-function ns.VendorReason(info)
+-- Why a vendor is the better buyer for this bag slot, or nil to keep it. What's spare is what the Gold page has as spare
+-- (ns.SpareInBags): it said "Vendor instead: Shadow Silk x20, the merchant panel sells them", and the panel kept back the
+-- mats of every craft there is, known or not. (taken: {item = how many of it the stacks before this one sell). 2026-12-24,
+-- the play review)
+local planAt, planHere
+function ns.VendorReason(info, taken)
 	local id = info and info.itemID
 	if not id or info.hasNoValue then return nil end
 	local vendor = ns.VendorPrice(id)
@@ -40,14 +49,33 @@ function ns.VendorReason(info)
 	if info.isBound then return nil end
 	if ns.QuestNeedsItem and ns.QuestNeedsItem(id) then return nil end   -- (a quest in your log or soon on your route wants it)
 	local it = ns.data and ns.data.items and ns.data.items[id]
-	if not it or it.ns or planReagents()[id] then return nil end
+	if not it or it.ns then return nil end
+	-- (what's kept is kept, however the item sold before: the auction history's "vendor" came first and passed these by,
+	-- so a climb's mats and a 20g version of an item went on the sell button. 2026-12-22, the product review)
+	-- (worth more disenchanted, and one of your characters can: kept for them. Disenchant.lua, 2026-12-21)
+	local de = ns.DisenchantValue and ns.HasEnchanter and ns.HasEnchanter() and ns.DisenchantValue(id)
+	if de and de > vendor then return nil end
+	-- (gear by its own version's price: a 20g one of an item whose versions go for silver was offered to the vendor)
 	local verdict, rate = ns.PostVerdict(id)
-	if verdict == "vendor" then
+	local own = ns.VariantPrice and ns.VariantPrice(id, info.hyperlink)
+	local price = own or it.p
+	local net = price and ns.AHNet(id, price, rate)
+	if verdict ~= "vendor" and not (net and ns.VendorIsBest(id, price, 1, rate)) then return nil end
+	if not planHere or planAt ~= GetTime() then
+		local ok, plan = pcall(ns.BuildPlan, GetMoney(), ns.PlayerName())
+		planAt, planHere = GetTime(), ok and plan or {}
+	end
+	local spare = ns.SpareInBags(id, planHere, (ns.TradableBagCounts and ns.TradableBagCounts() or {})[id] or info.stackCount or 1)
+	if (taken and taken[id] or 0) + (info.stackCount or 1) > spare then return nil end   -- (a stack sells whole)
+	if verdict == "vendor" and not (own and net and net > vendor) then
 		local tries, sold = ns.SellStats(id)
 		return string.format("sold %d of %d on the AH", sold, tries)
 	end
-	local net = it.p and ns.AHNet(id, it.p, rate)
-	if net and vendor >= net then return "the AH nets ~" .. ns.Money(math.max(0, net)) end
+	if net and ns.VendorIsBest(id, price, spare, rate) then
+		-- ("Worth more at the vendor" over "the AH nets ~50s 05c", for 50s: 2026-12-23, the advice review)
+		return net > vendor and string.format("the AH pays only ~%s more each, not worth the posting", ns.Money(net - vendor))
+			or "the AH nets ~" .. ns.Money(math.max(0, net))
+	end
 	return nil
 end
 
@@ -81,38 +109,76 @@ local function noteSeen()
 	if not (merchantOpen and ns.db and GetMerchantNumItems) then return end
 	ns.db.merchantSeen = ns.db.merchantSeen or {}
 	local seen, t, npc = ns.db.merchantSeen, time(), npcID() or 0
+	-- and what this one has (2026-12-23, the owner: "can we get the same kind of data but pulled from forever?"; who sells
+	-- what was Classic's): GoldfangDB.vendorStock[npc] = "time:all;item,item=most,...", most: of limited stock, the most
+	-- you've seen it have (0: sold out each time). all 1: its whole list, 0: your class filter hid some, or it wasn't
+	-- all read yet. On your PC only (wowgold.vendorcheck.stock)
+	ns.db.vendorStock = ns.db.vendorStock or {}
+	local was, list = ns.db.vendorStock[npc] or "", {}
+	local all = GetMerchantFilter == nil or GetMerchantFilter() == (LE_LOOT_FILTER_ALL or 1)
 	for i = 1, GetMerchantNumItems() or 0 do
-		local id, price, stack = merchantItem(i)
+		local id, price, stack, left = merchantItem(i)
+		if not id then all = false
+		elseif type(left) == "number" and not secret(left) and left >= 0 then
+			local before = tonumber((";" .. was .. ","):match("[;,]" .. id .. "=(%d+),")) or 0
+			list[#list + 1] = id .. "=" .. math.max(left, before)
+		else list[#list + 1] = tostring(id) end
 		local extra = GetMerchantItemCostInfo and GetMerchantItemCostInfo(i)
 		if id and type(price) == "number" and not secret(price) and price > 0 and not (type(extra) == "number" and extra > 0) then
 			seen[id] = string.format("%d:%d:%d:%d", price, (type(stack) == "number" and stack > 0) and stack or 1, t, npc)
 		end
 	end
+	if npc > 0 and #list > 0 then
+		ns.db.vendorStock[npc] = string.format("%d:%d;%s", t, all and 1 or 0, table.concat(list, ","))
+	end
 end
-ns.NoteMerchantSeen = noteSeen   -- (tests)
 
 -- vendor flips this merchant sells but has none of right now (limited stock: one at a time, restocked on a timer)
 local soldOut = {}
+-- ...and those it asks too much for now to resell: { item, price }
+local dear = {}
+local FLIP_PROFIT, FLIP_MARGIN = 100, 0.25   -- (the companion lists them from 50% over the price it knew: opportunities.vendor_flips)
+
+-- what today's crafts need from a vendor, the Gold page's "Buy from a trade supplies vendor": as it was when the merchant
+-- opened, less what's come in since. (2026-12-23, the panel check: ten Simple Wood on the Gold page, and nothing said at the
+-- vendor who has them. Worked out once a visit: the plan is too much for each sale's bag update)
+local planWants = {}
+local function count(item) return (C_Item and C_Item.GetItemCount and C_Item.GetItemCount(item, true, false, true, true)) or 0 end
+local function planNeeds()
+	planWants = {}
+	local ok, plan = pcall(function() return ns.BuildPlan(GetMoney(), ns.PlayerName()) end)
+	for _, b in ipairs(ok and plan and plan.buy or {}) do
+		if b.vendor and (b.qty or 0) > 0 then planWants[b.item] = { qty = b.qty, had = count(b.item) } end
+	end
+end
 
 local function build()
-	tasks, soldOut = {}, {}
+	tasks, soldOut, dear = {}, {}, {}
 	if not merchantOpen then return end
 	-- sell: one task per bag slot, biggest value first
-	local sells = {}
+	local sells, taken = {}, {}
+	planHere = nil
 	for bag = 0, 4 do
 		for slot = 1, (C_Container.GetContainerNumSlots(bag) or 0) do
 			local info = C_Container.GetContainerItemInfo(bag, slot)
-			local why = info and not skipped[info.itemID] and ns.VendorReason(info)
+			local why = info and not skipped[info.itemID] and ns.VendorReason(info, taken)
 			if why then
 				local n = info.stackCount or 1
+				taken[info.itemID] = (taken[info.itemID] or 0) + n
 				sells[#sells + 1] = { kind = "sell", bag = bag, slot = slot, item = info.itemID, qty = n,
-					value = n * ns.VendorPrice(info.itemID), why = why }
+					value = n * (ns.VendorPrice(info.itemID) or 0), why = why }
 			end
 		end
 	end
 	table.sort(sells, function(a, b) return a.value > b.value end)
 	-- buy first: mats your crafting still needs that this merchant sells (Weak Flux for Blacksmithing), as many as needed
 	local needs = ns.CraftVendorNeeds and ns.CraftVendorNeeds(ns.PlayerName()) or {}
+	for id, w in pairs(planWants) do
+		local left = w.qty - math.max(0, count(id) - w.had)
+		if left > 0 then
+			needs[id] = { qty = left + (needs[id] and needs[id].qty or 0), prof = needs[id] and needs[id].prof or "today's crafts" }
+		end
+	end
 	if GetMerchantNumItems then
 		for i = 1, GetMerchantNumItems() or 0 do
 			local id, price, stack, available = merchantItem(i)
@@ -123,6 +189,8 @@ local function build()
 				local max = (stack == 1 and GetMerchantItemMaxStack and GetMerchantItemMaxStack(i)) or 1
 				local units = stack == 1 and math.min(need.qty, math.max(max or 1, 1)) or 1
 				if available and available > 0 then units = math.min(units, available) end
+				-- (as many as you can pay for: with 50c for twenty threads it offered none. 2026-12-23, the panel check)
+				if stack == 1 then units = math.max(1, math.min(units, math.floor(GetMoney() / price))) end
 				local cost = price * (stack == 1 and units or 1)
 				if cost <= GetMoney() then
 					tasks[#tasks + 1] = { kind = "mats", index = i, item = id, price = price, qty = stack == 1 and units or stack,
@@ -133,7 +201,7 @@ local function build()
 	end
 	-- buy: this merchant's items that are vendor flips
 	local flips = {}
-	for _, v in ipairs(ns.data and ns.data.plan and ns.data.plan.vendorFlips or {}) do flips[v.item] = v end
+	for _, v in ipairs(ns.VendorFlipList()) do flips[v.item] = v end
 	local listed = {}
 	if GetMerchantNumItems then
 		for i = 1, GetMerchantNumItems() or 0 do
@@ -143,16 +211,23 @@ local function build()
 			if v and available == 0 then
 				soldOut[#soldOut + 1] = id
 			elseif v and not skipped[id] then
-				if price and not secret(price) and price > 0 and price <= GetMoney() then
-					tasks[#tasks + 1] = { kind = "buy", index = i, item = id, price = price, qty = qty or 1, sell = v.sell,
-						profit = v.profit, available = available }
+				if price and not secret(price) and price > 0 then
+					-- (by the price it asks now: the companion's profit is from the one it knew. 2026-12-23, the panel check)
+					local n = math.max(qty or 1, 1)
+					local profit = v.buy and (v.profit + v.buy) * n - price or v.profit
+					if profit < math.max(FLIP_PROFIT, FLIP_MARGIN * price) then
+						dear[#dear + 1] = { item = id, price = price }
+					elseif price <= GetMoney() then
+						tasks[#tasks + 1] = { kind = "buy", index = i, item = id, price = price, qty = qty or 1, sell = v.sell,
+							profit = math.floor(profit), available = available }
+					end
 				end
 			end
 		end
 	end
 	-- a limited-stock item that's sold out isn't in the merchant's list at all: this is its vendor, but it's not there
 	local here = npcID()
-	for _, v in ipairs(ns.data and ns.data.plan and ns.data.plan.vendorFlips or {}) do
+	for _, v in ipairs(ns.VendorFlipList()) do
 		if here and not listed[v.item] then
 			for _, w in ipairs(v.where or {}) do
 				if w.npc == here then soldOut[#soldOut + 1] = v.item; break end
@@ -160,6 +235,12 @@ local function build()
 		end
 	end
 	for _, t in ipairs(sells) do tasks[#tasks + 1] = t end
+	if #soldOut > 0 and ns.db then   -- (the Gold page leaves it a while: ns.VendorFlipWaits)
+		local now, out = time(), {}
+		for id, t in pairs(ns.db.vendorOut or {}) do if now - t < 86400 then out[id] = t end end
+		for _, id in ipairs(soldOut) do out[id] = now end
+		ns.db.vendorOut = out
+	end
 end
 
 local function label(t)
@@ -192,7 +273,6 @@ local function settleBuys()
 		end
 	end
 end
-ns.SettleVendorBuys = settleBuys
 ns.ExpectVendorBuy = expectBuy   -- Accounting.lua: buys made in the default merchant window
 
 function ns.VendorClick()
@@ -259,7 +339,7 @@ local function listText()
 	if keep then out[#out + 1] = GREY .. "Keep for the AH: " .. keep .. "|r"
 	elseif #out == 0 then out[1] = GREY .. "Nothing here: keep the rest for the AH." .. "|r" end
 	if sellTotal > 0 then
-		table.insert(out, 1, string.format("%sWorth more at the vendor: %s|r", GREY, ns.Money(sellTotal)))
+		table.insert(out, 1, string.format("%sBetter sold here than posted: %s|r", GREY, ns.Money(sellTotal)))
 	end
 	return table.concat(out, "\n")
 end
@@ -269,13 +349,14 @@ local function rows()
 	local items, total = {}, 0
 	for _, t in ipairs(tasks) do if t.kind == "sell" then total = total + t.value end end
 	if total > 0 then
-		items[#items + 1] = { text = "Worth more at the vendor than on the AH: " .. ns.UI.Coin(total, true) .. ". Anything sold by mistake is in the vendor's Buyback tab." }
+		items[#items + 1] = { text = "Not worth posting on the AH: a vendor pays " .. ns.UI.Coin(total, true) .. " for these. Anything sold by mistake is in the vendor's Buyback tab." }
 	end
 	for i, t in ipairs(tasks) do
 		if i > 30 then break end
 		if t.kind == "mats" then
 			items[#items + 1] = { item = t.item, title = string.format("Buy %s x%d", name(t.item), t.qty),
-				sub = t.need > t.qty and string.format("For your %s: %d needed, a stack per click", t.prof, t.need)
+				sub = t.need > t.qty and string.format("For %s: %d needed, up to a stack per click", t.prof == "today's crafts" and t.prof or "your " .. t.prof, t.need)
+					or t.prof == "today's crafts" and "For today's crafts on the Gold page"
 					or string.format("For your %s (Details > Professions > Crafting)", t.prof),
 				value = ns.UI.Coin(t.cost, true), pill = "crafting", pillStyle = "info", selected = i == 1, showItem = true }
 		elseif t.kind == "buy" then
@@ -289,6 +370,10 @@ local function rows()
 	for _, id in ipairs(soldOut) do
 		items[#items + 1] = { item = id, title = name(id) .. " is sold out", sub = "One in stock at a time; it restocks over time. Check again when you pass.",
 			pill = "sold out", pillStyle = "mute", dim = true, showItem = true }
+	end
+	for _, x in ipairs(dear) do
+		items[#items + 1] = { item = x.item, title = name(x.item), sub = "This vendor asks too much for it now to resell it at a profit.",
+			value = ns.UI.Coin(x.price, true), pill = "leave it", pillStyle = "mute", dim = true, showItem = true }
 	end
 	-- what to keep for the auction house (Bags.lua): not sold here, worth more there
 	local keep = ns.BagsForAHText and ns.BagsForAHText(3)
@@ -322,6 +407,7 @@ local function Build()
 	skip:SetPoint("TOPLEFT", action, "BOTTOMLEFT", -4, -4)
 
 	local scroll, child = UI.ScrollArea(panel)
+	panel.scroll = scroll
 	scroll:SetPoint("TOPLEFT", skip, "BOTTOMLEFT", 4, -6)
 	scroll:SetPoint("BOTTOMRIGHT", -1, 6)
 	panel.child, panel.rows = child, UI.List(child)
@@ -339,12 +425,13 @@ function ns.RefreshVendor()
 	panel.action:SetText(panel.actionText)
 	panel.action:SetUsable(t ~= nil and merchantOpen)
 	panel.list:SetText(listText())
-	panel.child:SetWidth(358)
+	panel.scroll:FitChild(349)
 	panel.rows:Set(rows())
 end
 
 local function show()
 	skipped = {}
+	planNeeds()
 	build()
 	if #tasks == 0 then   -- nothing to sell or buy here: no panel in the way (2026-11-15 review)
 		if panel then panel:Hide() end

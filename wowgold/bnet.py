@@ -173,6 +173,35 @@ def variant_stats(full: list[tuple]) -> dict[tuple[int, str], dict]:
     return item_stats(rows)
 
 
+# An empty or cut-short answer is no snapshot: everything missing from it would count as sold. Short: empty where the
+# last one had listings, or under SHORT_SHARE of SHORT_MIN or more. A market can really empty out, so SHORT_CONFIRM
+# answers in a row (each with a new Last-Modified) of about the same size are taken as true.
+SHORT_SHARE = 0.5
+SHORT_MIN = 20          # under this many listings before, only an empty answer is doubted
+SHORT_CONFIRM = 3
+SHORT_AGREE = 0.25      # "about the same size": within this share, or 5 listings
+
+
+def doubt(con: sqlite3.Connection, house_id: int, kind: str, last_mod: int, n: int) -> tuple[str | None, bool]:
+    """(why this answer of n auctions isn't taken, or None; True when it is taken only because others agreed)"""
+    before = con.execute("SELECT COUNT(*) FROM ah_last_listings WHERE house_id=? AND kind=?", (house_id, kind)).fetchone()[0]
+    row = con.execute("SELECT last_modified, n_auctions, streak FROM ah_short_answers WHERE house_id=? AND kind=?",
+                      (house_id, kind)).fetchone()
+    con.execute("DELETE FROM ah_short_answers WHERE house_id=? AND kind=?", (house_id, kind))
+    if not (before and (n == 0 or (before >= SHORT_MIN and n < before * SHORT_SHARE))):
+        return None, False
+    if row and row[0] == last_mod:
+        streak = row[2]
+    elif row and abs(n - row[1]) <= max(SHORT_AGREE * max(n, row[1]), 5):
+        streak = row[2] + 1
+    else:
+        streak = 1
+    if streak >= SHORT_CONFIRM:
+        return None, True
+    con.execute("INSERT INTO ah_short_answers VALUES (?,?,?,?,?)", (house_id, kind, last_mod, n, streak))
+    return f"skipped: {n} auctions where there were {before} (the last listings kept)", False
+
+
 def snapshot_house(con: sqlite3.Connection, client: Client, run_id: int, raw_dir: Path,
                    house_id: int = 114, ruleset: int = 2, namespace: str = "dynamic-forever-us") -> dict:
     result = {}
@@ -187,27 +216,37 @@ def snapshot_house(con: sqlite3.Connection, client: Client, run_id: int, raw_dir
                        (house_id, kind, last_mod)).fetchone():
             result[kind] = "unchanged"
             continue
-        auctions = json.loads(body).get("auctions") or []
-        raw_dir.mkdir(parents=True, exist_ok=True)
-        raw_path = raw_dir / f"house{house_id}_{kind}_{last_mod}.json.gz"
-        raw_path.write_bytes(gzip.compress(body))
-        full = realmsales.parse_auctions(kind, auctions)      # + the variant (bonus lists), for the realm sales
+        try:
+            auctions = json.loads(body).get("auctions") or []
+            full = realmsales.parse_auctions(kind, auctions)      # + the variant (bonus lists), for the realm sales
+        except (ValueError, KeyError, TypeError, AttributeError):   # (cut off on the way)
+            result[kind] = "skipped: the answer couldn't be read (the last listings kept)"
+            continue
         # an auction listed twice in one snapshot (the API did it on 2026-11-22 and 11-25: the listings' unique key
         # failed and the whole hourly run with it): the first kept
         seen = set()
         full = [r for r in full if not (r[0] in seen or seen.add(r[0]))]
+        skipped, confirmed = doubt(con, house_id, kind, last_mod, len(full))
+        if skipped:   # (no raw dump either: realmsales.backfill would read it as a snapshot)
+            result[kind] = skipped
+            continue
+        raw_dir.mkdir(parents=True, exist_ok=True)
+        raw_path = raw_dir / f"house{house_id}_{kind}_{last_mod}.json.gz"
+        raw_path.write_bytes(gzip.compress(body))
         listings = [r[:5] for r in full]
         stats = item_stats(listings)
         prev = {aid: (iid, q, u, tl) for aid, iid, q, u, tl in con.execute(
             "SELECT auction_id, item_id, quantity, unit_price, time_left FROM ah_last_listings WHERE house_id=? AND kind=?",
             (house_id, kind))}
+        if confirmed:   # (hours went unrecorded: what vanished in them wasn't seen to sell)
+            prev = {}
         gone = vanished(prev, {aid: q for aid, _i, q, _u, _t in listings}) if prev else {}
         prev_ts = con.execute("SELECT MAX(last_modified) FROM ah_snapshots WHERE house_id=? AND kind=?", (house_id, kind)).fetchone()[0]
         cur = con.execute("INSERT INTO ah_snapshots(house_id, kind, last_modified, fetched_at, n_auctions, raw_path, run_id) "
                           "VALUES (?,?,?,?,?,?,?)", (house_id, kind, last_mod, int(time.time()), len(auctions), str(raw_path), run_id))
         sid = cur.lastrowid
         # sold / cancelled / ran out per item (wowgold.realmsales), against the listings kept from the last snapshot
-        realmsales.snapshot_step(con, house_id, kind, sid, prev_ts, last_mod, full)
+        realmsales.snapshot_step(con, house_id, kind, sid, None if confirmed else prev_ts, last_mod, full)
         rows = []
         for iid in set(stats) | set(gone):
             s = stats.get(iid, {"n_auctions": 0, "quantity": 0, "min_unit": None, "p10_unit": None, "median_unit": None, "market_unit": None})
@@ -302,7 +341,8 @@ def prune_api_data(con: sqlite3.Connection, now: int | None = None, ttl_days: in
         con.execute(f"DELETE FROM ah_variant_stats WHERE snapshot_id IN ({q})", chunk)    # each version's (variant_stats)
         con.execute(f"DELETE FROM ah_fate_snapshots WHERE snapshot_id IN ({q})", chunk)
         con.execute(f"DELETE FROM ah_snapshots WHERE snapshot_id IN ({q})", chunk)
-    items = con.execute("DELETE FROM items WHERE status=200 AND fetched_at < ?", (cutoff,)).rowcount
+    # (0: from the files the companion ships, wowgold.itemfacts, not from the API)
+    items = con.execute("DELETE FROM items WHERE status=200 AND fetched_at > 0 AND fetched_at < ?", (cutoff,)).rowcount
     # the last listings of a house no longer fetched (its newest snapshot is gone): kept forever otherwise
     listings = con.execute("DELETE FROM ah_last_listings WHERE house_id NOT IN (SELECT DISTINCT house_id FROM ah_snapshots)").rowcount
     con.execute("DELETE FROM ah_last_bounds WHERE house_id NOT IN (SELECT DISTINCT house_id FROM ah_snapshots)")

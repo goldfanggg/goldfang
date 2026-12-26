@@ -15,7 +15,6 @@ from pathlib import Path
 import pandas as pd
 
 from . import analytics as A
-from . import groups as G
 from .paths import discover, project_root
 
 CSS = """
@@ -70,6 +69,8 @@ def _table(df: pd.DataFrame, money_cols=(), pct_cols=(), limit=12) -> str:
                 cells.append(f'<td class="{cls}">{A.money(v)}</td>')
             elif c in pct_cols:
                 cells.append(f'<td class="n">{"—" if pd.isna(v) else f"{v:+.0%}"}</td>')
+            elif isinstance(v, float) and c == "required_skill":   # (a skill level: 195, not 195.0)
+                cells.append(f'<td class="n">{"—" if pd.isna(v) else int(v)}</td>')
             elif isinstance(v, float):
                 cells.append(f'<td class="n">{"—" if pd.isna(v) else f"{v:,.1f}"}</td>')
             else:
@@ -78,10 +79,10 @@ def _table(df: pd.DataFrame, money_cols=(), pct_cols=(), limit=12) -> str:
     return f'<div class="wrap"><table><thead><tr>{head}</tr></thead><tbody>{"".join(rows)}</tbody></table></div>'
 
 
-def _bars(days: pd.DataFrame, value_col: str, label: str) -> str:
+def _bars(days: pd.DataFrame, value_col: str, label: str, none: str = "No daily sales yet.") -> str:
     """Single-series daily bar chart as inline SVG with native <title> tooltips."""
     if days.empty:
-        return '<p class="note">No daily sales yet.</p>'
+        return f'<p class="note">{none}</p>'
     w, h, pad_l, pad_b = 640, 180, 56, 22
     vmax = max(float(days[value_col].max()), 1.0)
     n = len(days)
@@ -110,14 +111,17 @@ def build(con: sqlite3.Connection, addons: str, chars: dict, week_start: dt.date
     gold_now = gh.sort_values("ts").groupby("character").tail(1)["copper"].sum() if not gh.empty else 0
     change = None
     if not gh.empty:
-        last = gh.sort_values("ts").groupby("character").tail(1).set_index("character")["copper"]
+        last = gh[gh["ts"] < t1].sort_values("ts").groupby("character").tail(1).set_index("character")["copper"]
         prior = gh[gh["ts"] < t0].sort_values("ts").groupby("character").tail(1).set_index("character")["copper"]
         if not prior.empty:   # only characters with a reading before the week started
             change = int((last.reindex(prior.index) - prior).sum())
     inv = A.inventory_value(con)
     inv_val = inv["value"].sum() if not inv.empty else 0
 
-    pr = A.realized_profit(con, addons, set())
+    # what your characters can craft, for the mats' cost (2026-12-22: none was given, so a craft's whole price read as profit)
+    cm = A.crafting_margins(con, addons, chars)
+    crafted = set(cm.loc[cm["mine"], "item_id"].dropna().astype(int)) if not cm.empty else set()
+    pr = A.realized_profit(con, addons, crafted)
     wk = pr[(pr["time"] >= t0) & (pr["time"] < t1)] if not pr.empty else pr
     daily = pd.DataFrame()
     if not wk.empty:
@@ -131,13 +135,13 @@ def build(con: sqlite3.Connection, addons: str, chars: dict, week_start: dt.date
         daily = atr.rename(columns={"net": "revenue_net"})
         source_note = "your auction addon's sales history (no other sales recorded this week yet)"
 
-    cm = A.crafting_margins(con, addons, chars)
     hist = A.crafting_margin_history(con, addons)
     newly = A.newly_profitable(hist)
     tr = A.trends(con)
     held = set(inv["item_id"]) if not inv.empty else set()
     item_groups = A.tsm_item_groups(_latest(con, "TradeSkillMaster.lua"))
     ga = A.group_audit(con, item_groups, depth=3)
+    fed = A.FEED_USED   # (as the page's first line says; what's worked out below may set it again)
 
     tiles = [("Gold (all characters)", A.money(gold_now)),
              ("Change this week*", A.money(change) if change is not None else "—"),
@@ -151,7 +155,8 @@ def build(con: sqlite3.Connection, addons: str, chars: dict, week_start: dt.date
     s.append('<div class="tiles">' + "".join(f'<div class="tile"><div class="k">{k}</div><div class="v">{v}</div></div>' for k, v in tiles) + "</div>")
 
     s.append('<p class="note">*Change counts only characters with a gold reading from before this week.</p>')
-    s.append("<h2>Daily net sales</h2>" + _bars(daily, "revenue_net", "Daily net sales") + f'<p class="note">Source: {source_note}. Net of the 5% AH cut.</p>')
+    s.append("<h2>Daily net sales</h2>" + _bars(daily, "revenue_net", "Daily net sales",
+             f"No auction sales since the week began on {week_start:%A, %B} {week_start.day}.") + f'<p class="note">Source: {source_note}. Net of the 5% AH cut.</p>')
     # the week in review (wowgold.review): where the gold came from, and whether resale pays yet
     try:
         from . import review as RV
@@ -170,13 +175,15 @@ def build(con: sqlite3.Connection, addons: str, chars: dict, week_start: dt.date
         s.append('<h2>Where the gold came from</h2><p class="note">Not worked out this week. It comes back after the next '
                  'update.</p>')
     if not wk.empty:
-        by = wk.groupby("name", dropna=False).agg(units=("quantity", "sum"), revenue=("revenue_net", "sum"),
-                                                   profit=("profit", "sum")).reset_index().sort_values("profit", ascending=False)
+        # (less the deposits lost to auctions that ran out or were canceled this week; 2026-12-22, the product review)
+        gone = wk["item_id"].map(A.deposits_gone(con, addons, t0, t1)).where(~wk["item_id"].duplicated()).fillna(0)
+        by = wk.assign(profit=wk["profit"] - gone).groupby("name", dropna=False).agg(
+            units=("quantity", "sum"), revenue=("revenue_net", "sum"), profit=("profit", "sum")).reset_index().sort_values("profit", ascending=False)
         s.append("<h2>Best sellers</h2>" + _table(by, money_cols=("revenue", "profit")))
-        if detail is not None:
-            detail["sellers"] = [{"name": str(r["name"]), "gold": int(r["revenue"]), "units": int(r["units"])}
-                                 for _, r in by.sort_values("revenue", ascending=False).head(4).iterrows()
-                                 if r["revenue"] > 0 and isinstance(r["name"], str)]
+    if detail is not None and not pr.empty:   # (the last 7 days, as its sources: this week's were none each Monday, 2026-12-22)
+        by = pr[pr["time"] >= time.time() - 7 * 86400].groupby("name").agg(units=("quantity", "sum"), revenue=("revenue_net", "sum"))
+        detail["sellers"] = [{"name": str(n), "gold": int(r["revenue"]), "units": int(r["units"])}
+                             for n, r in by.sort_values("revenue", ascending=False).head(4).iterrows() if r["revenue"] > 0]
 
     mine = cm[cm["mine"] & ~cm["thin_market"]].sort_values("profit", ascending=False) if not cm.empty else cm
     s.append("<h2>Your most profitable crafts right now</h2>" + _table(
@@ -196,8 +203,9 @@ def build(con: sqlite3.Connection, addons: str, chars: dict, week_start: dt.date
                                                                    money_cols=("price_now",), pct_cols=("chg_1d", "chg_3d", "daily_trend")))
         sp = tr[tr["demand_spike"]].sort_values("demand_ratio", ascending=False)
         s.append("<h2>Demand spikes</h2>" + _table(sp[["name", "item_subclass", "est_sold_today", "est_sold_baseline", "demand_ratio"]]))
-    else:
-        s.append('<h2>Price trends</h2><p class="note">Need at least 2 days of hourly AH snapshots.</p>')
+    else:   # (with the price feed there are none of your own, ever: the game shows the feed's; 2026-12-22, the review)
+        s.append('<h2>Price trends</h2><p class="note">' + ("What's rising and falling is on Goldfang's Market page in game." if fed
+                 else "Need at least 2 days of hourly AH snapshots.") + "</p>")
 
     if not ga.empty:
         s.append("<h2>Groups: earning and opportunities</h2>" + _table(
@@ -220,7 +228,8 @@ def _place(con) -> str:
         rows = []
     one = lambda i: {x[i] for x in rows if x[i]}
     bits = ["WoW Forever"]
-    for i, fmt in ((0, str.upper), (1, str), (2, str)):
+    side = lambda f: {"H": "Horde", "A": "Alliance"}.get(f, str(f))   # noqa: E731
+    for i, fmt in ((0, str.upper), (1, str), (2, side)):
         vals = one(i)
         if len(vals) == 1:
             bits.append(fmt(vals.pop()))
@@ -250,6 +259,9 @@ def _latest(con, name):
     return Path(r[0]) if r and Path(r[0]).exists() else None
 
 
+LATE_DAYS = 3   # (its last 7 days are counted from now: any later and they'd be the new week's)
+
+
 def write_weekly(root: Path, cfg: dict, day: dt.date | None = None, con: sqlite3.Connection | None = None,
                  once_a_day: bool = False) -> Path:
     """once_a_day (the pipeline's, 2026-12-08): not written again the day it was last written (each hourly run worked
@@ -264,8 +276,16 @@ def write_weekly(root: Path, cfg: dict, day: dt.date | None = None, con: sqlite3
     if con is None:
         con = sqlite3.connect(root / cfg["db_path"])
     addons = str(discover(cfg["install_dir"], cfg["account"]).addons)
-    chars = G.characters(con)
+    from .addon import known_characters
+    chars = known_characters(con, addons)
     out.parent.mkdir(parents=True, exist_ok=True)
+    # last week's page, once more with its last day in it (2026-12-22: the page was written by Sunday's first update and
+    # never again, so Sunday's play wasn't in it): on the new week's first update, while that's close enough behind
+    prev = week_start - dt.timedelta(days=7)
+    old, began = root / "reports" / f"weekly-{prev.isocalendar().year}-W{prev.isocalendar().week:02d}.html", dt.datetime.combine(week_start, dt.time()).timestamp()
+    if once_a_day and old.is_file() and old.stat().st_mtime < began and time.time() - began < LATE_DAYS * 86400:
+        with A.run_cache():
+            old.write_text(build(con, addons, chars, prev), encoding="utf-8")
     detail: dict = {}
     with A.run_cache():
         out.write_text(build(con, addons, chars, week_start, detail), encoding="utf-8")

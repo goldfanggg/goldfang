@@ -52,7 +52,9 @@ ALT_PLAY = 4
 # then the new route from where it reaches that level, played as alternatives (alt_H_m50, solo_H_m50) by every race of
 # the side. The Horde solo route's rebuild was behind the kept one at every band to 50 and 6.6 h ahead at 50-60, where
 # the kept one runs out of quests and grinds: the kept route's start and the new route's end. At each of these levels
-SPLICE_LEVELS = (40, 45, 50, 55)
+# (20: 2026-12-23, the first routes planned on Forever's own quest facts. The new solo routes were 12 to 25 h quicker to
+# 60 and left out, a race reaching 25 later; the kept start to 20 with them, no race later and 12 to 28 h quicker)
+SPLICE_LEVELS = (20, 25, 30, 35, 40, 45, 50, 55)   # (25 to 35: 2026-12-24, from 20 it was 17 h quicker and later to 25)
 SPLICE_AHEAD = 30   # hand-ins: a cut is where the median level of the next this many reaches the level
 # the solo route (Group quests off: "H.solo") judged on its own, by its own play (Group quests off), and its planner's
 # other ways played too (ALT_PLAY of them, "solo_H_0"...): it's kept or taken whatever the levelling route's verdict, and
@@ -158,10 +160,12 @@ AT25_GAIN = 5.0
 
 def not_slower(old: dict, new: dict) -> bool:
     """new no later than old to 60 and to 25 (a race old didn't take to 60 doesn't hold new back; 25 up to AT25_LEEWAY
-    later when 60 is AT25_GAIN or more sooner)"""
+    later when 60 is AT25_GAIN or more sooner). A new play that ran and gave no hours (it crashed) never passes"""
+    if new and new.get("hours") is None:
+        return False
     if not old.get("reached"):
         return True
-    if not new.get("reached") or new.get("hours") is None or old.get("hours") is None:
+    if not new.get("reached") or old.get("hours") is None:
         return False
     if new["hours"] > old["hours"]:
         return False
@@ -446,13 +450,13 @@ def judge(db: dict, render=None) -> dict:
             pairs.append((alt_name, fac, old[fac], new[fac]))
         if SOLO_APART and solo_of(old, fac) and solo_of(old, fac) != solo_of(new, fac):
             pairs.append((solo_alt_name, fac + ".solo", solo_of(old, fac), solo_of(new, fac)))
-        for namer, key, o_s, n_s in pairs:
+        for namer, sect, o_s, n_s in pairs:   # (sect, not key: key names the route file)
             seen = set()
             for lv in SPLICE_LEVELS:
                 s = splice(o_s, n_s, qs, lv)
                 if s and s not in seen:
                     seen.add(s)
-                    alts[namer(fac, f"m{lv}")] = dict(new, **{key: s})
+                    alts[namer(fac, f"m{lv}")] = dict(new, **{sect: s})
                     alt_info[namer(fac, f"m{lv}")] = {"h": None, "pick": None, "trim": None, "tail": None, "splice": lv}
     if new == old and not alts:
         verdict["result"] = "same route"
@@ -488,11 +492,8 @@ def judge(db: dict, render=None) -> dict:
                 w = alt_info[v]
                 verdict["result"] += (f"; {fac}: another of the planner's ways (selection {w['pick']}, trim {w['trim']}, "
                                       f"{'with' if w['tail'] else 'without'} the tail; {w['h']:.1f} h by its measure)")
-    for f in folder.glob("route_*.json"):   # (one kept: the newest, as _cached_steps does)
-        f.unlink()
     from . import journey as JY
-    (folder / f"route_{key}.json").write_text(json.dumps({"steps": chosen, "mins": mins, "guard": verdict,
-                                                          "jv": JY.VERSION}), encoding="utf-8")
+    QD.write_route(folder, key, {"steps": chosen, "mins": mins, "guard": verdict, "jv": JY.VERSION})
     return verdict
 
 
