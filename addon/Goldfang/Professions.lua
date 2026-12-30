@@ -198,7 +198,8 @@ end
 -- what a trainer asks for a rank, from your plans (the climb's training, or the advice to train it); nil: not known
 function ns.RankFee(prof, cap)
 	local plan, me = ns.data and ns.data.plan, ns.PlayerName and ns.PlayerName() or "?"
-	local pl = plan and plan.profPlans and plan.profPlans[me] and plan.profPlans[me][prof]
+	local pl = ns.ProfPlans and ns.ProfPlans(me)
+	pl = pl and pl[prof]
 	for _, t in ipairs(type(pl) == "table" and pl.training or {}) do if t.cap == cap and not t.how and t.fee then return t.fee end end
 	local a = plan and plan.advice and plan.advice[me]
 	for _, o in ipairs(a and a.options or {}) do if o.key == "train:" .. me .. ":" .. prof then return o.capital end end
@@ -468,13 +469,8 @@ function ns.ProfessionItems()
 				items[#items + 1] = { title = GREY .. string.format("From %d: %s|r", f.next.at, where), sub = "better fish, worth more", tip = also }
 			end
 		else
-			items[#items + 1] = { title = GREY .. "Your climb|r", sub = (ns.data and ns.data.plan)
-				and "the next steps at your prices and what you have" or "the Goldfang companion plans the cheapest path at your prices",
+			items[#items + 1] = { title = GREY .. "Your climb|r", sub = "the next steps, at your prices and with what you have",
 				click = "Click: this profession's page.", onClick = function() ns.ShowProfession(pname) end }
-			-- (and where to get it, by clicking: 2026-12-15, the addon-only review)
-			if not (ns.data and ns.data.plan) and ns.CompanionRow and ns.CompanionPromptOn and ns.CompanionPromptOn() then
-				items[#items + 1] = ns.CompanionRow()
-			end
 		end
 	end
 	return items

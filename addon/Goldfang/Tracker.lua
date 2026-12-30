@@ -22,6 +22,7 @@ local function hex(k) return "|cff" .. PAL[k][1] end
 local GREY, WHITE, GREEN, YELLOW, RED = hex("muted"), hex("text"), hex("done"), hex("now"), hex("warn")
 local AMBER = hex("where")   -- the step you're on: its who and how far
 local W, LINE, ICON = 250, 13, 16
+local RAIL, RAIL_TOP = 28, 36   -- the tabs' strip at the box's left: how wide, and from where (under the corner mark)
 local ICON_BIG, PAD, ROW_GAP, BAR = 18, 7, 2, 3             -- the step you're on: its icon and inner padding; one-line rows' gap
 local CARD, EDGE = { PAL.card[2], PAL.card[3], PAL.card[4], 0.24 }, { PAL.edge[2], PAL.edge[3], PAL.edge[4], 0.55 }
 
@@ -274,22 +275,49 @@ local function Build()
 	mini:SetPoint("RIGHT", close, "LEFT", -2, 0)
 	tipOn(mini, "Fold the guide box", "Folds it to its title bar; click again to open it. To hide it, use the x.")
 	frame.mini = mini
-	-- the two tabs: the levelling guide, and the gold one (2026-12-14, the owner: "Maybe the tab should be gold focused?
-	-- the gold guide, and the leveling guide?"; "yes build the tabs"). Kept as you left it; in a fight, Leveling
+	-- the tabs, icons down the box's left side: the leveling guide, the gold one, and a profession's (2026-12-14, the
+	-- owner: "Maybe the tab should be gold focused? the gold guide, and the leveling guide?"; 2026-12-26: "tabs on the left
+	-- side for leveling/gold/profession (maybe icon based instead of full text)"). Kept as you left it; in a fight, Leveling
+	local rail = CreateFrame("Frame", nil, frame, "BackdropTemplate")
+	rail:SetWidth(RAIL)
+	rail:SetPoint("TOPRIGHT", frame, "TOPLEFT", 1, -RAIL_TOP)
+	rail:EnableMouse(true)
+	UI.Flat(rail, { 0.05, 0.05, 0.06, 0.6 }, { 0.2, 0.2, 0.22, 0.6 })
+	frame.rail = rail
+	frame:SetClampRectInsets(-RAIL, 0, 13, 0)   -- (the tabs stay on the screen with the box)
 	local function tab(key, label, text)
-		local b = UI.TextButton(bar, label, function()
+		local b = CreateFrame("Button", nil, rail)
+		b:SetSize(RAIL - 2, RAIL - 2)
+		b.icon = b:CreateTexture(nil, "ARTWORK")
+		b.icon:SetSize(RAIL - 8, RAIL - 8)
+		b.icon:SetPoint("CENTER", 1, 0)
+		b.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+		b.line = b:CreateTexture(nil, "OVERLAY")
+		b.line:SetColorTexture(UI.GOLD[1], UI.GOLD[2], UI.GOLD[3], 1)
+		b.line:SetWidth(2)
+		b.line:SetPoint("TOPLEFT")
+		b.line:SetPoint("BOTTOMLEFT")
+		function b:SetActive(on)
+			self.line:SetShown(on)
+			self.icon:SetAlpha(on and 1 or 0.45)
+			if self.icon.SetDesaturated then self.icon:SetDesaturated(not on) end
+		end
+		b:SetScript("OnClick", function()
 			ns.db.settings.boxTab = key
 			ns.RefreshTracker()
+			if ns.ProfPC and ns.ProfPC.open then pcall(ns.ProfCoachRefresh) end   -- (its panel, the same list: one or the other)
 		end)
 		tipOn(b, label, text)
 		return b
 	end
-	frame.tabLevel = tab("level", "Leveling", "The guide's next steps and your quests.")
+	frame.tabLevel = tab("level", "Leveling", "The guide's next steps and your quests. The arrow points to them.")
 	frame.tabGold = tab("gold", "Gold", "Your gold steps: your mount money, what to post or mail, flips, your crafting climb " ..
-		"and the best gold for your level. In a fight it's Leveling.")
-	frame.tabLevel:SetPoint("LEFT", bar, "LEFT", UI.MARK_W - 7, 0)   -- (where the title starts, past the corner mark)
+		"and the best gold for your level. In a fight it's Leveling. The arrow points to the first step with a place to go.")
+	setTexture(frame.tabLevel.icon, "Interface\\Icons\\INV_Misc_Map_01")
+	setTexture(frame.tabGold.icon, "Interface\\Icons\\INV_Misc_Coin_01")
+	frame.tabProf = tab("prof", "Professions", "One profession's steps, in order: what to buy, fetch, smelt and make. They stay here at the " ..
+		"bank, at the auction house and in any profession window. Pick which profession at the top. The arrow points to the first step with a place to go.")
 	frame.bar = bar
-	frame.tabGold:SetPoint("LEFT", frame.tabLevel, "RIGHT", 2, 0)
 	-- Details: the window with the rest, Today first (2026-12-03, two layers: this box stays on screen beside it)
 	local open = UI.TextButton(bar, "Details", function() if ns.ShowDetails then ns.ShowDetails("today") end end)
 	open:SetPoint("RIGHT", mini, "LEFT", -4, 0)
@@ -372,13 +400,24 @@ local function cell(b, i)
 	c.icon:SetPoint("LEFT")
 	c.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
 	c.count = c:CreateFontString(nil, "OVERLAY", "NumberFontNormalSmall")
-	c:SetScript("OnClick", function() b:GetScript("OnClick")(b, "LeftButton") end)   -- (the step's own click)
+	-- (the step's own click; the right button keeps an item it says to sell, or lets go of one you keep: ns.KeepItem)
+	c:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+	c:SetScript("OnClick", function(self, button)
+		if button ~= "RightButton" then return b:GetScript("OnClick")(b, "LeftButton") end
+		if not self.keep then return end
+		local on = self.keep == "keep"
+		if on then ns.Print("Keeping " .. ns.ItemName(self.item) .. ": Goldfang won't say to sell it. Details > Gold lists what you keep.") end
+		ns.KeepItem(self.item, on)
+	end)
 	c:SetScript("OnEnter", function(self)
 		ns.NextHover(true)
 		if not (GameTooltip and self.item) then return end
 		GameTooltip:SetOwner(self, "ANCHOR_LEFT")
 		if GameTooltip.SetItemByID then GameTooltip:SetItemByID(self.item) end
 		GameTooltip:AddLine(string.format("%s: %d", self.what, self.qty), 1, 0.82, 0, true)
+		if self.keep then
+			GameTooltip:AddLine(self.keep == "keep" and "Right-click: keep it, and never be told to sell it" or "Right-click: stop keeping it", 0.55, 0.54, 0.52, true)
+		end
 		GameTooltip:Show()
 	end)
 	c:SetScript("OnLeave", function() ns.NextHover(false); if GameTooltip then GameTooltip:Hide() end end)
@@ -427,7 +466,8 @@ end
 local placeBars
 local function placeItems(i, title, groups, note)
 	local b = blocks[i]
-	local asList = ns.db.settings.goldList == true
+	-- (what each craft should make is said beside it: as a list, whatever the setting. 2026-12-29, the owner: both)
+	local asList = ns.db.settings.goldList == true or groups[1] ~= nil and groups[1].items[1] ~= nil and groups[1].items[1].gain ~= nil
 	b.cells, b.labels, b.itemsOn = b.cells or {}, b.labels or {}, true
 	local top, n, nl = b.h + 3, 0, 0
 	if asList then top, n, nl = placeBars(b, title, groups, top) end
@@ -451,7 +491,7 @@ local function placeItems(i, title, groups, note)
 			n = n + 1
 			local c = cell(b, n)
 			shapeCell(c, false)
-			c.item, c.qty, c.what = x.item, x.qty or 1, g.label or title
+			c.item, c.qty, c.what, c.keep = x.item, x.qty or 1, g.label or title, g.sell and "keep" or x.kept and "kept" or nil
 			setTexture(c.icon, ns.UI.ItemIcon(x.item))
 			setText(c.count, c.qty > 1 and tostring(c.qty) or "")
 			c:ClearAllPoints()
@@ -509,10 +549,11 @@ placeBars = function(b, title, groups, top)
 			n = n + 1
 			local c = cell(b, n)
 			shapeCell(c, true)
-			c.item, c.qty, c.what = x.item, x.qty or 1, g.label or title
+			c.item, c.qty, c.what, c.keep = x.item, x.qty or 1, g.label or title, g.sell and "keep" or x.kept and "kept" or nil
 			setTexture(c.icon, ns.UI.ItemIcon(x.item))
 			setText(c.name, (ns.ItemName(x.item)))
-			setText(c.count, "x" .. c.qty)
+			setText(c.count, "x" .. c.qty .. ((x.gain or 0) >= 1 and "  +" .. ns.UI.PlainShort(x.gain) or ""))
+			c.name:SetPoint("RIGHT", (x.gain or 0) >= 1 and -96 or -34, 0)
 			c:ClearAllPoints()
 			c:SetPoint("TOPLEFT", 8, -top)
 			c:Show()
@@ -631,6 +672,9 @@ local function placeBlock(i, y, titleText, lines, opts)
 	b:Show()
 	return y + h + (card and 7 or opts.row and ROW_GAP or 6)
 end
+-- (for the profession tab, ProfBox.lua: the box's rows, a step's items under it and the bank step's button)
+ns.BoxParts = { block = placeBlock, items = placeItems, take = function(i, groups, way) placeTake(blocks[i], groups, way) end,
+	W = W, frame = function() return frame end }
 
 -- the goal row at the top of the compact layout: "Mount at 40" on the left, "level 6 · 12%" on the right, and a thin
 -- bar of how far along under them (without a goal from the companion: this level's XP). show false hides it.
@@ -663,7 +707,9 @@ function ns.NextHeader(show, goal, y)
 	if not show then h:Hide(); return y end
 	local level = UnitLevel and UnitLevel("player") or 1
 	local pct, name = (goal and goal.headPct) or ns.headGoalPct, goal and goal.name   -- (headPct: the mount's, no companion)
-	if pct then
+	if goal and goal.right then
+		h.right:SetText(GREY .. goal.right .. "|r")
+	elseif pct then
 		h.right:SetText(GREY .. string.format("level %d · %d%%", level, pct) .. "|r")
 	else
 		local xp, max = UnitXP and UnitXP("player") or 0, UnitXPMax and UnitXPMax("player") or 0
@@ -673,7 +719,7 @@ function ns.NextHeader(show, goal, y)
 	h.left:SetText(WHITE .. (name or string.format("Level %d", level)) .. "|r")
 	-- (the goal whole, before your level: "Epic mount at 60: 500g / 1..." beside "level 60 · 50%". 2026-12-24, the play
 	-- review's pictures)
-	if name and #ns.UI.Plain(name) > 28 then h.right:SetText(GREY .. pct .. "%|r") end
+	if name and not goal.right and #ns.UI.Plain(name) > 28 then h.right:SetText(GREY .. pct .. "%|r") end
 	h.pct = math.min(100, math.max(0, pct))
 	local tw = h.track:GetWidth()
 	local width = (type(tw) == "number" and tw > 0) and tw or (W - 16)
@@ -861,8 +907,9 @@ function ns.NextQuestion()
 	local gask = ns.GuideGroupAsk and ns.GuideGroupAsk()   -- a group or elite quest: asked once per quest
 	if gask then
 		return { title = gask.name .. ": a group quest. Do it?",
-			sub = string.format("%s, level %s.", gask.size and gask.size > 2 and ("Made for %d players"):format(gask.size)
-				or "Elite or group", tostring(gask.lvl or "?")),
+			sub = string.format("%s, level %s.%s%s", gask.size and gask.size > 2 and ("Made for %d players"):format(gask.size)
+				or "Elite or group", tostring(gask.lvl or "?"), gask.note and (" " .. gask.note) or "",
+				gask.inLog and " It's in your log: if you leave it out, you can abandon it." or ""),
 			answers = { { text = "Yes, with help", onClick = function() ns.GuideGroupChoice(true) end },
 				{ text = "No, leave it out", onClick = function() ns.GuideGroupChoice(false) end } } }
 	end
@@ -1182,6 +1229,14 @@ local function planRows(ctx, g)
 		ctx[#ctx + 1] = { text = WHITE .. "Staying in " .. zone .. "|r" .. GREY .. " · click to follow the route|r", icon = ICONS.map,
 			tip = { "Staying in " .. zone, "You kept the guide in this zone.", "Click: follow the route again." },
 			onClick = function() if ns.GuideFocus then ns.GuideFocus(nil) end end, plain = "Staying in " .. zone }
+	end
+	-- (all that's left here is over your level: GuideOrder.lua's leaveOffer)
+	local lv = not pinned and ns.GuideLeaveOffer and ns.GuideLeaveOffer()
+	if lv then
+		ctx[#ctx + 1] = { text = YELLOW .. "Do " .. lv.name .. " first|r" .. GREY .. " · what's left here is above your level|r", icon = ICONS.map,
+			tip = { "Do " .. lv.name .. " first", "Every quest left here is two or more levels above yours, and " .. lv.name ..
+				" has quests for your level.", "Click: the guide goes there now. You can go back to the route with a click." },
+			onClick = function() if ns.GuideFocus then ns.GuideFocus(lv.area) end end, plain = "Do " .. lv.name .. " first" }
 	end
 end
 
@@ -2092,14 +2147,25 @@ local function guideBox(me, guide, log, gold, model, head, steps)
 	if g.why then tip[#tip + 1] = "Why: " .. g.why end
 	-- what the quest needs that its objectives don't say (wowgold.questnotes, from the Classic server's own scripts;
 	-- 2026-12-01, the play session: Verog only comes when you kill Kolkar). Not on a hand-in: it's done by then
-	local note = g.st and g.st.k ~= "t" and g.st.q and ns.qdb and ns.qdb.notes and ns.qdb.notes[g.st.q] or nil
-	if note then tip[#tip + 1] = "Note: " .. note end
+	-- (each quest of a step that's several at once: the first one's note on the box, all of them here. 2026-12-26: the
+	-- Burning Gem's was the second quest's, under Sceptre of Light)
+	local note
+	local notes = g.st and g.st.k ~= "t" and ns.qdb and ns.qdb.notes
+	for _, q in ipairs(notes and (g.quests or { g.st.q }) or {}) do
+		if notes[q] then
+			note = note or notes[q]
+			tip[#tip + 1] = "Note: " .. notes[q]
+		end
+	end
 	if g.st and g.st.q and g.st.q > 0 then tip[#tip + 1] = "Click: the quest's details" end
 	tip[#tip + 1] = "Right-click (or Skip): skip this step. Details > Guide > Undo last skip brings it back"
 	local cardLines
 	n, y, cardLines = placeCard(n, y, g, byId, { tip = tip, onClick = questDetail(g.st and g.st.q),
 		onRightClick = function() if ns.GuideSkip then ns.GuideSkip() end end })
 	local card = blocks[n]
+	-- (its item is in your bank: the bank steps' button)
+	local held = g.where and g.where.take
+	if held and held.take == "bank" then placeTake(card, { { items = { { item = held.id, qty = held.n } } } }, "take") end
 	if card.body:IsShown() then frame.distBlock, frame.distStep = card, g else frame.distBlock = nil end
 	-- the context rows: the first ones there are, in CTX_ORDER, as many as the card leaves room for
 	local max = ns.QuestLogMax and ns.QuestLogMax() or 20
@@ -2282,19 +2348,25 @@ local function goldBox(me, log, gold, model, goldOnly, goal)
 		local title, sub = m.title, m.sub
 		if not title and ns.SplitStep then title, sub = ns.SplitStep(st.text) end
 		n = n + 1
-		local tip = m.groups and { title } or nil
+		local tip = (m.groups or m.key) and { title } or nil
+		local sells = false
 		for _, g in ipairs(m.groups or {}) do
+			sells = sells or g.sell
 			if g.label then tip[#tip + 1] = { head = g.label } end
-			for _, x in ipairs(g.items) do tip[#tip + 1] = { l = (ns.ItemName(x.item)), r = "x" .. (x.qty or 1) } end
+			for _, x in ipairs(g.items) do
+				tip[#tip + 1] = { l = (ns.ItemName(x.item)), r = "x" .. (x.qty or 1) .. ((x.gain or 0) >= 1 and "  +" .. ns.Money(x.gain) or "") }
+			end
 		end
 		if m.take then tip[#tip + 1] = { note = "At the bank, the Take out button here moves these to your bags." } end
 		if m.put then tip[#tip + 1] = { note = "At the bank, the Put in button here moves these to your bank." } end
+		if sells then tip[#tip + 1] = { note = "Right-click an item to keep it: Goldfang stops saying to sell it." } end
+		if m.key then tip[#tip + 1] = { note = "Right-click here: skip this step for 24 h." } end
 		y = placeBlock(n, y, string.format("%s%d.|r %s%s|r", YELLOW, st.n or i, WHITE, title or ""),
 			sub and not m.groups and { GREY .. ns.UI.Plain(sub) .. "|r" } or nil,
 			{ tip = tip, onClick = function()
 				if m.action and ns.StepClick then return ns.StepClick(m.action) end
 				openToday()
-			end })
+			end, onRightClick = m.key and function() ns.SkipStep(m.key); ns.PlanAgain() end or nil })
 		if m.groups then y = placeItems(n, title, m.groups, m.note) end
 		if (m.take or m.put) and m.groups then placeTake(blocks[n], m.groups, m.put and "put" or "take") end
 	end
@@ -2390,7 +2462,7 @@ local PLAN_SOON = 10
 -- but it was slow")
 local PLAN_SHOP = 2
 local function planSoon()
-	return (ns.db and ns.db.settings.boxTab == "gold" and IsResting and IsResting()) and PLAN_SHOP or PLAN_SOON
+	return (ns.db and (ns.db.settings.boxTab == "gold" or ns.db.settings.boxTab == "prof") and IsResting and IsResting()) and PLAN_SHOP or PLAN_SOON
 end
 local planWait = false
 -- the gold plan's key: worked out again when it moves (refresh below); what you hold, apart
@@ -2443,9 +2515,47 @@ do   -- (Key Bindings > AddOns > Goldfang: "show or hide the guide box", Goldfan
 	b:SetScript("OnClick", function() ns.ShowGuideBox() end)
 end
 
+-- a profession you craft with (the profession tab is there for it): looked at again when the skill book changes, or a
+-- minute on
+local profKnown, profAt, profFirst = nil, -1e9, nil
+local function hasProf()
+	local now = GetTime and GetTime() or 0
+	if profKnown == nil or now - profAt > 60 or now < profAt then
+		profKnown, profAt, profFirst = false, now, nil
+		for p in pairs(ns.LiveProfessions and ns.LiveProfessions() or {}) do
+			if ns.ProfessionKey and ns.ProfessionKey(p) and not (ns.GATHER_ONLY and ns.GATHER_ONLY[p]) then
+				profKnown = true
+				if p ~= "Cooking" and p ~= "First Aid" and (not profFirst or p < profFirst) then profFirst = p end
+			end
+		end
+	end
+	return profKnown
+end
+function ns.BoxProfsAgain() profKnown = nil end
+-- the profession the box is showing, or nil; and the box turned to one's (the profession window's panel, the Gold tab's row)
+function ns.BoxProf() return frame and frame:IsShown() and frame.profShown or nil end
+function ns.ShowProfTab(prof)
+	local s = ns.db.settings
+	s.boxTab, s.trackerCollapsed, s.questTracker = "prof", false, true
+	s.boxProf = s.boxProf or {}
+	s.boxProf[ns.CharKey()] = prof or s.boxProf[ns.CharKey()]
+	ns.BoxProfsAgain()
+	ns.RefreshTracker()
+	if ns.ProfPC and ns.ProfPC.open then pcall(ns.ProfCoachRefresh) end
+end
+
+local arrowTab, arrowSteps
 function ns.RefreshTracker()   -- (each NPC decoded once for the whole redraw: ns.QBatch)
-	if ns.QBatch then return ns.QBatch(refresh) end
-	return refresh()
+	if ns.QBatch then ns.QBatch(refresh) else refresh() end
+	-- (the arrow goes to the tab's step, ns.TabStep: pointed again only when the tab or its steps changed. Which bank or
+	-- vendor is nearest as you walk is the guide's own passes' to look at: at every redraw it was +18% in a camp)
+	local tab = ns.db and ns.db.settings.boxTab
+	local steps = tab == "gold" and ns.summaryModel or tab == "prof" and ns.profSteps or nil
+	if tab ~= "gold" and tab ~= "prof" then tab = nil end
+	if tab ~= arrowTab or steps ~= arrowSteps then
+		arrowTab, arrowSteps = tab, steps
+		if ns.PointArrow then ns.PointArrow() end
+	end
 end
 refresh = function()
 	if not ns.db then return end
@@ -2469,7 +2579,7 @@ refresh = function()
 		if due then
 			pcall(ns.SummaryText, me, GetMoney()); planKey, planHeld, planAt = key, held, now
 		elseif held ~= planHeld and not planWait and C_Timer and C_Timer.After
-				and (not (ns.GuideOn and ns.GuideOn()) or ns.db.settings.boxTab == "gold") then   -- (the Gold tab: its own)
+				and (not (ns.GuideOn and ns.GuideOn()) or ns.db.settings.boxTab == "gold" or ns.db.settings.boxTab == "prof") then   -- (the Gold tab: its own)
 			-- (what you hold moved meanwhile: the box drawn again when the plan's due, should nothing else draw it; the
 			-- gold box's only, the plan its steps: the guide's has it on the status line's hover, drawn again soon enough)
 			planWait = true
@@ -2502,16 +2612,34 @@ refresh = function()
 	local compact = #guide > 0
 	-- (the Gold tab: the gold box with the guide on; never in a fight)
 	local goldTab = compact and ns.db.settings.boxTab == "gold" and not quietNow
-	frame.tabLevel:SetShown(compact)
-	frame.tabGold:SetShown(compact)
-	frame.tabLevel:SetActive(compact and not goldTab)
-	frame.tabGold:SetActive(goldTab)
-	frame.head:ClearAllPoints()
-	if compact then   -- (up to the gear, cut short there: 2026-12-14, it ran over Details and the gear)
-		frame.head:SetPoint("LEFT", frame.tabGold, "RIGHT", 6, 0)
-		frame.head:SetPoint("RIGHT", frame.gear, "LEFT", -6, 0)
-		frame.head:SetWordWrap(false)
-	else   -- (and here: the gold box's title ran under the gear and Details too, 2026-12-15 on a bank character)
+	local crafts = hasProf()
+	local profTab = crafts and ns.db.settings.boxTab == "prof" and not quietNow
+	local folded = ns.db.settings.trackerCollapsed
+	-- (the tabs there are, one under the other; one alone isn't a choice. Laid out again only when they change)
+	local p = crafts and (ns.db.settings.boxProf and ns.db.settings.boxProf[ns.CharKey()] or profFirst) or nil
+	local key = (compact and 1 or 0) + (goldTab and 2 or 0) + (crafts and 4 or 0) + (profTab and 8 or 0) + (folded and 16 or 0)
+	if frame.railKey ~= key or frame.railProf ~= p then
+		frame.railKey, frame.railProf = key, p
+		local at = 1
+		for _, t in ipairs({ { frame.tabLevel, compact, compact and not goldTab and not profTab },
+				{ frame.tabGold, true, goldTab or (not compact and not profTab) }, { frame.tabProf, crafts, profTab } }) do
+			t[1]:SetShown(t[2])
+			t[1]:SetActive(t[3] == true)
+			if t[2] then
+				t[1]:SetPoint("TOPLEFT", 1, -at)
+				at = at + RAIL - 2
+			end
+		end
+		if crafts then   -- (its icon: the profession you follow, else your first)
+			setTexture(frame.tabProf.icon, p and ns.ProfIcon(p) or "Interface\\Icons\\Trade_BlackSmithing")
+		end
+		frame.rail:SetHeight(at + 1)
+		frame.rail:SetShown(not folded and (compact or crafts))
+	end
+	-- (up to the gear, cut short there: 2026-12-14, it ran over Details and the gear)
+	if not frame.headSet then
+		frame.headSet = true
+		frame.head:ClearAllPoints()
 		frame.head:SetPoint("LEFT", frame.bar, "LEFT", ns.UI.MARK_W - 3, 0)
 		frame.head:SetPoint("RIGHT", frame.gear, "LEFT", -6, 0)
 		frame.head:SetWordWrap(false)
@@ -2522,22 +2650,23 @@ refresh = function()
 	-- with the guide on, the list is folded (the steps say what's next): a click opens it, and it stays as you left it.
 	-- (2026-11-23: nextQuestsShown, a new key: the first version's nextQuestsOpen had it open for the owner)
 	ns.db.settings.nextQuestsOpen = nil
-	local folded = ns.db.settings.trackerCollapsed
 	-- (the guide's box has your goal on its status line's hover; folded, the title bar says it)
-	if compact then   -- (the tabs say which; the goal beside them folded, the Gold tab's at its top: no room by the tabs,
-		-- 2026-12-14, the owner: "it adds some mount text in the header when switching to gold", under the gear)
-		setText(frame.head, (head and folded) and (GREY .. head .. "|r") or "")
+	if compact or profTab then   -- (which one it is; your goal beside it folded, the Gold tab has it at its top)
+		setText(frame.head, (profTab and "Professions" or goldTab and "Gold" or "Leveling") .. ((head and folded) and ("  " .. GREY .. head .. "|r") or ""))
 	else
 		setText(frame.head, head and ("Guide  " .. GREY .. head .. "|r") or "Guide")
 	end
 	local miniLabel = folded and "+" or "-"
 	if frame.mini.gfLabel ~= miniLabel then frame.mini.gfLabel = miniLabel; frame.mini:SetLabel(miniLabel) end
-	frame.openTop:SetShown(folded or not compact or goldTab)   -- (the guide's box has Open on its status line)
+	frame.openTop:SetShown(folded or not compact or goldTab or profTab)   -- (the guide's box has Open on its status line)
 	ns.NextHeader(false)   -- (2026-11-25: the goal row went with the trimmed box; the goal is on the status line's hover)
 	frame.distBlock, frame.distStep = nil, nil
 	nBtn = 0
 	local n, y, div = 0, 0, 0
-	if not folded then
+	frame.profShown = nil
+	if profTab and not folded then
+		n, y = ns.ProfBoxDraw(me)
+	elseif not folded then
 		if compact and not goldTab then
 			n, y, div = guideBox(me, guide, log, gold, model, head, steps)
 		else
@@ -2545,7 +2674,8 @@ refresh = function()
 		end
 	end
 	for i = n + 1, #blocks do blocks[i]:Hide() end
-	if folded or not compact or goldTab then   -- (the loop strip and the spine are the guide's box's)
+	if frame.chips then frame.chips:SetShown(profTab and not folded and frame.chips.on == true) end
+	if folded or not compact or goldTab or profTab then   -- (the loop strip and the spine are the guide's box's)
 		if frame.strip then frame.strip:Hide() end
 		if frame.spine then frame.spine:Hide() end
 	end
@@ -2645,7 +2775,7 @@ end
 local f = CreateFrame("Frame")
 for _, e in ipairs({ "PLAYER_LOGIN", "QUEST_LOG_UPDATE", "QUEST_ACCEPTED", "QUEST_REMOVED", "QUEST_TURNED_IN",
 	"UNIT_QUEST_LOG_CHANGED", "ZONE_CHANGED_NEW_AREA", "PLAYER_MONEY", "BAG_UPDATE_DELAYED", "PLAYER_XP_UPDATE",
-	"PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED" }) do
+	"PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED", "SKILL_LINES_CHANGED" }) do
 	pcall(f.RegisterEvent, f, e)
 end
 f:SetScript("OnEvent", function(_, event)
@@ -2655,6 +2785,10 @@ f:SetScript("OnEvent", function(_, event)
 		-- (drawn lighter in the fight: in full now, as after any change)
 		if not inCombat and quietDrawn and ns.db and not quietNowIs() then quietDrawn = false; later() end
 		return
+	end
+	if event == "SKILL_LINES_CHANGED" then   -- (a redraw only for the tab that shows it)
+		ns.BoxProfsAgain()
+		if not (ns.db and ns.db.settings.boxTab == "prof") then return end
 	end
 	if event == "BAG_UPDATE_DELAYED" then bagGen = bagGen + 1 end
 	if not ns.db then return end

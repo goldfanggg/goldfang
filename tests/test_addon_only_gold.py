@@ -37,7 +37,7 @@ def test_the_gold_tab_has_your_mount_money_not_an_empty_box(newbie):
     assert first[:1].isupper() and first.endswith("."), texts
     # what the companion adds: one quiet line that opens the link
     last = rows[-1]
-    assert plain(str(last.title)).startswith("The companion adds your realm's prices, crafting picks and flips, fresh after each play session") and last.click
+    assert plain(str(last.title)).startswith("The companion adds your realm's prices and flips, fresh after each play session") and last.click
 
 
 def test_your_pace_turns_the_mount_into_hours_of_play(newbie):
@@ -106,9 +106,9 @@ def test_tooltips_show_your_own_scan_first_and_the_age_of_region_prices(newbie):
 def test_companion_only_pages_say_what_they_would_show_and_why(newbie):
     # (2026-12-15, the owner: "a page that explains what it would do but that it's only available when using the
     # companion app and why", "worded as a benefit for them, not just for us"): the AH's Buy, Flip and Snipe tabs and
-    # the Crafting tab too
+    # (the Crafting tab was one until 2026-12-29: the climbs are worked out in the game now, CraftPlan.lua)
     _, L, ns = newbie
-    for key, title in (("buy", "Buy"), ("flip", "Flips"), ("snipe", "Snipe"), ("crafting", "Crafting plans")):
+    for key, title in (("buy", "Buy"), ("flip", "Flips"), ("snipe", "Snipe")):
         rows = list(ns.NeedsCompanion(key).values())
         assert plain(str(rows[0].header)) == title + ": only with the companion"
         assert "only available with the Goldfang companion" in plain(str(rows[1].text))
@@ -121,7 +121,7 @@ def test_companion_only_pages_say_what_they_would_show_and_why(newbie):
     # Professions > Crafting shows the crafting page
     L.execute("local ns = ...; ns.ShowDetails('professions'); MOCK.runTimers()", ns)
     heads = [plain(str(d.header)) for d in L.execute("return GoldfangCurrentItems() or {}").values() if d.header]
-    assert "Crafting plans: only with the companion" in heads
+    assert "With the Goldfang companion" in heads and not any("only with the companion" in h for h in heads)
 
 
 def test_the_crafting_plan_says_what_it_saves(newbie):

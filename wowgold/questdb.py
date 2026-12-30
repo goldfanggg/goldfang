@@ -558,11 +558,18 @@ def _long_out(route: str, db: dict, keep=()) -> set:
     return long_carries(route, db.get("quests") or {}, LONG_CARRY, LONG_CARRY_TO, keep) if LONG_CARRY else set()
 
 
+def in_order(route: str) -> bool:
+    """a route made by search, followed step by step (GuideOrder.lua's GuideInOrder): not trimmed nor planned over here"""
+    return str(route or "").startswith("o1 ")
+
+
 def _long_out_of(key: str, route: str, db: dict, dungeons: dict) -> set:
     """_long_out for the levelling route ("H"), the side's dungeon quests kept; none for the solo route ("H.solo":
     measured 2026-12-06, +0.3 to +2.4 h to 60 with Group quests off, its log already small, mean 11-13), the
-    completionist's ("H.all") or the quests after 60 ("H.money")"""
-    if key != key[:1]:
+    completionist's ("H.all") or the quests after 60 ("H.money"). None for a route followed in its own order ("o1"): it has
+    a start for each race, so a quest two races share is taken in one's and handed in in another's, far down the list. It
+    lost 95 quests a side, most of them a race's first levels (2026-12-29, the build's starting-area check)"""
+    if key != key[:1] or in_order(route):
         return set()
     return _long_out(route, db, _dungeon_quests((dungeons or {}).get(key[0]), db))
 
@@ -660,6 +667,8 @@ def _cached_steps(db: dict, factions, folder) -> dict:
                 from .guide import plan_minutes
                 plan_minutes(db)
                 kept = kept_steps(kept, db)
+                if any(in_order(kept.get(f)) for f in factions):   # (searched, not planned: nothing to judge it against)
+                    return kept
                 # (db: what the route is built from, as here; Quests.lua's database is another dict, build's return)
                 db["_route_pending"] = {"key": key, "folder": str(folder), "factions": list(factions), "old": kept, "db": db}
                 return kept
@@ -675,11 +684,16 @@ def _cached_steps(db: dict, factions, folder) -> dict:
     return steps
 
 
-def kept_steps(steps: dict, db: dict) -> dict:
-    """a route of before on the data of now: less what guide.NOT_LEVELLING leaves out, its objectives as they are now"""
-    from .guide import NOT_LEVELLING, drop_quests, fill_objectives
-    out = {q for q, x in (db.get("quests") or {}).items() if NOT_LEVELLING.match(str(x.get("name") or ""))}
-    return {k: fill_objectives(drop_quests(v, out), db.get("quests") or {}) for k, v in steps.items()}
+def kept_steps(steps: dict, db: dict, gone: set = frozenset()) -> dict:
+    """a route of before on the data of now: less what guide.NOT_LEVELLING leaves out and the quests whose standing it
+    doesn't get you (wowgold.standings.out_of_reach), its objectives as they are now"""
+    from .guide import NOT_LEVELLING, drop_quests, fill_objectives, roaming_quests
+    from .standings import out_of_reach
+    roams = roaming_quests(db)
+    out = {q for q, x in (db.get("quests") or {}).items() if NOT_LEVELLING.match(str(x.get("name") or ""))} | gone
+    quests = db.get("quests") or {}
+    return {k: fill_objectives(drop_quests(v, (out if k.endswith(".all") else out | roams) | out_of_reach(v, k, quests)), quests)
+            for k, v in steps.items()}
 
 
 HOME_CLASS_LEVEL = 10   # class quests up to this required level are your race's own, where the data says any race
@@ -762,6 +776,11 @@ def _map_yards(con) -> dict:
         return {}
 
 
+# what crafters buy from trade supplies vendors, and the capitals they're looked for in (supply_places): spices, flux,
+# coal, thread, dyes, salt, bleach, vials, wood, stocks, dust of decay
+SUPPLIES = (159, 2678, 2692, 3713, 2880, 3466, 18567, 3857, 2320, 2321, 4291, 8343, 14341, 2604, 2605, 6260, 4340, 4341, 2325,
+            2324, 4289, 3371, 3372, 8925, 4470, 11291, 4399, 4400, 2928, 2930, 3777, 5173, 8923, 8924)
+CAPITALS = (1637, 1638, 1497, 1519, 1537, 1657)
 RANK_BOOKS = (16072, 16084, 16083)   # Expert Cookbook, Expert First Aid - Under Wraps, Expert Fishing - The Bass and You
 
 
@@ -956,6 +975,13 @@ def build(con, addons: str | None, drop_items: set | None = None, value_quest=No
                 notes.setdefault(int(q), []).append(n)
     except Exception:  # noqa: BLE001  (an import before classicdb VERSION 16)
         notes = {}
+    from .questnotes import EXTRA, USED_ON, used_note
+    for q, n in EXTRA.items():   # (here too: the import's own are as old as the import)
+        if q in quests and n not in notes.get(q, []):
+            notes.setdefault(q, []).append(n)
+    for q in USED_ON:   # (first: it's how the step gets done)
+        if q in quests:
+            notes.setdefault(q, []).insert(0, used_note(q))
     db_notes = {q: " ".join(v) for q, v in notes.items()}
     # the world event each event quest belongs to (wowgold.events: Details > Events; they leave the Quests tab's lists)
     from . import events as EV
@@ -1077,6 +1103,17 @@ def build(con, addons: str | None, drop_items: set | None = None, value_quest=No
                 svc_zones |= set(sp)
         if parts:
             svc[kind] = "#".join(parts)
+    try:
+        sold = {(int(n), int(i)) for n, i in con.execute("SELECT npc, item FROM classic_vendor")}
+    except Exception:  # noqa: BLE001  (no Classic import: the arrow goes on to the next step it has a place for)
+        sold = set()
+    sellers = {}
+    for n in {n for n, i in sold if i in SUPPLIES}:
+        s, sp = srow(f"X-Npc-{n}-S"), _spawns(row(f"X-Npc-{n}-7"), MAX_SPAWNS) or {}
+        sp = {a: v for a, v in sp.items() if a in CAPITALS}
+        if s.get(1) and sp:
+            sellers[n] = (str(s.get(1)), s.get(13) or "", sp)
+    svc.update(supply_places(sellers, sold))
     from .routetime import flights   # (the route's time: the trips by the flight paths, as the guide has you take them)
     fl = flights(svc.get("flight", ""))
     # class training (the guide's "train" step): per class, the levels a class trainer has something new and what it
@@ -1185,6 +1222,8 @@ def build(con, addons: str | None, drop_items: set | None = None, value_quest=No
     # process measured every zone at the default size and the route check, a build in it before, at the real ones, so the
     # check judged routes on another fpq than players got: a Horde warrior 3 h slower to 60 on the shipped one)
     fpq = _fp_quests(svc.get("flight", ""), quests, npcs)
+    from .standings import apply as standings_kills
+    standings_kills(db, factions)   # (the kills a standing with a faction takes, as the quest's own; 2026-12-28)
     try:   # done as you go: spread over the zone and thin on the ground (wowgold.camps.mark_sparse)
         from . import camps as CM
         CM.mark_sparse(db, addons)
@@ -1226,14 +1265,12 @@ def build(con, addons: str | None, drop_items: set | None = None, value_quest=No
         if route_steps is not None:
             # (a route given, the one the route guard judged: the release's, 2026-11-28; each quest's minutes from the data
             # of now, the quests guide.NOT_LEVELLING leaves out taken out, as _cached_steps does with a kept route)
-            from .guide import NOT_LEVELLING, drop_quests, fill_objectives, plan_minutes, route_quests
+            from .guide import plan_minutes, route_quests
             plan_minutes(db)
-            out = {q for q, x in (db.get("quests") or {}).items() if NOT_LEVELLING.match(str(x.get("name") or ""))}
             # (and a quest the quest data here hasn't: a player's copy older than the release's, 2026-12-02)
             have = set(db.get("quests") or {})
-            out |= {q for v in route_steps.values() for q in route_quests(v)} - have
-            steps = {k: fill_objectives(drop_quests(v, out), db.get("quests") or {})
-                     for k, v in route_steps.items() if k.split(".", 1)[0] in factions}
+            gone = {q for v in route_steps.values() for q in route_quests(v)} - have
+            steps = kept_steps({k: v for k, v in route_steps.items() if k.split(".", 1)[0] in factions}, db, gone)
         else:
             steps = _cached_steps(db, factions, route_cache) if route_cache else build_steps(db, factions)
     except Exception as e:  # noqa: BLE001  (the quest database works without it)
@@ -1523,6 +1560,30 @@ def written_by(text: str) -> str | None:
     return None
 
 
+def supply_places(sellers: dict, sold: set) -> dict:
+    """Where the capitals' vendors of crafting supplies are, for the Gold and Professions tabs' arrow (2026-12-26, the
+    owner: "can the arrow swap depending on tab?"; Services.lua's ns.SupplyKind). sellers: {npc: (name, friendly to,
+    spawns)}, sold: {(npc, item)}. Items the same vendors sell share a letter: "sup" = "a:2678,2692;b:2880", and each
+    vendor of "supplies" has its letters after its side ("Hab")"""
+    by = {}
+    for i in SUPPLIES:
+        who = frozenset(n for n in sellers if (n, i) in sold)
+        if who:
+            by.setdefault(who, []).append(i)
+    if not by:
+        return {}
+    groups = sorted(by.items(), key=lambda kv: kv[1])[:26]
+    letter = lambda k: chr(ord("a") + k)   # noqa: E731
+    clean = lambda t: t.replace("@", " ").replace("#", " ")   # noqa: E731
+    rows = []
+    for n in sorted(sellers):
+        name, side, sp = sellers[n]
+        has = "".join(letter(k) for k, (who, _) in enumerate(groups) if n in who)
+        if has:
+            rows.append(f"{int(n)}@{side or 'AH'}{has}@{clean(name)}@{_spraw(sp)}")
+    return {"supplies": "#".join(rows), "sup": ";".join(f"{letter(k)}:" + ",".join(map(str, ids)) for k, (_, ids) in enumerate(groups))}
+
+
 def class_key(quests: dict) -> set:
     """killtime.key_quests that the data has, and every quest before one in its chain (its pre, pre1 and the quests
     whose next it is), so the chain that leads to a key quest comes first with it"""
@@ -1646,6 +1707,11 @@ def render(db: dict, at: int, fmt: int | None = None) -> str:
     # slower to 60 for warlocks, paladins and Alliance warriors; the shamans' totems early, 2.5 to 3 h quicker)
     L.append("-- the key class quests (Class quests first): classKey[quest] = 1")
     L.append("ns.qdb.classKey = {" + ",".join(f"[{q}]=1" for q in sorted(class_key(db.get("quests") or {}))) + "}")
+    from .standings import shipped
+    stand, feud = shipped(db.get("quests") or {})
+    L.append("-- a faction's standing a quest needs: stand[quest] = faction * 100000 + 1 + standing (0: none); feud[faction] = the one it undoes")
+    L.append("ns.qdb.stand = {" + ",".join(f"[{q}]={n}" for q, n in stand.items()) + "}; ns.qdb.feud = {"
+             + ",".join(f"[{f}]={g}" for f, g in sorted(feud.items())) + "}")
     L.append("-- the levelling guide, per faction: a<quest> accept, c<quest> do its objectives, t<quest> hand it in")
     L.append("ns.qdb.steps = {" + ",".join(f"[{_lua_str(f)}]={_lua_str(v)}" for f, v in sorted((db.get("steps") or {}).items())) + "}")
     L.append("-- services by what they do: \"id@friendly to@name@spawns#...\" (the guide's death helper, /gf near)")

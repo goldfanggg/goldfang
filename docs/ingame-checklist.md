@@ -34,6 +34,21 @@ Send back:
 | Dungeons | Dungeon quests on, near the giver of a dungeon quest (no run planned) | The guide doesn't send you to take it. Plan the run (the row above, or Details > Dungeons): its pick-ups come first. An objective found only inside points at the entrance, "(inside <dungeon>)" |
 | Stutter | Play an hour: flight masters, town visits, hand-ins, a full log | No hitches. Details > Settings > Help > Speed lists anything over 5 ms; "Guide" and "Guide box" entries should be rare. `/gf speed` prints the top 5 |
 
+## New in 0.29.145
+
+| Where | Try | Should happen |
+|---|---|---|
+| Centaur clans | In Desolace, Friendly with one clan (Gelkis or Magram) | The guide, the map pins and auto-accept leave the other clan's quests alone |
+| A standing | A quest with a line like "Gelkis Clan Centaur (Honored)" in your log | The step points at the other clan's centaurs, whose kills give the standing |
+
+## New in 0.29.144
+
+| Where | Try | Should happen |
+|---|---|---|
+| You paid | Point at something you bought at the auction house in the last two weeks | "You paid" with the average each, and what one brings over that after the cut |
+| Thin price | A flip or snipe that few people buy | "Thin price: only about N sell a day" in red, still there when you're about to click Buy |
+| Another zone | Stand in a zone where every step left is 2+ levels over you | The guide box says "Do <zone> first · what's left here is above your level". Click it: the guide goes to that zone. Click a zone under Details > Guide > The route to change it |
+
 ## 1. Smoke test (about 5 minutes)
 
 | Where | Try | Should happen |
@@ -297,7 +312,7 @@ On your main, under level 60.
 |---|---|---|
 | Item button | A step (this one or the next two) whose quest item is in your bags | A button right of the arrow. Hover: "Use <item>" (or "Use <item> on <mob>"). Click: uses it once. An item for some other quest in your log doesn't show |
 | Target button | A step at an NPC or mob | A crosshair button. Hover: "Target <name>" (or "... (or N more your quests need here)"). Click: targets it |
-| Target buttons | Stand within 120 yd of mobs your quests need | Under the guide box, a button per mob or NPC (up to 4), the step's first, with yards. Click: targets that one, the star on it. Details > Settings > Quests and party > Target buttons turns them off |
+| Target buttons | Stand within 120 yd of mobs your quests need | Under the guide box, a button per mob or NPC (up to 4), the step's first, with yards. A mob has its quest under its name, gold for the step's quest; pointing at it lists them all. Click: targets that one, the star on it. Details > Settings > Quests and party > Target buttons turns them off |
 | Key bindings | Key Bindings > AddOns | "Goldfang: use the guide's quest item" and "Goldfang: target the guide's mob or NPC". Bind both |
 | Key bindings | Press each key once | One use, one target. Not two |
 | Combat | The step changes during a fight | The buttons update after combat. No error |

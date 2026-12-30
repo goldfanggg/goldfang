@@ -252,6 +252,23 @@ def test_the_record_stays_bounded():
     assert "mild" not in spots(ns)
 
 
+def test_a_newer_version_starts_a_tag_over():
+    """2026-12-26: a stutter of 311 ms under 0.29.137 went on as 0.29.138's once the same part was over 5 ms again"""
+    L, ns = boot()
+    L.execute("C_AddOns = C_AddOns or {}; C_AddOns.GetAddOnMetadata = function(_, k) return k == 'Version' and MOCK.version or nil end")
+    note = ns.SpeedPart("note").note
+    L.execute("MOCK.version = '0.29.137'")
+    for ms in (311, 6, 7, 8):
+        note("Guide box", ms)
+    note("Map pins", 20)
+    assert spots(ns)["Guide box"].v == "0.29.137" and spots(ns)["Guide box"].n == 4
+    L.execute("MOCK.version = '0.29.138'")
+    note("Guide box", 5.5)                                                 # (milder than all it had: still the new one's)
+    r = spots(ns)["Guide box"]
+    assert (r.v, r.worst, r.n, len(list(r.w.values()))) == ("0.29.138", 5.5, 1, 1)
+    assert spots(ns)["Map pins"].v == "0.29.137" and spots(ns)["Map pins"].worst == 20   # (not seen since: the old one's)
+
+
 def test_details_speed_lists_them_and_resets():
     L, ns = boot()
     ns.SpeedPart("note").note("QUEST_LOG_UPDATE", 13.2)

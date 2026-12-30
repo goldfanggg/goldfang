@@ -210,7 +210,7 @@ function ns.EventItems()
 					or (q.req and q.req > level) and ("from " .. q.req) or nil
 				items[#items + 1] = {
 					title = "[" .. (q.lvl or "?") .. "] " .. q.name,
-					sub = (x.rep and "repeatable · " or "") .. "From " .. (ns.QuestGiverText(q.start) or "?"),
+					sub = (x.rep and "repeatable · " or "") .. "From " .. (ns.GiverText(q.start) or "?"),
 					pill = state, pillStyle = state == "done" and "good" or "mute",
 					icon = x.rep and "Interface\\GossipFrame\\DailyQuestIcon" or "Interface\\GossipFrame\\AvailableQuestIcon",
 					click = "Click: who gives it, what it asks and where.",

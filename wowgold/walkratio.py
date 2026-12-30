@@ -30,8 +30,13 @@ def _zone(area):
 
 
 def area_of_map(ui_map) -> int | None:
-    """the Questie area whose lattice a game map (ui map id) goes by"""
-    return _D.MAPS.get(ui_map) if _D is not None else None
+    """the Questie area whose lattice a game map (ui map id) goes by; one with no lattice (Forever's own Zephras Isle),
+    the game's own area for it (2026-12-29: None left the island's quests out of the route search)"""
+    area = _D.MAPS.get(ui_map) if _D is not None else None
+    if area is None:
+        from .mapworld_data import MAPS
+        area = MAPS[ui_map][1] if ui_map in MAPS else None
+    return area
 
 
 def factor(area, a, b, by_map: bool = False) -> float:

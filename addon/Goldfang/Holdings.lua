@@ -199,6 +199,30 @@ function ns.HeldLines(itemID)
 	return #lines > 0 and lines or nil
 end
 
+-- of `want` of an item, what your bags don't have: how many to buy, how many your bank has, how many you've bought that are
+-- in your mail, and the name of another character of yours with the most of it, with how many (the guide's steps for a
+-- quest's items. 2026-12-26, the owner, "Buy 8 Liferoot at the auction house" for Cyclonian: "Telling me to buy more but
+-- I have 16 in the bank")
+function ns.QuestStock(id, want)
+	local count = C_Item and C_Item.GetItemCount
+	local bags = count and count(id) or 0
+	local left = math.max(0, want - bags)
+	if left == 0 then return 0, 0, 0 end
+	local bank = math.min(left, math.max(0, (count(id, true, false, true, true) or 0) - bags))
+	local mail = math.min(left - bank, ns.InMail and ns.InMail(id) or 0)
+	left = left - bank - mail
+	local who, n
+	if left > 0 and ns.db then
+		if not index then build() end
+		local me = short(ns.CharKey())
+		for _, p in ipairs(index.have[id] or {}) do
+			local free = p.bags + p.bank - p.bound
+			if p.char ~= me and free > (n or 0) then who, n = p.char, free end
+		end
+	end
+	return left, bank, mail, who, n
+end
+
 -- ---------------------------------------------------------------- out of the bank
 -- the bank step's Take out button (Tracker.lua; 2026-12-23, the owner: "can we do a button to move the items from the bank
 -- to bags?"): its items into your bags, a stack at a time, the next once your bags show the last. Only picked up and put

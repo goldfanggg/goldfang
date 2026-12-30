@@ -188,6 +188,12 @@ function ns.ScanStart()
 	return true, "browsing the AH page by page (a few minutes; keep it open; the Scan prices button shows how far it's got)"
 end
 
+-- /gf scan: started, and said
+function ns.ScanSay()
+	local ok, why = ns.ScanStart()
+	ns.Print(ok and ("AH scan: " .. why .. ".") or ("Can't scan: " .. why .. "."))
+end
+
 startBrowse = function()
 	local A = AH()
 	scan.mode, scan.pending, scan.want = "browse", true, nil

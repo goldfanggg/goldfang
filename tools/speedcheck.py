@@ -48,8 +48,10 @@ STEP_PCT, STEP_MIN_K = 20, 200        # 200 thousand instructions: ~2 ms (dryrun
 FRAME_PCT, FRAME_MIN_K, FRAME_MAX_K = 25, 50, 800
 MEM_PCT, MEM_MIN_KB = 4, 400
 BUSY_PCT, BUSY_MIN = 25, 10
+SKIP, SKIP_MAX_K = "skip twice + leave out", 10000
 # coverage sweeps, not play: every map's pins at once, a tooltip for all ~15,000 items, the saved data's size
-NOT_GATED = ("SavedVariables", "pins on every mapped zone", "tooltip every item", "well-walked map (setup)")
+NOT_GATED = ("SavedVariables", "pins on every mapped zone", "tooltip every item", "well-walked map (setup)",
+             "skip to a quest (setup)")
 
 
 def scenarios(sv: Path | None) -> dict[str, dict]:
@@ -68,7 +70,13 @@ def scenarios(sv: Path | None) -> dict[str, dict]:
                                                     heavy=True)}
 
 
-def measure(src: Path, addon_dir: Path, sv: Path | None, only: set | None = None, shift: int = 0) -> dict:
+# (the login's frames each version gets at least, past the guide's first pass in either: a pass of 11 frames and one of 10
+# had the memory read after and before the walking map loads, +700 KB for the same memory a frame later. 2026-12-26)
+LOGIN_MIN = 20
+
+
+def measure(src: Path, addon_dir: Path, sv: Path | None, only: set | None = None, shift: int = 0,
+            zones: dict[str, dict] | None = None) -> dict:
     """{scenario: {work, worst, memory, errors}} for the addon source at src (its Goldfang folder). Each levelling
     character also quests in a camp with a full log (2026-12-05, the owner's profiler at 36 quests: "the stutter seems to
     happen after I kill a mob or loot it"; dryrun's CAMP): its work and its worst moment are checked as walking's are"""
@@ -78,9 +86,11 @@ def measure(src: Path, addon_dir: Path, sv: Path | None, only: set | None = None
         if only is not None and label not in only:
             continue
         r = D.run(addon_dir, sv, src=src, count=True, walk=True, camp=not kw.get("new"), around=not kw.get("new"),
-                  shift=shift, **kw)
+                  shift=shift, login_min=LOGIN_MIN, zones=(zones or {}).get(label), **kw)
         out[label] = {"work": r["work_k"], "worst": r["worst_frame_k"], "busy": r.get("busy_frames", {}),
                       "memory": {k: r["memory_kb"][k] for k in ("after login", "after session")},
+                      "zones": r.get("zones") or {},
+                      "skip": (r.get("coverage") or {}).get("skip began on") or "",
                       "errors": [e.splitlines()[0][:200] for e in r["errors"]]}
     return out
 
@@ -121,6 +131,12 @@ def compare(old: dict, new: dict) -> list[str]:
         for label, w in n["work"].items():
             was = o["work"].get(label)
             if label in NOT_GATED or was is None:
+                continue
+            # (another quest skipped isn't the same moment: how far its place is, the way there looked for, is most of it.
+            # Then only that it isn't long, five presses in one. 2026-12-26: an escort now held put others first)
+            if label == SKIP and n.get("skip") != o.get("skip"):
+                if w > SKIP_MAX_K:
+                    bad.append(f"{sc}, {label}: ~{w / D.COUNT_PER_MS:.1f} ms (limit ~{SKIP_MAX_K / D.COUNT_PER_MS:.0f} ms, on another quest than before)")
                 continue
             if w - was >= STEP_MIN_K and w > was * (1 + STEP_PCT / 100):
                 bad.append(f"{sc}, {label}: {pct(was, w)} work (~{was / D.COUNT_PER_MS:.1f} -> {w / D.COUNT_PER_MS:.1f} ms)")
@@ -183,13 +199,22 @@ SHIFTS = (2000, 20000, 200000)
 
 def settle(old: dict, new: dict, old_src: Path, addon_dir: Path, sv: Path | None) -> list[str]:
     """the scenes failing on work, worst frame or busy frames, measured again at SHIFTS (both versions; each keeps
-    its best); the scenes measured again"""
+    its best); the scenes measured again. Where the guide goes to another zone than the last build's did, the last build is
+    sent there too (dryrun.ZONES) and only that counts: walking to the next zone is more work than standing in this one,
+    in any version, and the check is for slower code (2026-12-28)"""
+    moved = {sc for sc in set(new) & set(old) if new[sc].get("zones") and old[sc].get("zones") and new[sc]["zones"] != old[sc]["zones"]}
     failing = {sc for sc in set(new) & set(old)
-               if any(" work (" in line or "worst frame" in line or "frames over" in line
+               if any(" work (" in line or "worst frame" in line or "frames over" in line or (sc in moved and "memory" in line)
                       for line in compare({sc: old[sc]}, {sc: new[sc]}))}
+    for sc, m in (measure(old_src, addon_dir, sv, only=failing & moved, zones={sc: new[sc]["zones"] for sc in moved})
+                  if failing & moved else {}).items():
+        old[sc] = m if not m["errors"] else old[sc]
     for shift in SHIFTS if failing else ():
+        went = {}
         for side, src in ((new, D.SRC), (old, old_src)):
-            for sc, m in measure(src, addon_dir, sv, only=failing, shift=shift).items():
+            for sc, m in measure(src, addon_dir, sv, only=failing, shift=shift, zones=went).items():
+                if side is new and sc in moved:
+                    went[sc] = m.get("zones") or {}
                 for key in ("work", "worst", "busy"):
                     for label, v in m.get(key, {}).items():
                         if label in side[sc].get(key, {}):

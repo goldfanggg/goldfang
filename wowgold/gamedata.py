@@ -190,14 +190,14 @@ def trainers(addons: str, faction: str = "H") -> dict:
 
 @lru_cache(maxsize=2)
 def npcs(addons: str) -> dict:
-    """{npc: {"map", "x", "y", "side"}} for every NPC with a known spawn; side A, H or B (both)."""
+    """{npc: {"map", "x", "y", "side", "name"}} for every NPC with a known spawn; side A, H or B (both)."""
     out = {}
     for npc, r in _npc_rows(addons).items():
         p = _place(addons, npc)
         if p:
             f = r.get(13)
             side = "B" if f == "AH" else (f if f in ("A", "H") else "B")
-            out[npc] = {"map": p["map"], "x": p["x"], "y": p["y"], "side": side}
+            out[npc] = {"map": p["map"], "x": p["x"], "y": p["y"], "side": side, "name": r.get(1) if isinstance(r.get(1), str) else None}
     return out
 
 

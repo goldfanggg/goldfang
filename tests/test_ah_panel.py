@@ -615,3 +615,107 @@ def test_your_other_characters_listings_arent_competitors():
     L.execute("""MOCK.ah[2771] = { { unitPrice = 210, quantity = 5, containsAccountItem = true, totalNumberOfOwners = 1 },
       { unitPrice = 230, quantity = 5, containsAccountItem = true, totalNumberOfOwners = 2 }, { unitPrice = 250, quantity = 9 } }""")
     assert ns.LowestCommodity(2771) == 230                       # (one shared with another seller still counts)
+
+
+# ---------------------------------------------------------------- the AH that stops answering (2026-12-30 in game)
+
+STUCK = AH + """
+MOCK.ready = true
+C_AuctionHouse.IsThrottledMessageSystemReady = function() return MOCK.ready end
+C_AuctionHouse.SendSearchQuery = function(key, sorts, apart)
+  log("search", key.itemID, #sorts, sorts[1] and sorts[1].sortOrder or "-", tostring(apart)) end
+"""
+
+
+def _status(L): return strip(L.execute("return GoldfangAHFrame.status:GetText()"))
+
+
+
+def test_a_search_is_asked_as_the_games_own_window_asks():      # ("your own apart", true, was never answered)
+    L, ns, label, calls = open_ah(setup=STUCK)
+    ns.AHClick()
+    assert calls() == ["search 2771 0 - false"]
+
+
+# an item the game hasn't loaded yet: a search for it goes unanswered and blocks every one after it (2026-12-30 in game)
+LOADS = STUCK + """
+MOCK.loaded, MOCK.later = {}, {}
+GetTime = function() return MOCK.gametime end; MOCK.gametime = 1000
+C_Timer.After = function(s, fn) table.insert(MOCK.later, { MOCK.gametime + s, fn }) end
+MOCK.pass = function(to)
+  while MOCK.gametime < to do
+    MOCK.gametime = MOCK.gametime + 0.1
+    local due, rest = {}, {}
+    for _, x in ipairs(MOCK.later) do table.insert(x[1] <= MOCK.gametime and due or rest, x) end
+    MOCK.later = rest
+    for _, x in ipairs(due) do x[2]() end
+  end
+end
+C_AuctionHouse.GetItemKeyInfo = function(key) return MOCK.loaded[key.itemID] end
+"""
+
+
+def test_a_search_waits_till_the_game_has_loaded_the_item():
+    L, ns, label, calls = open_ah(setup=LOADS)
+    ns.AHClick()
+    L.execute("MOCK.pass(1001)")
+    assert calls() == []                                                # (asked for, not there yet)
+    L.execute("MOCK.loaded[2771] = { isCommodity = true }; MOCK.pass(1002)")
+    assert calls() == ["search 2771 0 - false"]                         # a commodity: no order; and once only
+    L.execute("MOCK.pass(1004)")
+    assert len(calls()) == 1
+
+
+def test_gear_is_asked_for_by_buyout():
+    L, ns, label, calls = open_ah(setup=LOADS)
+    L.execute("MOCK.loaded[2771] = { isCommodity = false, isEquipment = true }")
+    ns.AHClick()
+    assert calls() == ["search 2771 2 4 false"]
+
+
+def test_an_item_that_never_loads_is_never_searched_and_isnt_a_stuck_ah():
+    L, ns, label, calls = open_ah(setup=LOADS)
+    ns.AHClick()
+    L.execute("MOCK.ready = false; MOCK.pass(1030)")
+    assert calls() == [] and "stopped answering" not in _status(L)
+    L.execute("MOCK.ready = true"); ns.RefreshAH()
+    assert label().startswith("Check the AH price")                     # (the button works again)
+
+
+def test_closing_the_ah_drops_a_search_still_waiting():
+    L, ns, label, calls = open_ah(setup=LOADS)
+    ns.AHClick()
+    ns.AHClosed()
+    L.execute("MOCK.loaded[2771] = { isCommodity = true }; MOCK.pass(1005)")
+    assert calls() == []
+
+
+def test_an_ah_that_no_longer_answers_is_said_and_nothing_more_is_asked():
+    L, ns, label, calls = open_ah(setup=STUCK)
+    L.execute("GetTime = function() return MOCK.gametime end; MOCK.gametime = 1000")
+    ns.AHClick()
+    L.execute("MOCK.ready = false; MOCK.gametime = 1012")
+    ns.RefreshAH()
+    assert "stopped answering" not in _status(L)                        # (slow, so far)
+    L.execute("MOCK.gametime = 1021")
+    ns.RefreshAH()
+    assert "stopped answering" in _status(L) and "Log out" in _status(L)
+    assert label() == "The auction house isn't answering"
+    ns.AHClick()
+    assert len(calls()) == 1
+    # it answers after all: as before
+    L.execute("MOCK.ready = true; MOCK.fire('AUCTION_HOUSE_THROTTLED_MESSAGE_RESPONSE_RECEIVED')")
+    assert "stopped answering" not in _status(L) and label().startswith("Check the AH price")
+
+
+def test_a_client_that_always_says_not_ready_isnt_taken_for_a_stuck_ah():
+    L, ns, label, calls = open_ah(setup=STUCK)
+    L.execute("GetTime = function() return MOCK.gametime end; MOCK.gametime = 1000; MOCK.ready = false")
+    L.execute("MOCK.gametime = 1100")
+    ns.RefreshAH()
+    assert "stopped answering" not in _status(L)                        # (nothing asked)
+    ns.AHClick()
+    L.execute("""MOCK.gametime = 1105; MOCK.ah[2771] = { { unitPrice = 300, quantity = 20, numOwnerItems = 0 } }
+                 MOCK.fire('COMMODITY_SEARCH_RESULTS_UPDATED', 2771); MOCK.gametime = 1200""")
+    ns.RefreshAH()
+    assert "stopped answering" not in _status(L) and label().startswith("Post Tin Ore")

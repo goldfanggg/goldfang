@@ -96,10 +96,16 @@ def test_not_when_the_next_step_is_near():
 
 
 def test_not_a_quest_well_over_you_nor_one_the_route_comes_back_for_anyway(monkeypatch):
-    monkeypatch.setitem(_QUESTS, 100, dict(DB["quests"][100], lvl=29))   # (3 over you at 26)
+    # (3 over you at 26, and its mobs too: one whose mobs are your level is yours to do, 2026-12-26 in game, the owner)
+    monkeypatch.setitem(_QUESTS, 100, dict(DB["quests"][100], lvl=29))
     L, ns = _boot(big=True)
     _home_at_the_far_end(L, ns)
-    assert ns.GuideSteps(3)[1].title == "Hearth to Far Inn"
+    assert ns.GuideSteps(3)[1].title.startswith("Kill Galak Scout")
+    with monkeypatch.context() as m:
+        m.setitem(_NPCS, 20, dict(DB["npcs"][20], min=30, max=31))
+        L, ns = _boot(big=True)
+        _home_at_the_far_end(L, ns)
+        assert ns.GuideSteps(3)[1].title == "Hearth to Far Inn"
     # the route comes back here first for another step by the scouts: that's when
     monkeypatch.setitem(_QUESTS, 100, DB["quests"][100])
     L, ns = _boot(route="z400 a160 t160 a161 t161 a163 t163 a162 t162 c100 t100", big=True)
@@ -131,7 +137,7 @@ def test_a_town_visit_keeps_its_stops_first():
     import inspect  # noqa: F401
     from pathlib import Path
     src = (Path(__file__).resolve().parents[1] / "addon" / "Goldfang_Guide" / "Guide.lua").read_text(encoding="utf-8")
-    assert "if ns.GuideLeaveFirst and not order.visit then" in src
+    assert "if ns.GuideLeaveFirst and not order.visit" in src
     assert src.index("ns.VisitOrder(order, log, here") < src.index("ns.GuideLeaveFirst(order,")
 
 

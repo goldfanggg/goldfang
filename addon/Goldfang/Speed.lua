@@ -64,17 +64,88 @@ local function part(name)
 	return m
 end
 P.part, ns.SpeedPart = part, part
+ns.SpeedParts = function() return P end   -- (tests)
+
+-- The text of the files kept as text (ns.LaterFile, below), with its commonest words and signs each held as a byte or two
+-- the code itself never uses, and put back as they were, to the byte, before it's compiled: 360 KB held as ~235
+-- (2026-12-30, the memory budget: the auction, mailbox and merchant panels had to be compiled again). The first 24 words
+-- and 12 signs get one byte, the rest two. Any list works, a new one only shrinks better: they're the commonest ones
+-- (a word with the space after it, if it has one; the signs between tabs)
+local WORDS = "local |and |or |end|then |string|format|return |if |items |function |ns|items|for |ipairs|then|the |function|not |" ..
+	"title |in |your |item|Interface|elseif |table|Goldfang |pillStyle |onClick |header |SetPoint|PlainShort|sub |concat|" ..
+	"from |true|label |item |PlayerName|settings|name|value |gold |what |math|Money|false|you |level |name |end |icon |" ..
+	"floor|tip |vendor |to |toggleRow|tostring|profit |click |text |Icons|prof|true |note |where |companion |CreateFontString|" ..
+	"panel|vendor|nil|companion|frame|hours |guide |pill |right |characters|crafts |on |money|GREY |price |Plain|GREY|" ..
+	"this |MoneyShort|nil |sell |steps |rows |quest |WHITE|anyCopy|out |kind |list |Click|do |quests |pairs|GameFontHighlightSmall|" ..
+	"prof |key |best|it |TOPLEFT|level|character|auction |ClearAllPoints|more |match|best |list|lines |msg |RefreshPlan|" ..
+	"GameTooltip|bought |when |steps|after |Details |zone |money |false |plan|mats |have |Print|price|step|at |title|of |" ..
+	"Goldfang|CreateFrame|each |skill |learn |INV_Misc_Coin_02|tonumber|route|SetJustifyH|add|with |qty |first |cost |" ..
+	"SetText|rank |out|gold|statShort|here |Your |The |lines|quests|player|character |TOPRIGHT|RefreshTracker |RefreshDetails |" ..
+	"LiveProfessions|INV_Misc_Map_01|crafts|prices |groups |that |its |training |total |questing |prices|TextButton|SetScript|" ..
+	"keep |data|RefreshPlan |skill|max |about |RefreshTracker|RefreshDetails|week|showItem |expected |copyFrame|action |" ..
+	"sells |profit|parts|next |last |buy |trainer|parts |before |GuideChanged|plain|characters |PlayerName |type|rows|" ..
+	"adviceFor|LiveProfessions |usual |training|sold |part |over |now |break |OVERLAY|who |week |guide|max|UnitLevel|unavailable|" ..
+	"them |nothing "
+local SIGNS = " = \t, \t\", \t] = { \t= \"\t= \t] = \t) \t)\n\t), \t() \t[#\t == \t) .. \"\t \" .. \t_, \t = {}\n\t = { \t > \t" ..
+	" = {},\t + \t== \"\t\" .. \t: \" ..\t, \", \"\t(\"%\t\" }\n\t.\", \t()\n\t{}) \t\", \"\t \" ..\n\t, \"\t == \"\t" ..
+	"\") \t) == \"\t = \"\t\" ..\n\"\t= {}\n\t\")\n\t.\",\n\t ~= \t\",\n\t\"\") ..\t)) \t:\" .. \t .. \" \t) > \t))\n\t" ..
+	" - \t.\" },\n\t\") .. \t)\", \t >= \t = ...\t * \t\"\", \t\" .. (\t) >= \t),\n"
+local ONE, TWO = "[\1-\8\11\12\14-\25\127\192\193\245-\255]", "[\26-\31]%w"
+local books = setmetatable({}, { __mode = "v" })   -- (made again when needed)
+local function book(back)
+	local t = books[back]
+	if t then return t end
+	t = {}
+	local ones, twos = {}, {}
+	for b = 1, 255 do if string.char(b):find(ONE) then ones[#ones + 1] = string.char(b) end end
+	for b = 26, 31 do
+		for c = 48, 122 do
+			if string.char(c):find("%w") then twos[#twos + 1] = string.char(b, c) end
+		end
+	end
+	local n1, n2 = 0, 0
+	local function add(list, sep, singles)
+		local i = 0
+		for w in list:gmatch("[^" .. sep .. "]+") do
+			i = i + 1
+			local c
+			if i <= singles then n1 = n1 + 1; c = ones[n1] else n2 = n2 + 1; c = twos[n2] end
+			if back then t[c] = w else t[w] = c end
+		end
+	end
+	add(WORDS, "|", 24)
+	add(SIGNS, "\t", 12)
+	books[back] = t
+	return t
+end
+local SIGN = "[%p \n]"
+local RUN = SIGN .. SIGN .. (SIGN .. "?"):rep(4)
+local function pack(code)
+	if code:find(ONE) or code:find("[\26-\31]") then return code, false end   -- (one that uses those bytes: as it is)
+	local t = book(false)
+	return code:gsub("[%a_][%w_]* ?", t):gsub(RUN, t), true
+end
+local function unpacked(code)
+	local t = book(true)
+	return (code:gsub(TWO, t):gsub(ONE, t))
+end
+P.pack, P.unpacked = pack, unpacked   -- (tests)
 
 -- a whole file that's rarely needed (a page you open, /gf check, Report a problem), kept as text without its
 -- indentation and comment lines till one of its functions (names, spaces between) is first called: text takes a third
 -- of the memory the compiled file does, for everyone from the login. 2026-12-26: four files, ~130 KB. The file's code is
 -- as any other's, between [==[ and ]==], its first line its own `local _, ns = ...`; nothing of it may be read at load
+-- (2026-12-27: the comments after code go too, and the line ends' CRs: ~10 KB. One with a quote or a ] in it stays, since
+-- what looks like a comment could be the rest of a string)
 function ns.LaterFile(name, names, code)
-	code = ("\n" .. code):gsub("\n[\t ]+", "\n"):gsub("\n%-%-[^\n]*", "")
+	code = ("\n" .. code):gsub("\r", ""):gsub("\n[\t ]+", "\n"):gsub("\n%-%-[^\n]*", "")
+		:gsub("[\t ]+%-%- [^\n\"'%]]*\n", "\n")
+	local packed
+	code, packed = pack(code)
 	local stubs = {}
 	local function load()
 		if not code then return end
-		local c, was = code, {}
+		local c, was = packed and unpacked(code) or code, {}
 		code = nil
 		for i, s in ipairs(stubs) do was[i] = s[1][s[2]] end
 		assert(loadstring(c, "=Goldfang " .. name))("Goldfang", ns)
@@ -368,15 +439,17 @@ function N.worst(r, ms, t)
 	local n = (Q and Q.GetNumQuestLogEntries and Q.GetNumQuestLogEntries())
 	if type(n) == "number" and not secret(n) then e.l = n end
 	e.q = questItems()
-	local meta = C_AddOns and C_AddOns.GetAddOnMetadata
-	local okV, v = pcall(meta or function() end, "Goldfang", "Version")
-	r.v = okV and type(v) == "string" and v or r.v
 	r.w = type(r.w) == "table" and r.w or {}
 	local w = r.w
 	local at = #w + 1
 	for i = 1, #w do if ms > (w[i].ms or 0) then at = i; break end end
 	table.insert(w, at, e)
 	while #w > P.KEEP do table.remove(w) end
+end
+function N.version()
+	local meta = C_AddOns and C_AddOns.GetAddOnMetadata
+	local ok, v = pcall(meta or function() end, "Goldfang", "Version")
+	return ok and type(v) == "string" and v or nil
 end
 function N.note(tag, ms)
 	local db = ns.db
@@ -392,6 +465,13 @@ function N.note(tag, ms)
 		-- (room made when it's full: the mildest goes, if this one is worse)
 		r = N.add(S, tag, ms)
 		if not r then return end
+	end
+	-- (a tag's times are one version's: noted again under a newer one it starts over. The old one's worst went on under
+	-- the new one's number, so a stutter fixed since read as still there. 2026-12-26)
+	local v = N.version()
+	if v and r.v ~= v then
+		if r.v then r.n, r.total, r.worst, r.w = 0, 0, 0, {} end
+		r.v = v
 	end
 	local t = time()
 	r.n, r.total, r.last = (r.n or 0) + 1, (r.total or 0) + ms, t

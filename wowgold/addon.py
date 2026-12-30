@@ -455,7 +455,7 @@ def profession_plans(con, addons: str, chars: dict, inv=None, known: dict | None
                     save_plan_spells(con, char, prof, pl)
             except Exception:  # noqa: BLE001  (a plan only adds detail)
                 pl = None
-            if pl and (pl["to"] > pl["from"] or pl["earn"]):
+            if pl and (pl["to"] > pl["from"] or pl["earn"] or pl.get("carry")):
                 out.setdefault(char, {})[prof] = pl
     return out
 
@@ -737,6 +737,8 @@ def build_data(con: sqlite3.Connection, addons: str, chars: dict, share: float =
     crafts, mats = [], {}
     if not cm.empty:
         oversupplied = prices["oversupplied"].to_dict()
+        # (what it makes at its usual price, or today's if that's lower: analytics.crafting_margins. 2026-12-29)
+        cm = cm.assign(profit=cm["profit_usual"])
         ok = cm[cm["mine"] & (cm["profit"] >= MIN_PROFIT) & ~cm["thin_market"]
                 & ~cm["item_id"].map(lambda i: bool(oversupplied.get(i, False)))].copy()
         ok["score"] = ok["profit"] * ok["region_sold_per_day"].fillna(0).clip(upper=50)
@@ -1052,6 +1054,7 @@ def build_data(con: sqlite3.Connection, addons: str, chars: dict, share: float =
             ids |= {k["item"] for k in pl.get("keep") or []}
             ids |= {u["item"] for u in pl.get("unused") or []}   # (the stock the climb leaves: named to sell)
             ids |= {t["item"] for t in pl.get("training") or [] if t.get("item")}
+            ids |= {i for i in [(pl.get("carry") or {}).get("item")] if i}
     ids |= {i["item"] for i in results.get("items", [])}
     from . import gamedata as _G
     vflips = O.vendor_flips(con, addons, dep_rate, faction=_G.account_faction(con, chars), prices=prices.reset_index(),
@@ -2112,8 +2115,9 @@ def _export(root: Path, cfg: dict, con, dst: Path) -> Path:
     FAILED[:] = failed_parts(sets)
     m = DF.plan(dst)
     save_match(root, m)
-    write_plan_now(root, sets.get("Normal") or next(iter(sets.values()), {}), on_foot(con))
-    write_your_week(root, con, sets.get("Normal") or next(iter(sets.values()), {}))
+    now_set, now_char = playing_now(con, sets)
+    write_plan_now(root, now_set, on_foot(con), now_char)
+    write_your_week(root, con, now_set)
     if "data" in m["write"]:
         tmp = dst / "Data.lua.tmp"
         tmp.write_text(render_data_sets_lua(sets), encoding="utf-8")
@@ -2158,20 +2162,45 @@ def goal_bought(goal: dict | None, owner: str | None, mounts: dict) -> bool:
                 and level in (40, 60) and mounts.get(owner, 0) >= level)
 
 
-def plan_now(data: dict, walkers=()) -> dict | None:
+PLAYED_SECS = 60   # out in the world in a session: played, not a bank character fetching its mail
+
+
+def playing_now(con, sets: dict) -> tuple[dict, str | None]:
+    """(the plan of the ruleset you're playing on, the character you last played out in the world), for the companion's
+    window, the tray and Your week (2026-12-26, the owner: "this shows my plan for my pve char and not my pvp char which
+    I've been playing more recently": they always took Normal's). With nobody out in the world yet, the ruleset of the
+    last one logged in and no character; Normal's before any play is recorded"""
+    from . import rulesets as RS
+    known = RS.by_character(con)
+    of = lambda c: sets.get(RS.of(con, c, known)) or {}   # noqa: E731
+    here = lambda c: c in ((of(c).get("plan") or {}).get("advice") or {})   # noqa: E731  (not one forgotten in game)
+    try:
+        rows = con.execute("SELECT character, MAX(start), MAX(CASE WHEN field_seconds >= ? THEN start END) "
+                           "FROM addon_sessions GROUP BY character", (PLAYED_SECS,)).fetchall()
+    except Exception:  # noqa: BLE001  (an older database)
+        rows = []
+    out = max((r for r in rows if r[2] and here(r[0])), key=lambda r: r[2], default=None)
+    if out:
+        return of(out[0]), out[0]
+    seen = max((r for r in rows if here(r[0])), key=lambda r: r[1], default=None)
+    return (of(seen[0]) if seen else sets.get(RS.NORMAL) or next(iter(sets.values()), {})), None
+
+
+def plan_now(data: dict, walkers=(), played: str | None = None) -> dict | None:
     """Your plan now, for the companion's window (2026-12-19, the owner approved: "best gold an hour, flips waiting,
     mount in hours"): the goal's character (its owner), the best way to make gold the plan has for it (the option with
-    the most gold an hour that it says to do or consider), how many flips are waiting, and the hours to the goal's gold
+    the most gold an hour that it says to do or consider; played: that character's instead, the goal still its owner's), how many flips are waiting, and the hours to the goal's gold
     at the gold an hour you make out in the world (none when that isn't measured yet). Amounts in copper"""
     plan = (data or {}).get("plan") or {}
     adv = {c: a for c, a in (plan.get("advice") or {}).items() if isinstance(a, dict) and a.get("goal")}
     if not adv:
         return None
-    char = next((c for c, a in adv.items() if a["goal"].get("owner") == c), None) or next(iter(adv))
-    g = adv[char]["goal"]
+    owner = next((c for c, a in adv.items() if a["goal"].get("owner") == c), None) or next(iter(adv))
+    char = played if played in adv else owner
+    g = adv[owner]["goal"]
     # (40 or over and still on foot: riding first, as the game's page has it. 2026-12-23, the advice review: "Epic mount at
     # 60, 894g to go" here beside "16g of 100g for riding" there)
-    if char in walkers and EPIC_DEFAULT_FROM <= (g.get("level") or 0) and (g.get("goalLevel") or 0) > 40:
+    if owner in walkers and EPIC_DEFAULT_FROM <= (g.get("level") or 0) and (g.get("goalLevel") or 0) > 40:
         from .alts import MOUNT_COST
         g = {"name": "Riding and your first mount", "target": MOUNT_COST, "total": g.get("gold") or 0, "rate": g.get("rate"), "level": g["level"]}
     need = 0 if g.get("bought") else max(0, int((g.get("target") or 0) - (g.get("total") or 0)))
@@ -2186,7 +2215,8 @@ def plan_now(data: dict, walkers=()) -> dict | None:
         if (x.get("gph") or 0) > 0 and not (x.get("market") or {}).get("saturated"):
             opts.append({"title": f"Farm {x.get('name')}" + (f" in {x['zone']}" if x.get("zone") else ""), "gph": x["gph"]})
     best = max(opts, key=lambda o: o["gph"]) if opts else None
-    return {"char": char, "goal": g.get("name"), "need": need, "ready": need == 0, **({"bought": True} if g.get("bought") else {}), "training": int(g.get("training") or 0),
+    name = g.get("name") if char == owner or not g.get("name") else f"{g['name']} for {owner}"
+    return {"char": char, "goal": name, "need": need, "ready": need == 0, **({"bought": True} if g.get("bought") else {}), "training": int(g.get("training") or 0),
             "hours": round(need / rate, 1) if need and rate > 0 and not timed else None,
             **({"level": int(g["goalLevel"]), "short": max(0, int((g.get("target") or 0) - g["projected"]))} if timed else {}),
             "best": {"title": best["title"], "gph": int(best["gph"])} if best else None,
@@ -2242,9 +2272,9 @@ def write_your_week(root: Path, con, data: dict) -> None:
     out.write_text(json.dumps(w), encoding="utf-8")
 
 
-def write_plan_now(root: Path, data: dict, walkers=()) -> None:
+def write_plan_now(root: Path, data: dict, walkers=(), played: str | None = None) -> None:
     try:
-        p = plan_now(data, walkers)
+        p = plan_now(data, walkers, played)
     except Exception:  # noqa: BLE001  (the window's summary only adds)
         p = None
     out = root / "work" / "plan_now.json"

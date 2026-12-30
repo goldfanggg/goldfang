@@ -158,6 +158,7 @@ function ns.GuideItemFor(q)
 	-- (and the item that starts it while it isn't in your log: a use starts the quest, though the item has no spell;
 	-- 2026-12-01, Chen's Empty Keg)
 	local starter = ns.GuideStartItem and ns.GuideStartItem(q)
+	cands[#cands + 1] = ns.GuideSummonWith and ns.GuideSummonWith(q)   -- (and the one that calls its mob)
 	if starter and ns.QuestInLog and ns.QuestInLog(q) then starter = nil end
 	for _, id in pairs(cands) do
 		local have = (C_Item and C_Item.GetItemCount and C_Item.GetItemCount(id)) or 0
@@ -256,7 +257,8 @@ function ns.UpdateGuideButtons()
 	-- at login, the bags' first update asking for the steps before the first pass had finished, so one ran whole in that
 	-- frame. The pass's end updates the buttons: Guide.lua's changed)
 	local plan = on and ns.GuidePlan and ns.GuidePlan()
-	local cur = plan and plan.steps and plan.steps[1] or nil
+	local leg = on and ns.TabLeg()   -- (the Professions tab's trip: its hearthstone, its flight master)
+	local cur = leg or plan and plan.steps and plan.steps[1] or nil
 	local id, onWho, mine
 	if enabled then id, onWho, mine = ns.GuideButtonItem(cur, on) end
 	item.forStep = (id and on and mine) and true or nil
@@ -280,7 +282,8 @@ function ns.UpdateGuideButtons()
 	-- 2026-11-22: only an NPC (where.npc, Guide.lua's GuideWhere): it showed for any who, "the zeppelin to Undercity",
 	-- "Ragefire Chasm entrance" or an object, where /targetexact finds nothing
 	-- (2026-11-27: then your other quests' mobs on this map, ns.GuideTargetNames)
-	local names = (enabled and on and ns.GuideTargetNames) and ns.GuideTargetNames(cur) or {}
+	local there = leg and leg.special.where or not leg and enabled and on and ns.TabStep()   -- (the Gold or Professions tab's: who its step is at)
+	local names = (enabled and on and ns.GuideTargetNames) and ns.GuideTargetNames(there and { where = there } or cur) or {}
 	if #names > 0 then
 		target:SetAttribute("type", "macro")
 		-- ...and a gold star on it when it's a mob to fight (2026-11-24, the owner: "can it put a marker on the mob?
@@ -324,7 +327,9 @@ end
 -- NPC your quests need within 120 yards (Guide.lua's GuideTargetRow), the step's first; a click targets that one (and
 -- puts the star on it, as the Target button does). Secure buttons, so they change only out of combat; placed by the Next
 -- box's screen position, not anchored to it (a secure frame anchored to the box would stop the box moving in a fight)
-local ROW_W, ROW_H, ROW_GAP = 190, 22, 2
+-- (one line each, as wide as the box, the quest after the mob's name: 2026-12-28 in game, the owner, on the second line
+-- the quest had: "targets feel bulky now")
+local ROW_W, ROW_H, ROW_GAP = 190, 20, 2   -- (ROW_W: at least)
 local rowButtons = {}
 local ICON = { mob = "Interface\\Icons\\Ability_DualWield", npc = "Interface\\GossipFrame\\AvailableQuestIcon" }
 
@@ -341,7 +346,7 @@ local function rowButton(i)
 	b.icon:SetSize(ROW_H - 4, ROW_H - 4)
 	b.icon:SetPoint("LEFT", 3, 0)
 	b.text = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-	b.text:SetPoint("LEFT", b.icon, "RIGHT", 6, 0)
+	b.text:SetPoint("LEFT", ROW_H + 5, 0)
 	b.text:SetPoint("RIGHT", -44, 0)
 	b.text:SetJustifyH("LEFT")
 	b.text:SetWordWrap(false)
@@ -352,6 +357,7 @@ local function rowButton(i)
 		if not GameTooltip then return end
 		GameTooltip:SetOwner(b, "ANCHOR_RIGHT")
 		GameTooltip:AddLine("Target " .. (b.who or ""), 1, 0.82, 0, true)
+		for _, q in ipairs(b.quests or {}) do GameTooltip:AddLine(ns.TF("for {1}", q), 0.9, 0.9, 0.9, true) end
 		GameTooltip:AddLine((b.kind == "npc" and "The NPC your step is for" or "A mob your quests need") .. ". Off: " ..
 			(ns.SettingPath and ns.SettingPath("quests", "Target buttons") or "the Settings") .. ".", 0.6, 0.6, 0.6, true)
 		GameTooltip:Show()
@@ -382,22 +388,28 @@ function ns.UpdateTargetRow()
 	local on = s.guideTargetRow ~= false and s.guideButtons ~= false and ns.GuideOn and ns.GuideOn() and box and box:IsShown()
 	local first = on and ns.GuidePlan and ns.GuidePlan().steps[1]   -- (the plan as it is, no pass of its own)
 	local row = first and ns.GuideTargetRow and ns.GuideTargetRow(first) or {}
-	local left, bottom
+	local left, bottom, wide
 	if #row > 0 and box.GetLeft and box:GetLeft() then
 		local k = (box:GetEffectiveScale() or 1) / ((UIParent.GetEffectiveScale and UIParent:GetEffectiveScale()) or 1)
 		left, bottom = box:GetLeft() * k, box:GetBottom() * k
+		wide = math.max(ROW_W, (box:GetWidth() or 0) * k)
 	end
 	local mark = s.guideMark ~= false and STAR or ""
+	local y = (bottom or 0) - ROW_GAP
 	for i = 1, math.max(#row, #rowButtons) do
 		local r, b = row[i], (row[i] or rowButtons[i]) and rowButton(i)
 		if r and left then
-			b.who, b.kind = r.name, r.kind
+			b.who, b.kind, b.quests = r.name, r.kind, r.quests
 			b:SetAttribute("macrotext", "/cleartarget\n/targetexact " .. macroName(r.name) .. "\n/cleartarget [dead]" .. mark)
 			b.icon:SetTexture(ICON[r.kind] or ICON.mob)
-			b.text:SetText(r.name)
+			-- (its quest after the name: the step's own in gold, another's gray; a long one is cut off, the tooltip has it)
+			local q, more = r.quests and r.quests[1], r.quests and #r.quests - 1 or 0
+			b.text:SetText(q and r.name .. (r.step and "  |cffffd100" or "  |cff999999") .. q .. (more > 0 and " +" .. more or "") .. "|r" or r.name)
 			b.dist:SetText(ns.YardsText and ns.YardsText(r.yards) or "")
+			b:SetWidth(wide)
 			b:ClearAllPoints()
-			b:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", left, bottom - ROW_GAP - (i - 1) * (ROW_H + ROW_GAP))
+			b:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", left, y)
+			y = y - ROW_H - ROW_GAP
 			b:Show()
 		elseif b then
 			b.who = nil

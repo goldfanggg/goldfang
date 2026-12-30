@@ -33,6 +33,7 @@ local VISIT_GAIN = 0.9     -- the shortest way round only when it's this share o
 -- the owner: "I'd expect picking a quest up that you're next to doesn't cost too much time, but if you know the quest
 -- does not align with the selected plan (levelling) then don't pick it up"
 local LATER_FREE = 5
+ns.LATER_FREE = LATER_FREE   -- (GuideTakeNear's too)
 local LATER_ON = true
 -- ...and only this loop's (2026-12-17, the owner: "we should establish the loops and take what's needed"): a later
 -- accept whose route step is in a leg you're on now, the visit's own steps' legs (a later visit to this place is a later
@@ -415,7 +416,9 @@ end
 
 -- the visit's stops ahead of the rest of order (in place); order.visit, and the Next box's ns.VisitInfo, say what it is.
 -- zoneKey: the guide's chosen zone (its accepts are the ones taken here)
-local function visitOrder(order, log, here, px, py, zoneKey)
+-- inOrder: a route followed in its own order (ns.GuideInOrder, 2026-12-29). Its stops are the steps it has next here, as it
+-- has them; the visit only adds the vendor's, the auction house's and the trainer's where they're least out of the way
+local function visitOrder(order, log, here, px, py, zoneKey, inOrder)
 	info = nil
 	if not (here and px and ns.YardsBetween and ns.ArrowBearing) then visit = nil; return nil end
 	for i = 1, math.min(#order, 3) do   -- (a dungeon run, an event's or a reputation's quests: their own order)
@@ -441,6 +444,16 @@ local function visitOrder(order, log, here, px, py, zoneKey)
 	end
 	for i = 1, math.min(#order, VISIT_SCAN) do add(order[i], i) end
 	for i = VISIT_SCAN + 1, #order do if order[i].key == "train" then add(order[i], i) end end
+	if inOrder then   -- (up to its first step that isn't one here)
+		local at, lead = {}, {}
+		for _, c in ipairs(cands) do at[c.t] = c end
+		for _, t in ipairs(order) do
+			local c = at[t]
+			if c and (not lead[1] or (dist(c.w, lead[1].w) or 1e9) <= VISIT_SPAN) then lead[#lead + 1] = c
+			elseif not (t.st and t.st.k == "use") then break end
+		end
+		cands = lead
+	end
 	-- the accepts are the ones the guide takes here now: before its next step out (objectives); not the ones it leaves
 	-- for a later round through the place (2026-11-27, the play-through: taking those too sent an Orc in the Valley of
 	-- Trials round the camp a second time at level 2)
@@ -456,7 +469,7 @@ local function visitOrder(order, log, here, px, py, zoneKey)
 			if c.kind ~= "a" or c.i < outAt then kept[#kept + 1] = c else later[#later + 1] = c end
 			seen[c.t] = true
 		end
-		for i = VISIT_SCAN + 1, #order do   -- (the rest of the route here: only at an NPC that's a stop, so no where)
+		for i = VISIT_SCAN + 1, inOrder and 0 or #order do   -- (the rest of the route here: only at an NPC that's a stop, so no where)
 			local t = order[i]
 			if not seen[t] and stopKind(t, zoneKey) == "a" then later[#later + 1] = { t = t, i = i, kind = "a", node = nodeOf(t) } end
 		end
@@ -524,7 +537,7 @@ local function visitOrder(order, log, here, px, py, zoneKey)
 	-- a later round's accepts at the place: at one of its stops (or, LATER_NEARBY, an NPC within VISIT_R of one), while
 	-- the log keeps LATER_FREE free after the visit's own accepts
 	local nowStops = #firsts
-	if ns.VisitTune.later then
+	if ns.VisitTune.later and not inOrder then
 		local pts = {}
 		for _, w in pairs(present) do pts[#pts + 1] = w end
 		local legs = ns.VisitTune.loop and {} or nil   -- (the legs you're on: the visit's own steps', and the route's next)
@@ -598,9 +611,13 @@ local function visitOrder(order, log, here, px, py, zoneKey)
 		local best, bc, kc = shortest(me, pl, to, before, keep)
 		local okKeep = true
 		for _, b in ipairs(before) do if b[1] > b[2] then okKeep = false end end
-		if okKeep and kc and bc >= kc * VISIT_GAIN then best = keep end
+		if inOrder or (okKeep and kc and bc >= kc * VISIT_GAIN) then best = keep end
 		local seq, seen = {}, {}
 		for k, i in ipairs(best) do seq[k] = keys[i] end
+		if inOrder then
+			for k = #seq, #firsts + 1, -1 do seq[k] = nil end
+			for k = #firsts + 1, #keys do insertAt(seq, nodes, keys[k], me, to) end
+		end
 		for _, key in ipairs(keys) do seen[key] = true end
 		visit = { area = here, x = mid.x, y = mid.y, leave = math.max(VISIT_LEAVE, far + VISIT_R), name = placeName(here),
 			seq = seq, pts = nodes, seen = seen, total = #keys, vendor = v, noRepair = noRepair or nil, to = to, ah = ah,
@@ -648,7 +665,14 @@ local function visitOrder(order, log, here, px, py, zoneKey)
 	for _, key in ipairs(new) do
 		visit.seen[key] = true
 		visit.total = visit.total + 1
-		insertAt(seq, visit.pts, key, me, visit.to)
+		local after   -- (its place in the route's order: after the last stop here that comes before it)
+		if inOrder and members[key] then
+			local before = {}
+			after = 0
+			for _, k in ipairs(firsts) do if k == key then break end before[k] = true end
+			for i, k in ipairs(seq) do if before[k] then after = i end end
+		end
+		if after then table.insert(seq, after + 1, key) else insertAt(seq, visit.pts, key, me, visit.to) end
 	end
 	visit.seq = seq
 	local done = visit.total - #seq
@@ -714,7 +738,7 @@ end
 
 -- (arriving: the visit made, the order again as a visit, as the passes after will have it; 2026-12-02, the play-through,
 -- arriving in Ironforge the first pass and the next ordered its stops differently)
-function ns.VisitOrder(order, log, here, px, py, zoneKey)
+function ns.VisitOrder(order, log, here, px, py, zoneKey, inOrder)
 	local had = visit
 	local orig, was = {}, {}
 	for i = 1, #order do
@@ -727,7 +751,7 @@ function ns.VisitOrder(order, log, here, px, py, zoneKey)
 	local early = earlyTable()
 	local earlyWas = {}
 	for q, leg in pairs(early or {}) do earlyWas[q] = leg end
-	local r = visitOrder(order, log, here, px, py, zoneKey)
+	local r = visitOrder(order, log, here, px, py, zoneKey, inOrder)
 	if had or not visit then return r end
 	for i = 1, #orig do
 		local t = orig[i]
@@ -739,7 +763,7 @@ function ns.VisitOrder(order, log, here, px, py, zoneKey)
 	if early then for q in pairs(early) do if earlyWas[q] == nil then early[q] = nil end end end
 	for i = #orig + 1, #order do order[i] = nil end
 	order.visit = nil
-	return visitOrder(order, log, here, px, py, zoneKey)
+	return visitOrder(order, log, here, px, py, zoneKey, inOrder)
 end
 
 -- the visit you're on, as the last guide pass had it: { name, at, total, head, stops = { {key, who, a, t, what} },

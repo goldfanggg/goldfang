@@ -102,7 +102,7 @@ local function permute(n, f)   -- f(perm) for each order of 1..n (Heap's algorit
 		end
 	end
 end
-local function replan(order, chosen, here, px, py, log)
+local function nextStops(order, chosen, here, px, py, log)
 	if not (chosen and here and px and chosen.area == here) then return end
 	local s
 	for i, t in ipairs(order) do if t.key == chosen.key and not t.special then s = i; break end end
@@ -190,7 +190,235 @@ local function replan(order, chosen, here, px, py, log)
 	for k, t in ipairs(out) do order[s + k - 1] = t end
 	for _, t in ipairs(units[use[1]]) do t.replanned = true end
 end
-ns.GuideReplanReset = function() lastPlan = nil end   -- (tests)
+-- a zone's whole round (2026-12-28 in game, the owner in the west of Arathi, the line going far east, back, east again:
+-- "this routing is bad"). The rule above stops at the next quest to take, so what came after it, a hundred yards off,
+-- waited till the far side of the zone was done. Here up to ROUND_MAX stops, quests to take among them, go in the
+-- shortest order from you to where they're handed in. Only when your quests come from ROUND_LEGS of the route's visits
+-- or more (skipped, left for later, picked up out of turn: an order nobody planned) and the order as it is walks
+-- ROUND_SAVES yards too many and a share of it (ROUND_SHARE). Measured on the play-through to 60, ten races, group quests
+-- on and off: for every zone it was 0.7 to 3.4 h slower, as the route's order is by more than the walk; from three visits
+-- on it's the same time (-0.1 to +0.1 h), also for a player who leaves a third of the quests for later
+local ROUND_MAX, ROUND_SCAN, SHARED, ROUND_LEGS = 9, 40, 200, 3
+local ROUND_SAVES, ROUND_SHARE = 1000, 0.85
+local roundPlan   -- { at = the round's zone, keys... }: the round last put in order, kept while its stops are left
+-- the shortest order of 1..n by from/to/d (a cost each): `kept`, and the nearest next each time, both improved by turning
+-- a stretch round or moving one stop, never one before a stop it has to follow (after[i] = { [j] = true }: i after j)
+local function roundOrder(n, from, to, d, after, kept, slice)
+	local function walk(p)
+		local c = from[p[1]] + to[p[n]]
+		for k = 2, n do c = c + d[p[k - 1]][p[k]] end
+		return c
+	end
+	local function ok(p)
+		if not next(after) then return true end
+		local seen = {}
+		for k = 1, n do
+			for j in pairs(after[p[k]] or {}) do if not seen[j] then return false end end
+			seen[p[k]] = true
+		end
+		return true
+	end
+	local near, left, cur = {}, {}, nil
+	for i = 1, n do left[i] = true end
+	for k = 1, n do
+		local bi, bd
+		for i = 1, n do
+			local free = left[i]
+			if free then for j in pairs(after[i] or {}) do if left[j] then free = false end end end
+			local v = free and (cur and d[cur][i] or from[i])
+			if v and (not bd or v < bd) then bi, bd = i, v end
+		end
+		if not bi then return kept, walk(kept) end
+		near[k], left[bi], cur = bi, nil, bi
+	end
+	local best, bc
+	for _, start in ipairs({ kept, near }) do
+		local p = start
+		if ok(p) then
+			local base, better = walk(p), true
+			while better do
+				better = false
+				slice()
+				for i = 1, n do
+					for j = 1, n do
+						if i ~= j then
+							local q = {}
+							if i < j then   -- (i..j turned round)
+								for k = 1, n do q[k] = (k < i or k > j) and p[k] or p[i + j - k] end
+								local v = walk(q)
+								if v < base - 1e-9 and ok(q) then p, base, better = q, v, true end
+							end
+							q = {}
+							for k = 1, n do q[k] = p[k] end
+							table.insert(q, j, table.remove(q, i))   -- (i moved to j)
+							local v = walk(q)
+							if v < base - 1e-9 and ok(q) then p, base, better = q, v, true end
+						end
+					end
+				end
+			end
+			if not bc or base < bc then best, bc = p, base end
+		end
+	end
+	return best or kept, bc or walk(kept)
+end
+local function wholeRound(order, chosen, here, px, py, log)
+	if not (chosen and here and px and chosen.area == here) then return end
+	local s
+	for i, t in ipairs(order) do if t.key == chosen.key and not t.special then s = i; break end end
+	if not s then return end
+	-- (how many visits first, before any place is looked up: most zones end here)
+	local seen, visits = {}, 0
+	for i = s, math.min(#order, s + ROUND_SCAN - 1) do
+		local st = order[i].st
+		if order[i].key ~= chosen.key then break end
+		if st and st.k == "c" and st.leg and not seen[st.leg] and log[st.q] then seen[st.leg] = true; visits = visits + 1 end
+	end
+	if visits < ROUND_LEGS then roundPlan = nil; return end
+	local mapID = ns.qdb and ns.qdb.maps and ns.qdb.maps[here]
+	local level = UnitLevel and UnitLevel("player") or 1
+	local units, taken, at, open, endW = {}, {}, s, true, nil
+	local function place(t)
+		local _, _, w = ns.GuideText(t.st, log[t.st.q])
+		w = t.where or w
+		return w and w.area == here and w or nil
+	end
+	while order[at] and order[at].key == chosen.key and at < s + ROUND_SCAN and #units < ROUND_MAX do
+		local t = order[at]
+		local k = not t.special and t.st and t.st.k
+		if k == "t" then endW = place(t); break end   -- (a hand-in: the round ends there)
+		if k == "c" and not t.spread then
+			local u = { t }
+			while t.st.grp and order[at + #u] and order[at + #u].st and order[at + #u].st.grp == t.st.grp do u[#u + 1] = order[at + #u] end
+			local best, bd
+			local far = not open   -- (past a quest to take: only what's in your log)
+			for _, m in ipairs(u) do
+				local Q = ns.Quest(m.st.q)
+				if Q and (Q.timer or Q.escort) then
+					if open then return end   -- (the clock's running: the route's order)
+					best = nil; far = "no"; break
+				end
+				if far == true and not log[m.st.q] then far = "no"; best = nil; break end
+				local w = place(m)
+				if w then
+					local d = (w.x - px) ^ 2 + (w.y - py) ^ 2
+					if not bd or d < bd then best, bd = w, d end
+				end
+			end
+			if best then
+				u.x, u.y, u.key = best.x, best.y, t.i
+				units[#units + 1] = u
+				for _, m in ipairs(u) do taken[m] = true end
+			elseif open and far ~= "no" then
+				return   -- (somewhere else: the route's order)
+			end
+			at = at + #u
+		else
+			if k == "a" then
+				open = false
+				local Q = ns.Quest(t.st.q)
+				local w = Q and ns.GuideCanTake(Q, level) and place(t)
+				if w then
+					units[#units + 1] = { t, x = w.x, y = w.y, key = t.i, take = t.st.q }
+					taken[t] = true
+				end
+			elseif not (k == "c") then
+				open = false
+			end
+			at = at + 1
+		end
+	end
+	local n = #units
+	if n < 2 then return end
+	-- (the same of the stops themselves)
+	local legs, nl = {}, 0
+	for _, u in ipairs(units) do
+		for _, m in ipairs(u) do
+			local l = m.st.leg
+			if m.st.k == "c" and l and log[m.st.q] and not legs[l] then legs[l] = true; nl = nl + 1 end
+		end
+	end
+	if nl < ROUND_LEGS then roundPlan = nil; return end
+	-- no hand-in ahead yet: where most of the round's quests are handed in, on this map
+	if not endW then
+		local fin = {}
+		for _, u in ipairs(units) do
+			for _, m in ipairs(u) do
+				local _, _, w = ns.GuideText({ k = "t", q = m.st.q, leg = 0 }, nil)
+				if w and w.area == here then fin[#fin + 1] = w end
+			end
+		end
+		local bd
+		for _, a in ipairs(fin) do
+			local sum = 0
+			for _, b in ipairs(fin) do sum = sum + math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2) end
+			if not bd or sum < bd then endW, bd = a, sum end
+		end
+	end
+	-- (in yards: a map is half as wide again as it's high, so a percent across is more than one down)
+	local mid = { area = here, x = 50, y = 50 }
+	local kx, ky = ns.YardsBetween(mid, { area = here, x = 51, y = 50 }) or 1, ns.YardsBetween(mid, { area = here, x = 50, y = 51 }) or 1
+	local function cost(ax, ay, bx, by)
+		local flat, yd = math.sqrt((ax - bx) ^ 2 + (ay - by) ^ 2), math.sqrt(((ax - bx) * kx) ^ 2 + ((ay - by) * ky) ^ 2)
+		if flat == 0 or not ns.PathWalkCost then return yd end
+		return yd * ns.PathWalkCost(mapID, ax, ay, bx, by) / flat   -- (its share over water)
+	end
+	local slice = ns.GuideSlice or function() end
+	local from, to, d, after = {}, {}, {}, {}
+	for i, u in ipairs(units) do
+		from[i] = cost(px, py, u.x, u.y)
+		to[i] = endW and cost(u.x, u.y, endW.x, endW.y) or 0
+		d[i] = {}
+		for j, v in ipairs(units) do d[i][j] = i == j and 0 or cost(u.x, u.y, v.x, v.y) end
+	end
+	slice()
+	-- (a quest to take whose objectives are right by another stop, that stop after it: both done in one go)
+	for i, u in ipairs(units) do
+		if u.take then
+			local _, _, w = ns.GuideText({ k = "c", q = u.take, leg = 0 }, nil)
+			if w and w.area == here then
+				for j, v in ipairs(units) do
+					if j > i and not v.take then
+						local y = ns.YardsBetween(w, { area = here, x = v.x, y = v.y })
+						if y and y <= SHARED then after[j] = after[j] or {}; after[j][i] = true end
+					end
+				end
+			end
+		end
+	end
+	-- the round last chosen stands while its stops are left; else the order as it is, unless it wastes a lot of walking
+	local rank, left, asis = {}, 0, {}
+	if roundPlan and roundPlan.at == chosen.key then for k, key in ipairs(roundPlan) do rank[key] = k end end
+	for i = 1, n do asis[i] = i; if rank[units[i].key] then left = left + 1 end end
+	local use
+	if left >= 2 then
+		table.sort(asis, function(a, b) return (rank[units[a].key] or (1000 + a)) < (rank[units[b].key] or (1000 + b)) end)
+		use = asis
+	end
+	if not use then
+		local function walk(p)
+			local c = from[p[1]] + to[p[n]]
+			for k = 2, n do c = c + d[p[k - 1]][p[k]] end
+			return c
+		end
+		local best, bestCost = roundOrder(n, from, to, d, after, asis, slice)
+		local was = walk(asis)
+		if was - bestCost < ROUND_SAVES or bestCost > was * ROUND_SHARE then roundPlan = nil; return end
+		use = best
+	end
+	roundPlan = { at = chosen.key }
+	for k, i in ipairs(use) do roundPlan[k] = units[i].key end
+	local out = {}
+	for _, i in ipairs(use) do for _, t in ipairs(units[i]) do out[#out + 1] = t end end
+	for i = s, at - 1 do if not taken[order[i]] then out[#out + 1] = order[i] end end
+	for k, t in ipairs(out) do order[s + k - 1] = t end
+	for _, t in ipairs(units[use[1]]) do t.replanned = true end
+end
+local function replan(order, chosen, here, px, py, log)
+	nextStops(order, chosen, here, px, py, log)
+	wholeRound(order, chosen, here, px, py, log)
+end
+ns.GuideReplanReset = function() lastPlan, roundPlan = nil, nil end   -- (tests)
 
 -- the step you're walking to holds (2026-12-04, the owner: "I am seeing my next quest change a lot... I think the route
 -- should be predetermined"; "I was just walking south for a while (around 2 mins) and then it just sent me running back
@@ -200,12 +428,30 @@ ns.GuideReplanReset = function() lastPlan = nil end   -- (tests)
 -- to talk to HOLD_NEAR yards from you, right where you stand. The "near you" rules (a hand-in or a quest to take close
 -- by, the camp's shortest way round) had re-ordered the steps every 60 yards walked
 local HOLD_NEAR = 40
--- GS.heldStep: { id = the step's, fp = your log, level and zone when it was shown }
+-- (... and it's the step you're walking to only while it's the same walk: with an objective of its quest just done and the
+-- next one HOLD_MOVED yards off or more, or over the sea, the route decides again. 2026-12-27 in game, the owner in
+-- Orgrimmar with Cyclonian's Liferoot just fetched: its tusks, in Stranglethorn, were held first, ahead of the zeppelin,
+-- under an arrow that said only "on another continent": "this should show the route")
+local HOLD_MOVED = 500
+-- GS.heldStep: { id = the step's, fp = your log, level and zone when it was shown, done = its quest's objectives done }
 local function stepId(t)
 	if t.special then return "s:" .. tostring(t.special.skipKey or t.special.title) end
 	return (t.st and (t.st.k .. ":" .. tostring(t.st.q))) or "?"
 end
 ns.GuideStepId = stepId
+local function objectivesDone(t, log)
+	local e, n = t.st and not t.special and log[t.st.q], 0
+	for _, o in ipairs(e and e.objectives or {}) do if o.done then n = n + 1 end end
+	return n
+end
+-- where a step is, and its yards from you (nil and why not: "on another continent")
+function ns.GuideStepAway(t, log)
+	local w = t.where or t.special and t.special.where
+	if not w and t.st and not t.special then local _, _, ww = ns.GuideText(t.st, log[t.st.q]); w = ww end
+	if not (w and ns.ArrowBearing) then return w end
+	local y, _, why = ns.ArrowBearing(w)
+	return w, y, why
+end
 function ns.GuideStepHold(order, log, level, here)
 	local ids = {}
 	for id in pairs(log) do ids[#ids + 1] = id end
@@ -218,6 +464,12 @@ function ns.GuideStepHold(order, log, level, here)
 	if GS.heldStep and GS.heldStep.fp == fp and stepId(first) ~= GS.heldStep.id and not order.visit and not first.beforeTravel then
 		local at
 		for i, t in ipairs(order) do if stepId(t) == GS.heldStep.id then at = i; break end end
+		if at then
+			local _, y, why = ns.GuideStepAway(order[at], log)
+			if why == "on another continent" or (objectivesDone(order[at], log) ~= GS.heldStep.done and y and y >= HOLD_MOVED) then
+				at = nil
+			end
+		end
 		if at then
 			local w = first.where or first.special and first.special.where
 			if not w and first.st and not first.special then local _, _, ww = ns.GuideText(first.st, log[first.st.q]); w = ww end
@@ -241,7 +493,7 @@ function ns.GuideStepHold(order, log, level, here)
 			end
 		end
 	end
-	GS.heldStep = { id = stepId(order[1]), fp = fp }
+	GS.heldStep = { id = stepId(order[1]), fp = fp, done = objectivesDone(order[1], log) }
 end
 ns.GuideStepHoldReset = function() GS.heldStep = nil end   -- (tests)
 
@@ -361,6 +613,10 @@ function ns.GuideHeldWords(h, short)
 		if short then return string.format("%s at level %d (you died to %s %d times)", name, h.lift or 0, h.camp.name, h.camp.died) end
 		return string.format("%s: come back at level %d (you died to %s %d times)", name, h.lift or 0, h.camp.name, h.camp.died)
 	end
+	if h.camp and h.camp.escort then   -- (an escort, its attackers unknown: by the quest's own level)
+		return string.format(short and "%s at level %d (a level %d escort)" or "%s: come back at level %d (it's a level %d escort)",
+			name, h.lift or 0, h.camp.lo)
+	end
 	if h.camp and h.camp.own then   -- (its own mobs over you, fightLevel: "its mobs are level 14-18")
 		local lv = h.camp.lo == h.camp.hi and tostring(h.camp.lo) or (h.camp.lo .. "-" .. h.camp.hi)
 		if short then return string.format("%s at level %d (its mobs: level %s)", name, h.lift or 0, lv) end
@@ -392,9 +648,13 @@ local HUB = { min = 0, spot = 60, back = 1500, extra = 1500 }   -- (back to the 
 ns.GuideHub = HUB   -- (the play-through's experiments)
 -- (the towns: the capitals' maps, the hand-in's or yours: Stormwind, Orgrimmar, Ironforge, Thunder Bluff, Darnassus,
 -- Undercity)
+-- yards: a route followed in its order: its own hand-ins only right beside you (2026-12-29, the owner: "go with the set
+-- order then if thats cleaner, and better": pulled ahead within 80, or on the way, they were half of the steps played out of
+-- the route's order and saved no time), one it doesn't have a little farther
+local ORDER_HERE, ORDER_NEAR = 30, 80
 local TOWN_MAPS = { [1453] = true, [1454] = true, [1455] = true, [1456] = true, [1457] = true, [1458] = true }
 ns.GuideHandinTune = function(town, extra) HANDIN_TOWN, HANDIN_TOWN_EXTRA = town, extra or town end   -- (the play-through's experiments)
-function ns.GuideHandinsFirst(order, log, skipped, here, chosen)
+function ns.GuideHandinsFirst(order, log, skipped, here, chosen, inOrder)
 	local handinsHere = 0
 	local first, later, have, rest = {}, {}, {}, {}
 	for _, t in ipairs(order) do if t.st and t.st.k == "t" and not t.special then have[t.st.q] = have[t.st.q] or t end end
@@ -431,9 +691,14 @@ function ns.GuideHandinsFirst(order, log, skipped, here, chosen)
 				-- for Orgrimmar and back again: "just had me run out of undercity ... then swapped to hand in a quest at
 				-- undercity... wtf?")
 				local away = nextW and ns.YardsBetween and ns.YardsBetween(w, nextW) == nil
-				local leaving = nextY and ((ns.HEARTH_FAR and nextY >= ns.HEARTH_FAR) or (ns.TravelLeaves and ns.TravelLeaves(nextW))
+				-- (a route followed in its order hands these in itself, at its own time: before that only right beside you; one
+				-- it has no hand-in for, or has passed, a little farther)
+				local own = inOrder and have[q]
+				local near = own and ORDER_HERE or HANDIN_NEAR
+				local most = own and 0 or inOrder and ORDER_NEAR or math.huge
+				local leaving = not own and nextY and ((ns.HEARTH_FAR and nextY >= ns.HEARTH_FAR) or (ns.TravelLeaves and ns.TravelLeaves(nextW))
 					or away) and yards and yards <= LEAVE_NEAR
-				if yards and (yards <= HANDIN_NEAR or leaving or (on and yards + on - nextY <= HANDIN_DETOUR * nextY)) then
+				if yards and (yards <= near or leaving or (on and not own and yards + on - nextY <= math.min(most, HANDIN_DETOUR * nextY))) then
 					first[#first + 1] = { t = t, y = yards }
 				else
 					if not have[q] then later[#later + 1] = t end
@@ -446,7 +711,7 @@ function ns.GuideHandinsFirst(order, log, skipped, here, chosen)
 					-- (there and on to the next step, less the walk to it; there and back with none on this continent)
 					local on = nextY and ns.YardsBetween and ns.YardsBetween(w, nextW)
 					local extra = on and (yards + on - nextY) or 2 * yards
-					if extra <= HANDIN_TOWN_EXTRA then
+					if extra <= HANDIN_TOWN_EXTRA and not (inOrder and have[q]) then
 						t.where = t.where or w
 						first[#first + 1] = { t = t, y = yards }
 					end
@@ -580,6 +845,59 @@ function ns.GuideCampTogether(order, log, level)
 end
 end
 
+-- A route made to be followed in its own order (2026-12-29, the route review: "At each step, would a good player do this
+-- next?"). The routes before were lists of quests by zone, and the rules here (the zone that pays best, the nearest next,
+-- a camp's quests together, a town visit) made the order as you went. A route searched step by step has all that in its
+-- order already, and each of those rules only took you out of it: 15-20 h more to 60 in the play-through, and more steps
+-- that make no sense. Such a route says so ("o1", GuideRoute.lua's parse) and its steps come in its order, with what the
+-- order can't know: what you've passed over, hand-ins right beside you
+local ROUTE_BACK = 400     -- steps: open steps this far behind where you are on the route come last (another guide's leavings)
+local ROUTE_PASSED = 5     -- steps: one passed by more than this, on another map than yours, waits till the route's there again
+-- whether the route you're on is one: not with a zone of your own choosing (/gf stay, Details > Guide)
+function ns.GuideInOrder(legs)
+	local S = GS.steps
+	if not (S and S.ordered) or ns.GuideOrderOff then return false end   -- (GuideOrderOff: the play-through's experiments)
+	local pinned = stays()[ns.PlayerName and ns.PlayerName() or "?"]
+	return not (pinned and legs and legs[pinned])
+end
+-- where you are on it: the step up to which the steps done most outnumber those not done (told each step as the pass goes
+-- by it). Not the last one done, nor the last stretch of them: a quest of 40 handed in at 20, or a camp further on whose
+-- quests your race's own start had you do already, doesn't put you there (2026-12-29, the play-through: 80 h ground). Nor
+-- by the class quests at the route's end, or Mount money's after it
+function ns.GuideRouteAtNew() return { sum = 0, top = 0, at = 1 } end
+function ns.GuideRouteAtStep(P, i, s)
+	local S = GS.steps
+	local kq = S.kq[i]
+	if (S.mainN and i > S.mainN) or GS.legClass[math.floor(kq % 8192 / 4)] or (s ~= "done" and S.spare[math.floor(kq / 8192)]) then return end
+	P.sum = P.sum + (s == "done" and 1 or -1)
+	if P.sum >= P.top and s == "done" then P.top, P.at = P.sum, i end
+end
+-- ... or, for someone who hasn't followed it so far (another guide's quests, or none), where it is for your level: what's
+-- far before that isn't gone back for
+local ROUTE_JOIN = 150   -- steps
+function ns.GuideRouteNow(P, level)
+	local at, place = P and P.at or 1, ns.GuideRoutePlace(level)
+	return at < place - ROUTE_JOIN and place or at
+end
+-- the open steps in the route's order; the ones passed and gone from last
+function ns.GuideRouteSort(todo, at, here, log)
+	local rank = {}
+	for _, t in ipairs(todo) do
+		local r = 0
+		if t.i < at - ROUTE_BACK then r = 2
+		elseif here and t.i < at - ROUTE_PASSED then
+			-- (2026-12-29, the play-through: a quest held for its camp, open two levels on, was a boat, a flight and back)
+			local w = t.where
+			if not w then local _; _, _, w = ns.GuideText(t.st, log[t.st.q]) end
+			if w and w.area ~= here then r = 1 end
+		end
+		rank[t] = r
+	end
+	table.sort(todo, function(a, b)
+		if rank[a] ~= rank[b] then return rank[a] < rank[b] end
+		return a.i < b.i
+	end)
+end
 -- (GuideSteps' ordering rules below, through ns: its pass was at Lua 5.1's 60 upvalues)
 -- the zone (GuideSteps): where you are, unless another pays clearly more per level (or you've pinned this one: /gf
 -- stay). legs: each zone's quests left, gold and XP; name: a zone's name for the words. The zone chosen, why, and the
@@ -685,6 +1003,115 @@ local function thinFar(L, legs, todo, log, level, start)
 end
 ns.GuideThinFar = { quests = THIN_QUESTS, alt = THIN_ALT, ahead = THIN_AHEAD }   -- (tests)
 
+-- All that's left where you are is over your level, and the route has work for your level elsewhere: that zone, offered as
+-- a row on the Next box (Tracker.lua; a click: ns.GuideFocus), the route's own choice left as it is. 2026-12-27 in game,
+-- the owner, 36, flown to Grom'gol for quests of 38 to 41 with Arathi's six of 35 to 37 before them on the route: "I'm
+-- level 36, there's no way this is efficient". (Left by itself instead: about the same to 60, some races slower)
+-- Over: LEAVE_OVER levels or more over you, each step but the hand-ins; the zone: the one with the most steps
+-- under that before the route's next step here (LEAVE_STEPS at least), else the first after it. { area, name } or nil
+local LEAVE_OVER, LEAVE_STEPS = 2, 3
+local function leaveOffer(chosen, todo, level, name)
+	if not (chosen and chosen.area) then return nil end
+	local function over(t)
+		local Q = t.st and t.st.q and ns.Quest(t.st.q)
+		local l = Q and (ns.QuestLevelOf(t.st.q) or Q.lvl)
+		if not l then return nil end
+		return l >= level + LEAVE_OVER
+	end
+	local from
+	for _, t in ipairs(todo) do
+		if t.key == chosen.key and t.st and t.st.k ~= "t" then
+			if not over(t) then return nil end
+			from = from or t.i
+		end
+	end
+	if not from then return nil end
+	local n, best = {}, nil
+	for _, t in ipairs(todo) do
+		if t.i and t.i > from and best then break end
+		local a = t.st and t.st.leg and GS.legArea[t.st.leg]
+		if a and a ~= chosen.area and t.i and t.i > 0 and not (t.lifted or t.low) and over(t) == false then
+			n[a] = (n[a] or 0) + 1
+			if n[a] >= LEAVE_STEPS and (not best or n[a] > n[best]) then best = a end
+		end
+	end
+	return best and { area = best, name = name({ key = best, area = best }) } or nil
+end
+function ns.GuideLeaveOffer() return GS.leaveOffer end
+
+-- Where the route is for your level, a step's index: the first stretch of PLACE_OF hand-ins whose quests are no more than
+-- PLACE_LOW under you on average, from the first of them that isn't. What's before it was for lower levels. Halved down
+-- to, as the levels rise along the route: reading every quest's row was 600 KB at a level 60's login (the speed check).
+-- Kept till your level or the route changes
+local PLACE_OF, PLACE_LOW, PLACE_BACK, BEHIND_LOW = 12, 3, 14, 4
+local placeOf, placeN, placeLevel, placeAt
+local function routePlace(level)
+	local S = GS.steps
+	if not (S and S.n and S.n > 0) then return 1 end
+	if placeOf == S and placeN == S.n and placeLevel == level then return placeAt end
+	local at, n = {}, 0   -- (the hand-ins' steps)
+	for i = 1, S.n do
+		local kl = S.kq[i] % 8192
+		if kl % 4 == 2 then
+			local leg = math.floor(kl / 4)
+			if not GS.legClass[leg] and not (GS.legRace[leg] and ns.RaceIn and not ns.RaceIn(GS.legRace[leg])) then
+				n = n + 1
+				at[n] = i
+			end
+		end
+	end
+	local function lvl(k) return ns.QuestLevelOf(math.floor(S.kq[at[k]] / 8192)) or 0 end
+	local lo, hi, place = 0, math.floor(n / PLACE_OF), 1   -- (stretches; hi: none, past its last quests, whatever's left of it)
+	local all = hi
+	local function there(w)
+		local sum = 0
+		for k = w * PLACE_OF + 1, (w + 1) * PLACE_OF do sum = sum + lvl(k) end
+		return sum / PLACE_OF >= level - PLACE_LOW
+	end
+	while lo < hi do
+		local mid = math.floor((lo + hi) / 2)
+		if there(mid) then hi = mid else lo = mid + 1 end
+	end
+	-- (the levels dip as zones change: one a little before it may do as well)
+	for w = math.max(0, lo - PLACE_BACK), lo - 1 do if there(w) then lo = w; break end end
+	if lo < all then
+		-- (from its first quest that isn't under that, or the end of the stretch before's)
+		for k = math.max(1, (lo - 1) * PLACE_OF + PLACE_OF / 2 + 1), (lo + 1) * PLACE_OF do
+			if lvl(k) >= level - PLACE_LOW then place = k > 1 and at[k - 1] + 1 or 1; break end
+		end
+	end
+	placeOf, placeN, placeLevel, placeAt = S, S.n, level, place
+	return place
+end
+ns.GuideRoutePlace = routePlace   -- (tests, the play-through)
+
+-- What's left of a visit of the route's mostly done before you're there: LEFT_FEW steps or fewer, three in four of its steps those
+-- of quests you've done, none of them a hand-in that's ready. No trip of its own: a later visit there takes it along.
+-- 2026-12-29, the route review: a player who comes to the route in the middle went to eight zones in three hours for them
+-- (half of its steps, not three in four: solo Horde ran out of quests, 3-5 h slower to 60)
+local LEFT_FEW = 3
+local function leftover(t, todo, log)
+	local S, leg, n = GS.steps, t.st.leg, 0
+	if not (S and S.n and leg and t.i) then return false end
+	for _, o in ipairs(todo) do
+		if o.st and o.st.leg == leg then
+			local e = log[o.st.q]
+			n = n + 1
+			if n > LEFT_FEW or (o.st.k == "t" and e and e.complete) then return false end
+		end
+	end
+	local size, done = 0, 0
+	for d = -1, 1, 2 do
+		local i = d < 0 and t.i or t.i + 1
+		while i >= 1 and i <= S.n and math.floor((S.kq[i] % 8192) / 4) == leg do
+			size = size + 1
+			if ns.QuestDone(math.floor(S.kq[i] / 8192)) then done = done + 1 end
+			i = i + d
+		end
+	end
+	return done * 4 >= size * 3
+end
+
 function ns.GuideChooseZone(legs, todo, here, level, name, log)
 	local xpMax = UnitXPMax and UnitXPMax("player") or 0
 	if type(xpMax) ~= "number" then xpMax = 0 end
@@ -737,20 +1164,31 @@ function ns.GuideChooseZone(legs, todo, here, level, name, log)
 		local alt = start ~= cur and thinFar(start, legs, todo, log, level, true)
 		if alt then chosen, why = alt, "next on your route on this side of the sea, " .. name(alt) end
 	elseif JOURNEY then
-		-- the route is one journey (2026-11-23, wowgold.journey: the owner, "it should flow though the zones"): what's
-		-- left here first, then the route's next zone in its order; no switching to another zone that pays a bit more
-		if cur then
-			chosen, why = cur, (stuck and ("still on " .. name(cur) .. ": its next steps are nearer than this zone's")
-				or ("here in " .. name(cur) .. ", on your route"))
-		elseif todo[1] then
-			chosen = legs[todo[1].key]
-			why = "next on your route, " .. name(chosen)
-			local alt = thinFar(chosen, legs, todo, log, level)
-			if alt then
-				why = "next on your route on this side of the sea, " .. name(alt) .. ": " .. name(chosen)
-					.. (chosen.n <= THIN_QUESTS and " has only a quest or two open" or " is for lower levels") .. ", done when the route next crosses"
-				chosen = alt
+		-- the route is one journey (2026-11-23, wowgold.journey: the owner, "it should flow though the zones"): the zone of
+		-- its next step for you. Not whatever's still open where you are: the route comes to a zone more than once, a few
+		-- levels apart, and leaves work there on purpose. 2026-12-28, the route review: "what's here first" kept you in a
+		-- zone on quests of 3 and more levels over you, 40% of the hours from 25 on (the owner, 34 in Desolace: "at this
+		-- point I feel I should have been sent somewhere else already"); 9-11 h quicker to 50 with a route planned for it
+		-- From where the route is for your level (routePlace): someone new to it at 30, or on the one before this, isn't sent
+		-- back to its start, nor you for a quest missed ten levels ago; a hand-in still worth something aside
+		if todo[1] then
+			local place, first, last = routePlace(level), nil, nil
+			local passed = {}   -- (visits looked at: true, only leftovers there)
+			for _, t in ipairs(todo) do
+				-- (a held one let go as the last thing left here, HOLDS.release: before you move on)
+				if t.released then first = t; break end
+				if not first and (t.i >= place or (t.st and t.st.k == "t" and (ns.QuestLevelOf(t.st.q) or 0) >= level - BEHIND_LOW)) then
+					local leg = t.st and t.st.leg or 0
+					local old = passed[leg]
+					if old == nil then
+						old = legs[t.key].area ~= here and leftover(t, todo, log)
+						passed[leg], last = old, last or t
+					end
+					if not old then first = t end
+				end
 			end
+			chosen = legs[(first or last or todo[1]).key]
+			why = here and chosen.area == here and "here in " .. name(chosen) .. ", on your route" or "next on your route, " .. name(chosen)
 		end
 		best = nil
 	elseif cur and (not best or best == cur or cur.rate >= best.rate * (1 - MARGIN)) then
@@ -775,6 +1213,7 @@ function ns.GuideChooseZone(legs, todo, here, level, name, log)
 	chosen = chosen or { key = "none" }
 	-- (kept: a zone chosen while you stood in it, or kept over a border just now; not one chosen from elsewhere, your
 	-- starting zone's rule from the Barrens: that's no zone you were working on)
+	GS.leaveOffer = not pinned and not GS.completionist and here and chosen.area == here and leaveOffer(chosen, todo, level, name) or nil
 	lastZone = (chosen.key ~= "none" and ((here and chosen.area == here) or stuck)) and chosen.key or nil
 	return chosen, why, best
 end
@@ -945,6 +1384,9 @@ function ns.GuideTakeNear(order, handinsHere, log, here)
 				-- (not a timed or escort quest: taking it starts the clock, or the escort, and the step after is
 				-- a walk away)
 				local Q = not t.special and t.st.k == "a" and t.key ~= "class" and ns.Quest(t.st.q)
+				-- (nor one of a later visit here with the log filling up: 2026-12-29, the route review: a second visit's 25
+				-- quests taken on the first, the log at 40, and the next zone's quests couldn't be taken)
+				if Q and t.st.leg and t1.st.leg and t.st.leg > t1.st.leg and nlog0 >= ns.QuestLogMax() - ns.LATER_FREE then return nil end
 				local w = Q and not (Q.timer or Q.escort) and whereOf(t)
 				return w and w.area == here and w or nil
 			end
@@ -982,6 +1424,28 @@ function ns.GuideTakeNear(order, handinsHere, log, here)
 			end
 		end
 	end
+end
+-- your quest log full: what makes room comes before a quest you can't take (a hand-in that's ready in this zone, else the
+-- first objective here of a quest you have). The step was "Accept ...: your quest log is full" till you dropped one
+-- (2026-12-29, the route review: 20 quests of Riverglades never taken that way, a grind of 30 hours at 58)
+function ns.GuideRoomFirst(order, log, here)
+	local t1, n = order[1], 0
+	if not t1 or t1.special or t1.st.k ~= "a" or log[t1.st.q] then return end
+	for _ in pairs(log) do n = n + 1 end
+	if n < ns.QuestLogMax() then return end
+	local work
+	for k, t in ipairs(order) do
+		local e = not t.special and t.st.k ~= "a" and log[t.st.q]
+		if e and (t.st.k == "t" and e.complete or not work and t.st.k == "c" and not e.complete) then
+			local _, _, w = ns.GuideText(t.st, e)
+			w = t.where or w
+			if w and w.area == here then
+				work = k
+				if t.st.k == "t" then break end
+			end
+		end
+	end
+	if work then table.insert(order, 1, table.remove(order, work)) end
 end
 -- objectives right beside you first (GuideSteps' list, changed in place)
 function ns.GuideNearFirst(list, log)

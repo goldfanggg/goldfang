@@ -611,6 +611,23 @@ local function flyFloor(a, b, known, spd)
 	end
 	return best
 end
+-- seconds from a to the nearest of the flight masters you know, the straight line: no flight starts or ends sooner (a dock's
+-- kept: neither moves)
+local function toFlight(a, known, spd)
+	local best
+	for _, f in ipairs(known) do
+		local d = between(a, f)
+		if d and (not best or d < best) then best = d end
+	end
+	return best and best / spd or math.huge
+end
+local dockFly, dockFlyFor = {}, nil
+local function dockToFlight(p, known, spd)
+	if dockFlyFor ~= known then dockFly, dockFlyFor = {}, known end
+	local v = dockFly[p]
+	if not v then v = toFlight(p, known, 1); dockFly[p] = v end
+	return v / spd
+end
 -- where you are, as a point between() takes
 local function myPoint()
 	local mapID = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
@@ -1146,14 +1163,21 @@ function ns.TravelSteps(target, here, log)
 		-- (against the hearth too: 2026-11-26 review, home at Grom'gol and the hearth ready, it said the zeppelin)
 		local direct = math.min(secs, hearth or math.huge)
 		local bestT, bestS
+		local meFly, thereFly = toFlight(me, known, spd), toFlight(target, known, spd)
 		for _, tr in ipairs(docks) do
 			local d = dockOf(tr)
-			local fromS = quickest(me, d.from, known, plain, spd, cap)
-			local toS = quickest(d.to, target, known, plain, spd, cap)
-			if fromS and toS then
-				local s = fromS + BOAT_SECS + toS
-				if s < direct - 120 and (not bestS or s < bestS) then bestT, bestS = tr, s end
-			end
+			-- (what's left for the ways to it and on, the least it must save taken off. One that can't, each on foot in a
+			-- straight line or by a flight that took no time, isn't worked out, nor the way on once the way to it has taken it
+			-- all: ten docks were most of a level 60's trip. And paused between them: 2 ms in one go on top of a full share
+			-- was a frame of 5.7. 2026-12-29)
+			local most = math.min(direct - 120, bestS or math.huge) - BOAT_SECS
+			local a, b = between(me, d.from), between(d.to, target)
+			local least = math.min(a and a / spd or math.huge, meFly + dockToFlight(d.from, known, spd))
+				+ math.min(b and b / spd or math.huge, dockToFlight(d.to, known, spd) + thereFly)
+			local fromS = least < most and quickest(me, d.from, known, plain, spd, cap)
+			local toS = fromS and fromS < most and quickest(d.to, target, known, plain, spd, cap)
+			if ns.GuideSlice then ns.GuideSlice("travel: a dock") end
+			if toS and fromS + toS < most then bestT, bestS = tr, fromS + BOAT_SECS + toS end
 		end
 		if bestT then
 			local from = pt(bestT.from)
@@ -1207,6 +1231,58 @@ function ns.TravelSteps(target, here, log)
 	local alt = math.min(c.fly or math.huge, c.hearth or math.huge, c.boat or math.huge, c.teleport or math.huge)
 	if alt < walkT + math.max(WHY_NEAR, walkT / 2) then walkWhy = whyLine("walk", c) end
 	return out
+end
+
+-- seconds to a place by a boat or zeppelin, roughly (one on this continent too: Undercity to Grom'gol): straight lines to
+-- the dock and on from where it lands; or by your hearth when it's ready and your inn is over there. nil: no way we know.
+-- (Trainers.lua: which trainer or vendor is the quickest to get to)
+function ns.TravelSeaSecs(w)
+	local me, tc, pc = myPoint(), ns.WorldPos(w), ns.PlayerWorld and ns.PlayerWorld()
+	if not (me and tc and pc) then return nil end
+	local known, spd, best = knownMasters(), pace(), nil
+	for _, tr in ipairs(TRANSPORT) do
+		local d = (tr.side == "B" or tr.side == side()) and dockOf(tr)
+		if d and d.fc == pc and d.tc == tc then
+			local a, b = quickest(me, d.from, known, true, spd), quickest(d.to, w, known, true, spd)
+			if a and b and (not best or a + BOAT_SECS + b < best) then best = a + BOAT_SECS + b end
+		end
+	end
+	local home = store().home
+	if home and hearthLeft() == 0 and ns.WorldPos(home) == tc then
+		local b = quickest(home, w, known, true, spd)
+		if b and (not best or HEARTH_SECS + b < best) then best = HEARTH_SECS + b end
+	end
+	return best
+end
+
+-- The way to a place the box's tab sends you to in another city (ns.TabStep's fourth): the guide's own travel for it, as
+-- a step, { st, special }, or nil: on foot from here. Its choices are its own, so the leveling route's beside it aren't
+-- upset (chosen, crossing), and it's worked out again every LEG_AGAIN seconds, not at each redraw; on a flight it stays
+local LEG_AGAIN, WAYS = 4, { fly = true, boat = true, hearth = true, teleport = true }
+local tab = {}
+local function noSlice() end
+function ns.TravelLeg(t)
+	local key, now = placeKey(t), GetTime and GetTime() or 0
+	if tab.key == key and (now - tab.at < LEG_AGAIN and now >= tab.at or UnitOnTaxi and UnitOnTaxi("player")) then return tab.leg end
+	if tab.key ~= key then tab = { key = key } end
+	tab.at = now
+	local was = { chosen, crossing, walkWhy, ns.GuideSlice }
+	chosen, crossing, ns.GuideSlice = tab.chosen, tab.crossing, noSlice   -- (never a guide pass's yield in here)
+	local ok, steps = pcall(ns.TravelSteps, t)
+	tab.chosen, tab.crossing = chosen, crossing
+	chosen, crossing, walkWhy, ns.GuideSlice = was[1], was[2], was[3], was[4]
+	if not ok then
+		if ns.PathReportOnce then ns.PathReportOnce("the way to a trainer (Travel.lua)", steps) end
+		steps = nil
+	end
+	local s = steps and steps[#steps]
+	tab.leg = s and WAYS[s.st.k] and s or nil
+	return tab.leg
+end
+-- the tab's travel step now, if it has one, and the tab's row it's for
+function ns.TabLeg()
+	local t, _, _, far, row = ns.TabStep()
+	if t and far then return ns.TravelLeg(t), row end
 end
 
 -- the travel choice for a step's place: the one worked out now, unless another was shown for the same place, can still
@@ -1389,7 +1465,7 @@ end
 -- TaxiNodeName). Its own frame over the pin; nothing of the game's is changed
 local flyMark
 local function flyTarget()
-	local st = ns.GuidePlan and ns.GuidePlan().steps[1]   -- (the plan as it is, never a pass of its own: 2026-12-18's Details > Speed, a whole pass in one frame)
+	local st = ns.TabLeg() or ns.GuidePlan and ns.GuidePlan().steps[1]   -- (the plan as it is, never a pass of its own: 2026-12-18's Details > Speed, a whole pass in one frame)
 	local sp = st and st.special
 	return sp and st.st and st.st.k == "fly" and sp.to and sp.to.node or nil
 end

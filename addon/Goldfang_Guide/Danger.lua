@@ -244,27 +244,32 @@ function ns.DangerVia(map, px, py, tx, ty)
 	return { x = wx * 100 / w, y = wy * 100 / h, camp = campRec(A, d or first) }
 end
 
+-- a map's list with its camps' places in the world, kept with it: list.c the continent, list.all { { n, w, r }, ... }
+local function placed(list, m)
+	if list.c == nil then
+		local A = list.A
+		local c, n, w
+		if A then c, n, w = ns.WorldOf(m, 0, 0) end
+		list.c, list.n, list.w, list.all = c or false, n, w, {}
+		for i, k in ipairs(c and list or {}) do list.all[i] = { n - A.Y[k], w - A.X[k], A.R[k] } end
+	end
+	return list
+end
 -- the camps well over you between two world points on one continent (m1, m2: the maps they're on), for the walking map's
 -- search: { { n, w, r }, ... }; and the first of them the straight line goes through (ns.CampAcross: its record). One an
 -- end stands in is smaller by as much as that end is in it: the way comes out of it and goes no further in
 -- (out: the search's list, given each map's whole list too, out.sets, whose cells Walk.lua marks once and keeps with it,
 -- and what's smaller this time, out.less: { n, w, r, smaller r or nil })
-local function campsBetween(cont, an, aw, bn, bw, m1, m2, each, out)
-	for i = 1, 2 do
-		local m = i == 1 and m1 or m2
+-- (more: other maps the way goes through, moreMaps below)
+local function campsBetween(cont, an, aw, bn, bw, m1, m2, each, out, more)
+	for i = 1, 2 + (more and #more or 0) do
+		local m
+		if i == 1 then m = m1 elseif i == 2 then m = m2 else m = more[i - 2] end
 		local list = m and not (i == 2 and m == m1) and dangers(m)
 		if list and #list > 0 then
 			local A = list.A
-			if list.c == nil then   -- (their places in the world: kept with the list)
-				local c, n, w = ns.WorldOf(m, 0, 0)
-				list.c, list.n, list.w = c or false, n, w
-			end
-			if list.c == cont then
+			if placed(list, m).c == cont then
 				if out then
-					if not list.all then
-						list.all = {}
-						for i, k in ipairs(list) do list.all[i] = { list.n - A.Y[k], list.w - A.X[k], A.R[k] } end
-					end
 					out.sets[#out.sets + 1] = list.all
 				end
 				for _, k in ipairs(list) do
@@ -279,21 +284,234 @@ local function campsBetween(cont, an, aw, bn, bw, m1, m2, each, out)
 		end
 	end
 end
-function ns.CampsOnWay(...)
+local joined   -- (the lists after the first as one, its cells marked once: { from = { list, ... }, all }. Walk.lua takes two)
+function ns.CampsOnWay(cont, an, aw, bn, bw, m1, m2, more)
 	local out = { sets = {}, less = {} }
-	local cont, an, aw, bn, bw, m1, m2 = ...
-	campsBetween(cont, an, aw, bn, bw, m1, m2, function(n, w, r) out[#out + 1] = { n, w, r } end, out)
+	campsBetween(cont, an, aw, bn, bw, m1, m2, function(n, w, r) out[#out + 1] = { n, w, r } end, out, more)
+	local sets = out.sets
+	if #sets > 2 then
+		local same = joined and #joined.from == #sets - 1
+		for i = 2, #sets do same = same and joined.from[i - 1] == sets[i] end
+		if not same then
+			joined = { from = {}, all = {} }
+			for i = 2, #sets do
+				joined.from[i - 1] = sets[i]
+				for _, k in ipairs(sets[i]) do joined.all[#joined.all + 1] = k end
+			end
+		end
+		out.sets = { sets[1], joined.all }
+	end
 	return out
+end
+-- the other maps whose camps well over you a way goes into (path: { { n, w }, ... }, world yards), with the ones known
+-- already (more), or nil when there's no other. The way from one spot in Desolace to another was round Desolace's camps
+-- and 2,500 yards through Feralas's, which nobody had looked at, as only your map and the step's were (2026-12-26 in
+-- game, the owner, 34: "it suggests I go down into feralas and come back up into desolace from Shen'dralas")
+-- frames: { map, continent, south, north, east, west, ... }: each map in the world, whole, with its neighbors' edges in it
+local FRAME, EDGE = 6, 100   -- EDGE: yards past a map's own edge a camp of its may reach
+local frames, framesFor
+local function framed(Q)
+	if framesFor == Q.camps then return frames end
+	local fr = {}
+	for a in pairs(Q.camps) do
+		local m = Q.maps[a]
+		local c, n0, w0 = ns.WorldOf(m, 0, 0)
+		local _, n1, w1 = ns.WorldOf(m, 1, 1)
+		if c and n1 then
+			local k = #fr
+			fr[k + 1], fr[k + 2], fr[k + 3], fr[k + 4], fr[k + 5], fr[k + 6] = m, c, n1 - EDGE, n0 + EDGE, w1 - EDGE, w0 + EDGE
+		end
+	end
+	frames, framesFor = ns.FitArray(fr, #fr), Q.camps
+	return frames
+end
+-- a map's camps from a level up (least) that aren't your side's, the box they lie in: { south, north, east, west }, or false
+-- with none. Told the first time a way comes by the map: all fifty maps' at once were a fifth of the work of a walk (the
+-- speed check, 2026-12-27)
+local found, foundKey, foundFor = {}, nil, nil
+local function boxAt(Q, side, m, least)
+	local key = side .. least
+	if foundKey ~= key or foundFor ~= Q.camps then found, foundKey, foundFor = {}, key, Q.camps end
+	local all = found   -- (this level's to the end, over a pause)
+	if all[m] ~= nil then return all[m] end
+	local raw = Q.camps[areaOfMap(m)]
+	local x0, x1, y0, y1 = 0, 100, 0, 100   -- (another format: looked at)
+	if packedCamps(raw) then
+		x0, x1, y0, y1 = 999, -999, 999, -999
+		for _, p in mobs(raw) do
+			if ns.WalkPause then ns.WalkPause(0) end
+			for k = 1, #p - 8, 9 do
+				-- (its level alone first: the rest is read of the few well over you)
+				local l, g = byte(p, k + 6) - 48, (byte(p, k + 8) - 48) % 4
+				if g < 2 and (l == ANY_CODE or l + g * ELITE_PLUS >= least) then
+					local x, y, r, _, _, _, f = camp(p, k)
+					if f ~= side then
+						x0, x1, y0, y1 = math.min(x0, x - r), math.max(x1, x + r), math.min(y0, y - r), math.max(y1, y + r)
+					end
+				end
+			end
+		end
+	end
+	local _, n0, w0 = ns.WorldOf(m, 0, 0)
+	local _, n1, w1 = ns.WorldOf(m, 1, 1)
+	local dn, dw = (n1 - n0) / 100, (w1 - w0) / 100   -- (y runs south, x east)
+	all[m] = x0 <= x1 and { n0 + dn * y1 - PAD, n0 + dn * y0 + PAD, w0 + dw * x1 - PAD, w0 + dw * x0 + PAD } or false
+	return all[m]
+end
+-- how near a way's piece (a to b) comes to a point, squared
+local function near2(a, b, n, w)
+	local dn, dw = b[1] - a[1], b[2] - a[2]
+	local len2 = dn * dn + dw * dw
+	local t = len2 > 0 and math.max(0, math.min(1, ((n - a[1]) * dn + (w - a[2]) * dw) / len2)) or 0
+	return (a[1] + dn * t - n) ^ 2 + (a[2] + dw * t - w) ^ 2
+end
+-- a map's camps from a level up, in the world: { n, w, r, ... }, straight from its text: parsed (dangers) only when a way
+-- goes into one, as a level 1's in Durotar passes by all of the Barrens' (~70 KB)
+local lines, linesN, linesKey = {}, 0, nil
+local function campLine(Q, side, m, least)
+	local key = side .. least
+	if linesKey ~= key or linesN >= PARSED_KEEP and not lines[m] then lines, linesN, linesKey = {}, 0, key end
+	local L = lines[m]
+	if L then return L end
+	L = {}
+	local raw = Q.camps[areaOfMap(m)]
+	if packedCamps(raw) then
+		local _, n0, w0 = ns.WorldOf(m, 0, 0)
+		local mw, mh = mapYards(m)
+		for _, p in mobs(raw) do
+			if ns.WalkPause then ns.WalkPause(0) end
+			for k = 1, mw and #p - 8 or 0, 9 do
+				local x, y, r, lo, _, e, f = camp(p, k)
+				if f ~= side and e < 2 and lo + e * ELITE_PLUS >= least then
+					L[#L + 1], L[#L + 2], L[#L + 3] = n0 - y * mh / 100, w0 - x * mw / 100, r * (mw + mh) / 200 + PAD
+				end
+			end
+		end
+	else
+		for _, c in ipairs(placed(dangers(m), m).all) do for k = 1, 3 do L[#L + 1] = c[k] end end
+	end
+	L = ns.FitArray(L, #L)
+	if linesKey == key and not lines[m] then lines[m], linesN = L, linesN + 1 end   -- (another level's meanwhile: a pause)
+	return L
+end
+-- the box round a way: its south, north, east and west ends
+local function boxOf(path)
+	local s, n, e, w = math.huge, -math.huge, math.huge, -math.huge
+	for _, p in ipairs(path) do
+		local a, b = p[1], p[2]
+		if a < s then s = a end
+		if a > n then n = a end
+		if b < e then e = b end
+		if b > w then w = b end
+	end
+	return s, n, e, w
+end
+-- s, n, e, w: the way's own box (boxOf): a camp outside it, or a piece away from the camp's, isn't measured
+local function goesIn(path, all, s, n, e, w)
+	local a, z = path[1], path[#path]
+	for i = 1, #all, 3 do
+		local cn, cw, r = all[i], all[i + 1], all[i + 2]
+		if cn + r > s and cn - r < n and cw + r > e and cw - r < w then
+			if ns.WalkPause then ns.WalkPause(0) end   -- (a long way's points by a zone's camps: a share a frame, in a search)
+			local r2, cs, cn1, ce, cw1 = r * r, cn - r, cn + r, cw - r, cw + r
+			-- (not one an end stands in: you're there, or going there)
+			if (cn - a[1]) ^ 2 + (cw - a[2]) ^ 2 > r2 and (cn - z[1]) ^ 2 + (cw - z[2]) ^ 2 > r2 then
+				local p, pn, pw = a, a[1], a[2]
+				for k = 2, #path do
+					local q = path[k]
+					local qn, qw = q[1], q[2]
+					if (pn > cs or qn > cs) and (pn < cn1 or qn < cn1) and (pw > ce or qw > ce) and (pw < cw1 or qw < cw1)
+						and near2(p, q, cn, cw) < r2 then return true end
+					p, pn, pw = q, qn, qw
+				end
+			end
+		end
+	end
+	return false
+end
+-- a piece of a way comes by a box
+local function by(path, s, n, e, w)
+	for k = 1, #path - 1 do
+		local a, b = path[k], path[k + 1]
+		if math.max(a[1], b[1]) > s and math.min(a[1], b[1]) < n and math.max(a[2], b[2]) > e and math.min(a[2], b[2]) < w then return true end
+	end
+	return false
+end
+-- soon: asked on a frame that draws (CampAcross): the first time, that work (a map's box and its list) is left to a search
+-- of its own, and that map isn't counted till it's done (~1 ms in one frame with the map open: the speed check, 2026-12-27)
+local function moreMaps(path, cont, m1, m2, more, soon)
+	local Q, side = ns.qdb, mine()
+	if not (Q and Q.camps and Q.maps) then return nil end
+	local least = (UnitLevel and UnitLevel("player") or 1) + DANGER_OVER
+	soon = soon and ns.WalkLater
+	local key = side .. least
+	local fr, out, want = framed(Q), nil, nil
+	local south, north, east, west = boxOf(path)
+	local function inside(s, n, e, w) return north > s and south < n and west > e and east < w and by(path, s, n, e, w) end
+	for i = 1, #fr, FRAME do
+		local m = fr[i]
+		if fr[i + 1] == cont and m ~= m1 and m ~= m2 and inside(fr[i + 2], fr[i + 3], fr[i + 4], fr[i + 5]) then
+			local had = false
+			for _, x in ipairs(more or {}) do had = had or x == m end
+			local told = foundKey == key and foundFor == Q.camps and found[m]
+			if had then   -- (gone round already)
+			elseif soon and (told == nil or foundKey ~= key or foundFor ~= Q.camps) then
+				want = want or {}
+				want[#want + 1] = m
+			else
+				local x = boxAt(Q, side, m, least)
+				if x and inside(x[1], x[2], x[3], x[4]) then
+					if soon and not (linesKey == key and lines[m]) then
+						want = want or {}
+						want[#want + 1] = m
+					elseif goesIn(path, campLine(Q, side, m, least), south, north, east, west) then
+						if not out then out = {}; for _, o in ipairs(more or {}) do out[#out + 1] = o end end
+						out[#out + 1] = m
+					end
+				end
+			end
+		end
+	end
+	if want then
+		ns.WalkLater("camp maps", function()
+			for _, m in ipairs(want) do
+				local x = boxAt(Q, side, m, least)
+				if x and inside(x[1], x[2], x[3], x[4]) then campLine(Q, side, m, least) end
+			end
+		end)
+	end
+	return out
+end
+-- a way on foot (walk: Walk.lua's ns.WalkPath or WalkPathOut) round the camps well over you, in every map it goes
+-- through: searched with your map's camps and the step's, and again with any other map's it went into, WAY_AGAIN times
+-- at most. Its points and its length. (A search that ends at its limit leaves the way the last one found: 17,000 yards
+-- from Orgrimmar to Mount Hyjal had none, and the arrow pointed straight there, 2026-12-27)
+local WAY_AGAIN = 3
+function ns.CampWay(walk, cont, an, aw, bn, bw, m1, m2)
+	local more, last, lastLen
+	for k = 0, WAY_AGAIN do
+		local path, len = walk(cont, an, aw, bn, bw, true, ns.CampsOnWay(cont, an, aw, bn, bw, m1, m2, more))
+		if not path then return last, lastLen end
+		last, lastLen = path, len
+		-- (no map given: indoors, no camps at all)
+		local also = path and m1 and k < WAY_AGAIN and moreMaps(path, cont, m1, m2, more)
+		if not also then return path, len end
+		more = also
+	end
 end
 function ns.CampAcross(cont, an, aw, bn, bw, m1, m2)
 	local dn, dw = bn - an, bw - aw
 	local len2 = dn * dn + dw * dw
 	if len2 <= 0 then return nil end
 	local got, bt, gA
-	campsBetween(cont, an, aw, bn, bw, m1, m2, function(n, w, r, A, k)
+	local function each(n, w, r, A, k)
 		local t = ((n - an) * dn + (w - aw) * dw) / len2
 		if t > 0 and t < 1 and (not bt or t < bt) and (an + dn * t - n) ^ 2 + (aw + dw * t - w) ^ 2 < r * r then got, gA, bt = k, A, t end
-	end)
+	end
+	campsBetween(cont, an, aw, bn, bw, m1, m2, each)
+	-- (none of theirs: another map's the line goes through)
+	local also = not got and m1 and moreMaps({ { an, aw }, { bn, bw } }, cont, m1, m2, nil, true)
+	if also then campsBetween(cont, an, aw, bn, bw, nil, nil, each, nil, also) end
 	return got and campRec(gA, got) or nil
 end
 
@@ -526,8 +744,10 @@ function ns.DangerLift(spawns, escort, own, qlvl)
 	local near = escort and HOLD_NEAR_ESCORT or HOLD_NEAR
 	local lifts = {}
 	for area, pts in pairs(spawns or {}) do
+		if ns.GuideSlice then ns.GuideSlice("holds: a zone's camps") end
 		local A = areaList(area)
 		local mobs = A and mobsOf(area, A)
+		if ns.GuideSlice then ns.GuideSlice("holds: its spots") end
 		-- (the camps that could hold a spot, the highest lift first, each with its circle and the hold's reach round it:
 		-- a spot stops at the first that holds it, the camp a look through them all finds. Each spot looked through
 		-- every camp, ~15 ms for a quest with spawns all over a map the first time its hold was asked; 2026-12-07, Details >
@@ -551,6 +771,8 @@ function ns.DangerLift(spawns, escort, own, qlvl)
 		-- check's stress run)
 		local cells = A and nc > 0 and #pts >= LIFT_GRID_PTS * 2 and liftCells(A, near) or nil
 		for i = 1, #pts - 1, 2 do
+			-- (a share a frame here too, every ten spots: one quest's long list was ~3 ms in one go in the Barrens, 2026-12-29)
+			if i % 20 == 19 and ns.GuideSlice then ns.GuideSlice("holds: spot by spot") end
 			local best, bk = 0, nil
 			if A then
 				local x, y = pts[i] * A.w / 100, pts[i + 1] * A.h / 100

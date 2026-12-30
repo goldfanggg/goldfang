@@ -49,7 +49,9 @@ function ns.GuideLeaveFirst(order, nextT, tr, log, level, here)
 			-- worked out once a quest, the first time ~1 ms each: Guide.lua)
 			local Q = ns.Quest(q)
 			local lvl = ns.QuestLevelOf(q) or (Q and Q.lvl)
-			if Q and lvl and lvl <= level + LEAVE_OVER and not (Q.timer or Q.escort or Q.grp or Q.spread) then
+			-- (or its mobs aren't, whatever the quest's: the naga of 32 to 35 for a level 36 quest, 2026-12-26)
+			local fair = lvl and (lvl <= level + LEAVE_OVER or next(ns.QuestMobSet(q)) and not ns.GuideHeldAt(q, "c", level))
+			if Q and fair and not (Q.timer or Q.escort or Q.grp or Q.spread) then
 				local _, _, w = ns.GuideText(st, e)
 				w = t.where or w
 				local y = w and w.area == here and ns.ArrowBearing(w)

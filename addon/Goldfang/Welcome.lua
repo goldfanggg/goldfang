@@ -19,6 +19,86 @@ local addonName, ns = ...
 
 -- the lines for players, newest first; the version's own (Goldfang.toc) shows
 ns.WHATS_NEW = {
+	["0.29.149"] = {
+		fixes = 2,
+		"Searching, posting, canceling and buying from Goldfang's auction window work again",
+		"Mail sent from Goldfang's mailbox window works again too",
+	},
+	["0.29.148"] = {
+		fixes = 3,
+		"The cheapest way to level a crafting profession is now planned without the companion too",
+		"It says what to craft next, how many, what to buy and what it costs",
+		"Scan prices at the auction house and the plan goes by what you'd pay there",
+		"A scan also shows which recipes you know sell for a profit, without the companion",
+		"You can compare what every profession costs to level from 1 to 300 without it too",
+		"Without it, the guide also says which meat to keep for Cooking as you go",
+	},
+	["0.29.147"] = {
+		"Every race has a new, much faster leveling route, with or without group quests",
+		"The guide sticks to the route's order, so it changes its mind less as you play",
+		"You can switch partway, and the guide picks up the new route at your level",
+		"The arrow points straight at steps near you in a city",
+		"Crafts to sell must make a profit at their usual price, and each one shows how much",
+		fixes = 2,
+	},
+	["0.29.146"] = {
+		"The buttons for mobs near you are smaller, with the quest beside the mob's name",
+		"The guide asks before it sends you to any group quest, also one an item starts",
+		"When quests pile up in a zone, the guide does them in one round, not back and forth",
+	},
+	["0.29.145"] = {
+		"In Desolace the guide keeps to one centaur clan, the one you've joined if you have",
+		"Quests that ask for a faction's standing come once you can have it",
+		"Horde players who do group quests get a faster route from level 50 to 60",
+		fixes = 1,
+	},
+	["0.29.144"] = {
+		"Item tooltips say what you paid for an item and what it would make you now",
+		"Flips and snipes warn you when few sales are behind the price",
+		"The guide offers you another zone when all that's left in yours is above your level",
+		fixes = 1,
+	},
+	["0.29.143"] = {
+		"The buttons for mobs near you say which quest each mob is for",
+		"Quests you can take show on the map again in Stranglethorn Vale and Elwynn Forest",
+		fixes = 1,
+	},
+	["0.29.142"] = {
+		"Right-click an item in the Gold tab to keep it, and you're no longer told to sell it",
+		"Details > Gold lists the items you keep, and a click there lets one go again",
+		"Right-click a step in the Gold tab to skip it for a day",
+		"A recipe you need to learn says who teaches or sells it, and the arrow takes you there",
+		"Profession plans leave out recipes that are hard to find, unless you already have them",
+		"Quest items in your bank or mail are fetched from there before you're told to buy any",
+		"The guide moves on when the quests left in a zone are meant for a later visit",
+		"When your next step is across the sea, the way there now comes first",
+		"The arrow leads you round to the way up when a quest giver stands on a ledge or mesa",
+		fixes = 4,
+	},
+	["0.29.141"] = {
+		"The guide keeps you on a quest it sent you to until it's done",
+		"It goes by the level of a quest's mobs, so you do what's around you before you leave",
+		"Quests that share mobs or a spot with one you're doing are taken and done together",
+		"It no longer sends you after quest givers who wander a whole zone",
+		"Escorts wait until you're close to their level, as their attackers can be tough",
+		"One talk now hands in a quest and picks up the next one",
+		fixes = 6,
+	},
+	["0.29.140"] = {
+		"The arrow follows the guide box's tab: on Gold it leads to the vendor, bank or AH",
+		"On Professions the arrow leads to what your profession's next step needs",
+		"The guide causes fewer small freezes while you quest",
+		"Quests where you use an item on a mob now tell you when and how to use it",
+		fixes = 3,
+	},
+	["0.29.139"] = {
+		"The guide box has icons down its left side: Leveling, Gold and Professions",
+		"Professions shows one profession's steps, and they stay up at the bank or while smelting",
+		"You pick which profession to follow with the icons at the top of its tab",
+		"The profession window's panel has a button that keeps its steps on screen",
+		"The Gold tab stops adding things to buy while you shop; sales go into the next round",
+		fixes = 3,
+	},
 	["0.29.138"] = {
 		"Hover a mob to see what you've looted from its kind and how often each thing dropped",
 		"Item tooltips say which mobs gave it to you, and how sure that chance is",
@@ -385,6 +465,9 @@ local NEWS_LINES = 9   -- (what the window holds above the sharing question)
 -- every CurseForge update opened a list of features the player didn't have, which made the addon look broken)
 ns.WHATS_NEW_COMPANION = {}
 for _, l in ipairs({
+	"Crafts to sell must make a profit at their usual price, and each one shows how much",
+	"Profession plans leave out recipes that are hard to find, unless you already have them",
+	"A recipe you need to learn says who teaches or sells it, and the arrow takes you there",
 	"Crafts and bank trips you've begun stay on the Gold tab until they're done",
 	"Mats you bought for a craft aren't put up for sale while the craft needs them",
 	"Parts are made from mats you hold, and bought only when that's clearly cheaper",

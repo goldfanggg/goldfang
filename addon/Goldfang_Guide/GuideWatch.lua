@@ -91,6 +91,9 @@ end
 -- game shows Goldfang every talk: gossip, a quest's text, a greeting) nor taken the quest. Then they're taken to be away
 -- (dead, gone on a walk, an escort out with someone): their quests are set aside GIVER_AWAY seconds (GIVER_AWAY_ESCORT
 -- for an escort's: a long respawn), said once, and come back after. Talking to them brings them back at once
+-- (2026-12-26 in game, the owner with Cork Gizelton targeted: "this came up but it wasnt true, he is there, just doesn't
+-- offer a quest", and with no quest to give he opens no window, so no talk is seen. So: one you've had targeted or under
+-- the mouse there is said to be here and not offering. One whose window lists no quest: ns.GuideNotOffered, QuestDB.lua)
 do
 -- (one table for all of it: Guide.lua's main chunk was at Lua 5.1's 200 locals)
 local G = { NEAR = 25, WAIT = 45, AWAY = 600, AWAY_ESCORT = 1800, SEEN_KEEP = 300, away = {}, seen = {}, tick = 0 }
@@ -106,8 +109,10 @@ function ns.GiverCheck(now)
 	local npc = w and w.npc and w.whoId
 	local y = npc and ns.ArrowBearing and ns.ArrowBearing(w)
 	if not (y and y <= G.NEAR) or (G.seen[npc] and now - G.seen[npc] < G.SEEN_KEEP) then G.watch = nil; return end
-	if not G.watch or G.watch.npc ~= npc then G.watch = { npc = npc, since = now }; return end
+	if not G.watch or G.watch.npc ~= npc then G.watch = { npc = npc, since = now } end
+	if ns.UnitNpcID("target") == npc or ns.UnitNpcID("mouseover") == npc then G.watch.here = true end
 	if now - G.watch.since < G.WAIT then return end
+	local here = G.watch.here
 	local escort = false
 	for _, q in ipairs(st.quests or { st.st.q }) do
 		local Q = ns.Quest(q)
@@ -116,7 +121,10 @@ function ns.GiverCheck(now)
 	local secs = escort and G.AWAY_ESCORT or G.AWAY
 	G.away[npc] = (time and time() or 0) + secs
 	G.watch = nil
-	if ns.Print then
+	if ns.Print and here then
+		ns.Print(string.format("Guide: %s is here but isn't offering a quest right now, so their quests are set aside for %d minutes.",
+			w.who or "the quest giver", secs / 60))
+	elseif ns.Print then
 		ns.Print(string.format("Guide: %s doesn't seem to be here, so their quests are set aside for %d minutes%s. Talk to them to bring them back.",
 			w.who or "the quest giver", secs / 60, escort and " (an escort's NPC takes a long while to come back)" or ""))
 	end

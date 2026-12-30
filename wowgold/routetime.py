@@ -9,6 +9,7 @@ from __future__ import annotations
 import heapq
 import math
 
+from . import caves_data as _CD
 from . import guide as G
 from . import killtime as KT
 from . import walkratio as WR
@@ -468,6 +469,21 @@ class Travel:
 USUAL_NEAR = 3
 
 
+# An item asked for by the hundred comes many at a time, not one a kill (2026-12-27: Desolace's two asking for 426 bones
+# each read as 8.5 and 10 h in the play-through, 90 minutes in the guide's own estimate). STACKS: how many at a time where
+# players have said ("2 undead spawn and is enough to get the 426 bones"; "big bones on the ground also gives 10-20");
+# any other over MANY: MANY_STACK (judgement, the big bones' upper end)
+MANY, MANY_STACK = 60, 20
+STACKS = {254842: 213, 254663: 15}
+
+
+def takes(i, need):
+    """how many times item i is taken (a kill's loot, an object opened) to have need of it"""
+    if not need or need <= MANY:
+        return need
+    return math.ceil(need / STACKS.get(i, MANY_STACK))
+
+
 def usual_counts(rows) -> dict:
     """{level: {"n": count, "o": count, "i": count}}: the mean count (rounded) of each kind of objective on the quests
     of each level that have counts. rows: (level, {"n": [counts], "o": [...], "i": [...]}) a quest"""
@@ -509,7 +525,8 @@ def db_usual_counts(quests: dict) -> dict:
         for x in quests.values():
             obj, counts = x.get("obj") or {}, x.get("counts") or {}
             if counts and x.get("xp"):
-                rows.append((x.get("lvl"), {k: [counts.get(i) or 1 for i in obj.get(k) or []] for k in ("n", "o", "i")}))
+                rows.append((x.get("lvl"), {k: [(takes(i, counts.get(i)) if k == "i" else counts.get(i)) or 1 for i in obj.get(k) or []]
+                                             for k in ("n", "o", "i")}))
         got = _USUAL[key] = (quests, usual_counts(rows))
     return got[1]
 _USUAL: dict = {}
@@ -532,7 +549,7 @@ def objective_kills(x: dict, usual: dict | None = None, npcs: dict | None = None
 
     def c(i, k):
         if counts.get(i):
-            return counts[i]
+            return takes(i, counts[i]) if k == "i" else counts[i]
         if not guess or named([i] if k == "n" else ((items or {}).get(i) or {}).get("n") or [] if k == "i" else []):
             return 1
         return usual_of(usual, x.get("lvl"), k)
@@ -549,7 +566,8 @@ def objective_gathers(x: dict, usual: dict | None = None, npcs: dict | None = No
     guess = usual is not None and not counts and not x.get("xp")
 
     def c(i, k):
-        return counts.get(i) or (usual_of(usual, x.get("lvl"), k) if guess else 1)
+        n = counts.get(i)
+        return (takes(i, n) if k == "i" else n) or (usual_of(usual, x.get("lvl"), k) if guess else 1)
     return (sum(c(i, "o") for i in obj.get("o") or [])
             + sum(c(i, "i") for i in obj.get("i") or [] if not ((items or {}).get(i) or {}).get("n")))
 
@@ -575,6 +593,7 @@ SEARCH_SECS = KT.SEARCH_SECS   # of a kill's time: finding the next, 10 s (the r
 OVER_FIGHT, UNDER_FIGHT, FIGHT_FLOOR = 0.20, 0.05, 0.75
 DEATH_FROM, DEATH_P, DEATH_SECS = 3, 0.03, 150.0
 ZERO_DIFF = ((7, 5), (9, 6), (11, 7), (15, 8), (19, 9), (29, 11), (39, 12), (44, 13), (49, 14), (54, 15), (59, 16), (60, 17))
+WAY_IN_ON = True     # (a cave's way in priced: way_in; off for a before and after)
 OWN_OVER = 2         # levels: objectives whose fight is more than this over you wait (Guide.lua's OWN_OVER)
 
 
@@ -604,6 +623,29 @@ def death_secs(level, mob) -> float:
     if level is None or mob is None or mob - level < DEATH_FROM:
         return 0.0
     return DEATH_P * (mob - level - DEATH_FROM + 1) * DEATH_SECS
+
+
+# The way in to a cave (2026-12-27 in game, the owner in the Kurzen cave for one quest, "the amount of mobs and how close
+# they were was not worth the effort"): the mobs beside it that no quest asks for (caves_data.WAY_IN, tools/cave_ways.py),
+# fought with nothing to find, their XP yours; again only once they're back (WAY_BACK seconds). A mob sees you from
+# SIGHT yards at its level, one less each level under you: under BESIDE and you walk past some. And CROWD_DEATH: the
+# owner's log from 25 on, 5 of 7 deaths to mobs with CROWD of their own near enough to be fetched, a quarter of the kills
+SIGHT, BESIDE, WAY_BACK = 20.0, 12.0, 300.0
+CROWD, CROWD_DEATH = 3.0, 0.015   # (few deaths: the rate's rough; it's 2-3 s a kill)
+
+
+def way_in(q, level, was, sec, one_kill):
+    """(seconds, XP, kills, visit) of the way in to quest q's cave at level; was: the visit way_in gave last (None: none
+    yet); sec: the time now; one_kill(mob): a kill's seconds with no finding. Nothing for a quest not in a cave"""
+    row = _CD.WAY_IN.get(int(q)) if WAY_IN_ON else None
+    if not row:
+        return 0.0, 0.0, 0.0, was
+    cave, n, mob, near = row[:4]
+    n *= min(1.0, max(0.0, (SIGHT - max(0.0, level - mob)) / BESIDE))
+    fought = was[2] if was and was[0] == cave and sec - was[1] <= WAY_BACK else 0.0
+    k = max(0.0, n - fought)
+    each = one_kill(mob) + (CROWD_DEATH * DEATH_SECS if near >= CROWD else 0.0)
+    return k * each, mob_xp(level, mob, k), k, (cave, sec + k * each, max(n, fought))
 
 
 def kill_secs_at(level, mob, n: float = 1, pace=None, cls=None, elite: bool = False, group: int = 1) -> float:
@@ -911,11 +953,12 @@ def hours(db: dict, f: str, walk: list, level: int = 60, start_xp: float = 0.0, 
             # Orc's 20-40 read 9.5 h over the play-through: every quest with no fight level (a delivery, an item
             # nothing at its level drops) and every group quest was held to its level - OWN_OVER, so the zone was
             # left with them and came back to: Humbert's Sword, The Tear of the Moons, Raising Spirits)
-            olvl[q] = max(quests[q].get("lvl") or 1, int(fl[0])) if fl and not quests[q].get("grp") else 0
+            olvl[q] = int(fl[0]) if fl and not quests[q].get("grp") else 0
     taken = {q for k, q, *_ in steps if k == "accept"}
     has_obj = {q for k, q, *_ in steps if k == "objective"}
     on_route = {q for _, q, *_ in steps}
     log, done, passed = {}, set(), set()   # (log: quest -> its objectives done)
+    cave = None   # (the cave you were last in: way_in)
     here = None
     trip = Travel(db, f, place)
     trip.mounted = False   # (on foot until the mount's bought: earn)
@@ -1026,6 +1069,11 @@ def hours(db: dict, f: str, walk: list, level: int = 60, start_xp: float = 0.0, 
             log[q] = q not in has_obj
         elif k == "objective":
             log[q] = True
+            more, wxp, wk, cave = way_in(q, lv, cave, sec, lambda mb: kill_secs_at(lv, mb) - SEARCH_SECS)   # (a cave's way in)
+            sec += more
+            at = lv
+            gain(wxp)
+            earn(wk * KT.loot(at))
             n = objective_kills(Q, usual, db.get("npcs"), db.get("items") or {})
             sec += objective_gathers(Q, usual, db.get("npcs"), db.get("items") or {}) * GATHER_SECS
             mob, at = mob_lv.get(q), lv

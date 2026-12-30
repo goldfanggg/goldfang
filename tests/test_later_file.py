@@ -47,3 +47,36 @@ def test_any_of_them_called_first_loads_the_file_once(p):
           MOCK.stub = at[k or fn]; pcall(MOCK.stub); pcall(MOCK.stub); MOCK.now2 = at[k or fn] end""")(ns, fn)
         assert list(L.eval("MOCK.loads").values()).count("=Goldfang " + name) == 1, fn
         assert L.eval("MOCK.now2 ~= MOCK.stub"), fn
+
+
+# The game blocks these from code that came through loadstring (Warcraft Wiki: #noscript, or a hardware event). 0.29.147
+# kept the auction, mailbox and merchant panels as text: a search from there was never answered, and no search worked
+# after it, the game's own neither, till you logged out; posts were refused (2026-12-30 in game)
+BLOCKED = re.compile(r"\b(?:SendSearchQuery|SendSellSearchQuery|SendBrowseQuery|RequestMoreBrowseResults|ReplicateItems|"
+                     r"QueryOwnedAuctions|PostItem|PostCommodity|ConfirmPost\w+|CancelAuction|PlaceBid|"
+                     r"(?:Start|Confirm|Cancel)CommoditiesPurchase|SendMail|SetSendMailMoney|ClickSendMailItemButton|"
+                     r"TakeInbox\w+|AutoLootMailItem|UseContainerItem|PickupContainerItem|BuyMerchantItem|CraftRecipe|"
+                     r"AcceptQuest|GetQuestReward|SetBindingClick|SetOverrideBindingClick)\(")
+
+
+def test_nothing_the_game_blocks_from_loadstring_is_kept_as_text():
+    bad = []
+    for p in ADDON.glob("Goldfang*/*.lua"):
+        for text in re.findall(r"LaterFile\([^\[]*\[==\[(.*?)\]==\]", p.read_text(encoding="utf-8"), re.S):
+            code = re.sub(r"--[^\n]*", "", text)
+            bad += [f"{p.name}: {m[0]}" for m in BLOCKED.finditer(code)]
+    assert not bad
+
+
+def test_the_text_is_held_smaller_and_comes_back_to_the_byte():
+    L, ns = load_addon(DATA)
+    try_ = L.eval("""function(ns, s) local P = ns.SpeedParts(); local t, packed = P.pack(s)
+      return packed, (packed and P.unpacked(t) or t) == s, #s, #t end""")
+    was = held = 0
+    for p in ADDON.glob("Goldfang*/*.lua"):
+        for text in re.findall(r"LaterFile\([^\[]*\[==\[(.*?)\]==\]", p.read_text(encoding="utf-8"), re.S):
+            packed, same, a, b = try_(ns, text)
+            assert packed and same, p.name
+            was, held = was + a, held + b
+    assert was > 300_000 and held < 0.75 * was, (was, held)
+    assert try_(ns, "a = '\x05'")[:2] == (False, True)            # (one that uses those bytes itself: as it is)

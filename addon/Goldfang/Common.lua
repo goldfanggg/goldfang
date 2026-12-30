@@ -259,6 +259,9 @@ end
 -- at the Crossroads was sent to Thunder Bluff), so the one the guide's route has a leg on, else the lowest id
 -- (kept per map while the quest data and the route's legs are the same ones: asked each time the guide looks where you
 -- are, dozens of times a redraw, and each went through every leg and every map. 2026-12-06, the owner's profiler at 23)
+-- (the two maps whose own zone hasn't the lowest id: Elwynn's has Northshire Valley, 9, and Stranglethorn's Zul'Gurub, 19.
+-- 2026-12-27, the owner's farming log: a day in Stranglethorn kept as Zul'Gurub, and no quests to take shown there)
+ns.MAP_ZONE = { [1429] = 12, [1434] = 33 }
 local areaKept = {}
 function ns.AreaOfMap(mapID)
 	if not mapID then return nil end
@@ -273,6 +276,8 @@ function ns.AreaOfMap(mapID)
 	return v
 end
 function ns.AreaOfMapNow(mapID)
+	local own = ns.MAP_ZONE[mapID]
+	if own and ns.qdb and ns.qdb.maps and ns.qdb.maps[own] == mapID then return own end
 	local guided = {}
 	for _, a in pairs(ns.GuideLegAreas and ns.GuideLegAreas() or {}) do guided[a] = true end
 	local best

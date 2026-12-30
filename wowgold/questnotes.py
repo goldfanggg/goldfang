@@ -30,8 +30,45 @@ AI_DEATH = "6"                      # EventAI event: the creature died
 QUEST_ITEM_CLASS = "12"             # item_template class: a quest item
 MAX_OBJECTS = 3                     # an item from more kinds of object than this: too general to be a note
 
+# quests whose item, used on a mob, makes what the quest asks for: nothing drops it, though the quest data lists the mobs
+# (2026-12-26 in game, the owner at The Burning of Spirits, "Loot Infused Burning Gem 0/15": "no idea what I'm doing on
+# this quest"). From the Classic server's spell_template, the spell of an item the quest gives or asks for, aimed at an
+# enemy, that makes an item it asks for: "dying": its first aura is 86, the item comes when the target dies while the
+# spell channels (it does 100 damage a tick itself, and you can't swing meanwhile); "dead": it can be used on the dead
+# (AttributesEx2 1). {quest: (the item used, how)}; used_note's words. Gammerita's Snapper is used on her alive or dead
+USED_ON = {
+    1435: ("Burning Gem", "dying"), 4962: ("Felhas Ruby", "dying"), 4963: ("Infus Emerald", "dying"),
+    3123: ("Wildkin Muisek Vessel", "dead"), 3124: ("Hippogryph Muisek Vessel", "dead"),
+    3125: ("Faerie Dragon Muisek Vessel", "dead"), 3126: ("Treant Muisek Vessel", "dead"),
+    3127: ("Mountain Giant Muisek Vessel", "dead"), 2944: ("Super Snapper FX", "any"),
+}
+USED_WORDS = {
+    "dying": "Fight one down to about 100 health, use the {0} and stand still. It has to die while the {0} is channeling.",
+    "dead": "Kill one, then use the {0} on its body.",
+    "any": "Use the {0} on Gammerita. You don't have to fight her first.",
+}
+
+
+def used_note(quest: int) -> str | None:
+    """how the quest's item is used on its mobs (USED_ON), or None"""
+    u = USED_ON.get(quest)
+    return USED_WORDS[u[1]].format(u[0]) if u else None
+
+
 # notes the data can't give (quest -> note), in Goldfang's own words
-EXTRA: dict[int, str] = {}
+EXTRA: dict[int, str] = {
+    # (2026-12-26 in game, the owner, after chasing the caravan round Desolace: "just found him... no quest")
+    5821: "Cork offers this about once an hour, while the caravan is stopped on the road east of Kormek's Hut.",
+    5943: "Rigger offers this about once an hour, while the caravan is stopped west of Mannoroc Coven.",
+    # (2026-12-28 in game, the owner: "been in the cave for ages, where's this mob?", then "3 elites spawned I had no chance")
+    92707: "The Witherbark Goliath only comes when you use a Witherbark Mallet on the gong at the back of the cave. "
+           "The trolls there sometimes drop one, and each use takes one. Two Witherbark Champions come with it, all "
+           "three hit like elites, and only one player gets the item that starts the quest.",
+}
+
+
+# offered only about once an hour, while a caravan is stopped: half an hour's wait on average, for a few minutes' escort
+HOURLY = {5821, 5943}
 
 
 def _rows(data, cols, table):

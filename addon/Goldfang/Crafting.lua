@@ -30,7 +30,7 @@ function ns.ProfSaving(pl)
 		or string.format("Buying every material and vendoring what you make would leave you only about %s ahead.", short(-usual))
 	return { saved = saved, sub = mine .. " " .. theirs,
 		tip = table.concat({ "What this plan saves you",
-			"It's worked out from your realm's auction prices, which the companion updates after each play session.",
+			pl.own and (ns.ProfPlanPrices(pl)) .. "." or "It's worked out from your realm's auction prices, which the companion updates after each play session.",
 			"It sells what you make only as fast as the auction house buys it, and vendors the rest.",
 			"It uses what you and your alts already hold, and keeps the drops you'll pick up on your way.",
 			string.format("Both figures run from your skill now to %d, with the same trainer fees.", to) }, "\n") }
@@ -74,10 +74,10 @@ local function recipeHeld(s)
 	return s.buy and s.buy.item and (C_Item.GetItemCount(s.buy.item, true, false, true, true) or 0) > 0
 end
 local function learnFee(s)
-	if (s.learn or 0) <= 0 or ns.RecipeKnown(s.spell) or recipeHeld(s) then return 0 end
+	if (s.learn or 0) <= 0 or ns.KnowsRecipe(s.spell) or recipeHeld(s) then return 0 end
 	return ns.RecipePrice(s.buy, s.learn)
 end
-local function toLearn(s) return (s.learn or 0) > 0 and not ns.RecipeKnown(s.spell) end
+local function toLearn(s) return (s.learn or 0) > 0 and not ns.KnowsRecipe(s.spell) end   -- (the game's say too: no trip for one you know)
 -- a stretch's net cost with its recipes at what they cost now, not when it was set
 function ns.StretchNet(m)
 	local net = m.net or 0
@@ -87,25 +87,7 @@ function ns.StretchNet(m)
 	return net
 end
 
--- how a step's recipe is learned: (short, for a row's line; long, for its hover). At the trainer, or from its recipe
--- item bought from a vendor or on the AH (s.buy: the companion's plans use those since 2026-12-20)
--- ("on the AH", or "from the vendor at Tanaris 50.9, 27.0", the first of its vendors your level reaches)
-function ns.RecipeFrom(b)
-	if b.where == "ah" then return "on the AH" end
-	local at = b.places and ns.VendorFlipWhere and ns.VendorFlipWhere({ where = b.places })
-	return at and ("from the vendor at " .. at) or "from a vendor"
-end
-function ns.LearnHow(s, prof)
-	local fee = ns.UI.Plain(ns.Money(learnFee(s)))
-	local b = s.buy
-	if b and recipeHeld(s) then
-		return string.format("Learn %s first · ", b.name or "its recipe"), string.format("You have %s: learn it first.", b.name or "its recipe")
-	elseif b then
-		return string.format("Buy %s (%s) · ", b.name or "its recipe", fee),
-			string.format("Buy %s %s first (%s), then learn it.", b.name or "its recipe", ns.RecipeFrom(b), fee)
-	end
-	return "Learn it (" .. fee .. ") · ", string.format("Learn the recipe at the %s trainer first (%s).", prof or "profession", fee)
-end
+ns.LearnFee, ns.ToLearn, ns.RecipeHeld = learnFee, toLearn, recipeHeld   -- (how it's learned, and from whom: Trainers.lua)
 
 -- Read once when the window opens, and again only when its list changes (2026-12-19, an outside player's speed
 -- report: TRADE_SKILL_LIST_UPDATE at up to 37.5 ms, 81 times in Undercity. The window sends it on every filter, search
@@ -144,7 +126,17 @@ local recipeWatch = CreateFrame("Frame")
 for _, e in ipairs({ "TRADE_SKILL_SHOW", "TRADE_SKILL_LIST_UPDATE", "TRADE_SKILL_CLOSE", "NEW_RECIPE_LEARNED" }) do
 	pcall(recipeWatch.RegisterEvent, recipeWatch, e)
 end
-recipeWatch:SetScript("OnEvent", function(_, event)
+recipeWatch:SetScript("OnEvent", function(_, event, recipe)
+	-- (learned at a trainer, no window open to read: known from its own number, so the step's done and the arrow goes on)
+	if event == "NEW_RECIPE_LEARNED" and type(recipe) == "number" and ns.db then
+		ns.db.known = ns.db.known or {}
+		local key = ns.CharKey()
+		ns.db.known[key] = ns.db.known[key] or {}
+		ns.db.known[key][recipe] = true
+		ns.recipesNew = (ns.recipesNew or 0) + 1
+		if ns.RefreshPlan then ns.RefreshPlan() end
+		if ns.RefreshTracker then ns.RefreshTracker() end
+	end
 	-- (a new window, or a recipe learned: read it all again)
 	if event ~= "TRADE_SKILL_LIST_UPDATE" then scanCount = nil end
 	if event ~= "TRADE_SKILL_CLOSE" then laterScan() end
@@ -346,9 +338,9 @@ local function craftBatch(m, steps, pl)
 				if n > 0 then resolve(row.item, n, true) end
 				addBuy(row.item, row.short - n, x.price, x.vendor)
 			end
-		elseif row.short > 0 and x.drop and (x.drop.on or not x.price) then
-			-- a drop from mobs on your way (Cooking's meats): keep them as you go, not a buy
-			gathers[#gathers + 1] = { item = row.item, qty = row.short, drop = x.drop }
+		elseif row.short > 0 and x.drop and (x.drop.on or not x.price) and not (x.price and ns.DropBought(row.item)) then
+			-- a drop from mobs on your way (Cooking's meats): keep them as you go, not a buy (unless you'd rather: DropBought)
+			gathers[#gathers + 1] = { item = row.item, qty = row.short, drop = x.drop, price = x.price }
 		elseif row.short > 0 then
 			addBuy(row.item, row.short, x.price, x.vendor)
 		end
@@ -474,7 +466,7 @@ end
 -- (2026-12-23, the owner's Buy tab: four of seven mats "over your max", which was 120% of what they cost when the stretch
 -- was set, three days before; at that day's prices all four were fine to buy)
 local function reprice(kept, pl, mats)
-	local made = ns.data and ns.data.generated or 0
+	local made = ns.data and ns.data.generated or pl.at or 0
 	if not kept or not mats or kept.priced == made then return end
 	kept.priced = made
 	local today, ways = {}, {}
@@ -504,6 +496,29 @@ local function reprice(kept, pl, mats)
 			for _, b in ipairs(way and way.buy or {}) do set(b) end
 		end
 	end
+end
+-- a step still ahead by a recipe you don't know and can't count on getting: a drop the AH has few of, one vendors
+-- have a few at a time of, or with no word of how it's learned (wowgold.profplan leaves those out since 2026-12-26), once
+-- your recipes have been read. Not when today's plan has it too
+local function unsure(steps, pl, rank)
+	for _, st in ipairs(steps or {}) do
+		st = st.step or st
+		if (st.to or 0) > rank and not ns.KnowsRecipe(st.spell) then
+			local bad = st.buy and not st.buy.open and not recipeHeld(st)
+			if not st.buy and (st.learn or 0) <= 0 and ns.db.known and ns.db.known[ns.CharKey()] then
+				bad = true
+				for _, o in ipairs(steps) do
+					o = o.step or o
+					if o.spell == st.spell and (o.learn or 0) > 0 then bad = false end   -- (learned at an earlier step)
+				end
+			end
+			for _, m in ipairs(bad and pl.milestones or {}) do
+				for _, o in ipairs(m.steps or {}) do if o.spell == st.spell then bad = false end end
+			end
+			if bad then return true end
+		end
+	end
+	return false
 end
 local function lockBroken(lock, rank)
 	for _, x in ipairs(lock.m and lock.m.mats or {}) do
@@ -539,14 +554,14 @@ function ns.ProfNext(me, prof, pl, peek, most)
 	-- (done, too old, or the share of your gold it was set with changed: Details > Settings > Money and AH)
 	local shareNow = mine and ns.CraftShareNow and select(2, ns.CraftShareNow()) or false
 	if saved and (rank >= (saved.hi or 0) or rank < (saved.lo or 0) - 5 or time() - (saved.t or 0) > BATCH_DAYS * 86400
-			or (saved.share or false) ~= shareNow) then
+			or (saved.share or false) ~= shareNow or unsure(saved.steps, pl, rank)) then
 		ns.CraftBatchReset(prof)
 		saved = nil
 	end
 	-- the stretch's recipes, as they were when you started it (lockStore above)
 	local lock = mine and ns.CraftLock(prof)
 	if lock and (rank >= (lock.skill or 0) or rank < (lock.from or 0) - 5 or time() - (lock.t or 0) > BATCH_DAYS * 86400
-			or not (lock.m and lock.m.steps) or lockBroken(lock, rank)) then
+			or not (lock.m and lock.m.steps) or lockBroken(lock, rank) or unsure(lock.m.steps, pl, rank)) then
 		ns.CraftLockReset(prof)
 		lock = nil
 		if saved then ns.CraftBatchReset(prof); saved = nil end   -- (its batch was the lock's)
@@ -659,14 +674,14 @@ function ns.ProfNext(me, prof, pl, peek, most)
 				if newLock then
 					local lt = lockStore(true)
 					if lt then lt[prof] = { skill = m.skill, from = rank, t = time(), m = deepCopy(m),
-						priced = ns.data and ns.data.generated or 0 } end
+						priced = ns.data and ns.data.generated or pl.at or 0 } end
 				end
 				local t = batchStore(true)
 				if t then
 					local sp = later[1] and later[1].step.spell and later[1].lo > (later[1].step.from or 0)
 						and { spell = later[1].step.spell, n = later[1].n } or nil
 					t[prof] = { skill = m.skill, lo = rank, hi = hi, steps = steps, mats = deepCopy(m.mats or {}), t = time(),
-						priced = ns.data and ns.data.generated or 0,
+						priced = ns.data and ns.data.generated or pl.at or 0,
 						changed = newLock and pl.changed and deepCopy(pl.changed) or nil, share = shareNow, split = sp }
 				end
 				b.fixed, b.changed = true, newLock and pl.changed or nil
@@ -697,6 +712,27 @@ function ns.SetCraftBuy(me, prof, skill)
 	ns.RefreshPlan()
 end
 
+-- Meat you'd rather buy than wait to come across (2026-12-29, the owner in a city, Cooking 243 and "Keep as you go: Red
+-- Wolf Meat x30": "am I meant to go farm, or can I buy something from the AH or do I just hope I come across some wolf
+-- meat?", 5,059 of them listed at 3s 65c): per character, item -> { prof, skill }, till you're past that stretch
+function ns.BuyDrops(me, prof, skill, gathers)
+	if not ns.db then return end
+	local key = ns.CharKey()
+	ns.db.craftDrops = ns.db.craftDrops or {}
+	local t = ns.db.craftDrops[key] or {}
+	ns.db.craftDrops[key] = t
+	for item, d in pairs(t) do if d.prof == prof then t[item] = nil end end
+	for _, g in ipairs(skill and gathers or {}) do if g.price then t[g.item] = { prof = prof, skill = skill } end end
+	ns.SetCraftBuy(me, prof, skill)
+end
+function ns.DropBought(item)
+	local t = ns.db and ns.db.craftDrops and ns.db.craftDrops[ns.CharKey()]
+	local d = t and t[item]
+	if not d then return false end
+	local live = ns.LiveProfessions and ns.LiveProfessions()[d.prof]
+	return not (live and live.rank and live.rank >= d.skill)
+end
+
 function ns.CraftBuyOn(me, prof, skill)
 	local t = craftBuyFlags(false)
 	return t ~= nil and t[prof] == skill
@@ -705,7 +741,7 @@ end
 -- the next stretch of each profession you added
 local function addedNext(me)
 	local out, t = {}, craftBuyFlags(false)
-	local pp = ns.data and ns.data.plan and ns.data.plan.profPlans and ns.data.plan.profPlans[me]
+	local pp = ns.ProfPlans(me)
 	for prof, skill in pairs(t or {}) do
 		local nx = pp and pp[prof] and ns.ProfNext(me, prof, pp[prof])
 		if nx and nx.milestone.skill == skill then
@@ -776,7 +812,7 @@ function ns.BuyOffers(me)
 	if ns.PlanBuyOn and not ns.PlanBuyOn() then
 		offer("Mats for today's crafts", ns.BuildPlan(GetMoney(), me, have).buy, function() ns.SetPlanBuy(true) end)
 	end
-	local pp = ns.data and ns.data.plan and ns.data.plan.profPlans and ns.data.plan.profPlans[me]
+	local pp = ns.ProfPlans(me)
 	for _, c in ipairs(ns.ProfNextSteps and ns.ProfNextSteps(me, GetMoney() - (ns.Reserve and ns.Reserve() or 0)) or {}) do
 		local nx = pp and pp[c.prof] and ns.ProfNext(me, c.prof, pp[c.prof])
 		if nx and nx.milestone and not ns.CraftBuyOn(me, c.prof, nx.milestone.skill) then
@@ -789,7 +825,7 @@ end
 -- {item = {qty, prof}}: vendor mats the next stretch of each of your professions still needs (the Vendor panel buys them)
 function ns.CraftVendorNeeds(me)
 	local out = {}
-	for prof, pl in pairs(ns.data and ns.data.plan and ns.data.plan.profPlans and ns.data.plan.profPlans[me] or {}) do
+	for prof, pl in pairs(ns.ProfPlans(me) or {}) do
 		local nx = ns.ProfNext(me, prof, pl)
 		for _, b in ipairs(nx and nx.buys or {}) do
 			if b.vendor and b.qty > 0 then out[b.item] = { qty = (out[b.item] and out[b.item].qty or 0) + b.qty, prof = prof } end
@@ -826,7 +862,7 @@ function ns.BuyOverHeld()
 	-- (not what a climb uses as it is: Light Leather x46 to post, from the ones made of it, with all 46 kept for the pants
 	-- under it. 2026-12-23, the advice review)
 	local keep = me and ns.CraftKeep(me) or {}
-	for _, pl in pairs(me and ns.data and ns.data.plan and ns.data.plan.profPlans and ns.data.plan.profPlans[me] or {}) do
+	for _, pl in pairs(ns.ProfPlans(me) or {}) do
 		for _, m in ipairs(pl.milestones or {}) do
 			for _, x in ipairs(m.mats or {}) do
 				local o = x.buyOver
@@ -844,7 +880,7 @@ end
 local spellsOf, spellsFor = nil, nil
 local function recipeProf(spell)
 	local me = ns.PlayerName and ns.PlayerName()
-	local plans = me and ns.data and ns.data.plan and ns.data.plan.profPlans and ns.data.plan.profPlans[me]
+	local plans = ns.ProfPlans(me)
 	if not spellsOf or plans ~= spellsFor then   -- (no climb at all: an error, unseen, at each craft till 2026-12-24)
 		spellsOf, spellsFor = {}, plans
 		for prof, pl in pairs(plans or {}) do
@@ -896,6 +932,7 @@ function ns.ForSaleTrim()
 end
 local function onCraft(spell)
 	if type(spell) ~= "number" or (ns.Secret and ns.Secret(spell)) then return end
+	if ns.RoundMade then ns.RoundMade(spell) end
 	local sell = toSell[spell]
 	if sell and sell.left > 0 and ns.db then
 		sell.left = sell.left - 1
@@ -923,14 +960,22 @@ end
 
 -- The next stretch as one checklist, in the order you do it: buy (AH, vendor), take from the bank, make the bars,
 -- craft, post. Every count is live (your bags, bank and skill), so a step drops off once it's done.
-local function nextItems(items, me, prof, pl)
+-- (compiled when a page or panel first shows a climb's steps: 2026-12-29, the memory budget)
+P.craftParts = { expectLeft, held, lessMade, reagentList, toLearn }
+ns.LaterFile("CraftSteps", "P.nextItems", [==[
+local _, ns = ...
+local P = ns.P
+local GREY, have, name = P.GREY, P.have, P.name
+local expectLeft, held, lessMade, reagentList, toLearn = unpack(P.craftParts)
+function P.nextItems(items, me, prof, pl)
 	local nx = ns.ProfNext(me, prof, pl)
 	if not nx then return end
 	local m = nx.milestone
 	local net = ns.StretchNet(m)
 	items[#items + 1] = { header = string.format("Next: %d to %d", nx.rank, m.skill), prof = prof,
 		note = net <= 0 and ("pays for itself, +" .. ns.UI.Plain(ns.Money(-net))) or ("~" .. ns.UI.Plain(ns.Money(net)) .. " net cost") }
-	items[#items + 1] = { text = GREY .. (nx.fixed and "Do these in order. This batch stays as it is till you've made it, " ..
+	-- (quiet: words the guide box's profession tab leaves out; groups: a step's items, its bars there. ProfBox.lua)
+	items[#items + 1] = { quiet = true, text = GREY .. (nx.fixed and "Do these in order. This batch stays as it is till you've made it, " ..
 		"and each step drops off once it's done.|r" or "Do these in order. Each step drops off once it's done.|r") }
 	-- (at the cap: nothing below gives a point until the next rank. 2026-12-23, the advice review: an enchanter of 225/225
 	-- with "Make Lesser Wizard Oil until 228" first)
@@ -938,7 +983,7 @@ local function nextItems(items, me, prof, pl)
 	local tl = lv and lv.max and lv.rank >= lv.max and ns.ProfessionTrainerLine and ns.ProfessionTrainerLine({ name = prof, rank = lv.rank, max = lv.max })
 	if tl then
 		items[#items + 1] = { title = "First: " .. tl.text, sub = "you're at your cap: crafting gives no skill until then", tip = tl.tip,
-			onClick = tl.onClick, pill = "cap", pillStyle = "warn" }
+			onClick = tl.onClick, pill = "cap", pillStyle = "warn", go = "train:" .. prof }
 	end
 	-- (a recipe that gave way to a cheaper one: said why. 2026-12-14, the companion's prof plan "changed")
 	local ch = nx.changed
@@ -950,7 +995,7 @@ local function nextItems(items, me, prof, pl)
 	-- (while you save for your next mount: said so, with the share; Plan.lua's CraftShareNow)
 	local share = me == ns.PlayerName() and ns.CraftShareNow and ns.CraftShareNow()
 	if share and #nx.steps > 0 and (nx.cost or 0) > 0 then
-		items[#items + 1] = { text = GREY .. string.format("Saving for your mount: this batch is about %s of mats, a share of your " ..
+		items[#items + 1] = { quiet = true, text = GREY .. string.format("Saving for your mount: this batch is about %s of mats, a share of your " ..
 			"gold. The next batch is set once it's made and sold. (Details > Settings > Money and AH)", ns.UI.Plain(ns.Money(nx.cost or 0))) .. "|r" }
 	end
 	-- (your bags: what's free, what the buys take. 2026-12-14, the owner: "it's not managing bag space very well while
@@ -975,6 +1020,11 @@ local function nextItems(items, me, prof, pl)
 		items[#items + 1] = row
 	end
 	local function money(c) return ns.UI.Plain(ns.Money(c or 0)) end
+	local function group(list)
+		local t = {}
+		for _, x in ipairs(list) do t[#t + 1] = { item = x.item, qty = x.qty } end
+		return { { items = t } }
+	end
 
 	local function sellSpare()
 		-- 4c. what you hold that the climb doesn't use (2026-12-08, the owner: "now I have the meat but no use for it?"):
@@ -987,19 +1037,25 @@ local function nextItems(items, me, prof, pl)
 				tip[#tip + 1] = u.text
 			end
 			step({ icon = "Interface\\Icons\\INV_Misc_Coin_02", title = "Not needed for the climb: sell it", sub = table.concat(t, ", "),
-				pill = "sell", pillStyle = "mute",
+				pill = "sell", pillStyle = "mute", groups = group(spare), go = "ah",
 				tip = table.concat(tip, "\n") .. "\nThe climb doesn't use these: worth more sold than the skill-ups they'd give, or gray before it gets to them." })
 		end
 	end
 	-- 0. bags tight: sell what the climb doesn't use first, and bank what this batch doesn't (your later steps')
 	if tight then
 		sellSpare()
-		local put, freed = ns.BankLater()
+		-- (today's plan too: what its crafts to sell use stays in your bags. 2026-12-26, "Put in the bank: Gold Bar x3" here
+		-- beside the Gold tab's "Craft to sell: Golden Rod x3")
+		local put, freed = ns.BankLater(me == ns.PlayerName() and ns.BuildPlan and GetMoney and ns.BuildPlan(GetMoney() or 0, me) or nil)
+		-- (not what you only keep, ns.KeepItem: that's the Gold tab's)
+		for i = #put, 1, -1 do
+			if put[i].kept then freed = freed - put[i].slots; table.remove(put, i) end
+		end
 		if #put > 0 then
 			local t = {}
 			for i, x in ipairs(put) do if i <= 6 then t[#t + 1] = string.format("%s x%d", name(x.item), x.qty) end end
 			step({ icon = "Interface\\Icons\\INV_Misc_Bag_08", title = "Put in the bank", sub = table.concat(t, ", "),
-				pill = "bank", pillStyle = "mute",
+				pill = "bank", pillStyle = "mute", groups = group(put), put = true, go = "bank",
 				tip = string.format("Your bags have %d free slots. Your later steps use these, not this batch: banked, they free " ..
 					"about %d slots. Take them out when their batch comes.", free, freed) })
 		end
@@ -1045,42 +1101,55 @@ local function nextItems(items, me, prof, pl)
 				"is an estimate. Buy it when these are made and you're still short." })
 		end
 	end
+	-- (the first craft's recipe, still to be learned: a step of its own, so the arrow has its trainer to go to.
+	-- Trainers.lua says whether the trip or the buying comes first)
+	local learn, early, taught = ns.LearnStep(nx, prof, function(x)
+		for _, r in ipairs(x.step.reagents or {}) do
+			for _, b in ipairs(nx.buys or {}) do
+				if b.item == r.item and not b.vendor and (ns.BuySkipped(b.item) or ns.Pricey and ns.Pricey(b.item))
+						and have(r.item) < (r.qty or 1) * x.n then return true end
+			end
+		end
+		return false
+	end)
+	if learn and (early or #ah + #vend == 0) then step(learn); learn = nil end
 	if #ah > 0 then
 		local on = ns.CraftBuyOn(me, prof, m.skill)
 		local at = ns.CheckedAt(ahList)
 		ahTip[#ahTip + 1] = at and ("Prices checked at the auction house " .. ns.Ago(at) .. ".") or ns.CHECK_FIRST
 		step({ icon = "Interface\\Icons\\INV_Misc_Coin_02", title = at and "Buy on the AH" or "Check prices, then buy on the AH",
 			sub = table.concat(ah, ", ") .. fits(ahList),
-			value = ns.UI.Coin(ahCost, true), pill = on and "on Buy tab" or "add to Buy tab", pillStyle = on and "good" or "info",
+			groups = group(ahList), go = "ah", value = ns.UI.Coin(ahCost, true), pill = on and "on Buy tab" or "add to Buy tab", pillStyle = on and "good" or "info",
 			tip = table.concat(ahTip, "\n") .. "\nThe cheapest way to get each mat, minus what you have.",
 			click = on and "Click: take them off the AH panel's Buy tab." or "Click: put them on the AH panel's Buy tab (one click per buy there).",
-			onClick = function() ns.SetCraftBuy(me, prof, (not on) and m.skill or nil) end })
+			-- (off: the meat you chose to buy is kept as you go again)
+			onClick = function() if on then ns.BuyDrops(me, prof) else ns.SetCraftBuy(me, prof, m.skill) end end })
 	end
 	-- 2. buy from a vendor
 	if #vend > 0 then
 		step({ icon = "Interface\\Icons\\INV_Misc_Bag_10", title = "Buy from a trade supplies vendor", sub = table.concat(vend, ", ") .. fits(vendList),
-			value = ns.UI.Coin(vendCost, true), pill = "vendor", pillStyle = "mute",
+			groups = group(vendList), go = "supplies", value = ns.UI.Coin(vendCost, true), pill = "vendor", pillStyle = "mute",
 			tip = table.concat(vendTip, "\n") .. "\nAt a vendor that sells them, the Goldfang Vendor panel buys what's needed: one click each." })
 	end
 	-- 2b. what you hold that's worth more sold than made into a mat you buy
 	for _, o in ipairs(over) do
 		step({ icon = "Interface\\Icons\\INV_Misc_Coin_02", title = string.format("Post your %s x%d", name(o.item), o.qty),
 			sub = string.format("Worth ~%s each on the AH: more than making %s from it", money(o.each), name(o.for_)),
-			pill = "AH", pillStyle = "mute", tip = "The AH panel's Post tab lists it." })
+			pill = "AH", pillStyle = "mute", go = "ah", tip = "The AH panel's Post tab lists it." })
 	end
 	-- 3a. what you bought that's still in the mail
 	if #nx.post > 0 then
 		local t = {}
 		for _, b in ipairs(nx.post) do t[#t + 1] = string.format("%s x%d", name(b.item), b.qty) end
 		step({ icon = "Interface\\Icons\\INV_Letter_15", title = "Collect your mail", sub = table.concat(t, ", "), pill = "mail", pillStyle = "mute",
-			tip = "What you bought on the auction house: it's waiting in your mailbox." })
+			groups = group(nx.post), go = "mail", tip = "What you bought on the auction house: it's waiting in your mailbox." })
 	end
 	-- 3. take from the bank
 	if #nx.bank > 0 then
 		local t = {}
 		for _, b in ipairs(nx.bank) do t[#t + 1] = string.format("%s x%d", name(b.item), b.qty) end
 		step({ icon = "Interface\\Icons\\INV_Misc_Bag_08", title = "Take from the bank", sub = table.concat(t, ", "), pill = "bank", pillStyle = "mute",
-			tip = "You need these in your bags to craft with them." })
+			groups = group(nx.bank), take = true, go = "bank", tip = "You need these in your bags to craft with them." })
 	end
 	-- 3b. mail over what your alts hold (their bags and bank when the companion last saw them)
 	if nx.mail and #nx.mail > 0 then
@@ -1096,27 +1165,30 @@ local function nextItems(items, me, prof, pl)
 		step({ icon = "Interface\\Icons\\INV_Letter_15", title = "Mail from your alts" ..
 			(age and (age < 1 and " (counts from the last hour)" or string.format(" (counts from %d h ago)", age)) or ""),
 			sub = table.concat(t, ", "), pill = "mail", pillStyle = "mute",
-			tip = table.concat(tip, "\n") .. "\nYours already: no need to buy them. Counts are from the companion's last look." })
+			tip = table.concat(tip, "\n") .. "\nYours already: no need to buy them. Counts are from " .. (pl.own and "when you last played each." or "the companion's last look.") })
 	end
+	if learn then step(learn) end
 	-- 4. make the mats you make yourself (bars before what they go into)
 	if #nx.makes > 0 then
 		-- (a step for each profession's window, in order: "Smelt | ... Gold Power Core, Solid Blasting Powder". 2026-12-23, the
 		-- advice review)
-		local t, by = {}, nil
+		local t, by, list, casts = {}, nil, {}, {}
 		local function made()
 			if #t == 0 then return end
 			step({ icon = ns.ProfIcon(by), title = by == "Mining" and "Smelt" or ("Make with your " .. by), sub = table.concat(t, ", then "),
-				pill = by, pillStyle = "info", tip = "From what you have, or cheaper than buying them on the AH. In this order: each one uses the one before." })
-			t = {}
+				pill = by, pillStyle = "info", groups = group(list), note = #casts > 0 and table.concat(casts, ", ") or nil, tip = "From what you have, or cheaper than buying them on the AH. In this order: each one uses the one before." })
+			t, list, casts = {}, {}, {}
 		end
 		for _, x in ipairs(nx.makes) do
 			local p = x.prof or by or prof
 			if p ~= by then made(); by = p end
+			list[#list + 1] = x
 			-- (a recipe that makes more than one: the casts first, what the window counts. 2026-12-20, the owner on
 			-- "Bronze Bar x58", 29 casts of Smelt Bronze: "Smelt 58 bronze bar? I cant")
 			if (x.crafts or x.qty) < x.qty then
 				t[#t + 1] = string.format("%s: %d %s, makes %d", name(x.item), x.crafts,
 					x.prof == "Mining" and (x.crafts == 1 and "smelt" or "smelts") or (x.crafts == 1 and "craft" or "crafts"), x.qty)
+				casts[#casts + 1] = string.format("%s: %d %s", name(x.item), x.crafts, x.prof == "Mining" and (x.crafts == 1 and "smelt" or "smelts") or (x.crafts == 1 and "craft" or "crafts"))
 			else
 				t[#t + 1] = string.format("%s x%d", name(x.item), x.qty)
 			end
@@ -1125,15 +1197,20 @@ local function nextItems(items, me, prof, pl)
 	end
 	-- 4b. what mobs on your way drop (Cooking's meats): keep it as you go instead of buying it
 	if nx.gathers and #nx.gathers > 0 then
-		local t, tip = {}, {}
+		local t, tip, cost, can = {}, {}, 0, false
 		for _, g in ipairs(nx.gathers) do
 			t[#t + 1] = string.format("%s x%d", name(g.item), g.qty)
+			if g.price then cost, can = cost + g.qty * g.price, true end
 			local where = {}
 			for _, z in ipairs(g.drop.zones or {}) do where[#where + 1] = (ns.ZoneName and ns.ZoneName(z)) or tostring(z) end
 			tip[#tip + 1] = string.format("%s: %s%s", name(g.item), table.concat(g.drop.mobs or {}, ", "),
 				#where > 0 and (" (" .. table.concat(where, ", ") .. ")") or "")
 		end
-		step({ icon = "Interface\\Icons\\INV_Misc_Food_14", title = "Keep as you go", sub = table.concat(t, ", "), pill = "drops", pillStyle = "mute",
+		step({ icon = "Interface\\Icons\\INV_Misc_Food_14", title = can and "Buy on the AH, or keep as you go" or "Keep as you go",
+			sub = table.concat(t, ", "), pill = can and "add to Buy tab" or "drops", pillStyle = can and "info" or "mute", groups = group(nx.gathers),
+			note = can and "About " .. ns.UI.Coin(cost, true) .. " on the AH now. Free from mobs on your way" or nil,
+			click = can and "Click: buy them instead. They go on the AH panel's Buy tab." or nil,
+			onClick = can and function() ns.BuyDrops(me, prof, m.skill, nx.gathers) end or nil,
 			tip = table.concat(tip, "\n") .. "\nMobs on your way drop these: keep them rather than sell them. The guide says so when they're around you." })
 	end
 	if not tight then sellSpare() end
@@ -1193,11 +1270,11 @@ local function nextItems(items, me, prof, pl)
 				or string.format("Make %s until %d (about %d%s)", name(s.item), upTo, count,
 					x.made and string.format(" more, %d made", x.made) or ""),
 			sub = string.format("%s%s%d to %d · %s%s", waiting and ("Waiting for " .. waiting .. " · ") or "",
-				toLearn(s) and ns.LearnHow(s, prof) or "",
+				toLearn(s) and not (taught and taught[s]) and ns.LearnHow(s, prof) or "",
 				x.lo or math.max(s.from, nx.rank), x.hi or s.to, reagentList(s.reagents),
 				later > 0 and string.format(" · keep them: your later steps use %d", later) or ""),
 			pill = waiting and "waiting" or (notYet and ("from " .. s.req)) or nil, pillStyle = (waiting or notYet) and "warn" or nil,
-			tip = table.concat(tip, "\n") })
+			pick = { spell = s.spell, item = s.item, recipeName = ns.ItemName(s.item) }, tip = table.concat(tip, "\n") })
 		-- what's left to sell: the crafts still to make, and the ones of this batch you've made and still hold (bags or
 		-- bank); those you've posted or sold are done
 		local held = 0
@@ -1224,7 +1301,7 @@ local function nextItems(items, me, prof, pl)
 		end
 		if #sellAH > 0 then parts[#parts + 1] = "AH: " .. listed(sellAH) end
 		if #sellV > 0 then parts[#parts + 1] = "vendor: " .. listed(sellV) end
-		step({ icon = "Interface\\Icons\\INV_Misc_Coin_01", title = #sellAH > 0 and "Post them on the AH" or "Sell them to a vendor",
+		step({ icon = "Interface\\Icons\\INV_Misc_Coin_01", title = #sellAH > 0 and "Post them on the AH" or "Sell them to a vendor", go = #sellAH > 0 and "ah" or "general",
 			sub = table.concat(parts, " · "), tip = "Selling them is what pays the mats back (the AH panel's Post tab lists them)." })
 	end
 	-- the mats, checked against what you have
@@ -1232,7 +1309,7 @@ local function nextItems(items, me, prof, pl)
 	for _, x in ipairs(nx.mats) do
 		if x.need > 0 then have_[#have_ + 1] = string.format("%s %d/%d", name(x.item), math.min(x.have, x.need), x.need) end   -- ("Mithril Tube 0/0")
 	end
-	if #have_ > 0 then items[#items + 1] = { text = GREY .. "Mats you have: " .. table.concat(have_, " · ") .. "|r" } end
+	if #have_ > 0 then items[#items + 1] = { quiet = true, text = GREY .. "Mats you have: " .. table.concat(have_, " · ") .. "|r" } end
 	-- the rest of the stretch, blocked until you have more gold (selling what you make above pays for it)
 	local lt = nx.later
 	if lt then
@@ -1256,12 +1333,12 @@ local function nextItems(items, me, prof, pl)
 		end
 	end
 end
+]==])
 
 -- One profession's page (2026-12-07, the owner: "If I click 'your climb' it sends me to this page with every
 -- profession, it's not very user friendly at all"): the one you clicked (ns.ShowProfession), else the one whose window
 -- is open, else your first crafting one, in full on top; the others one folded row each below it, a click unfolds one.
 -- Cooking and First Aid are here too, and a profession the companion hasn't planned yet shows its rank and trainer.
-local FOLD_OPEN, FOLD_SHUT = "Interface\\Buttons\\UI-MinusButton-Up", "Interface\\Buttons\\UI-PlusButton-Up"
 local SECONDARY = { Cooking = true, ["First Aid"] = true }
 
 local function profOrder(me, pp)
@@ -1284,184 +1361,28 @@ local function profOrder(me, pp)
 	return list, live
 end
 
-local function foldOpen(prof)
-	return ns.db ~= nil and ns.db.settings.craftOpen ~= nil and ns.db.settings.craftOpen[prof] == true
-end
-local function toggleFold(prof)
-	if not ns.db then return end
-	ns.db.settings.craftOpen = ns.db.settings.craftOpen or {}
-	ns.db.settings.craftOpen[prof] = not foldOpen(prof) or nil
-	if ns.RefreshPlan then ns.RefreshPlan() end
-end
-
--- (the trainer for the next rank is on Professions' first tab, "Your professions": it was on both tabs, 2026-12-11)
-
--- every profession side by side, 1 to 300 on your auction house's prices (plan.profCompare, profplan.compare,
--- 2026-12-20): which one to pick. Open by itself for a character with no crafting profession; folded after its own
--- climbs otherwise
-local COMPARE_KEY = "_compare"
-local function compareItems(items, mine, open)
-	local pc = ns.data and ns.data.plan and ns.data.plan.profCompare
-	local rows = pc and pc.rows
-	if type(rows) ~= "table" or #rows == 0 then return end
-	local plain = function(c) return ns.UI.Plain(ns.Money(c or 0)) end
-	items[#items + 1] = { header = "Choosing a profession", note = "1 to 300 on your auction house's prices" }
-	if not open then
-		items[#items + 1] = { icon = FOLD_SHUT, title = "Compare every profession", sub = "what each costs to reach 300 and what it earns there",
-			click = "Click: show it", onClick = function() toggleFold(COMPARE_KEY) end }
-		return
-	end
-	if next(mine) then
-		items[#items + 1] = { icon = FOLD_OPEN, title = "Fold the comparison", click = "Click: fold it", onClick = function() toggleFold(COMPARE_KEY) end }
-	end
-	for _, r in ipairs(rows) do
-		local best = type(r.earn) == "table" and r.earn[1] or nil
-		local tip = { string.format("To %d: about %s once what you make sells, with up to %s spent along the way.", r.to or 300,
-			r.net <= 0 and ("a profit of " .. plain(-r.net)) or plain(r.net), plain(r.capital)) }
-		if r.usual then tip[#tip + 1] = string.format("Buying every mat and selling everything you make to a vendor: about %s.", plain(r.usual)) end
-		tip[#tip + 1] = string.format("That includes %s for trainer ranks and %s for recipes.", plain(r.train), plain(r.recipes))
-		local buys = {}
-		for _, m in ipairs(r.mats or {}) do buys[#buys + 1] = string.format("%s x%d", m.name or "?", m.qty or 0) end
-		if #buys > 0 then tip[#tip + 1] = "The biggest buys: " .. table.concat(buys, ", ") .. "." end
-		if best then
-			tip[#tip + 1] = string.format("At the top it earns most from %s: %s each, about %s a week%s.", best.name or "?", plain(best.profit),
-				best.per_week >= 10 and string.format("%d", best.per_week) or tostring(best.per_week),
-				best.cooldown and string.format(" (one every %s)", best.cooldown >= 86400 and string.format("%d days", math.floor(best.cooldown / 86400 + 0.5))
-					or string.format("%d hours", math.floor(best.cooldown / 3600 + 0.5))) or "")
-		end
-		if (r.to or 300) < 300 and r.stop then tip[#tip + 1] = string.format("It stops at %d: %s.", r.to, r.stop) end
-		tip[#tip + 1] = string.format("Worked out %s from the prices then.", ns.Ago(pc.at))
-		items[#items + 1] = { icon = ns.ProfIcon and ns.ProfIcon(r.prof) or nil, title = r.prof .. (mine[r.prof] and " (yours)" or ""),
-			sub = string.format("Up to %s spent along the way · about %d crafts%s", plain(r.capital), r.crafts or 0,
-				best and string.format(" · best earner at the top: %s, %s/wk", best.name or "?", plain(best.weekly)) or ""),
-			value = gain(-(r.net or 0)), pill = (r.net or 0) <= 0 and "pays for itself" or nil, pillStyle = "good",
-			tip = table.concat(tip, "\n") }
-	end
-	items[#items + 1] = { text = GREY .. "The figure on the right is what you end up with once you sell what you make at the market's pace: + is gold made, - is what it costs. "
-		.. "Herbalism, Mining and Skinning cost nothing to level: you earn as you gather.|r" }
-end
-
-local function smithingItems(me)
-	local items = {}
-	local pp = ns.data.plan.profPlans and ns.data.plan.profPlans[me]
-	local list, live = profOrder(me, pp)
-	if #list == 0 then
-		-- (a bank character with no profession was told to open a profession window: 2026-12-23, the advice review)
-		local L = ns.LiveProfessions and me == (ns.PlayerName and ns.PlayerName()) and ns.LiveProfessions() or nil
-		local gathers = L and next(L) ~= nil   -- (or gathering alone, which has no recipes to see)
-		for p in pairs(L or {}) do if p ~= "Mining" and p ~= "Herbalism" and p ~= "Skinning" and p ~= "Fishing" then gathers = false end end
-		items[#items + 1] = { text = me .. ((L and not next(L)) and " has no professions. The table below compares them, should you want one here."
-			or gathers and " has gathering professions, which level for nothing as you gather. The table below compares the ones that craft."
-			or " has no crafting profession plan yet (the companion needs to have seen your recipes: open your profession window once).") }
-		compareItems(items, {}, true)
-		return items
-	end
-	for i, prof in ipairs(list) do
-		local pl = pp and pp[prof]
-		local lv = live[prof]
-		local rank = (lv and lv.rank) or (pl and pl.from) or 0
-		local max = (lv and lv.max) or (pl and pl.capNow) or 0
-		local open = i == 1 or foldOpen(prof)
-		items[#items + 1] = { header = string.format("%s %d/%d", prof, rank, max), note = i == 1 and "your climb" or nil }
-		if not open then
-			local fp = prof
-			items[#items + 1] = { icon = FOLD_SHUT, title = "Show " .. prof, sub = "its next steps and mats",
-				click = "Click: show it", onClick = function() toggleFold(fp) end }
-		elseif not pl then
-			items[#items + 1] = { text = GREY .. "No plan for it yet: the Goldfang companion plans it on its next run (open its window once so it sees your recipes).|r" }
-		else
-			if i > 1 then
-				local fp = prof
-				items[#items + 1] = { icon = FOLD_OPEN, title = "Fold " .. prof, click = "Click: fold it", onClick = function() toggleFold(fp) end }
-			end
-			nextItems(items, me, prof, pl)
-		end
-		if open and pl then   -- (the whole climb: what's after the next stretch)
-		if #(pl.milestones or {}) > 0 then items[#items + 1] = { header = "The whole climb", note = "mats bought as you go, products sold" } end
-		for _, m in ipairs(pl.milestones or {}) do
-			items[#items + 1] = { title = "To " .. m.skill, sub = crafted(m.crafts), value = gain(-m.net),
-				pill = m.net <= 0 and "pays for itself" or "costs", pillStyle = m.net <= 0 and "good" or "warn",
-				tip = string.format("~%s of mats bought as you go; %s once the products sell.", ns.UI.Plain(ns.Money(m.capital)),
-					m.net <= 0 and ("+" .. ns.UI.Plain(ns.Money(-m.net)) .. " overall") or ("~" .. ns.UI.Plain(ns.Money(m.net)) .. " net cost")),
-				icon = ns.ProfIcon(prof) }
-		end
-		local sv = ns.ProfSaving and ns.ProfSaving(pl)
-		if sv then
-			items[#items + 1] = { title = "What this plan saves you", sub = sv.sub, value = ns.UI.Coin(sv.saved, true),
-				pill = "saves", pillStyle = "good", tip = sv.tip, icon = "Interface\\Icons\\INV_Misc_Coin_02" }
-		end
-		local learn, learnCost, bought = 0, 0, {}
-		for _, t in ipairs(pl.training or {}) do
-			if t.cap then
-				local v = t.how == "book" and ns.RankBookVendor and ns.RankBookVendor(t.item)
-				local zone = v and ns.ZoneName and ns.ZoneName(v.area)
-				local how = (t.how == "book" and string.format("The %s, from %s", t.itemName or "book",
-						v and string.format("%s%s", v.who or "a vendor", zone and (", " .. zone) or "") or "a vendor"))
-					or (t.how == "quest" and "A quest") or "At the trainer"
-				local from = t.skill and string.format(", from skill %d", t.skill) or ""
-				items[#items + 1] = { title = string.format("%s (to %d)", RANK_NAME[t.cap] or "Next rank", t.cap),
-					sub = string.format("%s%s%s", how, from, (t.level or 0) > 0 and string.format(", level %d", t.level) or ""),
-					value = (t.fee or 0) > 0 and ns.UI.Coin(t.fee, true) or nil, icon = RANK_ICON }
-			else
-				learn, learnCost = learn + 1, learnCost + (t.fee or 0)
-				if t.buy then
-					bought[#bought + 1] = string.format("%s, %s: %s", t.buy.name or t.recipe or "?", t.buy.where == "ah" and "on the AH" or "from a vendor",
-						ns.UI.Plain(ns.Money(t.fee or 0)))
-				end
-			end
-		end
-		if learn > 0 then
-			items[#items + 1] = { title = string.format(learn == 1 and "%d recipe to learn on the way" or "%d recipes to learn on the way", learn),
-				sub = #bought > 0 and string.format("%d of them bought as recipe items · included in the totals above", #bought) or "Included in the totals above",
-				value = ns.UI.Coin(learnCost, true), icon = RANK_ICON,
-				tip = #bought > 0 and ("Recipes you buy:\n" .. table.concat(bought, "\n")) or nil }
-		end
-		if pl.stop then items[#items + 1] = { text = string.format("Stops at %d: %s.", pl.to or 0, pl.stop) } end
-		local mats = {}
-		for i, m in ipairs(pl.mats or {}) do
-			if i > 5 then break end
-			mats[#mats + 1] = string.format("%s x%d", m.name or "?", m.qty or 0)
-		end
-		if #mats > 0 then
-			items[#items + 1] = { text = "Mats for the whole climb: " .. table.concat(mats, ", ") .. ". Mats you gather yourself save buying them, but they're mats you won't sell." }
-		end
-		if pl.earn and #pl.earn > 0 then
-			-- (its sale price is the lower of your AH's and the region's: Living Essence "3g 50s each" here, "+5g 88s" by today's
-			-- price in Crafting margins. And transmutes share one cooldown, the game's own data: Arcanite's 37g, Living Essence's
-			-- 25g and Essence of Water's 20g a week read as 82g. 2026-12-24, the play review)
-			items[#items + 1] = { header = "What it earns", note = "a week, at most ten a day and a tenth of what the region buys, at the lower of your AH's price and the region's" }
-			local first
-			for _, e in ipairs(pl.earn) do
-				local src = e.skill and e.skill > 1 and ("Skill " .. e.skill) or (e.source == "trainer" and "From the trainer" or "Recipe from a drop, quest or vendor")
-				local instead = e.shared and first
-				if e.shared and not first then first = e.name or "?" end
-				items[#items + 1] = { item = e.item, title = e.name or "?", sub = string.format("%s · %s each%s", src, ns.UI.Plain(ns.Money(e.profit)),
-						instead and " · instead of " .. instead or ""),
-					value = (instead and "or " or "") .. gain(e.weekly) .. "/wk", pill = string.format("~%s/wk", e.per_week >= 10 and string.format("%d", e.per_week) or e.per_week),
-					pillStyle = instead and "mute" or "info", showItem = true, tip = string.format("+%s each, and about %s a week.%s",
-						ns.UI.Plain(ns.Money(e.profit)), e.per_week, e.shared and "\nTransmutes share one cooldown: making one puts off all the others." or "") }
-			end
-		end
-		end
-	end
-	local mine = {}
-	for _, prof in ipairs(list) do mine[prof] = true end
-	compareItems(items, mine, foldOpen(COMPARE_KEY))
-	return items
-end
-
-
-P.RANK_ICON = RANK_ICON
-P.smithingItems = smithingItems
+P.RANK_ICON, P.profOrder = RANK_ICON, profOrder   -- (ProfPage.lua)
 
 -- one profession's next stretch as rows (the skill-up panel beside the profession window, ProfCoach.lua), or nil
+-- (the professions there are to follow, by name, crafting ones first, and what your skill book says of each: ProfBox.lua)
+function ns.CraftProfs()
+	local me = ns.PlayerName and ns.PlayerName()
+	local list, live = profOrder(me, ns.ProfPlans(me))
+	local out = {}
+	for _, p in ipairs(list) do if live[p] then out[#out + 1] = p end end
+	table.sort(out, function(a, b)
+		if (SECONDARY[a] or false) ~= (SECONDARY[b] or false) then return not SECONDARY[a] end
+		return a < b
+	end)
+	return out, live
+end
 function ns.CraftingStretchItems(prof)
 	local me = ns.PlayerName and ns.PlayerName()
-	local pl = me and ns.data and ns.data.plan and ns.data.plan.profPlans and ns.data.plan.profPlans[me]
+	local pl = ns.ProfPlans(me)
 	pl = pl and pl[prof]
 	if not pl then return nil end
 	local items = {}
-	local ok = pcall(function() nextItems(items, me, prof, pl) end)
+	local ok = pcall(function() P.nextItems(items, me, prof, pl) end)
 	return ok and #items > 0 and items or nil
 end
 
@@ -1535,10 +1456,10 @@ local function keepBought(plans, total, prof)
 	for _, b in ipairs(list) do
 		local n = math.min(b.q, have(b.item)) - (total[b.item] or 0)
 		if n > 0 then
-			local it = ns.data.items and ns.data.items[b.item]
-			local unit, net = b.cost / b.q, it and it.p and ns.AHNet(b.item, it.p) or 0
+			local p = ns.Price(b.item)
+			local unit, net = b.cost / b.q, p and ns.AHNet(b.item, p) or 0
 			local vp = ns.VendorPrice(b.item) or 0   -- (what it would really bring: a vendor's price when that's where it would go)
-			if vp > 0 and it and it.p and (ns.VendorIsBest(b.item, it.p, n) or ns.PostVerdict(b.item) == "vendor") then net = vp end
+			if vp > 0 and p and (ns.VendorIsBest(b.item, p, n) or ns.PostVerdict(b.item) == "vendor") then net = vp end
 			if net <= unit then
 				n = math.min(n, math.floor(room / math.max(net, 1)))
 				if n > 0 then
@@ -1565,7 +1486,7 @@ function ns.CraftKeep(me)
 	if ns.CraftKeepOn() then
 		local live = ns.LiveProfessions and ns.LiveProfessions() or {}
 		local total = {}   -- (two climbs using one mat need both lots: 2026-12-22, the product review)
-		for p, pl in pairs(me and ns.data and ns.data.plan and ns.data.plan.profPlans and ns.data.plan.profPlans[me] or {}) do
+		for p, pl in pairs(ns.ProfPlans(me) or {}) do
 			local rank = (live[p] and live[p].rank) or pl.from or 0
 			local need, info = {}, {}
 			for _, m in ipairs(pl.milestones or {}) do
@@ -1611,7 +1532,7 @@ function ns.CraftKeep(me)
 		end
 		if me == ns.PlayerName() then
 			for item, q in pairs(out) do total[item] = math.max(total[item] or 0, q) end
-			keepBought(ns.data and ns.data.plan and ns.data.plan.profPlans and ns.data.plan.profPlans[me] or {}, total, prof)
+			keepBought(ns.ProfPlans(me) or {}, total, prof)
 		end
 		for item, q in pairs(total) do
 			if q > (out[item] or 0) then out[item] = q end
@@ -1673,24 +1594,27 @@ end
 -- What's in your bags for a climb's later steps, to put in the bank till then: { { item, qty, slots }, ... }, most room
 -- first, and the bag slots they'd free. Not what the climbs use now, today's crafts (plan: GoldPlan's), your quests, what's
 -- to be mailed or what's for sale. (2026-12-23, the owner, asked whether to keep mats for the next 75 points only: "I think
--- all, just say to bank them")
+-- all, just say to bank them") And the items you keep (ns.KeepItem), all of them there: { kept = true }
 function ns.BankLater(plan)
 	local me = ns.PlayerName and ns.PlayerName()
 	local out, freed = {}, 0
 	local keep, prof = ns.CraftKeep(me)   -- (not CraftKeepAfter: what today's crafts leave the climb short of, it uses next)
 	local batch, mailed = keepBatch or {}, ns.ForOthers and ns.ForOthers() or {}
-	for item in pairs(prof or {}) do
+	local list = {}
+	for item in pairs(prof or {}) do list[item] = true end
+	for item in pairs(ns.db and ns.db.keptItems and ns.db.keptItems[ns.CharKey()] or {}) do list[item] = "kept" end
+	for item, why in pairs(list) do
 		local bags = C_Item.GetItemCount(item, false, false, false, false) or 0
 		if bags > 0 then
 			local now = batch[item] or 0
 			local today = plan and plan.left and math.max(0, have(item) - plan.left(item)) or 0
-			local n = math.min((keep[item] or 0) - now, bags - now - today - (mailed[item] or 0)
+			local n = math.min(why == "kept" and bags or (keep[item] or 0) - now, bags - now - today - (mailed[item] or 0)
 				- (ns.QuestKeep and ns.QuestKeep(item) or 0) - ns.SpareInBags(item, plan, bags))
 			local st = C_Item.GetItemMaxStackSizeByID and C_Item.GetItemMaxStackSizeByID(item)
 			if not (type(st) == "number" and st > 0) then st = 20 end
 			local slots = n > 0 and math.ceil(bags / st) - math.ceil((bags - n) / st) or 0
 			if slots > 0 then
-				out[#out + 1] = { item = item, qty = n, slots = slots }
+				out[#out + 1] = { item = item, qty = n, slots = slots, kept = why == "kept" or nil }
 				freed = freed + slots
 			end
 		end

@@ -88,7 +88,7 @@ def test_what_a_profession_earns_has_the_lost_deposits_off():
     r = {"item": BRACERS, "q": 2, "cost": 10010, "sale": 15000, "vendor": 5000, "lost": LOST, "th": [1, 20, 40, 60], "fee": [50, 1]}
     earn = P.earnings({2663: r}, {BRACERS: "Bracers"}, {BRACERS: 5.0})
     assert earn[0]["profit"] == int((2 * (15000 * 0.95 - LOST) - 10010) / 2)   # 35s 78c each, not 92s 45c
-    assert P.COMPARE_CALC == 5   # (the rows kept from before are worked out again)
+    assert P.COMPARE_CALC == 6   # (the rows kept from before are worked out again)
     # (one that returns under a fifth of its mats is no earner: "+31g 75s a week" beside "Skip: only 9% return". 2026-12-23)
     assert P.earnings({2663: {**r, "cost": 24000}}, {BRACERS: "Bracers"}, {BRACERS: 5.0}) == []
 
@@ -170,3 +170,32 @@ def test_best_sellers_profit_has_the_weeks_lost_deposits_off(con, addons, monkey
     page = R.build(con, addons, {}, monday)
     seller = page[page.index("Best sellers"):][:900]
     assert "95s 00c" in seller and "85s 00c" in seller   # 95s taken, 10 x 5s x 20% = 10s lost
+
+
+def test_a_craft_is_weighed_at_its_usual_price(con, addons, monkeypatch):  # noqa: F811
+    """2026-12-29, the owner made a breastplate listed high that day, and lost by it"""
+    from wowgold import opportunities as O
+    _two_a_craft(monkeypatch, addons)
+    row = lambda: A.crafting_margins(con, addons, SMITH).set_index("spell").loc[2663]
+    lost = lambda p: 2 * max(p * 0.95 - LOST, 5000) - 10010   # (never under what a vendor pays)
+    for usual, want in (({}, 15000), ({BRACERS: 20000.0}, 15000), ({BRACERS: 9000.0}, 9000)):   # (never over today's)
+        monkeypatch.setattr(O, "usual_prices", lambda c, u=usual: u)
+        assert row()["profit"] == pytest.approx(lost(15000)) and row()["profit_usual"] == pytest.approx(lost(want))
+    assert row()["profit_usual"] < 0 < row()["profit"]
+
+
+def test_the_usual_price_is_the_last_weeks(monkeypatch):
+    import pandas as pd
+    from wowgold import opportunities as O
+    hour = lambda h, p, i=1: (i, 1_000_000 + h * 3600, p)
+    rows = [hour(h, 100) for h in range(0, 150, 10)] + [hour(h, 300) for h in range(150, 168, 6)] + [hour(160, 50, 2)]
+    frame = pd.DataFrame(rows, columns=["item_id", "t", "market_unit"])
+    monkeypatch.setattr(A, "cached", lambda k, c, d, build: build())
+    monkeypatch.setattr(O, "_trend_rows", lambda c, d: (frame, int(frame["t"].max())))
+    assert O.usual_prices(None) == {1: 100.0}                    # (one seen once has none)
+    # no snapshots of your own: the price feed's changes, and never its pre-raid price
+    monkeypatch.setattr(O, "_trend_rows", lambda c, d: (frame[:0], None))
+    monkeypatch.setattr(A, "FEED", {1: [200], 2: [200], 3: [200]})
+    monkeypatch.setattr(A, "FEED_HIST", {1: {"chg7": 1.0, "hrs7": 168, "chg2": 0.0, "chg3": 1.0, "base": 7},
+                                         2: {"chg7": 1.0, "hrs7": 20}, 3: {"base": 7}})
+    assert O.usual_prices(None) == {1: 150.0}                    # (200 now and 2 days ago, 100 before)

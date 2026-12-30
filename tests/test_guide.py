@@ -237,27 +237,88 @@ def test_the_arrow_shows_the_frame_for_the_way_to_turn():
     ns.ArrowUpdate()                                          # sets the sheet's frame and the big distance line
 
 
-def test_the_route_is_followed_in_its_order_from_where_you_are():
+def test_the_route_is_followed_in_its_order():
     # 2026-11-16, the owner's choice was "value, with a travel margin" between zones; 2026-11-23 the route is one journey
-    # (wowgold.journey): what's left here first, then its next zone, never a switch to one that pays a little more
+    # (wowgold.journey), what's left here first; 2026-12-28 (the route review): the route's own next step, wherever you
+    # are, since the route leaves work in a zone on purpose for when you're back at a higher level
     L, ns = boot_with_steps("z17 a103 t103 z400 a100 c100 t100")   # the route has the Barrens (103) first
     first = ns.GuideSteps(3)[1]
-    assert first.title == "Accept Pacify the Centaur"                # you're in Thousand Needles: what's here first
-    assert first.why == "here in Thousand Needles, on your route"
+    assert first.title == "Accept Elsewhere" and first.why == "next on your route, The Barrens"   # (you're in Thousand Needles)
+    # the Barrens done: here
+    L.execute("MOCK.done[103] = true")
+    ns.GuideInvalidate()
+    first = ns.GuideSteps(3)[1]
+    assert first.title == "Accept Pacify the Centaur" and first.why == "here in Thousand Needles, on your route"
+    # whatever another zone pays
     quests = dict(DB["quests"])
-    quests[103] = dict(DB["quests"][103], money=9000, gv=9000)       # the Barrens pays far more: still here first
-    L2, ns2 = boot_with_steps("z17 a103 t103 z400 a100 c100 t100", quests)
+    quests[103] = dict(DB["quests"][103], money=9000, gv=9000)
+    L2, ns2 = boot_with_steps("z400 a100 c100 t100 z17 a103 t103", quests)
     assert ns2.GuideSteps(3)[1].title == "Accept Pacify the Centaur"
-    # nothing left here: the route's next
-    L2.execute("MOCK.done[100] = true; MOCK.done[101] = true")
-    ns2.GuideInvalidate()
-    first = ns2.GuideSteps(3)[1]
-    assert first.title == "Accept Elsewhere" and first.why == "next on your route, The Barrens"
     # /gf stay still keeps you where you pinned
-    L2.execute("MOCK.done[100] = nil; MOCK.done[101] = nil")
-    ns2.GuideStay()
-    assert ns2.GuideSteps(3)[1].title == "Accept Pacify the Centaur"
-    assert ns2.GuideSteps(3)[1].why == "staying in Thousand Needles"
+    L.execute("MOCK.done[103] = nil")
+    ns.GuideStay()
+    assert ns.GuideSteps(3)[1].title == "Accept Pacify the Centaur"
+    assert ns.GuideSteps(3)[1].why == "staying in Thousand Needles"
+
+
+def test_the_route_is_joined_where_it_is_for_your_level():
+    # 2026-12-28 (the route review): someone new to the route at 31, none of it done, starts at the quests of that level,
+    # not at its start; and a quest missed long ago doesn't call you back. One following it from the start isn't moved on
+    quests = {**DB["quests"], 700: _q("Missed", 27, 11, zone=17)}
+    quests.update({710 + i: _q(f"Early {i}", 27, 10, zone=17) for i in range(14)})
+    quests.update({740 + i: _q(f"Next {i}", 31, 10) for i in range(14)})
+    steps = "z17 a700 t700 " + " ".join(f"a{q} t{q}" for q in range(710, 724)) + " z400 " + " ".join(f"a{q} t{q}" for q in range(740, 754))
+    db = dict(DB, quests=quests, maps={400: 1441, 17: 1413}, steps={"H": steps})
+    L, ns = load_addon(DATA, setup=OPP_SETUP + SETUP)
+    L.eval("loadstring")(QD.render(db, 0), "@Quests.lua")("Goldfang", ns)
+    L.execute("MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN'); MOCK.lvl = 27; MOCK.px, MOCK.py = 0.9, 0.9")
+    ns.GuideInvalidate()
+    assert ns.GuideRoutePlace(27) == 1
+    assert "The Barrens" in ns.GuideSteps(3)[1].why                       # (at its level: the route from its start)
+    L.execute("MOCK.lvl = 31")
+    ns.GuideInvalidate()
+    assert ns.GuideRoutePlace(31) > 3
+    assert ns.GuideSteps(3)[1].why == "here in Thousand Needles, on your route"
+    L.execute("for q = 740, 753 do MOCK.done[q] = true end")              # (nothing else left: what's behind after all)
+    ns.GuideInvalidate()
+    assert "The Barrens" in ns.GuideSteps(3)[1].why
+
+
+def test_a_later_visits_quests_wait_when_the_log_fills_up():
+    # 2026-12-29 (the route review): 25 quests of the second Riverglades visit taken on the first, the log at 40 and the
+    # next zone's quests not taken at all
+    npcs = {**DB["npcs"], 34: {"name": "West Giver", "min": 25, "max": 25, "zone": 400, "f": "H", "spawns": {400: [(5.0, 50.0)]}}}
+    quests = {**DB["quests"], 510: _q("This Visit", 26, 10), 511: _q("Out There", 26, 11, zone=17), 512: _q("Next Visit", 26, 34)}
+    db = dict(DB, npcs=npcs, quests=quests, maps={400: 1441, 17: 1413}, steps={"H": "z400 a510 t510 z17 a511 t511 z400 a512 t512"})
+    for free, want in ((6, "Accept Next Visit"), (5, "Accept This Visit")):   # (room: taken beside its giver; else the route's next)
+        L, ns = load_addon(DATA, setup=OPP_SETUP + SETUP)
+        L.eval("loadstring")(QD.render(db, 0), "@Quests.lua")("Goldfang", ns)
+        L.execute("MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN'); MOCK.px, MOCK.py = 0.06, 0.50")
+        L.execute(f"MOCK.log = {{}} for i = 1, {ns.QuestLogMax() - free} do "
+                  "MOCK.log[i] = { id = 5000 + i, title = 'Q' .. i, complete = false, objs = {} } end")
+        ns.GuideInvalidate()
+        assert ns.GuideSteps(3)[1].title == want
+
+
+def test_the_leftovers_of_a_visit_elsewhere_get_no_trip_of_their_own():
+    # 2026-12-29 (the route review): a player who came to the new routes in the middle went to eight zones in three hours,
+    # each for the one or two quests of a visit that weren't done yet
+    quests = {**DB["quests"], **{710 + i: _q(f"Early {i}", 27, 10, zone=17) for i in range(8)}}
+    steps = "z17 " + " ".join(f"a{q} t{q}" for q in range(710, 718)) + " z400 a100 c100 t100"
+    L, ns = boot_with_steps(steps, quests)
+    assert "The Barrens" in ns.GuideSteps(3)[1].why                       # (all of it to do: the route's order)
+    L.execute("for q = 710, 713 do MOCK.done[q] = true end")
+    ns.GuideInvalidate()
+    assert "The Barrens" in ns.GuideSteps(3)[1].why                       # (half of it: still worth the trip)
+    L.execute("for q = 714, 716 do MOCK.done[q] = true end")
+    ns.GuideInvalidate()
+    assert ns.GuideSteps(3)[1].why == "here in Thousand Needles, on your route"
+    L.execute("MOCK.done[100] = true")                                    # (nothing else: then the leftovers after all)
+    ns.GuideInvalidate()
+    assert "The Barrens" in ns.GuideSteps(3)[1].why
+    L.execute("MOCK.done[100] = nil MOCK.log = { { id = 717, title = 'Early 7', complete = true, objs = {} } }")
+    ns.GuideInvalidate()
+    assert ns.GuideSteps(3)[1].st.q == 717                                # (a hand-in that's ready isn't left)
 
 
 # ---------------------------------------------------------------- 2026-11-17 audit of the built route ("are you sure the
@@ -327,16 +388,15 @@ def test_your_starting_zone_is_finished_first_when_a_class_quest_took_you_out_of
     ns.GuideInvalidate()
     first = ns.GuideSteps(3)[1]
     assert first.title == "Accept Start Here" and first.why.startswith("your starting zone")
-    L.execute("MOCK.lvl = 12")   # (past it: where you are)
+    L.execute("MOCK.lvl = 12; MOCK.done[510] = true")   # (done with it: the route's next)
     ns.GuideInvalidate()
     assert ns.GuideSteps(3)[1].title == "Accept Out There"
 
 
-def test_the_zone_you_are_working_on_stays_yours_over_its_border():
+def test_the_routes_next_step_stays_first_over_a_border():
     # 2026-12-08 in game, the owner: a step over the line into the Barrens to hand in Protect Kaya, and the guide went
     # to Heart of Isha Awak 3,400 yards off over Stonetalon's Resonite Crystals 1,100 yards off: "my next quest should be
-    # decided by where I am in the world not where I am in the zone". The zone you were on stays yours unless the map
-    # you're on has a step clearly nearer (GuideZoneStick: under 60% of the distance)
+    # decided by where I am in the world not where I am in the zone". The route's next step now, whatever map you're on
     quests = {**DB["quests"], 610: _q("Stay Here", 20, 10), 611: _q("Over There", 20, 11, zone=17)}
     db = dict(DB, quests=quests, maps={400: 1441, 17: 1413}, steps={"H": "z400 a610 t610 z17 a611 t611"})
     L, ns = load_addon(DATA, setup=OPP_SETUP + SETUP)
@@ -350,17 +410,12 @@ def test_the_zone_you_are_working_on_stays_yours_over_its_border():
     L.execute("C_Map.GetBestMapForUnit = function() return 1413 end; MOCK.yards = { [400] = 1100, [17] = 3400 }")
     ns.GuideInvalidate()
     first = ns.GuideSteps(2)[1]
-    assert first.title == "Accept Stay Here" and first.why.startswith("still on")
-    # a step here clearly nearer (under 60%): this zone now
-    L.execute("MOCK.yards = { [400] = 1100, [17] = 500 }")
-    ns.GuideInvalidate()
-    assert ns.GuideSteps(2)[1].title == "Accept Over There"
+    assert first.title == "Accept Stay Here" and first.why.startswith("next on your route")
 
 
-def test_a_zone_over_the_sea_with_a_quest_or_two_open_waits_for_the_routes_next_crossing():
-    # 2026-12-13, the 40-60 dig: a Human took the boat from Ratchet to Booty Bay for two quests at 45, between Desolace
-    # and Feralas, and back (the route's visit there was mostly done on the visit before). A zone over the sea with
-    # GuideThinFar.quests or fewer open waits while the route has one on your side with GuideThinFar.alt or more soon
+def test_the_routes_own_crossing_is_made_when_it_comes():
+    # 2026-12-13 a zone over the sea with a quest or two open waited while the route had more on your side; 2026-12-28 (the
+    # route review): a route planned with its crossings in it is followed as it is, quicker for both sides (0.7 and 3.8 h)
     thin = {700: _q("Over the Sea", 25, 10)}
     here = {q: _q(f"This Side {q}", 25, 11, zone=17) for q in range(701, 709)}
     quests = {**DB["quests"], **thin, **here}
@@ -376,19 +431,6 @@ def test_a_zone_over_the_sea_with_a_quest_or_two_open_waits_for_the_routes_next_
     L.execute("C_Map.GetBestMapForUnit = function() return 1411 end; MOCK.sea = 1441; "
               "C_Map.GetWorldPosFromMapPos = function(map, v) return map == MOCK.sea and 2 or 1, "
               "{ x = (1 - v.y) * 1000, y = (1 - v.x) * 1000 } end")
-    ns.WorldReset()
-    ns.GuideInvalidate()
-    first = ns.GuideSteps(2)[1]
-    assert first.title == "Accept 8 quests at Thork" and "this side of the sea" in first.why
-    # the same continent: the route's own order
-    L.execute("MOCK.sea = nil")
-    ns.WorldReset()
-    ns.GuideInvalidate()
-    assert ns.GuideSteps(2)[1].title == "Accept Over the Sea"
-    # over the sea again, with too few open on your side (THIN_ALT): the crossing's made
-    L.execute("MOCK.sea = 1441")
-    for q in sorted(here)[:2]:
-        L.execute(f"MOCK.done[{q}] = true")
     ns.WorldReset()
     ns.GuideInvalidate()
     assert ns.GuideSteps(2)[1].title == "Accept Over the Sea"
@@ -414,9 +456,9 @@ def test_a_zone_over_the_sea_youve_outgrown_waits_too():
         ns.WorldReset()
         ns.GuideInvalidate()
         return ns.GuideSteps(2)[1].why
-    assert "this side of the sea" in first(21) and "is for lower levels" in first(21)
-    assert "this side of the sea" not in first(23)                             # (still for you: the route's order)
-    assert "this side of the sea" not in first(21, "MOCK.log = { { id = 700, title = 'Behind 700', complete = true, objs = {} } }")
+    assert first(21) == "next on your route, The Barrens"                       # (well under you: where the route is for 25)
+    assert first(23) == "next on your route, Thousand Needles"                 # (still for you: the route's order)
+    assert first(21, "MOCK.log = { { id = 700, title = 'Behind 700', complete = true, objs = {} } }").endswith("Thousand Needles")
 
 
 # ---------------------------------------------------------------- 2026-11-17, the whole route: overlapping objectives
@@ -448,7 +490,7 @@ def test_a_quest_far_above_your_level_waits_whatever_it_lets_you_take_it_at():
 
 def test_a_map_shared_with_a_dungeon_entrance_is_still_the_zone_you_are_in():
     # the Barrens' UI map is also Razorfen Kraul's (area 1717): a level 13 at the Crossroads was sent to Thunder Bluff
-    db = dict(DB, maps={1717: 1441, 400: 1441, 17: 1413}, steps={"H": "z17 a103 t103 z400 a100 c100 t100"})
+    db = dict(DB, maps={1717: 1441, 400: 1441, 17: 1413}, steps={"H": "z400 a100 c100 t100 z17 a103 t103"})
     L, ns = load_addon(DATA, setup=OPP_SETUP + SETUP)
     L.eval("loadstring")(QD.render(db, 0), "@Quests.lua")("Goldfang", ns)
     L.execute("MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')")
@@ -836,6 +878,67 @@ def _svc_boot(svc):
     L.eval("loadstring")(QD.render(db, 0), "@Quests.lua")("Goldfang", ns)
     L.execute("MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')")
     return L, ns
+
+
+def test_the_arrow_follows_the_boxs_tab():
+    """2026-12-26, the owner, on the Gold tab with the arrow on a flight master for the leveling route: "can the arrow
+    swap depending on tab?"""
+    L, ns = _svc_boot({"bank": [10], "ah": [11]})
+    L.execute("""local ns = ...
+      local bank, ah = ns.qdb.svc.bank, ns.qdb.svc.ah
+      ns.qdb.svc.supplies = (ah:gsub("@H@", "@Hab@")) .. "#" .. (bank:gsub("^10@[^@]*@", "10@Hb@"))
+      ns.qdb.svc.sup = "a:2678,2692;b:2880"
+      ns.ServicePlacesReset()
+      function STEPS(...) local t = {}; for i, m in ipairs({ ... }) do t[i] = { n = i, text = m.title, meta = m } end
+        ns.SummaryText = function() ns.summaryModel = { steps = t, notes = {} } end; ns.SummaryText() end""", ns)
+
+    def tab(key):
+        L.execute(f"GoldfangDB.settings.boxTab = '{key}'")
+        ns.RefreshTracker()
+        t, label = ns.ArrowNow()
+        return label, t and t.who
+    guide = tab("level")
+    assert guide[0] not in (None, "Bank", "Auction house")
+    L.execute("STEPS({ title = 'Craft to sell' }, { title = 'Take from the bank', go = 'bank' }, { title = 'Post on the AH', go = 'ah' })")
+    assert tab("gold") == ("Bank", "Cliffwatcher Longhorn")                 # (the craft has no place of its own)
+    assert ns.TabStep()[2] == "Take from the bank"
+    L.execute("STEPS({ title = 'Post on the AH', go = 'ah' })")             # (the bank's done)
+    assert tab("gold") == ("Auction house", "Thork")
+    assert tab("level") == guide
+    # (supplies: who sells all of them, else the first one's, the nearest of those; an item nobody's known to sell: the next step)
+    buy = "STEPS({ title = 'Buy', go = 'supplies', groups = { { items = { %s } } } }, { title = 'Post', go = 'ah' })"
+    L.execute(buy % "{ item = 2880, qty = 1 }")
+    assert tab("gold") == ("Cliffwatcher Longhorn", "Cliffwatcher Longhorn")
+    L.execute(buy % "{ item = 2880, qty = 1 }, { item = 2692, qty = 1 }")
+    assert tab("gold") == ("Thork", "Thork")
+    L.execute(buy % "{ item = 288, qty = 1 }")
+    assert tab("gold")[0] == "Auction house"
+    L.execute("STEPS({ title = 'Craft to sell' })")                         # (nowhere to go: the guide's)
+    assert tab("gold") == guide
+    # (and pointing it from the box's redraw never works the guide out afresh: that's a whole pass in one frame)
+    L.execute("local ns = ...; PASSES = 0; local was = ns.GuideSteps; ns.GuideSteps = function(...) PASSES = PASSES + 1; return was(...) end", ns)
+    ns.GuideInvalidate(True)
+    ns.PointArrow()
+    assert L.eval("PASSES") == 0
+    # (the Professions tab's own steps, their numbers left out)
+    L.execute("local ns = ...; ns.profSteps = { { header = 'Next' }, { title = '1. Take from the bank', go = 'bank' } }", ns)
+    L.execute("GoldfangDB.settings.boxTab = 'prof'")
+    t, label, step = ns.TabStep()[:3]
+    assert (label, step) == ("Bank", "Take from the bank")
+    # (sent somewhere by a click: there first)
+    L.execute("GoldfangDB.settings.boxTab = 'gold'; STEPS({ title = 'Post on the AH', go = 'ah' })")
+    ns.Near("bank")
+    ns.RefreshTracker()
+    assert ns.ArrowNow()[1] == "Cliffwatcher Longhorn"
+
+
+def test_who_sells_crafting_supplies():
+    sold = {(1, 2678), (1, 2692), (2, 2678), (2, 2692), (2, 2880), (3, 2880), (3, 99)}
+    at = {1638: [(40.0, 50.0)]}
+    out = QD.supply_places({1: ("Naal", "H", at), 2: ("Edna @ Co", "", at), 3: ("Taur", "H", at), 4: ("Nobody", "H", at)}, sold)
+    assert out["sup"] == "a:2678,2692;b:2880"
+    assert [r.split("@")[:3] for r in out["supplies"].split("#")] == [["1", "Ha", "Naal"], ["2", "AHab", "Edna   Co"], ["3", "Hb", "Taur"]]
+    assert QD.supply_places({}, sold) == {}
 
 
 def test_near_points_the_arrow_at_the_nearest_and_gives_it_back_on_arrival():
@@ -1305,6 +1408,24 @@ def test_the_train_step_checks_your_spellbook_from_level_1():
     assert all(s.st.k != "train" for s in ns.GuideSteps(3).values())
     skips = L.execute("return GoldfangDB.trainSkip")                      # put off until a level past this one
     assert list(skips.values()) == [10]
+
+
+def test_a_trip_to_the_trainer_waits_until_your_gold_covers_most_of_whats_due():
+    # 2026-12-29 (the route review): four trips out of Dustwallow in two hours, two of them for a single spell, the
+    # other 40 waiting for gold
+    db = dict(DB, maps={400: 1441, 17: 1413}, steps={"H": "z400 a100 c100 t100 z17 a103 t103"},
+              trainSpells={"WARRIOR": "1:10:348,4:5000:172,4:5000:702,6:5000:703"},
+              svc={"ClassWarrior": "11@H@Thork@" + QD._spraw(DB["npcs"][11]["spawns"])})
+    L, ns = load_addon(DATA, setup=OPP_SETUP + SETUP)
+    L.eval("loadstring")(QD.render(db, 0), "@Quests.lua")("Goldfang", ns)
+    L.execute("""MOCK.known = {}; IsPlayerSpell = function(id) return MOCK.known[id] == true end
+      GetSpellInfo = function(id) return 'Spell ' .. id end
+      MOCK.money = 100; GetMoney = function() return MOCK.money end
+      MOCK.lvl = 26; MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')""")
+    short = ns.TrainDue()
+    assert short.why.startswith("Spell 348") and "3 more for" in short.why and not short.behind
+    L.execute("MOCK.money = 20000"); ns.GuideInvalidate()
+    assert ns.TrainDue().behind
 
 
 def test_near_trainer_finds_your_class_trainer_and_a_hunter_low_on_ammo_is_told_where():
@@ -2764,6 +2885,49 @@ def test_the_target_row_has_a_button_for_each_mob_or_npc_your_quests_need_near_y
     assert not b.IsShown(b)
 
 
+def test_the_target_row_says_which_quest_each_mob_is_for():
+    # 2026-12-27 in game, the owner on Headhunting, whose heads only one kind of troll drops, with three other trolls of
+    # another quest under it and nothing to say so: "these mobs dont seem to drop it"
+    here = [(33.5, 39.5), (33.6, 39.4)]
+    npcs = {**DB["npcs"], 40: {"name": "Galak Hunter", "min": 27, "max": 28, "zone": 400, "f": None, "spawns": {400: here}},
+            41: {"name": "Galak Brave", "min": 27, "max": 28, "zone": 400, "f": None, "spawns": {400: here}}}
+    items = {**DB["items"], 45: {"name": "Galak Head", "n": [40], "o": None},
+             46: {"name": "Galak Necklace", "n": [40, 41], "o": None}}
+    quests = {**DB["quests"], 792: _q("Headhunting", 27, 20, obj={"i": [45]}, counts={45: 20}),
+              793: _q("Bloody Necklaces", 27, 20, obj={"i": [46]}, counts={46: 25})}
+    db = dict(DB, maps={400: 1441, 17: 1413}, steps={"H": "z400 a792 c792 t792 a793 c793 t793"}, quests=quests, npcs=npcs,
+              items=items)
+    L, ns = load_addon(DATA, setup=OPP_SETUP + SETUP)
+    L.eval("loadstring")(QD.render(db, 0), "@Quests.lua")("Goldfang", ns)
+    L.execute("MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN')")
+    L.execute("""MOCK.lvl = 27; MOCK.log = {
+        { id = 792, title = 'Headhunting', complete = false, objs = { { text = 'Galak Head: 0/20', finished = false } } },
+        { id = 793, title = 'Bloody Necklaces', complete = false, objs = { { text = 'Galak Necklace: 0/25', finished = false } } } }
+      MOCK.px, MOCK.py = 0.335, 0.395""")
+    ns.GuideInvalidate()
+    step = L.table_from({"st": L.table_from({"k": "c", "q": 792}),
+                         "where": L.table_from({"npc": True, "who": "Galak Hunter", "whoId": 40, "area": 400, "x": 33.5, "y": 39.5})})
+    row = {r.name: r for r in ns.GuideTargetRow(step).values()}
+    assert list(row["Galak Hunter"].quests.values()) == ["Headhunting", "Bloody Necklaces"] and row["Galak Hunter"].step
+    assert list(row["Galak Brave"].quests.values()) == ["Bloody Necklaces"] and not row["Galak Brave"].step
+    # on the buttons: the step's in gold and first, a second quest counted, on the name's own line
+    L.globals().STEP = step
+    L.globals().NS = ns
+    ns.RefreshTracker()
+    L.execute("GoldfangTracker.GetLeft = function() return 100 end; GoldfangTracker.GetBottom = function() return 400 end; "
+              "NS.GuidePlan = function() return { steps = { STEP } } end")
+    ns.UpdateTargetRow()
+    a, b = L.eval("GoldfangTargetRow1"), L.eval("GoldfangTargetRow2")
+    assert a.who == "Galak Hunter" and a.text.GetText(a.text) == "Galak Hunter  |cffffd100Headhunting +1|r"
+    assert b.who == "Galak Brave" and b.text.GetText(b.text) == "Galak Brave  |cff999999Bloody Necklaces|r"
+    top = [list(L.execute(f"return GoldfangTargetRow{i}:GetPoint(1)"))[4] for i in (1, 2)]
+    assert top[0] - top[1] == a.GetHeight(a) + 2 and a.GetHeight(a) == 20 and a.GetWidth(a) >= 190
+    # an NPC to talk to names no quest
+    step.st.k = "t"
+    ns.UpdateTargetRow()
+    assert a.kind == "npc" and "|c" not in a.text.GetText(a.text)
+
+
 def test_the_target_row_follows_the_next_box_when_its_moved():
     # 2026-12-01 in game, the owner: "when I move the window it disconnects"
     L, ns = boot_with_steps("z400 a100 c100 t100")
@@ -2848,6 +3012,20 @@ def test_the_step_you_walk_to_holds_until_a_steps_boundary():
     o = order(A, B); ns.GuideStepHold(o, log, 21, 400); assert first(o) == "c:1"
     D = step("c", 4, near=True)                                                      # a kill whose mobs are right by you
     o = order(D, A); ns.GuideStepHold(o, log, 21, 400); assert first(o) == "c:1"     # (the "Also here" row: not the step)
+    # one of its quest's objectives done (2026-12-27, the owner in Orgrimmar): held on while the next is close by, decided
+    # afresh when it's far off, and never held over the sea
+    objs = lambda *done: L.eval("{ [1] = { id = 1, objectives = { " + ", ".join(f"{{ done = {d} }}" for d in done) + " } } }")
+    at = lambda yards, why="nil": L.eval(f"function(w) if w == GoldfangNS_near then return 20 end return {yards}, nil, {why} end")
+    ns.GuideInvalidate()
+    o = order(A, B); ns.GuideStepHold(o, objs("false", "false"), 21, 400)
+    ns.ArrowBearing = at(300)
+    o = order(B, A); ns.GuideStepHold(o, objs("true", "false"), 21, 400); assert first(o) == "c:1"
+    ns.ArrowBearing = at(900)
+    o = order(B, A); ns.GuideStepHold(o, objs("true", "false"), 21, 400); assert first(o) == "c:1"    # (that walk: held)
+    o = order(B, A); ns.GuideStepHold(o, objs("true", "true"), 21, 400); assert first(o) == "a:2"
+    o = order(A, B); ns.GuideInvalidate(); ns.GuideStepHold(o, log, 21, 400)
+    ns.ArrowBearing = at("nil", "'on another continent'")
+    o = order(B, A); ns.GuideStepHold(o, log, 21, 400); assert first(o) == "a:2"
 
 
 def test_a_skipped_train_step_comes_back_near_your_trainer_once_youve_been_away():
@@ -3293,3 +3471,19 @@ def test_the_dungeons_you_have_outgrown_come_last():
         assert all(("XP" in i.sub) == (level < 60) for i in ns.DungeonItems().values() if i.title)
     L.execute("local ns = ...; ns.planned = ns.DungeonList()[2]", ns)   # (one you planned is never put away)
     assert names() == ["D2", "D4", "D5", "D1", "D3"]
+
+
+def test_a_full_quest_log_puts_what_makes_room_first():
+    L, ns = boot_with_steps("z400 a100 a102 c102 t102 c100 t100")
+    fill = "MOCK.log = {} for i = 1, 39 do MOCK.log[i] = { id = 5000 + i, title = 'Q' .. i, complete = false, objs = {} } end "
+    L.execute(fill + "MOCK.log[40] = { id = 102, title = 'R', complete = false, objs = { { text = 'x', finished = false } } }")
+    ns.GuideInvalidate()
+    first = ns.GuideSteps(3)[1]
+    assert first.st.k == "c" and first.st.q == 102, first.title
+    L.execute("MOCK.log[40].complete = true MOCK.log[40].objs[1].finished = true")
+    ns.GuideInvalidate()
+    first = ns.GuideSteps(3)[1]
+    assert first.st.k == "t" and first.st.q == 102, first.title
+    L.execute("MOCK.log[39] = nil MOCK.log[38] = nil")   # room again: the route's own order
+    ns.GuideInvalidate()
+    assert ns.GuideSteps(3)[1].st.q in (100, 102)

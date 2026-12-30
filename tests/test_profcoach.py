@@ -255,7 +255,7 @@ def test_cooking_says_keep_the_meat_as_you_go_and_buy_only_the_spices():
     rows = crafting_rows(L)
     assert rows[0]["header"] == "Cooking 75/150"
     steps = steps_of(rows)
-    assert steps["Keep as you go"]["sub"] == "Stringy Wolf Meat x5"
+    assert steps["Buy on the AH, or keep as you go"]["sub"] == "Stringy Wolf Meat x5"
     assert steps["Buy from a trade supplies vendor"]["sub"] == "Mild Spices x5"
     assert "Check prices, then buy on the AH" not in steps
     assert steps["Make Spiced Wolf Meat until 80 (about 5)"]
@@ -521,7 +521,9 @@ def test_a_bought_recipe_says_where_to_buy_it_and_every_profession_can_be_compar
     ns.craftFocus = "Blacksmithing"
     rows = crafting_rows(L)
     make = next(r for r in rows if "Make Copper Bracers" in (r.get("title") or ""))
-    assert make["sub"].startswith("Buy Plans: Gauntlets (2s 00c) · ")
+    # (its plans are a step of their own, before it: 2026-12-26)
+    buy = next(r for r in rows if (r.get("title") or "").endswith("Buy Plans: Gauntlets"))
+    assert buy["sub"] == "2s 00c from a vendor, then use it to learn Copper Bracers" and rows.index(buy) < rows.index(make)
     assert "Buy Plans: Gauntlets from a vendor first (2s 00c), then learn it." in make["tip"]
     learn = next(r for r in rows if (r.get("title") or "") == "1 recipe to learn on the way")
     assert "bought as recipe items" in learn["sub"] and "Plans: Gauntlets, from a vendor: 2s 00c" in learn["tip"]
@@ -554,3 +556,24 @@ def test_the_panel_on_its_own_follows_your_bags():
     L.execute("local ns = ...; MOCK.drawn = 0; ns.ProfCoachRefresh = function() MOCK.drawn = MOCK.drawn + 1 end", ns)
     L.execute("MOCK.fire('BAG_UPDATE_DELAYED')")
     assert L.eval("MOCK.drawn") == 1
+
+
+def test_meat_you_can_buy_says_so_and_a_click_puts_it_on_the_buy_tab():
+    """in a city with Cooking to level, "Keep as you go" left you waiting for wolves with 5,059 of the meat listed"""
+    L, ns = boot()
+    ns.craftFocus = "Cooking"
+    L.eval("""function(ns) for _, by in pairs(ns.data.plan.profPlans) do for _, m in ipairs(by.Cooking.milestones) do
+      for _, x in ipairs(m.mats) do if x.drop then x.price = 365 end end end end end""")(ns)
+    steps = steps_of(crafting_rows(L))
+    row = steps["Buy on the AH, or keep as you go"]
+    assert row["sub"] == "Stringy Wolf Meat x5" and strip(row["note"]).startswith("About 18")
+    row["onClick"](row)
+    steps = steps_of(crafting_rows(L))
+    assert not any("keep as you go" in t.lower() for t in steps)
+    buy = steps["Check prices, then buy on the AH"]
+    assert "Stringy Wolf Meat x5" in buy["sub"]
+    buy["onClick"](buy)                                      # off again: back to both ways
+    assert "Buy on the AH, or keep as you go" in steps_of(crafting_rows(L))
+    L.eval("""function(ns) for _, by in pairs(ns.data.plan.profPlans) do for _, m in ipairs(by.Cooking.milestones) do
+      for _, x in ipairs(m.mats) do if x.drop then x.price = nil end end end end end""")(ns)
+    assert "Keep as you go" in steps_of(crafting_rows(L))      # none on the AH: only from the mobs

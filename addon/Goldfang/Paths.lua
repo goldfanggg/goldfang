@@ -829,7 +829,7 @@ function ns.PathVia(t)
 	-- learning: it said "the way out" for up to 2 seconds after you'd stepped outside)
 	if cache and cache.t == t and now - cache.at < 2 and cache.map == map and cache.inside == youIn then return cache.via end
 	local via
-	local searching   -- (its walked route still being searched: below)
+	local searching, straightOn   -- (its walked route still being searched: below; it goes straight there)
 	local pos = map and C_Map.GetPlayerMapPosition and C_Map.GetPlayerMapPosition(map, "player")
 	local tmap = t.map or (ns.qdb and ns.qdb.maps and ns.qdb.maps[t.area])
 	if pos and tmap == map then
@@ -894,7 +894,8 @@ function ns.PathVia(t)
 					pick = r[i]
 				end
 				local last = r[#r]
-				if not (pick.x == last.x and pick.y == last.y) then via = { map = map, x = pick.x, y = pick.y, kind = "route" } end
+				if not (pick.x == last.x and pick.y == last.y) then via = { map = map, x = pick.x, y = pick.y, kind = "route" }
+				else straightOn = true end   -- (you've walked it, straight there: ns.PathStraight)
 			end
 		end
 		-- outdoors, round a camp of mobs well over you on the way to the next point (Danger.lua; 2026-11-25, the owner:
@@ -910,9 +911,11 @@ function ns.PathVia(t)
 		end
 	end
 	if searching then return via end   -- (not kept: asked again till the search is done)
-	cache = { t = t, at = now, via = via, map = map, inside = youIn }
+	cache = { t = t, at = now, via = via, map = map, inside = youIn, straight = straightOn }
 	return via
 end
+-- you've walked from here to t, straight there: no wall between, whatever the walking map says (Arrow.lua's WayTerrain)
+function ns.PathStraight(t) return cache ~= nil and cache.t == t and cache.via == nil and cache.straight == true end
 
 -- ---------------------------------------------------------------- spawn groups
 
@@ -978,8 +981,11 @@ local function groups(pts)
 		if not l then l = {}; grid[key] = l end
 		l[#l + 1] = i
 	end
+	-- (a share a frame in a guide pass, every ten spawns: a list of a few hundred was ~3 ms in one go; 2026-12-29)
+	local pause, r2 = ns.GuideSlice, GROUP_R ^ 2
 	local near = {}
 	for i = 1, #pts - 1, 2 do
+		if i % 20 == 19 and pause then pause("where its mobs mostly are") end
 		local x, y = pts[i], pts[i + 1]
 		local gx, gy = math.floor(x / GROUP_R), math.floor(y / GROUP_R)
 		local m = 0
@@ -988,7 +994,8 @@ local function groups(pts)
 				local l = grid[cx * 1000 + cy]
 				for t = 1, l and #l or 0 do
 					local j = l[t]
-					if (pts[j] - x) ^ 2 + (pts[j + 1] - y) ^ 2 <= GROUP_R ^ 2 then m = m + 1; near[m] = j end
+					local dx, dy = pts[j] - x, pts[j + 1] - y
+					if dx * dx + dy * dy <= r2 then m = m + 1; near[m] = j end
 				end
 			end
 		end

@@ -1422,7 +1422,8 @@ def test_where_a_recipes_vendor_is():
     at(ns)
     t = L.table_from
     assert ns.RecipeFrom(t({"where": "ah"})) == "on the AH" and ns.RecipeFrom(t({"where": "vendor"})) == "from a vendor"
-    assert ns.RecipeFrom(t({"where": "vendor", "places": "x"})) == "from the vendor at Tanaris 50.9, 27.0"
+    spot = L.eval("{ { map = 1446, x = 50.9, y = 27.0 } }")
+    assert ns.RecipeFrom(L.eval("function(p) return { where = 'vendor', places = p } end")(spot)) == "from the vendor at Tanaris 50.9, 27.0"
 
 
 def test_at_a_cap_the_book_or_the_quest_comes_before_the_climb():

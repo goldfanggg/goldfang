@@ -52,3 +52,17 @@ def test_the_step_goes_to_droppers_at_your_level_first():
         assert where(ns, lv) == "Shell Tortoise"       # (the Borers are nearer, but over you)
     assert where(ns, 32) == "Shell Borer"              # (your level now: the nearest)
     assert where(ns, 25) == "Shell Borer"              # (none in reach: any of them, the nearest, as before)
+
+
+def test_a_quest_many_mobs_drop_for_has_its_camps_checked_a_share_a_frame():
+    """2026-12-26, the owner's Details > Speed: 30-40 ms in one frame of the guide in Desolace, its centaurs' twenty kinds"""
+    L, ns = boot()
+    pauses = L.eval("""function(ns)
+      ns.GuideHoldReset()
+      local n, was = 0, ns.GuideSlice
+      ns.GuideSlice = function(w) if tostring(w):find('^holds') then n = n + 1 end end
+      local a = ns.GuideHeldAt(301, 'c', 20)
+      ns.GuideSlice = was
+      ns.GuideHoldReset()
+      return n, a == ns.GuideHeldAt(301, 'c', 20) end""")(ns)
+    assert pauses[0] >= 3 and pauses[1] is True        # (its droppers, their camps, its own mobs; the same answer)

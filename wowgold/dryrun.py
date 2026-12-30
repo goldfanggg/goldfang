@@ -368,15 +368,25 @@ for i, q in ipairs(MOCK.qlog) do if q.id == 4904 then table.remove(MOCK.qlog, i)
 MOCK.fire('QUEST_REMOVED', 4904); MOCK.fire('QUEST_LOG_UPDATE')
 UnitGUID = function() return nil end; MOCK.inside = false
 MOCK.runTimers()"""
+# (past the training and travel steps first, a step of its own, not gated: how many there are is the route's, not the code's
+# speed. 2026-12-26: an escort now held put a flight first, one skip more, and the moment read 86% slower)
+SKIP_QUEST = """
+local ns = GOLDFANG_NS
+local function quest(s) return s and s.st and s.st.k ~= 'train' and s.st.k ~= 'grind' and not (s.special and s.special.skipKey)
+  and (s.quests or (s.st.q and s.st.q > 0)) end
+local cur = ns.GuideSteps and ns.GuideSteps(1)[1]
+for _ = 1, 5 do   -- (a skip only puts those off)
+  if not cur or quest(cur) then break end
+  ns.GuideSkip(); cur = ns.GuideSteps(1)[1]
+end
+local nxt = cur and ns.GuideSteps(2)[2]
+MOCK.skipFrom = (cur and cur.title or '') .. ' / ' .. (nxt and nxt.title or '')
+"""
 SKIP_TWICE = """
 local ns = GOLDFANG_NS
 local function quest(s) return s and s.st and s.st.k ~= 'train' and s.st.k ~= 'grind' and not (s.special and s.special.skipKey)
   and (s.quests or (s.st.q and s.st.q > 0)) end
 local cur = ns.GuideSteps and ns.GuideSteps(1)[1]
-for _ = 1, 5 do   -- past training and travel steps (a skip only puts those off) to the first quest step
-  if not cur or quest(cur) then break end
-  ns.GuideSkip(); cur = ns.GuideSteps(1)[1]
-end
 if quest(cur) and ns.GuideSkip then   -- (that step's own quests back: your saved skips may be stamped later than this clock)
   ns.GuideSkip()
   for _, q in ipairs(cur.quests or { cur.st and cur.st.q }) do ns.GuideUnskip(q) end
@@ -419,6 +429,7 @@ def play_learning(step, L, ns, coverage: dict, texts: dict) -> None:
     step("walking + a cave", WALK)
     step("world map line indoors", MAP_OPEN)
     step("NPC indoors + quest times", NPC_INDOORS)
+    step("skip to a quest (setup)", SKIP_QUEST)
     step("skip twice + leave out", SKIP_TWICE)
     step("party route sharing", PARTY)
     step("/gf learned", "SlashCmdList.GOLDFANG('learned')")
@@ -430,6 +441,7 @@ def play_learning(step, L, ns, coverage: dict, texts: dict) -> None:
         coverage["ways out from the party"] = after.partyExits - before.partyExits
     coverage["party messages sent"] = L.execute("return MOCK.partySent or 0")
     coverage["leave-out asked"] = bool(L.execute("return MOCK.leaveAsk"))
+    coverage["skip began on"] = str(L.execute("return MOCK.skipFrom or ''") or "")
     texts["today, skip question"] = [str(x) for x in (L.execute("return MOCK.leaveRows") or {}).values()]
 
 
@@ -1611,12 +1623,37 @@ end"""
 DETAIL_PAGES = ("guide", "dungeons", "classquests", "events", "reputation", "hoard", "professions", "speed")
 
 
+# run(count=True): the zones the guide chose in each moment ({moment: [area, ...]}), and, given another run's, those chosen
+# here too where they're open (2026-12-28: a change of which zone is next made the test character walk to another zone, and
+# the moments of that were compared with standing in the one before: +236% with the code no slower)
+ZONES = """function(ns, want)
+  local choose = ns.GuideChooseZone
+  if not choose then return end
+  local to = {}
+  MOCK.zonesTo = to
+  function ns.GuideChooseZone(legs, ...)
+    local chosen, why, best = choose(legs, ...)
+    local at = MOCK.moment or ""
+    local t = to[at] or {}
+    to[at] = t
+    local w = want[at]
+    local area = w and (w[#t + 1] or w[#w])
+    if area and chosen and chosen.area ~= area then
+      for _, L in pairs(legs) do if L.area == area then chosen, best = L, nil break end end
+    end
+    t[#t + 1] = chosen and chosen.area or 0
+    return chosen, why, best
+  end
+end"""
+
+
 def run(addon_dir: Path, sv: Path | None, char: tuple[str, str] = ("Tarn", "Ember"), zone: str = "Thousand Needles",
         tsm: bool = False, src: Path = SRC, plain: bool = False, level: int = 30, race: str = "Orc", new: bool = False,
         clock: int | None = None, profile: str | None = None, guide: bool = True, real_map: bool = True,
         count: bool = False, walk: bool = False, camp: bool = False, camp_quests: list[int] | None = None,
         camp_detail: bool = False, unsliced: bool = False, around: bool = False, play: dict | None = None,
-        attribute: bool | str = False, heavy: bool = False, shift: int = 0) -> dict:
+        attribute: bool | str = False, heavy: bool = False, shift: int = 0, login_min: int = 10,
+        zones: dict[str, list[int]] | None = None) -> dict:
     """Load, play, measure. Returns {errors, missing, memory_kb, timings_ms, views}. plain: the packed and lazy
     tables made plain tables first (UNPACK). 2026-11-22: level, race (RACES: the faction follows) and new (a
     character made today: no quests in the log, no professions, no money, no XP); the addon-only install is
@@ -1711,6 +1748,7 @@ def run(addon_dir: Path, sv: Path | None, char: tuple[str, str] = ("Tarn", "Embe
         if count:
             gc()
             gc_stop()
+        L.globals().MOCK.moment = label
         t = time.perf_counter()   # the compile counted too (2026-11-22: the SavedVariables step showed 4 ms for a 2 MB
         k = counted()
         fn = L.eval("loadstring")(lua, "=" + label)   # file the client takes 45 ms to compile and run)
@@ -1795,14 +1833,16 @@ def run(addon_dir: Path, sv: Path | None, char: tuple[str, str] = ("Tarn", "Embe
         L.execute(f"MOCK.now = {int(clock)}")
     loaded = mem()
     L.globals().GOLDFANG_NS = ns   # (the login's frames ask whether the guide's first pass is done)
+    if count:   # (the zones the guide chose, moment by moment, and another version's to choose here: ZONES)
+        L.eval(ZONES)(ns, L.table_from({k: L.table_from(v) for k, v in (zones or {}).items()}))
     held_at_load = L.eval(HEAPWALK)(dbg, ns, gns, attribute == "deep") if attribute else None
     # (and the login's next frames till the guide's first pass is done: since 0.29.74 it runs a frame at a time after a
     # login, GuideWarm, and the moment after paid for it all, /gf today +4,000%. Every version gets the same frames)
     step("ADDON_LOADED + PLAYER_LOGIN", "MOCK.fire('ADDON_LOADED', 'Goldfang'); MOCK.fire('PLAYER_LOGIN'); MOCK.fire('PLAYER_ENTERING_WORLD', true, false); MOCK.runTimers()"
          "; for i = 1, LOGIN_FRAMES do MOCK.gametime = MOCK.gametime + 0.02; for _, f in ipairs(MOCK.frames) do"
          " local u = f._scripts.OnUpdate; if u then u(f, 0.02) end end"
-         " if not (GOLDFANG_NS and GOLDFANG_NS.GuideWarming and GOLDFANG_NS.GuideWarming()) and i >= 10 then break end end"
-         .replace("LOGIN_FRAMES", "300"))
+         " if not (GOLDFANG_NS and GOLDFANG_NS.GuideWarming and GOLDFANG_NS.GuideWarming()) and i >= LOGIN_MIN then break end end"
+         .replace("LOGIN_FRAMES", "300").replace("LOGIN_MIN", str(int(login_min))))
     # (and the seconds after it: work put off to a timer after timer, a few blocks at a time, QuestDB.lua's KeepYourPart)
     L.execute("MOCK.runTimers(60)")
     logged_in = mem()   # after Goldfang's own prune of the saved data
@@ -2024,7 +2064,9 @@ def run(addon_dir: Path, sv: Path | None, char: tuple[str, str] = ("Tarn", "Embe
                                                 "elseif GoldfangArrow then o[1] = GoldfangArrow.dist:GetText() or ''; "
                                                 "o[2] = GoldfangArrow.text:GetText() or ''; for _, l in ipairs(GOLDFANG_NS and GOLDFANG_NS.ArrowTip and "
                                                 "GOLDFANG_NS.ArrowTip() or {}) do o[#o + 1] = 'tip: ' .. l end end return o").values()]
-    return {"work_k": work, "worst_frame_k": worst, "busy_frames": busy_frames, "speed": speed, "camp": camp_out, "around": around_out, "profile": prof, "errors": errors, "coverage": coverage, "calls": calls, "texts": texts, "odd": odd(texts), "panels": panels, "missing": missing, "timings_ms": timings, "views": views, "chat": chat,
+    chosen = L.execute("return MOCK.zonesTo")
+    chosen = {str(k): [int(a) for a in v.values()] for k, v in chosen.items()} if chosen else {}
+    return {"zones": chosen, "work_k": work, "worst_frame_k": worst, "busy_frames": busy_frames, "speed": speed, "camp": camp_out, "around": around_out, "profile": prof, "errors": errors, "coverage": coverage, "calls": calls, "texts": texts, "odd": odd(texts), "panels": panels, "missing": missing, "timings_ms": timings, "views": views, "chat": chat,
             "memory_kb": {"mock": round(base), "after load": round(loaded - base), "after login": round(logged_in - base),
                           "after session": round(end - base)},
             "sv": str(svp) if svp else None, "attribution": attribution if attribute else None}

@@ -211,7 +211,8 @@ local function parse()
 		end
 		for _, one in ipairs(alts or { q }) do
 			if GS.legClass[leg] then GS.inClass[one] = true end
-			if k == "a" and GS.steps.acceptAt[one] == nil then GS.steps.acceptAt[one] = i end
+			-- (yours, over one of another race's start read before it: false, not yours. 2026-12-29, each race its own start)
+			if k == "a" and (GS.steps.acceptAt[one] == nil or (i and not GS.steps.acceptAt[one])) then GS.steps.acceptAt[one] = i end
 			-- (a quest an item starts: startItemStep below. Kept only where it isn't the accept, as most are: acceptAt
 			-- says the rest, 2026-12-03 memory pass, ~2,000 quests)
 			if not seenK[one] then
@@ -219,11 +220,13 @@ local function parse()
 				if k ~= "a" then GS.steps.firstK[one] = k; GS.steps.firstAt[one] = i or nil end   -- (GuideRouteAt)
 				local si = ns.QuestStartItem(one)
 				if si then GS.steps.itemStart[one] = si end   -- (only when there is one: a key set to nil takes a slot)
+			elseif i and k ~= "a" and GS.steps.firstK[one] and not GS.steps.firstAt[one] then
+				GS.steps.firstAt[one] = i
 			end
 		end
 	end
 	local raw = all[key]
-	if tail then raw = (raw or "") .. " " .. tail end
+	if tail then raw = (raw or "") .. " e1 " .. tail end   -- ("e": where the route itself ends, mainN below)
 	local leg, grp = 1, 0
 	local function chain(id)
 		-- (its next quest read from its row, the quest not decoded: ns.QuestChainNext, 2026-12-07 memory pass)
@@ -241,11 +244,15 @@ local function parse()
 		-- then do them later"): taken here, done in a later leg of the route (doneIn: that leg's map, for the step's words)
 		local later = k == "p"
 		if later then k = "a" end
-		if (k == "c" or k == "t") and not q:find("[|+]") and GS.steps.later[tonumber(q)] and not GS.steps.doneIn[tonumber(q)] then
+		if not drop and (k == "c" or k == "t") and not q:find("[|+]") and GS.steps.later[tonumber(q)] and not GS.steps.doneIn[tonumber(q)] then
 			GS.steps.doneIn[tonumber(q)] = GS.legArea[leg]
 		end
-		if later then GS.steps.later[tonumber(q)] = true end
-		if k == "s" then   -- a spare quest (wowgold.journey.select): done only in place of quests you've left out
+		if later and not drop then GS.steps.later[tonumber(q)] = true end
+		if k == "o" then   -- a route made to be followed in its own order (ns.GuideInOrder); an older version passes over it
+			GS.steps.ordered = true
+		elseif k == "e" then
+			GS.steps.mainN = GS.steps.n
+		elseif k == "s" then   -- a spare quest (wowgold.journey.select): done only in place of quests you've left out
 			GS.steps.spare[tonumber(q)] = true
 		elseif k == "z" then   -- a new leg of the route, on this map
 			leg = #GS.legArea + 1
@@ -439,7 +446,9 @@ end
 -- quests due there took it too): an accept step of it on your path that's yours now, or in a plan you follow. A
 -- quest the route has no accept step for (an item starts it) as before
 function ns.GuideTakesNow(q)
-	if not ns.GuideHas(q) then return false end
+	if not ns.GuideHas(q) then   -- (off the route, but had from what you're killing anyway: Beside.lua)
+		return not skips()[q] and ns.GuideBeside ~= nil and ns.GuideBeside(q) ~= nil
+	end
 	local p = inPlan(q)
 	if p == true then return true end
 	-- (a run that's over: its quests you carry are handed in, a new one of it isn't taken unless the route has it)
@@ -541,7 +550,7 @@ local function startItemStep(st, e)
 	local id = startItem(st.q)
 	if not id or ownDrop(st.q) then return nil end
 	local it = ns.QItem(id)
-	if haveItem(id) or (it and it.objects and #it.objects > 0) then return id end
+	if haveItem(id) or (it and it.objects and #it.objects > 0) or (ns.QuestStock and select(2, ns.QuestStock(id, 1)) > 0) then return id end
 end
 
 -- a route quest you've passed over: grey now, not done and not in your log, and one you could have done (your class
@@ -895,9 +904,18 @@ local function forRun(q, e)
 end
 ns.GuideForRun = forRun   -- (tests)
 
+-- a group quest whose mob comes only when you call it with an item you have to find first: { [quest] = item }. Nothing
+-- of it is on the route until the item, or the one that starts the quest, is in your bags; then the guide asks
+-- (GuideGroupAsk). 2026-12-28 in game, the owner sent to "Kill Witherbark Goliath", who only comes when a mallet the
+-- cave's trolls drop is used on the gong there: "been in the cave for ages, where's this mob?"
+local SUMMON_WITH = { [92707] = 216483 }
+ns.GuideSummons = SUMMON_WITH   -- (its item come or gone works the steps out again: Guide.lua's guideBags)
+function ns.GuideSummonWith(q) return SUMMON_WITH[q] end
 local function soloOut(q, Q)   -- (a dungeon or group quest you've left out)
 	local s = ns.db and ns.db.settings
 	if not s then return false end
+	local with = SUMMON_WITH[q]
+	if with and not haveItem(with) and not (startItem(q) and haveItem(startItem(q))) then return true end
 	if s.dungeonQuests == false and ns.DungeonOfQuest and ns.DungeonOfQuest(q) then return true end
 	if Q and Q.grp and (s.groupQuests == false or (ns.db.groupChoice and ns.db.groupChoice[q] == "skip")) then return true end
 	if Q and Q.craft and ns.db.craftChoice and ns.db.craftChoice[q] == "skip" then return true end   -- (GuideCraftAsk)
@@ -916,7 +934,8 @@ end
 local HOLDS = {
 	escorts = true,   -- only escorts (the owner's case: an escort drags you through what's round its giver)
 	behind = true,    -- (GuideSteps) one open now in a zone the route has left isn't gone back for
-	release = 99,     -- levels: the zone you're in has nothing else left, a hold this near its end is lifted (-1: none)
+	release = 5,      -- levels: the zone you're in has nothing else left, a hold this near its end is lifted, if it's of
+	                  -- this visit to the zone (Guide.lua; -1: none). 1 was +1.9 h to 60 on average, Orc +5.6 (2026-12-27)
 }
 ns.GuideHolds = HOLDS   -- (tests, the play-through's experiments)
 local HOLD = true
@@ -994,6 +1013,9 @@ local function holdOf(q)
 	h = false
 	local Q = HOLD and ns.DangerLift and ns.Quest(q)
 	if Q and not Q.grp then
+		-- (a share a frame in a guide pass: a quest whose items twenty kinds of mob drop was ~26 ms in one go the first time
+		-- it was asked, after each new version: holdStore. 2026-12-26, the owner's Details > Speed, 30-40 ms in Desolace)
+		local pause = ns.GuideSlice
 		local qlvl = ns.QuestLevelOf(q) or Q.lvl
 		-- (its own objective mobs, by name as the camps have them: killing them is the quest)
 		local own, things = {}, {}
@@ -1009,6 +1031,7 @@ local function holdOf(q)
 			local it = ns.QItem(iid)
 			local all = {}
 			for _, nid in ipairs(it and it.npcs or {}) do
+				pause("holds: who drops it")
 				local n = ns.QNpc(nid)
 				if n then
 					own[n.name] = true
@@ -1033,16 +1056,29 @@ local function holdOf(q)
 		if who then g, gc = ns.DangerLift(who.spawns, Q.escort, own, qlvl) end
 		local o, oc = 0, nil
 		for _, sp in ipairs(things) do
+			pause("holds: a camp")
 			local l, c = ns.DangerLift(sp, Q.escort, own, qlvl)
 			if l > o then o, oc = l, c end
 		end
 		-- (its own mobs: its objectives, not taking it, wait till you're within OWN_OVER of the level you'd fight at, or of
 		-- the quest's, the higher; wowgold.journey's olvl)
 		local own_, ownc = 0, nil
+		pause("holds: its own mobs")
 		local fl, flo, fhi, fname = fightLevel(Q, q)
 		if fl then
-			own_ = math.max(qlvl or 0, math.floor(fl)) - OWN_OVER
+			-- (by its mobs, not the quest's own level: 2026-12-26 in game, the owner, 33, among the Slitherblade naga of 32 to 35 for a
+			-- level 36 quest, sent 2,380 yards off to take another: "trying to send me back a long way to pick up a quest
+			-- before doing the quests where I am, doesn't make sense to me")
+			-- (the play-through to 60, with the quests done alongside: all ten races quicker, 2.3 h; the quest's level capped at
+			-- its highest mob's, 1.8 h)
+			own_ = math.floor(fl) - OWN_OVER
 			ownc = { name = fname, lo = flo, hi = fhi, f = "", own = true }
+		elseif Q.escort and qlvl and not next(own) then
+			-- (an escort whose attackers the data doesn't have goes by the quest's level, and isn't taken before: taking it
+			-- starts it. 2026-12-26 in game, the owner, 33, on the level 38 Gizelton Caravan: "first pack of mobs that spawns
+			-- was level 40", "failed the quest on the first pack". Neither route had held any of its 24 and 30 such escorts)
+			own_ = qlvl - OWN_OVER
+			ownc = { name = "", lo = qlvl, hi = qlvl, f = "", own = true, escort = true }
 		end
 		if g > 1 or o > 1 or own_ > 1 then h = { g = g, gc = gc, o = o, oc = oc, own = own_, ownc = ownc, escort = Q.escort } end
 	end
@@ -1059,14 +1095,31 @@ local function heldAt(st, level)
 		if h.o > level and (st.k == "a" or h.o >= (h.own or 0)) then return h.o, h.oc, "objectives" end
 	end
 	-- (its own mobs over you: the objectives, every quest)
-	if st.k == "c" and (h.own or 0) > level then return h.own, h.ownc, "objectives" end
+	if (st.k == "c" or h.ownc and h.ownc.escort) and (h.own or 0) > level then return h.own, h.ownc, "objectives" end
 	return nil
 end
 -- (and the mobs you've died to twice: its steps held till you're past them, Danger.lua's DeathLift; 2026-12-08)
 local campHeldAt = heldAt
+-- (not one you've been sent to already: a held quest released as the last thing left in a zone, first in the box, was held
+-- again as soon as another quest opened, half way there. 2026-12-26 in game, the owner, on the way to Rackmore's key:
+-- "it dropped telling me to do the crawler quest completely". Kept while it's in your log: ns.GuideSentTo)
+-- (set: "visit" for one released, within HOLDS.release of its hold, as one no longer so, by your deaths, is held again;
+-- true for one done beside another, Beside.lua, which lifts no hold. The same day, the owner, 34, with only Ghost-o-plasm
+-- Round Up left in Desolace, its spirits 38 and 39 and the route there for it 35 stops later: "at this point I feel I
+-- should have been sent somewhere else already". One kept before by 0.29.141 has true too: held again)
+function ns.GuideSentTo(q, set)
+	local me = ns.PlayerName and ns.PlayerName() or "?"
+	local all = ns.db and ns.db.guideSent
+	if set == nil then return all and all[me] and all[me][q] or false end
+	if not ns.db then return end
+	all = all or {}
+	ns.db.guideSent = all
+	all[me] = all[me] or {}
+	all[me][q] = set or nil
+end
 heldAt = function(st, level)
 	local l, c, at = campHeldAt(st, level)
-	if l then return l, c, at end
+	if l and not (st.k == "c" and l - level <= HOLDS.release and ns.GuideSentTo(st.q) == "visit") then return l, c, at end
 	if st.dungeon or (st.k ~= "a" and st.k ~= "c") or not ns.DeathLift then return nil end
 	local dl, dc = ns.DeathLift(st.q)
 	if dl > level then return dl, dc, "objectives" end
@@ -1174,6 +1227,7 @@ local function state(st, log, level, skipped)
 	if st.k == "a" and startItem(q) then   -- (no giver: the step to get the item that starts it, or use it)
 		if e then return "done" end
 		local Q, lvl = ns.Quest(q), ns.QuestLevelOf(q)
+		if not st.dungeon and soloOut(q, Q) then return "skip" end
 		if startItemStep(st, e) and Q and lvl and not grey(lvl, level) and lvl <= level + RED_GAP
 			and ns.QuestEligible(Q, level) then
 			return "todo"
@@ -1220,7 +1274,11 @@ local function state(st, log, level, skipped)
 			if not skipped[p] and not (st.cls and straightOn(p, level)) then
 				local P = ns.Quest(p)
 				local pl = P and P.lvl
-				if log[p] or (P and ns.QuestEligible(P, level)
+				-- (one you could take but the route doesn't have, nor asks of this one, isn't waited for: 2026-12-29, the
+				-- play-through, Gathering Idols and the six quests from Goblin Invaders on never came, behind Ironband's
+				-- Excavation and The Spirits of Stonetalon, which only lead to them)
+				local on = GS.steps and GS.steps.acceptAt[p] and (not GS.steps.spare[p] or GS.spareOn[p])
+				if log[p] or (on and P and ns.QuestEligible(P, level)
 					and not (pl and ((grey(pl, level) and not st.cls) or pl > level + RED_GAP))) then
 					return "skip"
 				end
@@ -1234,6 +1292,7 @@ local function state(st, log, level, skipped)
 		-- (an item quest whose item its own objectives' mobs drop: ownDrop, above)
 		if (st.k == "c" and ownDrop(q) and (st.dungeon or not forRun(q))) or startItemStep(st, e) then
 			local Q, lvl = ns.Quest(q), ns.QuestLevelOf(q)
+			if not st.dungeon and soloOut(q, Q) then return "skip" end   -- (no giver to be asked at: left out here)
 			if Q and lvl and not grey(lvl, level) and lvl <= level + RED_GAP and ns.QuestEligible(Q, level) then
 				return heldAt(st, level) and "held" or "todo"
 			end
@@ -1245,6 +1304,8 @@ local function state(st, log, level, skipped)
 	if st.k == "c" then
 		if e.complete then return "done" end
 		if not st.dungeon and forRun(q, e) then return "skip" end   -- (done in its dungeon's run: forRun above)
+		-- (a group quest in your log you've said no to: its hand-in still comes, if you do it anyway)
+		if not st.dungeon and ns.db and ns.db.groupChoice and ns.db.groupChoice[q] == "skip" then return "skip" end
 	elseif not ns.ReadyToHandIn(e) then   -- t: its objectives step comes first
 		return "skip"
 	end
@@ -1358,7 +1419,8 @@ end
 local function loopWaits(st, i, level, front, fut)
 	if st.k ~= "a" or st.cls or st.dungeon or not i or i < 1 then return false end
 	if GS.dungeonWaits(st.q, level) then return true end
-	if not LOOP.on then return false end
+	-- (a route followed in its own order takes each quest when it means to: 2026-12-29)
+	if not LOOP.on or ns.GuideInOrder() then return false end
 	local Lj, held = loopNext(st, i, level)
 	if not Lj then return false end
 	-- the visits to its giver's map after this one, before its next step: its objectives held, any (the route comes back
@@ -1408,6 +1470,26 @@ function ns.GuideLoopFilter(todo, level, fut)
 	end
 	return out
 end
+-- is a held step of a zone (area) of a later visit to it than the one you're on? A function of the step (GuideSteps' held):
+-- there's work for you now in another zone between the last of the route's stops there you've handed anything in from and
+-- its own (2026-12-26, the owner's Desolace at 34: stop 25 done, quests of 38 to 49 at stop 62 let go of)
+function GS.LaterVisit(todo, area)
+	local S, done, open = GS.steps, {}, {}   -- (legs)
+	for i = 1, S and S.n or 0 do
+		local kq = S.kq[i]
+		local leg = math.floor(kq % 8192 / 4)
+		if done[#done] ~= leg and GS.legArea[leg] == area and ns.QuestDone((kq - kq % 8192) / 8192) then done[#done + 1] = leg end
+	end
+	for _, t in ipairs(todo) do
+		if t.key ~= area and t.i and t.i > 0 and not (t.lifted or t.low) then open[#open + 1] = t.st.leg end
+	end
+	return function(h)
+		local at, leg = 0, h.st.leg
+		for _, l in ipairs(done) do if l <= leg and l > at then at = l end end
+		for _, l in ipairs(open) do if l > at and l < leg then return true end end
+		return false
+	end
+end
 -- (talkGroup's next part of a chain, opened by a hand-in at the same NPC: the same rule, by the last pass's visits)
 function ns.GuideLoopWaits(st, i, level) return loopWaits(st, i, level, GS.loopFront or {}, GS.loopFut or {}) end
 
@@ -1430,6 +1512,26 @@ local function resolve(st, log, level, skipped, here, px, py)
 	return as(best or st.alts[1])
 end
 
+-- how far another map is from yours, squared and past any distance on your own (1e9 and up): by the maps' middles in the
+-- world, a whole continent more where you'd sail. (2026-12-29: everywhere else was as far as everywhere else, so with none
+-- on your map the first in the data won: a Night Elf's spring water was in Stormwind, not in Darnassus next door)
+local OTHER_LAND = 40000   -- yards
+local offKept = {}
+local function offMap(from, to)
+	if not from or not to then return 1e9 end
+	local key = from * 100000 + to
+	local d = offKept[key]
+	if d then return d end
+	local maps = ns.qdb and ns.qdb.maps
+	local a, b = maps and maps[from], maps and maps[to]
+	if not (a and b and ns.WorldOf) then return 1e9 + OTHER_LAND * OTHER_LAND * 4 end
+	local c1, n1, w1 = ns.WorldOf(a, 0.5, 0.5)
+	local c2, n2, w2 = ns.WorldOf(b, 0.5, 0.5)
+	if c1 and c1 == c2 then d = 1e9 + (n1 - n2) ^ 2 + (w1 - w2) ^ 2 else d = 1e9 + OTHER_LAND * OTHER_LAND * (c1 and c2 and 1 or 4) end
+	if c1 and c2 then offKept[key] = d end   -- (the game doesn't say at once at login)
+	return d
+end
+
 -- where a step happens: { area, x, y, who } (the nearest spawn on your map if there is one there)
 local function nearest(x, myArea, px, py)
 	local ba, bp, bi, bd   -- (the place made once, at the end: a table for each nearer one was most of what this made)
@@ -1444,8 +1546,9 @@ local function nearest(x, myArea, px, py)
 		return { area = myArea, x = mine[bi], y = mine[bi + 1] }
 	end
 	for area, pts in pairs(x and x.spawns or {}) do
+		local off = area ~= myArea and offMap(myArea, area)
 		for i = 1, #pts, 2 do
-			local d = (area == myArea and px) and ((pts[i] - px) ^ 2 + (pts[i + 1] - py) ^ 2) or (area == myArea and 0 or 1e9)
+			local d = off or (px and ((pts[i] - px) ^ 2 + (pts[i + 1] - py) ^ 2) or 0)
 			if not bd or d < bd then ba, bp, bi, bd = area, pts, i, d end
 		end
 	end
@@ -1555,6 +1658,6 @@ GS.KINDS, GS.trigOf, GS.parse, GS.stays, GS.leftOut, GS.skips = KINDS, trigOf, p
 GS.SPARE_UNDER, GS.ownDrop, GS.startItem, GS.haveItem = SPARE_UNDER, ownDrop, startItem, haveItem
 GS.startItemStep, GS.passedOver, GS.LOW_NEAR, GS.neededLater = startItemStep, passedOver, LOW_NEAR, neededLater
 GS.soloOut, GS.HOLDS, GS.heldAt, GS.state, GS.resolve, GS.nearest = soloOut, HOLDS, heldAt, state, resolve, nearest
-GS.myArea, GS.giver, GS.inPlan, GS.nearestWithin = myArea, giver, inPlan, nearestWithin
+GS.myArea, GS.giver, GS.inPlan, GS.nearestWithin, GS.offMap = myArea, giver, inPlan, nearestWithin, offMap
 -- how many of a spawn list's points are within r (map percent) of x, y, counting up to most (the squares round it only)
 function GS.spawnsNear(pts, x, y, r, most) return (scan(pts, x, y, r, most)) end

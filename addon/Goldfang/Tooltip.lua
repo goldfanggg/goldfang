@@ -304,6 +304,7 @@ function ns.TooltipLines(itemID, link)
 		local vl = variantLine(itemID, link, pi and pi.price)
 		if vl then lines[#lines + 1] = vl end
 		for _, l in ipairs(pi and priceOnlyLines(pi, itemID) or {}) do lines[#lines + 1] = l end
+		lines[#lines + 1] = ns.PaidLine(itemID, ns.VariantPrice(itemID, link) or price or (pi and pi.price))
 		-- (auction, vendor or disenchant: Disenchant.lua, 2026-12-21)
 		local best = ns.VerdictLine and ns.VerdictLine(itemID, (pi and pi.price) or price)
 		if best then lines[#lines + 1] = best end
@@ -319,6 +320,7 @@ function ns.TooltipLines(itemID, link)
 		local c = capLine(itemID, it.p)
 		if c then table.insert(lines, c) end
 	end
+	lines[#lines + 1] = ns.PaidLine(itemID, ns.VariantPrice(itemID, link) or (ns.LivePrice and ns.LivePrice(itemID)) or it.p)
 	local best = ns.VerdictLine and ns.VerdictLine(itemID, it.p)   -- (Disenchant.lua, 2026-12-21)
 	if best then table.insert(lines, best) end
 	-- (the AH panel's own min, your posting rule's or what you paid when those are more: it said "at least 1s 20c, ok" of

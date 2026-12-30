@@ -254,7 +254,8 @@ def test_addon_code_uses_only_lua_5_1():
     import pathlib
     root = pathlib.Path(__file__).resolve().parents[1] / "addon" / "Goldfang"
     for f in root.glob("*.lua"):
-        code = re.sub(r"--.*", "", f.read_text(encoding="utf-8"))           # comments out
+        code = re.sub(r"(?s)\[\[.*?\]\]", '""', f.read_text(encoding="utf-8"))   # texts out (CraftData.lua's; [==[ is code)
+        code = re.sub(r"--.*", "", code)                                    # comments out
         code = re.sub(r'"(?:\\.|[^"\\])*"', '""', code)                  # strings out
         for bad in (r"\bgoto\b", r"::\w+::", r"//", r"(?<![<>=~])[&|~](?![=])", r"<<|>>"):
             assert not re.search(bad, code), f"{f.name}: Lua 5.1 has no {bad}"

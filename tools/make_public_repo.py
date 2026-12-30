@@ -29,10 +29,15 @@ PRIVATE = {"tools/perf_report.py", "tools/rename_characters.py", "tools/pull_bac
            "tests/test_guidehooks.py",
            # (the walking map's builders: they read the game's own files on the owner's PC; WalkData.lua, what they make,
            # ships. 2026-12-01)
-           "tools/casc.py", "tools/terrain.py", "tools/models.py", "tools/zone_maps.py", "tools/startitems.py",
+           "tools/cave_ways.py",   # (the mobs on a cave's way in: the game's own files, 2026-12-27)
+           "tools/casc.py", "tools/terrain.py", "tools/walk_ins.py", "tools/models.py", "tools/zone_maps.py", "tools/startitems.py",
            "tools/forever_quests.py", "tests/test_forever_quests.py",   # (reads the game's own files, 2026-12-23)
            "tools/route_check.py",   # (the route check: it plays the private play-through, 2026-12-02)
            "tools/why.py",           # (/gf why played again: it plays the private play-through, 2026-12-02)
+           # (the route review's checks: they read other guides' runs, or judge by the private play-through, 2026-12-28)
+           "tools/guide_compare.py", "tools/route_odd.py", "tools/route_judge.py", "tools/route_principles.py", "tools/route_proof.py",
+           "tools/route_decisions.py", "tools/quest_care.py", "tools/crowd.json", "tests/test_route_odd.py", "tests/test_route_decisions.py",
+           "tools/route_search.mjs", "tools/route_search_data.py", "tools/route_search_write.py", "tests/test_route_search.py", "tools/route_spares.py", "tests/test_route_spares.py",
            "tools/route_explore.py", # (route ways played through: the private play-through, 2026-12-03)
            "tools/route_time.py",    # (timing runs: the private play-through, 2026-12-07)
            "tools/dungeon_runs.py", "tests/test_dungeon_runs_tool.py",   # (the owner's own dungeon runs, 2026-12-07)
@@ -66,7 +71,8 @@ PRIVATE = {"tools/perf_report.py", "tools/rename_characters.py", "tools/pull_bac
            "tools/arrow_walk.py", "tools/advice_audit.py", "tools/advice_forward.py", "tools/panel_audit.py", "tools/play_climb.py",
            "tools/play_evening.py", "tools/play_goal.py", "tools/play_messy.py", "tools/play_steady.py", "tools/play_wants.py",
            "tools/route_play.py", "tests/test_mapworld.py", "tests/test_screens.py", "tests/test_arrow_walk.py",
-           "tests/test_panel_check.py", "tests/test_play_evening.py", "tests/test_route_play.py", "tests/test_models.py"}
+           "tests/test_panel_check.py", "tests/test_play_evening.py", "tests/test_route_play.py", "tests/test_models.py",
+           "tests/test_walk_ins.py"}
 # also kept out: copies of real SavedVariables and TSM's data (tests skip without them), and TSM-profile material
 PRIVATE_DIRS = ("tests/fixtures/", "docs/audit/", "exports/",
                 "reports/", "research_notes/", ".claude/",   # the owner's own research and tool settings

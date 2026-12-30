@@ -91,6 +91,39 @@ function ns.Bought(itemID)
 	end
 	return b
 end
+-- What you paid for an item, on its tooltip (2026-12-27, the owner: "add the paid price and thin price warning too"): the
+-- average a unit of your buys in the last BOUGHT_DAYS, and what one brings over that at price, after the AH's cut. Only
+-- on this auction house's side (ns.Bought knows it; the log's rows over what it has are another's). { left, right } or nil
+function ns.PaidLine(itemID, price)
+	local b = ns.Bought(itemID)
+	if not (b and b.unit and b.unit > 0) or time() - (b.t or 0) >= BOUGHT_DAYS * 86400 then return nil end
+	local n, cost, since = 0, 0, time() - BOUGHT_DAYS * 86400
+	for _, x in ipairs(ns.db.purchases or {}) do
+		if x.i == itemID and (x.t or 0) >= since and (x.q or 0) > 0 and (x.u or 0) <= math.ceil(b.unit) then
+			n, cost = n + x.q, cost + x.q * x.u
+		end
+	end
+	local paid = n > 0 and cost / n or b.unit
+	local right = ns.Money(math.floor(paid + 0.5)) .. " each"
+	if price then
+		local gain = math.floor(price * ns.AH_KEEP - paid + 0.5)
+		right = right .. (gain >= 0 and "|cff40c040  (+" or "|cffe06060  (-") .. ns.Money(math.abs(gain)) ..
+			(gain >= 0 and "|cff40c040" or "|cffe06060") .. " after the cut)|r"
+	end
+	return { "You paid", right }
+end
+
+-- A price few sales are behind (the same day): fewer than THIN_SOLD sold a day region-wide, THIN_SINGLE for gear and other
+-- single items, which nearly all sell slower. That's 1 in 10 of the trade goods a flip or snipe can offer, half the
+-- singles. (Not a price that swings in a week: four in five do, so it says nothing.) Words for a row, or nil
+local THIN_SOLD, THIN_SINGLE = 20, 8
+function ns.ThinPrice(itemID, single, sold)
+	local pi = not sold and ns.PriceInfo and ns.PriceInfo(itemID)
+	sold = tonumber(sold) or pi and pi.spd
+	if not sold or sold >= (single and THIN_SINGLE or THIN_SOLD) then return nil end
+	return string.format("thin price: only about %d sell%s a day", math.max(1, math.floor(sold + 0.5)), sold < 1.5 and "s" or "")
+end
+
 -- The min from what you paid (a recent AH or vendor buy): (unit + deposit) / 0.95, or nil.
 function ns.CostFloor(itemID)
 	local it = ns.data and ns.data.items and ns.data.items[itemID]

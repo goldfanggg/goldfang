@@ -1,5 +1,156 @@
 # Changelog
 
+## 0.29.149 (2026-12-30)
+
+### Changed
+- Memory: the pages kept as text until you open them are held about a third smaller, and the Details window is now one of them
+
+### Fixed
+- Auction house: in 0.29.147 and 0.29.148, a search from Goldfang's window was never answered and stopped every search, the game's own included, until you logged out, and posts were refused. Those versions kept the auction, mailbox and merchant windows as text until first opened, and the game blocks auction and mail requests from code loaded that way. The three windows load normally again. (0.29.148's notes blamed the search's sort order, which wasn't the cause)
+- Mailbox: sending mail from Goldfang's window, for the same reason
+- Auction house: a search waits until the game has loaded the item, and asks for its listings the way the game's own window does
+
+## 0.29.148 (2026-12-30)
+
+### Added
+- Professions: without the companion, the addon now plans the cheapest way to level each crafting profession, Cooking and First Aid itself: what to craft next, how many, what to buy, which recipes to learn and from whom, and what it all costs. It uses what you and your other characters hold first
+- Professions: that plan goes by your own auction house scan when you have one from the last three days, and by your region's prices from the release until then. The page says which
+- Auction house: the Buy tab lists the materials for your profession without the companion
+- Professions: once you've scanned prices, the Crafting tab lists the recipes you know that sell for a profit, without the companion. It counts the lower of your scan's price and the region's, leaves out what seldom sells, and stops when the scan is two days old. Their materials go on the Buy tab too
+- Professions: "Choosing a profession" compares what each profession costs to level from 1 to 300, and what it earns there, without the companion
+- Guide: "As you go: keep" names the meat your Cooking plan uses that mobs in this zone drop, without the companion
+
+### Changed
+- The pages that need the companion no longer list profession plans, crafts to sell or the comparison of professions as things it adds
+
+### Fixed
+- Auction house: without the companion, the Post tab no longer offers materials your profession plan or your crafts to sell use
+- Auction house: when the auction house stops answering, Goldfang says so and what to do, instead of waiting on "Checking 1 of 7" for good, and asks for nothing more
+- Guide: looking up where a quest's mobs are and which camps are near is spread over several frames
+
+## 0.29.147 (2026-12-29)
+
+### Changed
+- Guide: new leveling routes for both factions, with Group quests on or off, and a start of its own for every race. In our simulated play-throughs to 60 they're about 40 hours faster than the routes before with Group quests on, and 10 to 30 hours faster with them off. You can switch partway: the guide picks up the new route where it fits your level
+- Guide: the steps come in the route's own order, step by step. The guide no longer picks a zone for you, takes quests from later on, or pulls hand-ins forward unless you're beside the NPC. Your trainer, vendors and the auction house still fit in on the way
+- Guide: a trip to your trainer waits until you can pay for most of what's due
+- Guide: quests your route doesn't have are no longer added because they're near you
+- Guide: an item many mobs drop is looked for at the ones a level or two over you when the lower ones are much farther away, and things to buy are bought near you
+- Arrow: it points straight at a step near you in a city, and over ground you've walked straight across before
+
+- Gold: a craft to sell has to make a profit at the item's usual price over the last week, not only at today's. The step shows the profit you can expect beside each one
+- Professions: meat you need for Cooking can be bought too. The step says what it costs on the auction house, and a click puts it on the Buy tab. Until now it only said to keep it as you go
+- Memory: about 125 KB less after a login. The auction house, merchant and mailbox panels are read when they're first opened
+- Travel: boats and zeppelins that can't be the quickest way are ruled out before their trips are worked out, and the working out pauses between them: at 60 with every flight path, no frame over 5 ms while running around (13 before)
+
+### Fixed
+- Guide: a quest that only leads to one on your route, but isn't on it, no longer hides that one. Whole chains never came up, like the one from Goblin Invaders on
+- Guide: with your quest log full, the step that makes room comes before a quest you can't take
+
+## 0.29.146 (2026-12-28)
+
+### Changed
+- Guide: a group quest is asked about before you're sent to it, also one an item starts or one already in your log. Until now only those you pick up from an NPC were
+- Guide: The Giant in the Den (Arathi Highlands) stays off your route until you hold the Witherbark Mallet that calls its mob. The step then says to use the mallet, and what comes with it
+- Guide: the question about a group quest says how its mob is called, when it isn't simply standing there
+- Guide: when your quests in a zone come from three or more of the route's visits, the guide puts them in one round, if that saves 1,000 yards or more. In Arathi Highlands the line went from the west to the far east and back
+- Guide: the mob buttons under the guide box are one line each again, as wide as the box, with the quest after the mob's name
+- Memory: about 75 KB less without the companion. The companion's plan steps and the catch-up card are read when they're first needed
+
+## 0.29.145 (2026-12-28)
+
+### Changed
+- Guide: a quest that asks for a standing with a faction comes once you can have it: the quests that give the standing go first, and the kills it still takes count as part of the quest
+- Guide: a new Horde route from level 50 to 60 with Group quests on, faster for every Horde race in our simulated play-throughs
+
+### Fixed
+- Guide: the route in Desolace took quests from both centaur clans, the Gelkis and the Magram, though each one done for a clan costs you five times as much with the other. It keeps to one clan now, and once you've joined a clan the other one's quests aren't offered
+
+## 0.29.144 (2026-12-28, came out in 0.29.145)
+
+### Added
+- Item tooltips: "You paid", the average you paid for each over the last 14 days, and what one brings over that at today's price after the auction house's cut
+- Auction house panel and Details > Flips: a flip or snipe whose price few sales are behind says so ("Thin price: only about 12 sell a day"), up to the click that buys. Trade goods under 20 sales a day in your region, gear under 8
+- Guide box: when everything left in the zone you're in is two or more levels over you and the route has three or more steps for your level elsewhere, a line offers that zone ("Do Arathi Highlands first"). Click it to go there; the route itself stays as it is
+
+### Fixed
+- Guide: Mountain of Bones and Proof of Concept (Desolace) were estimated at 90 minutes each, as if each of their 426 bones took a kill. One enemy or pile gives many bones, so they now show about 13 and 4 minutes
+
+## 0.29.143 (2026-12-28)
+
+### Added
+- Guide: each mob button under the guide box names the quest the mob is for, in gold for the quest you're on. Pointing at it lists every quest that needs the mob
+
+### Changed
+- Memory: Details > Quests and /gf why are read when they're first used, and the pages kept as text lose their comments
+
+### Fixed
+- In Stranglethorn Vale and Elwynn Forest, when you'd logged in somewhere else first, the zone was taken for another on the same map (Zul'Gurub, Northshire Valley): no quests to take showed there, and the farming log had the wrong name
+
+## 0.29.142 (2026-12-27)
+
+### Added
+- Gold tab: right-click an item in a step that sells to keep it. This character is never told to post it, vendor it or take it out of the bank to sell again; crafts still use it, and it goes under Put in the bank. Details > Gold lists what you keep, with an undo each
+- Gold tab: right-click a step to skip it for 24 hours, as on Details > Gold
+- Professions: a recipe still to learn is a step that names who teaches or sells it and where, and the arrow goes there first: to a trainer in a capital before the buying, to a trainer in a town without an auction house after it, to a vendor always before it, across the sea too
+- Guide: a quest's items that are in your bank or mail are fetched from there, with the arrow and the Take out button, and only the rest is bought. A buy step also says when another of your characters has some
+
+### Changed
+- Leveling plans count only on recipes you can be sure to get. One that only drops or that vendors have a few at a time of is used when you know it, hold it, or your auction house has 10 or more; one taught only inside a dungeon, when you know it. Where nothing else gives points the plan stops, and names the recipe that would carry it on and where it's from
+- Of two recipes that cost about the same, a plan takes the one learned in one of your cities
+- Memory: Details > Settings, Gold, Trophies and Professions, and the typed commands, are read when they're first used
+- Guide: when a zone has nothing left but quests that wait, only those of this visit are let through. The rest wait, and the route moves on
+- Walking map: its links and the places' own ways are kept packed and read when a way needs them
+
+### Fixed
+- Guide: once an objective is done, its quest's next one isn't kept first when it's a long way off or over the sea. Any step over the sea has the way there before it, and the arrow says so in a sentence when there's no boat or zeppelin to suggest
+- Guide: camps well over your level are gone round in every zone a way passes through, not only the one you're in
+- Professions: a recipe with no trainer's fee was used with no word that it has to be learned (Goldthorn Tea)
+- A recipe in your bank or bags reads "It's in your bank", not as one to buy
+- Arrow: a wall too narrow for the walking map (its cells are 50 yards) between you and somebody close by. At 438 places the map now has the ways in that the ground has, up ramps and over bridges (Felgur Twocuts, Maurin Bonesplitter). Of the guide's 2,861 places, the arrow met a wall from several directions at 1,247; now at 747
+- Arrow: no way over the ridge between Feralas and Shen'dralas, where there is none. The way goes by Desolace
+
+## 0.29.141 (2026-12-26)
+
+### Added
+- Guide: a quest off the route is taken when its mobs are those of a quest you're doing, or live where you're doing it (at most 25 kills, its hand-in near its giver). Both show in the same step
+
+### Changed
+- Guide: a quest waits by the level of its mobs, no longer by its own level when that's higher. The question before you leave a zone goes by the mobs too
+- Guide: an escort whose attackers the data doesn't have waits until you're within 2 levels of the quest, and no held escort is let through as the last quest in a zone
+- Leveling routes: without the quests of givers who walk 3,000 yards or more (Bodyguard for Hire, Gizelton Caravan). The full route keeps them, with a note on when they're offered
+- Play-through simulator: looking for a giver on a long round costs time, and an escort well over your level fails
+
+### Fixed
+- Guide: a held quest it had sent you to was held again when another quest opened
+- Auto-accept: a follow-up quest is taken in the same talk as the hand-in
+- Guide: a quest giver you've targeted who offers nothing is said to be there and not offering, no longer to be away
+
+## 0.29.140
+
+### Changed
+- Arrow: on the guide box's Gold and Professions tabs it points to the first shown step that has a place: the auction house, bank, mailbox, a trainer, or a vendor who sells the step's supplies (the capitals' vendors). The Target button follows it. With no such step, and on the Leveling tab, it points to the guide's step
+
+### Fixed
+- Guide: nine quests whose item is used on a mob say how (The Burning of Spirits: the mob has to die while the gem channels), and a step of several quests shows the note of any of them, not only the first's
+- Guide: a quest whose items many kinds of mob drop had its camps checked in one frame, ~26 ms the first time after each new version; now a share a frame
+- Companion: Overview's plan, the tray icon's tooltip and Your week's comparison follow the character you last played out in the world. With characters on more than one ruleset they always showed the Normal one's
+
+## 0.29.139 (2026-12-26)
+
+### Added
+- Guide box: a Professions tab with one profession's steps (buy, fetch, smelt, make, sell), its items as the Gold tab shows them. It stays up at the bank, at the auction house and in any profession window; icons at its top pick the profession, kept for each character
+- Profession window panel: "Keep on screen" shows its steps in the guide box
+
+### Changed
+- Guide box: its tabs are icons down the left side. The profession window's panel stays away while the guide box shows the same profession
+- Gold tab: the crafting climb's row opens the Professions tab
+
+### Fixed
+- Gold tab: once you've bought for a round of crafts, the round stays as it is till you've made it. Each earlier craft that sold while you shopped added its mats to the list again
+- A profession's "Put in the bank" step leaves out what today's crafts to sell use
+- Details > Settings > Help > Speed: a slow moment seen again under a newer version starts over, so an old one isn't listed as the new version's
+
 ## 0.29.138 (2026-12-26)
 
 ### Added

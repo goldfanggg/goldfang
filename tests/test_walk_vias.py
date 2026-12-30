@@ -116,7 +116,7 @@ def _lua(walk):
 def test_the_addon_draws_the_way_up_and_keeps_its_points():
     F = _mesa()
     line = [(-25.0, -212.0), (-25.0, -150.0), (-25.0, -88.0)]
-    walk = {"n": 0, "w": 0, "r": 1, "c": 5, "cell": 50, "link": 3, "l": "5,2,3.0", "d": T.encode(F), "o": "",
+    walk = {"n": 0, "w": 0, "r": 1, "c": 5, "cell": 50, "l": T.encode_links([(5, 2, 3.0, False)]), "d": T.encode(F), "o": "",
             "v": T.encode_vias({(5, 2): line}, 0.0, 0.0)}
     ns = _lua(walk)
     for smooth in (False, True):

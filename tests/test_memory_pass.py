@@ -56,6 +56,54 @@ def horde():
     return load("Horde")
 
 
+def test_a_map_several_areas_share_is_the_zone_itself(horde):
+    # 2026-12-27, the owner's farming log: a day in Stranglethorn as "Zul'Gurub" (logged in elsewhere, then went there),
+    # and none of its 19 quests to take on the map. Of the areas on one map only the zone itself has NPCs in the data
+    L, ns = horde
+    L.globals().NS = ns
+    wrong = L.execute("""local ns, has, by, wrong = NS, {}, {}, {}
+      for id in ns.Rows(ns.qdb.npcs) do for z in pairs((ns.QNpc(id) or {}).spawns or {}) do has[z] = (has[z] or 0) + 1 end end
+      for a, m in pairs(ns.qdb.maps) do by[m] = by[m] or {}; table.insert(by[m], a) end
+      local was, shared = C_Map.GetBestMapForUnit, 0
+      for m, l in pairs(by) do
+        if #l > 1 then
+          shared = shared + 1
+          table.sort(l, function(a, b) return (has[a] or 0) > (has[b] or 0) end)
+          C_Map.GetBestMapForUnit = function() return m end
+          if ns.CurrentZone() ~= ns.ZoneName(l[1]) then wrong[#wrong + 1] = m .. " " .. tostring(ns.CurrentZone()) end
+          if ns.AreaOfMapNow(m) ~= l[1] then wrong[#wrong + 1] = m .. " " .. tostring(ns.AreaOfMapNow(m)) end
+        end
+      end
+      C_Map.GetBestMapForUnit = was
+      return table.concat(wrong, ", ") .. "|" .. (shared >= 15 and "all" or shared)""")
+    assert wrong == "|all"
+
+
+LUA_TOKEN = re.compile(r"""--\[(=*)\[.*?\]\1\]|--[^\n]*|\s+|(\[(=*)\[.*?\]\3\]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[\w.]+|.)""", re.S)
+
+
+def test_a_page_kept_as_text_loses_only_its_comments():
+    # ns.LaterFile takes a page's comments and indentation out of the text it keeps: what's left is the same code, told by
+    # its words and strings one by one (2026-12-27: the comments after code too)
+    ROOT = dryrun.ROOT
+    speed = (ROOT / "addon/Goldfang/Speed.lua").read_text(encoding="utf-8")
+    trim = re.search(r'\tcode = \("\\n".*?(?=\r?\n\tlocal packed)', speed, re.S).group(0)   # (then it's packed: test_later_file.py)
+    clean = lupa.LuaRuntime().eval("function(code) " + trim + " return code end")
+    words = lambda s: [m.group(2) for m in LUA_TOKEN.finditer(s) if m.group(2)]
+    seen = 0
+    for p in sorted((ROOT / "addon").rglob("*.lua")):
+        m = re.search(r"\bcore\.LaterFile\([^\n]*?\[==\[(.*?)\]==\]", p.read_text(encoding="utf-8"), re.S)
+        if not m:
+            continue
+        seen += 1
+        kept = clean(m.group(1))
+        assert words(kept) == words(m.group(1)), p.name
+        assert len(kept) < len(m.group(1)), p.name
+    assert seen >= 17
+    # (what looks like a comment inside a string stays)
+    assert clean('x = "a -- b"  -- c\n') == '\nx = "a -- b"\n'
+
+
 def packed_rows(name: str) -> dict[int, str]:
     """release Quests.lua's packed table: id -> row"""
     i = QUESTS_LUA.index(f"ns.qdb.{name} = ns.Packed({{")
@@ -64,7 +112,7 @@ def packed_rows(name: str) -> dict[int, str]:
     for line in QUESTS_LUA[i:j].replace("\\n", "\n").split("\n"):
         m = re.match(r"(-?\d+)=(.*)$", line)
         if m:
-            out[int(m.group(1))] = m.group(2).rstrip('",')
+            out[int(m.group(1))] = m.group(2).rstrip('",').replace('\\"', '"')   # (a name with quotes: \"Flipfin\")
     return out
 
 

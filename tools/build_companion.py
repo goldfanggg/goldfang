@@ -90,6 +90,9 @@ def release_data(ci: bool = False) -> list:
         RELEASE.mkdir(exist_ok=True)
         for src, name in RELEASE_FILES:
             shutil.copyfile(DIST / src, RELEASE / name)
+        gone = lost_quests(RELEASE)
+        if gone:
+            raise SystemExit("the release's route lost quests on the way in: " + "; ".join(gone) + ": not built")
         # each race's starting area on this build's route, against the last release's (2026-12-23, the owner: "I'd check
         # the different races for the starting areas")
         if subprocess.run([sys.executable, str(ROOT / "tools" / "route_play.py"), str(RELEASE), "--starts"], cwd=ROOT).returncode:
@@ -98,6 +101,25 @@ def release_data(ci: bool = False) -> list:
     missing = [f.name for f in out if not f.is_file()]
     if missing:
         raise SystemExit(f"release-data/ has no {', '.join(missing)}: build once on the owner's PC and commit it")
+    return out
+
+
+LOST_MAX = 5   # (a quest or two whose standing the route doesn't get you is left out as it's written)
+
+
+def lost_quests(folder: Path) -> list[str]:
+    """a route followed in its own order ("o1"), as made (route.json) and as the game gets it (GuideData.lua): the quests
+    missing, when there are more than LOST_MAX (2026-12-29: a rule for planned routes had cut 95 a side)"""
+    made = json.loads((folder / "route.json").read_text(encoding="utf-8")).get("steps") or {}
+    text = (folder / "GuideData.lua").read_text(encoding="utf-8")
+    quests = lambda t: {q for w in t.split() if w[0] in "act" for q in re.findall(r"\d+", w)}
+    out = []
+    for key, steps in sorted(made.items()):
+        if steps.startswith("o1 "):
+            got = re.search(r'\["' + re.escape(key) + r'"\]="([^"]*)"', text)
+            lost = quests(steps) - quests(got[1] if got else "")
+            if len(lost) > LOST_MAX:
+                out.append(f"{key} {len(lost)}")
     return out
 
 

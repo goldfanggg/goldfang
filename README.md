@@ -125,8 +125,8 @@ unless you turn it on, and you choose what's shared.
 3. Type `/gf check`: one line per feature, so you can see that everything works.
 
 The **[player guide](docs/player-guide.md)** covers the first run, what's where, every command, and setting up the
-companion. The companion, a Windows app that brings in your realm's prices after each play session and plans your professions and
-flips from them, is on [the download page](https://goldfang.gg/download.html#companion).
+companion. The companion, a Windows app that brings in your realm's prices after each play session and plans your goal, crafts to
+sell and flips from them, is on [the download page](https://goldfang.gg/download.html#companion).
 
 ## Privacy
 

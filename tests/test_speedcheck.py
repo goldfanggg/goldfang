@@ -243,7 +243,7 @@ def test_a_scene_that_fails_is_measured_again_at_other_load_timings_and_each_ver
     assert SC.compare(old, new)                                     # (+21% and more busy frames: fails as measured)
     runs = {"new": {2000: (83910, 315), 20000: (83910, 311), 200000: (69170, 227)},
             "old": {2000: (69160, 228), 20000: (83970, 313), 200000: (69160, 228)}}
-    def fake_measure(src, addon_dir, sv, only=None, shift=0):
+    def fake_measure(src, addon_dir, sv, only=None, shift=0, zones=None):
         w, b = runs["new" if src == SC.D.SRC else "old"][shift]
         return m(w, b)
     monkeypatch.setattr(SC, "measure", fake_measure)
@@ -254,3 +254,53 @@ def test_a_scene_that_fails_is_measured_again_at_other_load_timings_and_each_ver
     runs["new"] = {k: (83980, 313) for k in SC.SHIFTS}
     SC.settle(old, new, Path("old"), None, None)
     assert SC.compare(old, new)
+
+
+def test_a_build_that_goes_to_another_zone_is_compared_with_the_last_one_going_there_too(monkeypatch):
+    """2026-12-28: a change of which zone is next walked the test character to Ashenvale, not round the Barrens: +236% on
+    one moment, with the last build just as heavy on that step"""
+    from pathlib import Path
+    import speedcheck as SC
+    sc, walk = "Tauren, The Barrens, level 23", "walk, minimap"
+    slower = [0]
+    def fake_measure(src, addon_dir, sv, only=None, shift=0, zones=None):
+        new = src == SC.D.SRC
+        to = [331] if new else (zones or {}).get(sc, {}).get(walk, [17])
+        w = (14000 if to == [331] else 9000) + (slower[0] if new else 0)
+        return {sc: {"work": {walk: w}, "worst": {walk: w // 40}, "busy": {}, "memory": {}, "errors": [], "zones": {walk: to}}}
+    monkeypatch.setattr(SC, "measure", fake_measure)
+    for more, fails in ((0, False), (5000, True)):                 # (and code that is slower still fails there)
+        slower[0] = more
+        old, new = fake_measure(Path("old"), None, None), fake_measure(SC.D.SRC, None, None)
+        assert SC.compare(old, new)
+        assert SC.settle(old, new, Path("old"), None, None) == [sc]
+        assert bool(SC.compare(old, new)) is fails
+
+
+def test_another_runs_zones_can_be_chosen_here():
+    from lupa import LuaRuntime
+    L = LuaRuntime(unpack_returned_tuples=True)
+    L.execute("""MOCK = { moment = "walk" }
+      ns = { GuideChooseZone = function(legs) return legs.a, "here", legs.b end }
+      legs = { a = { area = 17 }, b = { area = 331 } }""")
+    put = L.eval(D.ZONES)
+    put(L.eval("ns"), L.eval('{ walk = { 17, 331 }, gone = { 999 } }'))
+    said = lambda: [L.eval("(ns.GuideChooseZone(legs))").area for _ in range(3)]
+    assert said() == [17, 331, 331]                    # (each in its turn, the last from then on)
+    L.execute('MOCK.moment = "gone"')
+    assert said() == [17, 17, 17]                      # (not open here: as chosen)
+    L.execute('MOCK.moment = "other"')
+    assert said() == [17, 17, 17]
+    assert list(L.eval("MOCK.zonesTo.walk").values()) == [17, 331, 331]
+
+
+def test_a_skip_on_another_quest_is_only_held_to_its_limit():
+    """2026-12-26: an escort now held put another quest first, and "skip twice" read 86% slower: the way to that one's
+    place looked for, further off. On the same quest it's compared as anything is; on another, it only mustn't be long"""
+    old = {"x": dict(measured(work={S.SKIP: 5300}), skip="Escort Tarn / Accept A Lost Page")}
+    same = {"x": dict(measured(work={S.SKIP: 8100}), skip="Escort Tarn / Accept A Lost Page")}
+    other = {"x": dict(measured(work={S.SKIP: 8100}), skip="Accept A Lost Page / Kill Boars")}
+    long = {"x": dict(measured(work={S.SKIP: 10100}), skip="Accept A Lost Page / Kill Boars")}
+    assert len(S.compare(old, same)) == 1
+    assert S.compare(old, other) == []
+    assert len(S.compare(old, long)) == 1

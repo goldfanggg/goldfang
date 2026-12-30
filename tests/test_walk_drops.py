@@ -1,6 +1,6 @@
 """Drops you can walk off but not climb (2026-12-15 in game, the owner in Thousand Needles: the arrow sent him 2,030 yards
 the way around for a lip "the drop wasn't far"; "small damage should be acceptable for a quicker route too"): the
-walking map's build finds them (tools/terrain.py drop_links) and the addon reads them as one way ("a>b,cost")."""
+walking map's build finds them (tools/terrain.py drop_links) and the addon reads them as one way."""
 import sys
 from pathlib import Path
 
@@ -58,22 +58,30 @@ def test_a_ridge_between_or_water_or_an_open_side_is_no_drop():
 def test_the_addon_reads_a_drop_as_one_way():
     L = lupa.LuaRuntime(unpack_returned_tuples=True)
     ns = L.eval("{}")
-    L.execute("""local ns = ...
-      ns.walkData = { [9] = { n = 100, w = 100, r = 1, c = 3, cell = 50, link = 3, l = "1,3;1>2,1.5", d = "", o = "" } }""", ns)
+    links = T.encode_links([(1, 3, 3.0, False), (1, 2, 1.5, True)])
+    L.execute(f"""local ns = ...
+      ns.walkData = {{ [9] = {{ n = 100, w = 100, r = 1, c = 3, cell = 50, l = "{links}", d = "", o = "" }} }}""", ns)
     L.eval("function(code, ns) return loadstring(code)('Goldfang', ns) end")((ROOT / "addon" / "Goldfang" / "Walk.lua")
                                                                             .read_text(encoding="utf-8"), ns)
     g = ns.WalkGrid(9)
-    from_1 = sorted((int(e[1]), float(e[2])) for e in g.links[1].values())
-    assert from_1 == [(2, 1.5), (3, 3.0)]
-    assert [int(e[1]) for e in g.links[3].values()] == [1]             # (the lift: both ways)
+    # (a link is a number, its cell * 4096 + its cost in tenths; one alone isn't in a list. 2026-12-26: 400 KB less)
+    assert sorted(divmod(int(v), 4096) for v in g.links[1].values()) == [(2, 15), (3, 30)]
+    assert divmod(int(g.links[3]), 4096) == (1, 30)                    # (the lift: both ways)
     assert g.links[2] is None                                          # (the drop: not back up)
     # and the build's own reader
     p = ROOT / "work" / "walkdrops_test.lua"
     p.parent.mkdir(exist_ok=True)
-    p.write_text('[9] = { n = 100.00, w = 100.00, r = 1, c = 3, cell = 50.0000, link = 3.0, l = "1,3;1>2,1.5", d = "", o = "" },',
+    p.write_text(f'[9] = {{ n = 100.00, w = 100.00, r = 1, c = 3, cell = 50.0000, l = "{links}", d = "", o = "" }},',
                  encoding="utf-8")
     try:
         links = T.read_walkdata(p)[9][6]
     finally:
         p.unlink()
     assert sorted(links[0]) == [(1, 1.5), (2, 3.0)] and links[2] == [(0, 3.0)] and 1 not in links
+
+
+def test_the_links_read_as_they_were_written():
+    links = [(1, 40, 0.7, False), (1, 2, 1.5, True), (300000, 299000, 76.6, False), (311634, 1, 3.0, True), (5, 5000, 200.0, False)]
+    assert T.decode_links(T.encode_links(links)) == sorted(links)
+    assert T.decode_links(T.encode_links(links + links[:2])) == sorted(links)   # (one twice is one)
+    assert T.decode_links("") == [] and T.encode_links([]) == ""

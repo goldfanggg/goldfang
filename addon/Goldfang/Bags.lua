@@ -150,6 +150,7 @@ end
 -- why what you hold of an item isn't in the steps to sell, for its tooltip: "4 for the quest Bolts for Battle", "30 for
 -- your crafting", or nil. (2026-12-23, the advice review: 26 Runecloth in the bank, 1g 20s, and not a word of why)
 function ns.KeptWhy(id)
+	if ns.IsKept(id) then return "you chose to keep it" end
 	local it = ns.data and ns.data.items and ns.data.items[id]
 	-- (food, potions, ammo and tools: never in a step to sell, and nothing said why. 2026-12-23, 43 Healing Potions)
 	if it and it.ns and ns.ForSale(id) == 0 and (C_Item.GetItemCount(id, true, false, true, true) or 0) > 0 then return "for you to use" end
@@ -292,6 +293,7 @@ function ns.IsTool(id) return TOOLS[id] == true end   -- (a profession's tool: n
 local function kept(bag, slot, c, quest, plan)
 	local id = c.itemID
 	if TOOLS[id] then return "a tool" end
+	if ns.IsKept(id) then return "you keep it" end
 	local grey = c.quality == 0
 	local q = C_Container.GetContainerItemQuestInfo and C_Container.GetContainerItemQuestInfo(bag, slot)
 	if quest[id] then return "a quest needs it" end
@@ -365,7 +367,7 @@ function ns.BagsForAH()
 	for id, n in pairs(bags) do
 		-- (what's over what your climbs and your other characters need, as the Gold page posts it: 29 Iron Ore it posts were
 		-- "nothing to sell" here for a climb that takes a few. 2026-12-22, the advice review)
-		if plan[id] and ns.SpareOf and ns.data and ns.data.plan and ns.data.plan.crafts then
+		if plan[id] and ns.SpareOf and ns.CraftSource() then
 			if day == nil then
 				local ok, p = pcall(ns.BuildPlan, GetMoney and GetMoney() or 0, ns.PlayerName())
 				day = ok and p or false
@@ -378,7 +380,7 @@ function ns.BagsForAH()
 		local unit = ahUnit(id)
 		local verdict = ns.PostVerdict and ns.PostVerdict(id)
 		if n > 0 and unit > 0 and not ns.VendorIsBest(id, unit / ns.AH_KEEP, n) and not TOOLS[id] and not quest[id] and not plan[id]
-				and verdict ~= "vendor" then
+				and not ns.IsKept(id) and verdict ~= "vendor" then
 			local v = math.floor(unit * n + 0.5)
 			out[#out + 1] = { item = id, qty = n, value = v }
 			total = total + v

@@ -256,11 +256,11 @@ local function walkLeg(mapID, a, b)
 	if c == nil then
 		if not ns.WalkBusy("map") then
 			ns.WalkLater("map", function()
-				return ns.WalkPath(ca, an, aw, bn, bw, true, ns.CampsOnWay and ns.CampsOnWay(ca, an, aw, bn, bw, mapID) or nil)
+				return ns.CampWay(ns.WalkPath, ca, an, aw, bn, bw, mapID)
 			end, function(path, len)
 				if walkN >= WALK_KEEP then walkLegs, walkN = {}, 0 end
 				walkN = walkN + 1
-				local blocked = camp or path and ns.WalkLineOpen and ns.WalkLineOpen(ca, an, aw, bn, bw) == false
+				local blocked = camp or path and ns.CampAcross and ns.CampAcross(ca, an, aw, bn, bw, mapID) or path and ns.WalkLineOpen and ns.WalkLineOpen(ca, an, aw, bn, bw) == false
 				walkLegs[key] = (path and len and (len >= straight * WALK_OVER or blocked)) and path or false
 				walkStale = true   -- (drawn again with it: the ticker below)
 			end)

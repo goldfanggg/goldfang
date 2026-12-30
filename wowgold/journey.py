@@ -33,7 +33,9 @@ from . import camps as CM
 from . import walkratio as WR
 from . import guide as G
 from . import mapworld as MW
+from . import standings as ST
 from . import routetime as RT
+from .questnotes import HOURLY
 from .advisor import XP_AT, level_of_xp as level_of   # (2026-12-08: one XP-to-level search for everything, advisor's)
 
 VERSION = 55   # bump when the journey changes (questdb's cache of the built route goes by it; the release refuses a
@@ -202,7 +204,9 @@ LANDS = {"H": {"Westfall", "Loch Modan", "Darkshore", "Redridge Mountains", "Dus
          "A": {"Silverpine Forest"}}
 # quests no levelling route wants that the data doesn't mark as repeatable: Field Captain Palandar's Duskwood Missions
 # (Nightmare incursions, done over and over)
-POOL_OUT = set(range(81730, 81748))
+# (and the quests offered about once an hour: 2026-12-26 in game, the owner, "ran all over the map for this guy", "just
+# found him... no quest"; 2026-12-29, the route review: neither of the other guides uses them)
+POOL_OUT = set(range(81730, 81748)) | HOURLY
 # quests the levelling route leaves out, with the quests that need them (left_out); the completionist's journey keeps
 # them. Each was measured by the play-through (tools/playthrough.py, --camps --field, to 60): the route built without
 # it, against the same data with it, on three builds
@@ -452,7 +456,7 @@ def kills_by_mob(x, items, drops) -> dict:
     for n in obj.get("n") or []:
         out[n] += counts.get(n) or 8
     for i in obj.get("i") or []:
-        need = counts.get(i) or 6
+        need = RT.takes(i, counts.get(i)) or 6
         rows = [r for r in drops.get(i) or [] if r and r[0] and r[0] > 0]
         if rows:
             rate, mob = max(rows, key=lambda r: r[0])[:2]
@@ -2305,7 +2309,14 @@ def _build(db: dict, f: str, paths=("levelling", "all"), no_group: bool = False)
     # Undead mage 164.5 -> 151.8 h (the levelling route planned round them left its spare quests short, and it ground)
     grouped = {q for q, x in pool.items() if x.get("grp")} if no_group else set()
     pool = {q: x for q, x in pool.items() if q not in grouped}
-    never = never_quests(pool, db.get("quests") or {})   # (...and what needed a group quest)
+    # (of two factions whose quests undo each other, one's; and none whose standing the route's own quests and a fair
+    # number of kills don't reach: wowgold.standings, 2026-12-28)
+    out_of = ST.other_side(f + (".solo" if no_group else ""), pool)
+    pool = {q: x for q, x in pool.items() if q not in out_of}
+    _, first, short = ST.plan(pool, npcs, items)
+    pool = {q: dict(x, pre=[*(x.get("pre") or []), *(p for p in first[q] if p not in (x.get("pre") or []))]) if q in first else x
+            for q, x in pool.items() if q not in short}
+    never = never_quests(pool, db.get("quests") or {})   # (...and what needed a group quest, or one of those)
     pool = {q: x for q, x in pool.items() if q not in never}
     J = Journey(pool, npcs, objects, items, zones, f, db.get("drops") or {})
     J.camps = {int(m): CM.parse(v) for m, v in (db.get("camps") or {}).items()}

@@ -171,6 +171,75 @@ def test_a_follow_up_the_game_opens_after_a_hand_in_is_accepted():
     assert _did(L) == ["in 8", "continue", "reward", "accept 12"]
 
 
+def _guided(L, ns):
+    """the guide on, its steps not yet worked out with the quest handed in (MOCK.takes: what it takes now)"""
+    L.execute("""local ns = ...
+      GoldfangDB.settings.autoTurnIn = true; MOCK.takes = {}; MOCK.timers = {}; MOCK.soon = 0
+      C_Timer.After = function(_, fn) table.insert(MOCK.timers, fn) end
+      MOCK.tick = function() local t = MOCK.timers; MOCK.timers = {}; for _, fn in ipairs(t) do fn() end end
+      ns.GuideOn = function() return true end
+      ns.GuideHas = function() return true end
+      ns.GuideTakesNow = function(q) return MOCK.takes[q] == true end
+      ns.GuideSoon = function() MOCK.soon = MOCK.soon + 1 end""", ns)
+
+
+def _hand_in(L, ns, follow):
+    for e in ("GOSSIP_SHOW", "GOSSIP_CLOSED", "QUEST_PROGRESS", "QUEST_COMPLETE"):
+        ns.AutoAcceptEvent(e)
+    L.execute(f"MOCK.qid = {follow}")
+    ns.AutoAcceptEvent("QUEST_DETAIL")
+
+
+def test_a_follow_up_is_accepted_once_the_guide_has_caught_up_with_the_hand_in():
+    """2026-12-26, the owner: "after I hand in a quest, i need to pick up the next quest but I have to stop talking to the
+    person and then restart for the auto pick up to take it"."""
+    L, ns = _auto_boot()
+    _guided(L, ns)
+    _hand_in(L, ns, 12)
+    assert _did(L) == ["in 8", "continue", "reward"] and L.eval("MOCK.soon") == 1
+    L.execute("MOCK.tick()")
+    assert _did(L) == []                                                    # not yet
+    L.execute("MOCK.takes[12] = true; MOCK.tick(); MOCK.tick()")
+    assert _did(L) == ["accept 12"] and L.eval("#MOCK.timers") == 0         # the same page, once
+
+
+def test_a_follow_up_the_guide_leaves_or_you_close_is_left_alone():
+    L, ns = _auto_boot()
+    _guided(L, ns)
+    _hand_in(L, ns, 12)
+    L.execute("for i = 1, 60 do MOCK.tick() end; MOCK.takes[12] = true; MOCK.tick()")
+    assert _did(L) == ["in 8", "continue", "reward"] and L.eval("#MOCK.timers") == 0   # looked at for a few seconds only
+    for stop in ("ns.AutoAcceptEvent('QUEST_FINISHED')", "MOCK.qid = 13", "MOCK.shift = true"):
+        _walk_away(L, ns)
+        L.execute("MOCK.takes = {}; MOCK.shift = false")
+        _hand_in(L, ns, 12)
+        L.execute("local ns = ...; " + stop + "; MOCK.takes[12] = true; MOCK.tick(); MOCK.tick()", ns)
+        assert "accept" not in " ".join(_did(L)), stop
+
+
+def test_a_follow_up_after_a_reward_you_chose_is_accepted():
+    L, ns = _auto_boot()
+    _guided(L, ns)
+    L.execute("MOCK.choices = 3; MOCK.takes[12] = true")
+    _hand_in(L, ns, 12)                                                     # (you picked the reward yourself)
+    assert _did(L) == ["in 8", "continue", "accept 12"]
+
+
+def test_a_givers_list_shown_again_after_a_hand_in_is_looked_at_again():
+    L, ns = _auto_boot()
+    _guided(L, ns)
+    for e in ("GOSSIP_SHOW", "GOSSIP_CLOSED", "QUEST_PROGRESS", "QUEST_COMPLETE", "GOSSIP_SHOW"):
+        ns.AutoAcceptEvent(e)
+    assert _did(L) == ["in 8", "continue", "reward"]
+    L.execute("MOCK.takes[4] = true; MOCK.tick()")
+    assert _did(L) == ["take 4"]
+    # with no hand-in before it, a list is looked at once, as ever
+    _walk_away(L, ns)
+    L.execute("MOCK.timers = {}; C_GossipInfo.GetActiveQuests = function() return {} end; MOCK.takes = {}")
+    ns.AutoAcceptEvent("GOSSIP_SHOW")
+    assert L.eval("#MOCK.timers") == 0
+
+
 # ------------------------------------------------------------------------------------------- flight paths
 
 def test_a_flight_list_without_the_undiscovered_field_isnt_taken_as_known():

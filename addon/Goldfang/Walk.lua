@@ -120,6 +120,18 @@ local function discOn(g, ax, ay, bx, by, strict)
 	return nil
 end
 
+-- a cell's links (a lift, a gap, a drop, a way found) are numbers, the cell it goes to * LINK + its cost in tenths of a cell:
+-- one link the number itself, more a list of them (2026-12-26: a table a link was 300 KB of the map's memory)
+local LINK = 4096
+local function addLink(links, a, b, cost)
+	local v, was = b * LINK + cost, links[a]
+	if not was then links[a] = v
+	elseif type(was) == "number" then links[a] = { was, v }
+	else was[#was + 1] = v end
+end
+-- where the line of the way between two cells starts in the map's text, by both (a * PAIR + b; less than 0: read from its
+-- other end), read when it's walked (wayLine)
+local PAIR = 1048576
 local maps = {}   -- continent -> { n, w, r, c, cell, s } (s: one character a cell)
 local function grid(cont)
 	local g = maps[cont]
@@ -144,43 +156,54 @@ local function grid(cont)
 			i = j
 		end
 	end
-	g = { n = d.n, w = d.w, r = d.r, c = d.c, cell = d.cell, s = table.concat(parts), links = {}, link = d.link or 3 }
+	g = { n = d.n, w = d.w, r = d.r, c = d.c, cell = d.cell, s = table.concat(parts), links = {} }
 	readDiscs(g, d.o or "", idx)
-	-- (a lift's two ends, both ways, "a,b", at the lift's cost; or "a,b,cost": a gap the terrain can't show, tools/terrain.py;
-	-- "a>b,cost": a drop you can walk off from a to b and not climb back, 2026-12-15)
-	for entry in (d.l or ""):gmatch("[^;]+") do
-		local a, sep, b, c = entry:match("^(%d+)([,>])(%d+),?([%d%.]*)$")
-		a, b = tonumber(a), tonumber(b)
-		if a and b then
-			c = tonumber(c) or g.link
-			g.links[a] = g.links[a] or {}
-			table.insert(g.links[a], { b, c })
-			if sep ~= ">" then
-				g.links[b] = g.links[b] or {}
-				table.insert(g.links[b], { a, c })
-			end
-		end
+	-- the links: a lift's two ends, a gap the terrain can't show, a way found; or a drop you can walk off and not climb
+	-- back (one way, 2026-12-15). tools/terrain.py encode_links
+	local s, i = d.l or "", 1
+	local function digits()   -- (a number of any size: base 32, 32 more on all its characters but the last)
+		local v, c = 0, nil
+		repeat
+			c = idx[s:byte(i)]
+			i = i + 1
+			v = v * 32 + c % 32
+		until c < 32
+		return v
+	end
+	local a = 0
+	while i <= #s do
+		a = a + digits()
+		local z = digits()
+		local b, c = z % 2 == 1 and a - (z + 1) / 2 or a + z / 2, idx[s:byte(i)] * 64 + idx[s:byte(i + 1)]
+		i = i + 2
+		addLink(g.links, a, b, math.floor(c / 2))
+		if c % 2 == 0 then addLink(g.links, b, a, math.floor(c / 2)) end
 	end
 	-- (2026-12-16: "a,b:" and its points, the way's line from a's end, each two numbers of three characters: half yards
 	-- south of the map's north edge and west of its west edge. A link found on the quads and the models' floors, a
 	-- mesa's top over its rope bridges: the way drawn follows it; tools/terrain.py fine_ways)
-	g.via = {}
-	for entry in (d.v or ""):gmatch("[^;]+") do
-		local a, b, body = entry:match("^(%d+),(%d+):(.*)$")
+	g.via, g.v = {}, d.v or ""
+	for a, b, at in g.v:gmatch("(%d+),(%d+):()") do
 		a, b = tonumber(a), tonumber(b)
-		if a and b then
-			local pts = {}
-			for k = 1, #body - 5, 6 do
-				local y = idx[body:byte(k)] * 4096 + idx[body:byte(k + 1)] * 64 + idx[body:byte(k + 2)]
-				local x = idx[body:byte(k + 3)] * 4096 + idx[body:byte(k + 4)] * 64 + idx[body:byte(k + 5)]
-				pts[#pts + 1] = { g.n - y / 2, g.w - x / 2 }
-			end
-			local back = {}
-			for k = #pts, 1, -1 do back[#back + 1] = pts[k] end
-			g.via[a] = g.via[a] or {}
-			g.via[a][b] = pts
-			g.via[b] = g.via[b] or {}
-			g.via[b][a] = back
+		g.via[a * PAIR + b], g.via[b * PAIR + a] = at, -at
+	end
+	-- (2026-12-26, the ways in: a place a wall stands before within its 50 yards has its cell to itself, and its ways from
+	-- the cells round it, along the ground's own way in; tools/terrain.py ways_in, encode_ways)
+	g.way, g.p = {}, d.p or ""
+	s, i, a = g.p, 1, 1
+	while i <= #s do
+		a = a + digits()
+		local at = i
+		i = i + 3
+		for _ = 1, idx[s:byte(at)] do
+			local o = idx[s:byte(i)]
+			local b = a + (math.floor(o / 7) - 3) * g.c + o % 7 - 3
+			local cost = idx[s:byte(i + 1)] * 64 + idx[s:byte(i + 2)]
+			addLink(g.links, a, b, cost)
+			addLink(g.links, b, a, cost)
+			local line = at * PAIR + i + 3
+			g.way[a * PAIR + b], g.way[b * PAIR + a] = line, -line
+			i = i + 4 + 2 * idx[s:byte(i + 3)]
 		end
 	end
 	maps[cont] = g
@@ -191,6 +214,37 @@ ns.WalkGrid = grid   -- (tests)
 function ns.WalkHasMap(cont) return ns.walkData ~= nil and ns.walkData[cont] ~= nil end
 
 local function at(g, i) return g.s:byte(i) end
+
+-- the line of the way from cell a to cell b, its points from a's end ({ { n, w }, ... }); nil: it has none
+local function wayLine(g, a, b)
+	local key = a * PAIR + b
+	local v = g.via[key] or g.way[key]
+	if not v then return nil end
+	local p, back, pts = nil, v < 0, {}
+	local function num(i) return ALPHABET:find(p:sub(i, i), 1, true) - 1 end
+	if back then v, a = -v, b end
+	if g.via[key] then
+		p = g.v
+		for k = v, (p:find(";", v, true) or #p + 1) - 6, 6 do
+			pts[#pts + 1] = { g.n - (num(k) * 4096 + num(k + 1) * 64 + num(k + 2)) / 2,
+				g.w - (num(k + 3) * 4096 + num(k + 4) * 64 + num(k + 5)) / 2 }
+		end
+	else   -- (its first point in the place's cell, in 64ths of it, then each from the last, 2 yards a step)
+		p = g.p
+		local first, i = math.floor(v / PAIR), v % PAIR
+		local x = g.n - (math.floor((a - 1) / g.c) + (num(first + 1) + 0.5) / 64) * g.cell
+		local y = g.w - ((a - 1) % g.c + (num(first + 2) + 0.5) / 64) * g.cell
+		pts[1] = { x, y }
+		for k = i + 1, i + 2 * num(i), 2 do
+			x, y = x - (num(k) - 32) * 2, y - (num(k + 1) - 32) * 2
+			pts[#pts + 1] = { x, y }
+		end
+	end
+	if back then
+		for k = 1, math.floor(#pts / 2) do pts[k], pts[#pts + 1 - k] = pts[#pts + 1 - k], pts[k] end
+	end
+	return pts
+end
 
 -- the cell index of a world point (north, west yards), or nil off the map
 local function cellOf(g, wx, wy)
@@ -267,7 +321,14 @@ local function around(g, i, out, cost)
 	if w and s and SOUTH[at(g, i - 1)] and EAST[at(g, i + C - 1)] then n = n + 1; out[n] = i + C - 1; cost[n] = DIAG end
 	if e and nn and SOUTH[at(g, i - C + 1)] and EAST[at(g, i - C)] then n = n + 1; out[n] = i - C + 1; cost[n] = DIAG end
 	if w and nn and SOUTH[at(g, i - C - 1)] and EAST[at(g, i - C - 1)] then n = n + 1; out[n] = i - C - 1; cost[n] = DIAG end
-	for _, l in ipairs(g.links[i] or {}) do n = n + 1; out[n] = l[1]; cost[n] = l[2] end   -- (a lift, a gap)
+	local l = g.links[i]   -- (a lift, a gap)
+	if l then
+		for k = 1, type(l) == "table" and #l or 1 do
+			local v = type(l) == "table" and l[k] or l
+			n = n + 1
+			out[n], cost[n] = math.floor(v / LINK), v % LINK / 10
+		end
+	end
 	return n
 end
 
@@ -564,7 +625,7 @@ function ns.WalkPath(cont, wx, wy, tx, ty, smooth, camps)
 		local r, col = math.floor((c - 1) / C), (c - 1) % C
 		out[#out + 1] = { g.n - (r + 0.5) * g.cell, g.w - (col + 0.5) * g.cell }
 		local nx = cells[k + 1]
-		local v = nx and g.via[c] and g.via[c][nx]
+		local v = nx and wayLine(g, c, nx)
 		if v then   -- (a way up found on the quads and floors: its line, kept as it is)
 			fixed = fixed or {}
 			for _, p in ipairs(v) do out[#out + 1] = p; fixed[#out] = true end
@@ -597,13 +658,12 @@ local INSIDE_ON = 15   -- yards from the line
 local function viaBoxes(g)
 	if g.boxes then return g.boxes end
 	g.boxes = {}
-	for a, ends in pairs(g.via) do
-		for b, line in pairs(ends) do
-			if a < b then
-				local n0, n1, w0, w1 = math.huge, -math.huge, math.huge, -math.huge
-				for _, p in ipairs(line) do n0, n1, w0, w1 = math.min(n0, p[1]), math.max(n1, p[1]), math.min(w0, p[2]), math.max(w1, p[2]) end
-				g.boxes[#g.boxes + 1] = { line, n0 - INSIDE_ON, n1 + INSIDE_ON, w0 - INSIDE_ON, w1 + INSIDE_ON }
-			end
+	for key, v in pairs(g.via) do
+		if v > 0 then
+			local line = wayLine(g, math.floor(key / PAIR), key % PAIR)
+			local n0, n1, w0, w1 = math.huge, -math.huge, math.huge, -math.huge
+			for _, p in ipairs(line) do n0, n1, w0, w1 = math.min(n0, p[1]), math.max(n1, p[1]), math.min(w0, p[2]), math.max(w1, p[2]) end
+			g.boxes[#g.boxes + 1] = { line, n0 - INSIDE_ON, n1 + INSIDE_ON, w0 - INSIDE_ON, w1 + INSIDE_ON }
 		end
 	end
 	return g.boxes

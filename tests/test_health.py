@@ -184,7 +184,8 @@ def test_crafting_tab_says_what_to_make_and_what_to_buy_next():
     L.execute("SlashCmdList.GOLDFANG('crafting')")
     rows = [dict(r) for r in L.execute("return GoldfangCurrentItems()").values()]
     steps = [strip(r["title"]) for r in rows if (r.get("title") or "")[:1].isdigit()]
-    assert "4. Make Big Bronze Knife until 125 (about 14)" in steps and not [t for t in steps if "Weightstone" in t or "bank" in t]
+    # (its recipe, still to be learned, a step of its own now it's the next craft: 2026-12-26, Trainers.lua)
+    assert "3. Learn Big Bronze Knife" in steps and "5. Make Big Bronze Knife until 125 (about 14)" in steps and not [t for t in steps if "Weightstone" in t or "bank" in t]
 
 
 def test_vendor_panel_buys_the_vendor_mats_your_crafting_needs():
@@ -543,8 +544,8 @@ def test_the_skill_up_panel_lists_the_whole_stretch_and_opens_from_the_guide_box
     L.execute("IsResting = function() return true end")
     row = ns.ProfClimbRow()
     assert row and strip(row.text).startswith("Blacksmithing 90/150: Copper Dagger until 91 (about 3)")
-    row.onClick()
-    assert L.eval("GoldfangProfCoachFrame:IsShown()") is True
+    row.onClick()   # (2026-12-26: the guide box's Professions tab, on that one)
+    assert ns.BoxProf() == "Blacksmithing" and L.eval("GoldfangDB.settings.boxTab") == "prof"
     L.execute("IsResting = function() return false end")
 
 

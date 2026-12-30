@@ -1,4 +1,7 @@
 -- Details > Characters: each character's errands (wowgold.alts).
+-- Compiled when the page is first opened (ns.LaterFile): 2026-12-29, the memory budget
+local _, core = ...
+core.LaterFile("Characters", "P.altsItems P.charactersItems", [==[
 local _, ns = ...
 local P = ns.P
 local gain, RANK_ICON = P.gain, P.RANK_ICON
@@ -103,8 +106,9 @@ end
 
 P.altsItems = altsItems
 -- the page: every character's cooldowns (Cooldowns.lua, the addon's own: no companion needed), then the errands
-function P.charactersItems(me)
+P.charactersItems = function(me)
 	local items = ns.CooldownItems and ns.CooldownItems() or {}
 	for _, d in ipairs(altsItems(me)) do items[#items + 1] = d end
 	return items
 end
+]==])

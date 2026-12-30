@@ -286,12 +286,18 @@ Then "You're caught up" and the normal guide.
   top, your others folded below. It shows your rank ("Cooking 75/150"), the next steps in order and the next rank:
   "Expert at 125: <trainer>, <zone>". Click that line and the arrow points at the trainer. Cooking's, First Aid's and
   Fishing's Expert rank is a book from a vendor, and their Artisan rank is a quest. The page says which.
+- **With or without the companion.** The addon works the plan out itself a few seconds after you log in. It goes by your own
+  auction house scan from the last three days, or by your region's prices from the release until you've scanned, and the
+  page says which. With the companion, it goes by your realm's prices without a scan.
+- **Crafts that sell.** Under your climbs, the Crafting tab lists the recipes you know that sell for a profit, how many to
+  make and what to buy for them. Without the companion, it needs a price scan from the last two days.
+- **Choosing a profession** compares what each one costs to level from 1 to 300 and what it earns at the top.
 - **Cooking and First Aid** get a plan like the crafting professions: the cheapest recipe for each point.
 - **What you own comes first.** Mats in your bags and bank are used before buying, and so is what you can make
   them from: copper ore you can smelt becomes "Take from the bank: Copper Ore x30", then "Smelt: Copper Bar x30".
   Your alts' mats come next ("Mail from your alts"). Goldfang only says to buy instead when it saves a clear amount
   (more than a quarter of what your own mats would sell for).
-- **Meat from mobs on your way** is kept, not bought: "Keep as you go: Stringy Wolf Meat x5". When the mobs that
+- **Meat from mobs on your way** can be kept or bought: "Buy on the AH, or keep as you go: Stringy Wolf Meat x5", with what buying it costs. Click the step to put it on the Buy tab. When the mobs that
   drop it are around you, the guide box says "As you go: keep Stringy Wolf Meat (Cooking)".
 - **Beside the profession window**, a small Goldfang panel says what to make next and how many your bags have mats
   for: "Next: Spiced Wolf Meat x5 (75 -> 80)", "mats for 3, need 2 Stringy Wolf Meat". Click it to pick that recipe

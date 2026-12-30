@@ -106,3 +106,50 @@ def test_a_named_mob_not_at_the_nearer_of_its_spots_sends_the_arrow_to_the_next(
     assert (s2.x, s2.y) == (79.6, 41.8)                                  # the other spot
     # not at the spot (3 map percent off): never set aside
     assert not ns.SpawnWatch(where, ids, 72.0, 41.7, 1100) and not ns.SpawnWatch(where, ids, 72.0, 41.7, 1200)
+
+
+# ---------------------------------------------------------------- a share a frame (2026-12-29)
+
+def _paused(L, ns, ask):
+    """what ask gives in one go, and in a coroutine that stops at every pause; how many pauses"""
+    return L.eval("""function(ns, ask)
+      local whole = ask(ns)
+      local n, out = 0, nil
+      local slice = ns.GuideSlice
+      ns.GuideSlice = function() coroutine.yield() end
+      local co = coroutine.create(function() out = ask(ns) end)
+      repeat local ok, err = coroutine.resume(co); assert(ok, err); n = n + 1 until coroutine.status(co) == 'dead'
+      ns.GuideSlice = slice
+      return whole, out, n - 1
+    end""")(ns, ask)
+
+
+def test_a_long_list_of_spawns_is_grouped_a_share_a_frame_to_the_same_group():
+    """~3 ms in one go for a few hundred spawns, in the Barrens (the speed check on 0.29.148's build)"""
+    L, ns = boot()
+    whole, out, pauses = _paused(L, ns, L.eval("""function(ns)
+      local pts = {}   -- (a new list each time: a list's groups are kept)
+      for i = 0, 299 do pts[#pts + 1] = (i * 37) % 97 + (i % 7) / 10; pts[#pts + 1] = (i * 53) % 89 + (i % 5) / 10 end
+      local g = ns.SpawnGroup(pts, 40, 60, 400)
+      return g.x .. ' ' .. g.y .. ' ' .. g.n
+    end"""))
+    assert whole == out and pauses >= 25
+
+
+def test_a_pass_never_pauses_inside_a_protected_call():
+    """Lua 5.1 can't: the pause was an error, and a step kept the words it had"""
+    L, ns = boot()
+    L.execute("GF_ERR = nil")
+    got = L.eval("""function(ns)
+      local slice, seen = ns.GuideSlice, nil
+      local r = { ns.GuideWhole(function(a, b) ns.GuideSlice('a test'); return a + b, 'x' end, 2, 3) }
+      local bad = { ns.GuideWhole(function() error('no') end) }
+      return tostring(r[1]) .. ' ' .. r[2] .. ' ' .. r[3] .. ' ' .. tostring(bad[1])
+    end""")(ns)
+    assert got == "true 5 x false"
+    import re
+    from pathlib import Path
+    src = Path(__file__).resolve().parents[1] / "addon" / "Goldfang_Guide"
+    for f in ("Guide.lua", "GuideText.lua", "GuideOrder.lua", "GuideRoute.lua"):
+        text = (src / f).read_text(encoding="utf-8")
+        assert not re.search(r"\bpcall\((ns\.Guide\w*Text|state)\b", text), f

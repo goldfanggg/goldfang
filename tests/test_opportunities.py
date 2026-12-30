@@ -99,6 +99,26 @@ def _vendor_data(addons_dir, monkeypatch=None):
                                    encoding="utf-8")
 
 
+def test_a_vendors_recipe_names_who_sells_it_on_your_side(con, addons, monkeypatch):  # noqa: F811
+    """2026-12-26, the owner on "Buy Plans: Massive Iron Axe (44s 00c)": "where do I learn this plan?\""""
+    from wowgold import gamedata as G
+    _vendor_data(addons, monkeypatch)
+    npcs = G.npcs(addons)
+    monkeypatch.setattr(G, "npcs", lambda a: {k: {**v, "name": f"Vendor {k}"} for k, v in npcs.items()})
+    place = {"map": 1417, "x": 74.8, "y": 34.6, "lvl": 30, "who": "Vendor 5002"}
+    assert O.recipe_vendors(con, addons, "H")(RECIPE) == ([place], False)       # (one at a time: not to count on)
+    # another of your side's with no end of it: that one, alone; the other side's doesn't count
+    con.execute("CREATE TABLE IF NOT EXISTS classic_vendor (npc INTEGER, item INTEGER, maxcount INTEGER, incrtime INTEGER)")
+    con.execute("DELETE FROM classic_vendor")
+    con.executemany("INSERT INTO classic_vendor VALUES (?, ?, ?, 0)", [(5002, RECIPE, 1), (5003, RECIPE, 0), (5004, 77, 2), (5005, 78, 0)])
+    more = {**npcs, 5003: {"map": 1417, "x": 10.0, "y": 11.0, "side": "B"}, 5004: npcs[5002], 5005: npcs[5001]}
+    monkeypatch.setattr(G, "npcs", lambda a: more)
+    of = O.recipe_vendors(con, addons, "H")
+    got, always = of(RECIPE)
+    assert always is True and [p["x"] for p in got] == [10.0]
+    assert of(77)[1] is False and of(78) == ([], False) and of(999) == ([], None)
+
+
 def test_vendor_flips_list_limited_stock_that_resells(con, addons, monkeypatch):  # noqa: F811
     _vendor_data(addons, monkeypatch)
     con.execute("INSERT INTO items(item_id, name, purchase_price, sell_price, status) VALUES (?, 'Pattern: Raptor Hide Harness', 2500, 625, 200)",

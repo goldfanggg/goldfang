@@ -394,13 +394,13 @@ def test_a_recipe_costs_what_it_costs_on_the_ah_not_what_the_stretch_was_set_at(
     cheapest was 75s, and a Buy tab that never looked them up"""
     L, ns = start(DATA + CLIMB + PLANS, pre=SINGLE)
     how, cost, net = boots(L, ns)
-    assert how == "Buy Plans: Boots (13s 94c) · " and net == -10000
+    assert how == "Buy Plans: Boots on the AH (13s 94c) · " and net == -10000
     # the companion's cheapest today, without a check
     L.execute("(...).prices[3611] = '1904,8499,1269,4.7,27,8498'", ns)
-    assert boots(L, ns) == ("Buy Plans: Boots (84s 98c) · ", cost + 8498 - 1394, -10000 + 8498 - 1394)
+    assert boots(L, ns) == ("Buy Plans: Boots on the AH (84s 98c) · ", cost + 8498 - 1394, -10000 + 8498 - 1394)
     # seen on the AH since, by searching for them yourself
     L.execute("(...).RecordLive(3611, 7600)", ns)
-    assert boots(L, ns)[0] == "Buy Plans: Boots (76s 00c) · "
+    assert boots(L, ns)[0] == "Buy Plans: Boots on the AH (76s 00c) · "
     # the Buy tab's check looks them up with the mats
     ns.AHTab("buy")
     assert label(L).startswith("Check prices for 5 items")
@@ -415,7 +415,7 @@ def test_a_recipe_costs_what_it_costs_on_the_ah_not_what_the_stretch_was_set_at(
         L.execute("""local id = ...
           if id == 3611 then MOCK.fire('ITEM_SEARCH_RESULTS_UPDATED', { itemID = id }) else MOCK.fire('COMMODITY_SEARCH_RESULTS_UPDATED', id) end
           MOCK.gametime = MOCK.gametime + 2.5; for _, fn in ipairs({ unpack(MOCK.tickers) }) do fn() end""", item)
-    assert boots(L, ns)[0] == "Buy Plans: Boots (75s 00c) · "
+    assert boots(L, ns)[0] == "Buy Plans: Boots on the AH (75s 00c) · "
     r = next(r for r in rows(L) if r.get("title", "").startswith("Plans: Boots"))
     assert r["pill"] == "in Browse" and "To learn Boots" in r["sub"] and "set at 13s 94c" in r["tip"] and r["onClick"]
     assert not label(L).endswith("Plans: Boots x1")                          # (the button is for the mats)
@@ -438,5 +438,5 @@ def test_a_recipe_in_your_bags_is_learned_not_bought_again():
     cost = boots(L, ns)[1]
     L.execute("MOCK.counts[3611] = 1")
     how, now, net = boots(L, ns)
-    assert how == "Learn Plans: Boots first · " and now == cost - 1394 and net == -10000
+    assert how == "Learn it: it's in your bags · " and now == cost - 1394 and net == -10000
     assert len(list(ns.CraftRecipes("Tarn Ember").values())) == 0

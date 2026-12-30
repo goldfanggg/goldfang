@@ -162,5 +162,5 @@ def test_without_a_distance_the_arrow_says_where():
     ns.ArrowBearing = L.eval("function() return nil, nil, 'on another continent' end")
     ns.PathVia = None
     ns.ArrowTarget(L.table_from({"area": 400, "x": 52.3, "y": 41.0, "who": "Thork"}), "Hand in", None)
-    assert strip(L.eval("GoldfangArrow.dist:GetText()")) == "on another continent"
+    assert strip(L.eval("GoldfangArrow.dist:GetText()")) == "It's on another continent, and Goldfang\nhas no boat or zeppelin to suggest."
     assert strip(L.eval("GoldfangArrow.text:GetText()")) == "Thork · Thousand Needles 52.3, 41.0"

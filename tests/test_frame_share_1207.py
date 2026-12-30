@@ -159,3 +159,22 @@ def test_the_way_round_worked_out_a_frame_at_a_time_is_the_one_worked_out_at_onc
         frames += 1
     assert frames > 1 and L2.eval("MOCK.sliced") > 0
     assert _order(ns2) == whole
+
+
+def test_a_quest_with_many_spots_is_looked_through_a_share_a_frame_to_the_same_hold():
+    """~3 ms in one go for one quest's spots, in the Barrens (2026-12-29, the speed check on 0.29.148's build)"""
+    camps = ";".join(",".join(str(v) for v in c) for c in CAMPS)
+    L, ns = H.boot(6, camps=camps, npcs=_camp_npcs())
+    whole, out, pauses = L.eval("""function(ns)
+      local pts = {}
+      for i = 0, 199 do pts[#pts + 1] = (i * 37) % 97 + 1; pts[#pts + 1] = (i * 53) % 89 + 5 end
+      local function ask() local l, c = ns.DangerLift({ [400] = pts }, false, {}, 7); return l .. '@' .. (c and c.name or '-') end
+      local whole, n, out = ask(), 0, nil
+      local slice = ns.GuideSlice
+      ns.GuideSlice = function() coroutine.yield() end
+      local co = coroutine.create(function() out = ask() end)
+      repeat local ok, err = coroutine.resume(co); assert(ok, err); n = n + 1 until coroutine.status(co) == 'dead'
+      ns.GuideSlice = slice
+      return whole, out, n - 1
+    end""")(ns)
+    assert whole == out and pauses >= 20

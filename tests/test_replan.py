@@ -182,3 +182,37 @@ def test_a_timed_or_escort_quest_isnt_taken_ahead_of_a_long_walk():
     for errand in ({"timer": 900}, {"escort": True}):
         L, ns = _boot_near(0.457, 0.507, "z400 c300 a303 c303 t300 t303", [300], **errand)
         assert ns.GuideSteps(1)[1].st.q == 300, errand
+
+
+def _round(steps):
+    """five quests in your log at the two ends of the zone by turns, you at the west end"""
+    from tests.test_guide import boot_with_steps
+    import tests.test_guide as TG
+    at = {300: (22.0, 45.0), 301: (80.0, 45.0), 302: (24.0, 55.0), 303: (78.0, 55.0), 304: (26.0, 50.0)}
+    npcs = {**DB["npcs"], **{q - 270: {"name": f"Mob {q}", "min": 25, "max": 25, "zone": 400, "f": None, "spawns": {400: [xy]}}
+                             for q, xy in at.items()}}
+    quests = {**DB["quests"], **{q: _q(f"Job {q}", 25, 10, obj={"n": [q - 270]}) for q in at}}
+    old = TG.DB
+    TG.DB = dict(DB, npcs=npcs)
+    try:
+        L, ns = boot_with_steps(steps, quests)
+    finally:
+        TG.DB = old
+    L.execute("MOCK.log = {" + ",".join(f"{{ id = {q}, title = 'Job {q}', complete = false, objs = {{ {{ text = 'Mob {q} slain: 0/5', "
+                                        f"finished = false }} }} }}" for q in at) + "}; MOCK.px, MOCK.py = 0.2, 0.5")
+    # (a zone's real size: the mock's is 1,000 yards across, and nothing there wastes that much)
+    L.execute("C_Map.GetWorldPosFromMapPos = function(map, v) return 1, { x = (1 - v.y) * 2900, y = (1 - v.x) * 4400 } end")
+    ns.GuideReplanReset()
+    ns.GuideInvalidate()
+    return [s.st.q for s in ns.GuideSteps(5).values()]
+
+
+def test_a_round_from_many_visits_goes_round_once():
+    # 2026-12-28 in game, the owner in Arathi with quests of four of the route's visits: west, far east, west again. A
+    # quest to take in between stopped the rule above, so the far side went before what was right there
+    take = "a300 a301 a302 a303 a304"
+    many = _round(f"z400 {take} c300 z17 a103 z400 c301 a100 c302 z17 t103 z400 c303 c304 t300 t301 t302 t303 t304")
+    west = [q for q in many if q in (300, 302, 304)]
+    east = [q for q in many if q in (301, 303)]
+    side = ["w" if q in west else "e" for q in many if q in west + east]
+    assert sum(a != b for a, b in zip(side, side[1:])) <= 1, many                # one end, then the other

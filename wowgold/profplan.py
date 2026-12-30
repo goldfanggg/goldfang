@@ -43,6 +43,7 @@ EARN_MIN_RETURN = 0.2    # ...nor one that returns under this of its mats: the c
 EARN_MIN_PROFIT = 500    # copper per craft: smaller isn't a reason to level
 EARN_LIMIT = 8
 COOLDOWN_MAX = 600       # seconds: a recipe on a longer cooldown (a transmute, Mooncloth) isn't a way to climb
+SCROLL_COMMON = 10       # a recipe item with this many on your AH now can be counted on, a drop or not
 SCROLL_MIN_SPD = 0.5     # a recipe item on the AH, none listed now: bought only if the region sells this many a day
 # use what you own first: buying beats making it from your own stock only when it saves more than this share of what
 # the stock would sell for AND more than OWN_SAVE_MIN copper over the stretch (about a post's deposit, cut and time)
@@ -62,6 +63,13 @@ RESALE_SURE = 0.85
 # instructions are changing all the time, set a plan so I can follow it"; the hourly prices swapped Golden Rod for
 # Heavy Bronze Mace mid-stretch)
 STICK = 0.2
+# a recipe that's only learned or sold away from your cities costs a trip too, this many minutes of your time, spread over
+# the points it's good for (at most TRIP_POINTS): of two that cost about the same, the one in the city goes first
+TRIP_MINS, TRIP_POINTS = 12, 25
+# the trainers who are the only ones to teach something and that not every character can go to: inside a dungeon (side ""),
+# or the other side's. For a companion with no quest data to read where
+# they stand from
+FEW_CAN_REACH = {8696: ("Henry Stern", ""), 11073: ("Annora", ""), 2818: ("Slagg", "H")}
 # a drop is "on your way" when mobs that drop it are from DROP_BEHIND levels under you to DROP_AHEAD over you
 DROP_BEHIND, DROP_AHEAD = 3, 8
 DROP_MIN_RATE = 0.05     # drop_sources: mobs that drop it at least this share of kills (where Classic's rates say)
@@ -231,6 +239,7 @@ def _plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None
     "changed" says when one gave way). Each only adds: without them the plan is as before."""
     prev = set(prev or ())
     changed = None
+    from . import gamedata as GD
     from . import skillup
     T, R = A._skillup(addons)
     lines = {v: k for k, v in skillup.SKILL_LINES.items()}
@@ -284,33 +293,65 @@ def _plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None
     # AH where one sells (2026-12-20: the climb only knew trainer recipes, so Tailoring stopped at 255, Cooking at 280
     # and First Aid at 210 for a new character, "a recipe from a drop or quest may be needed"). Its price is the
     # recipe's fee; where it comes from is the recipe's `scroll`. A vendor recipe for the other faction: not this one
+    # A rare one is never a step: sold only on the AH (a drop), or by vendors that have a few at a time (2026-12-26, the
+    # owner on Plans: Massive Iron Axe, one at a time in Stranglethorn: "I don think the guide should route to rare
+    # plans"), unless you hold its recipe item, or SCROLL_COMMON of it are on your AH (2026-12-27, the owner's yes: with no
+    # drops at all Leatherworking from 1 went from 17g to 542g, and Tailoring stopped at 275). Where the climb stops for want of one, out's `carry` names it
     scrolls = {int(k): v for k, v in (T.get("RecipeScrolls") or {}).items()}
     sides = {int(k): v for k, v in (T.get("VendorPatternSides") or {}).items()}
 
-    from .opportunities import vendor_places
-    places = vendor_places(con, addons, faction)
+    from .alts import minute_worth
+    from .opportunities import CITIES, recipe_vendors
+    vendors = recipe_vendors(con, addons, faction)
+    cities = CITIES.get(faction) or CITIES["H"] | CITIES["A"]
+    trip = TRIP_MINS * minute_worth(level or 30)
 
     def scroll_of(sp):
-        """(price, skill, {item, where}) for a recipe learned from a recipe item you can buy, or None"""
+        """(price, skill, {item, where}, rare) for a recipe learned from a recipe item you can buy or hold, or None"""
         sc = scrolls.get(sp)
         if not sc or len(sc) < 2:
             return None
         it, req = int(sc[0]), int(sc[1] or 1)
         side = sides.get(it)
-        if vbuy.get(it) and not (side in ("A", "H") and faction in ("A", "H") and side != faction):
-            return float(vbuy[it]), req, {"item": it, "where": "vendor", **({"places": pl} if (pl := places(it)) else {})}
+        mine = (stock.get(it) or 0) > 0
+        row = p.loc[it] if it in p.index else {}
+        listed = row.get("listed_qty")
+        common = listed == listed and (listed or 0) >= SCROLL_COMMON
+        at, always = vendors(it) if vbuy.get(it) else (None, None)
+        if not (always is False and common and not mine) and vbuy.get(it) and not (side in ("A", "H") and faction in ("A", "H") and side != faction):
+            # (`open`: a vendor of yours always has it, or the AH has plenty. The game lets go of a stretch it kept that counts on one without)
+            return (float(vbuy[it]), req, {"item": it, "where": "vendor", **({"places": at} if at else {}),
+                                           **({} if always is False else {"open": True})}, always is False and not mine)
         if it in p.index:
-            row = p.loc[it]
-            price, spd_, listed = row.get("price"), row.get("DBRegionSoldPerDay"), row.get("listed_qty")
+            price, spd_ = row.get("price"), row.get("DBRegionSoldPerDay")
             if price == price and price and ((listed == listed and (listed or 0) > 0) or (spd_ == spd_ and (spd_ or 0) >= SCROLL_MIN_SPD)):
                 # (you buy one: the cheapest listed on your AH now, else what buying costs, as a mat; not what it's worth.
                 # 2026-12-24, the owner, "cost doesnt match": plans at 13s 94c in the plan, 75s the cheapest on the AH)
                 # (not _buy's: that's the vendor's price where one sells it, the other faction's too)
                 now = next((float(v) for v in (row.get("api_min"), row.get("buy_price")) if v == v and v), float(price))
-                return now, req, {"item": it, "where": "ah"}
-        return None
+                return now, req, {"item": it, "where": "ah", **({"open": True} if common else {})}, not mine and not common
+        # (one in your bags or bank, whatever it goes for)
+        return (max(1.0, float(vsell.get(it) or 0)), req, {"item": it, "where": "ah"}, False) if mine else None
 
-    known_all = set(info.get("spells") or [])
+    known_all = set(info.get("spells") or []) | free_spells(T, R, line)
+    # who teaches each trainer recipe, of your side's: {map, ...}. None: nobody known to (no list for it). One whose only
+    # teachers are inside a dungeon, or the other side's, is no recipe to count on, nor one with no fee and nobody listed
+    # (2026-12-26, the owner at Cooking 179, "Make Goldthorn Tea until 200", which only Henry Stern teaches, inside
+    # Razorfen Downs, for a fee of 0 the game read as nothing to learn: "I don't know the skill")
+    npcs = GD.npcs(addons) if addons else {}
+    lists = {int(k): v for k, v in skillup._rows(T.get("TrainerSets"))}
+    taught_by = {int(k): [int(n) for n in lists.get(int(v)) or []] for k, v in skillup._rows(T.get("RecipeTrainerSets"))}
+
+    def teachers(sp):
+        """(the maps they stand on, one who's inside somewhere) or None"""
+        who = taught_by.get(sp)
+        if not who:
+            return None
+        if not npcs:   # (by the few who can't be reached; the others' maps aren't known)
+            sided = [n for n in who if n not in FEW_CAN_REACH or faction not in ("A", "H") or FEW_CAN_REACH[n][1] == faction]
+            return (cities, None) if sided else (set(), next((n for n in who if not FEW_CAN_REACH[n][1]), None))
+        return ({npcs[n]["map"] for n in who if n in npcs and (faction not in ("A", "H") or npcs[n]["side"] in (faction, "B"))},
+                next((n for n in who if n not in npcs), None))
 
     def scroll_info(sp):
         """a recipe learned from a recipe item: {buy: {item, name, where}} ("vendor" or "ah"), else {}"""
@@ -335,10 +376,25 @@ def _plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None
                        "absorb": max(0, int((spd.get(item) or 0) * ABSORB_SHARE * HORIZON_DAYS)),
                        "fee": fees.get(sp), "cd": (R[sp].get("cooldown") or 0) > COOLDOWN_MAX,
                        "cooldown": R[sp].get("cooldown") or 0}
+        r1 = recipes[sp]
+        if r1["fee"] is not None and sp not in known_all:
+            t = teachers(sp)
+            if (t is not None and not t[0]) or (t is None and not r1["fee"][0]):
+                r1["fee"] = None   # (its recipe item then, if there is one)
+                if t and t[1]:
+                    r1["inside"] = t[1]
+            else:
+                r1["away"] = bool(t) and not (t[0] & cities)
+                if not r1["fee"][0]:   # (free, but still to be learned: the game goes by a fee)
+                    r1["fee"] = [1, *r1["fee"][1:]]
         if recipes[sp]["fee"] is None and sp not in known_all:
             sc = scroll_of(sp)
             if sc:
-                recipes[sp]["fee"], recipes[sp]["scroll"] = [sc[0], sc[1]], sc[2]
+                recipes[sp]["fee"], recipes[sp]["scroll"], recipes[sp]["rare"] = [sc[0], sc[1]], sc[2], sc[3]
+                at = sc[2].get("places")
+                recipes[sp]["away"] = bool(at) and not (stock.get(sc[2]["item"]) or 0) and not any(x["map"] in cities for x in at)
+            elif r1.get("inside"):   # (known of, for `carry`; never a step)
+                r1["fee"], r1["rare"] = [max(1, fees[sp][0]), *fees[sp][1:]], True
 
     # mats this character can make in another profession (a Miner smelts Bronze Bar): the cheaper of buying and making.
     # The recipes it knows: a recipe scan's, the game's (IsPlayerSpell, merged in by the caller) and those the
@@ -618,6 +674,32 @@ def _plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None
                                           key=lambda m: -m["qty"])})
         seg, runs, seg_mats = {}, [], {}
 
+    carry = None
+
+    def carry_on(at):
+        """the rare recipe that would carry the climb on from skill `at`: the one that lasts longest, up to where one you
+        can be sure of takes over; then the cheapest. {spell, name, recipe, item, where, places, fee, to}, or None"""
+        def gives(sp, r, s):
+            return not r["cd"] and (sp in known or (r["fee"] and r["fee"][1] <= s)) and _chance(r["th"], s) > 0
+        sure = [(sp, r) for sp, r in recipes.items() if not r.get("rare")]
+        best = None
+        for sp, r in recipes.items():
+            if not r.get("rare") or not gives(sp, r, at):
+                continue
+            to = at + 1
+            while to < min(target, 300) and gives(sp, r, to) and not any(gives(*o, to) for o in sure):
+                to += 1
+            if best is None or (-to, r["fee"][0]) < best[0]:
+                best = ((-to, r["fee"][0]), sp, to)
+        if not best:
+            return None
+        r = recipes[best[1]]
+        if r.get("scroll"):
+            src = {**r["scroll"], "name": names.get(r["scroll"]["item"])}
+        else:
+            src = {"where": "inside", "who": FEW_CAN_REACH.get(r["inside"], (None,))[0] or (GD._npc_rows(addons).get(r["inside"]) or {}).get(1)}
+        return {**src, "spell": int(best[1]), "makes": names.get(r["item"]), "fee": int(r["fee"][0]), "to": best[2]}
+
     while skill < min(target, 300):
         if skill >= cap:
             nxt = next((r for r in ranks if r[0] > cap), None)
@@ -645,7 +727,7 @@ def _plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None
         best = None
         usable = []
         for sp, r in recipes.items():
-            if r["cd"] or (sp not in known and not (r["fee"] and r["fee"][1] <= skill)):
+            if r["cd"] or (sp not in known and not (r["fee"] and r["fee"][1] <= skill and not r.get("rare"))):
                 continue
             ch = _chance(r["th"], skill)
             if ch > 0:
@@ -670,6 +752,8 @@ def _plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None
             # free, a money-maker, not a skill-up. 2026-12-14, the owner at 103, Copper Daggers x20 from his copper bars)
             net_c = choose - back_sure / ch
             per_point = (net_c if net_c > 0 else net_c * ch) + learn + effort / ch
+            if learn and r.get("away"):
+                per_point += trip / max(1, min(TRIP_POINTS, ((r["th"] or [0, 0, 0])[2] or 0) - skill))
             raw[sp] = per_point
             if sp in prev:   # (the plan you're following: another must be STICK cheaper a point to take its place)
                 per_point -= STICK * abs(per_point)
@@ -727,7 +811,8 @@ def _plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None
         if mine:
             best = min(mine)
         if not best:
-            stop = f"no recipe gives skill-ups at {skill} (a recipe from a drop or quest may be needed)"
+            carry = carry_on(skill)
+            stop = f"no recipe you can be sure to get gives skill-ups at {skill}" + ("" if carry else " (one from a drop or a quest may be needed)")
             break
         _, sp, ch, back, learn = best
         # (the next stretch's first recipe that took another's place: said why, once)
@@ -798,7 +883,7 @@ def _plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None
         best_u = None
         for sp, c in buy_cost.items():
             r = recipes[sp]
-            if r["cd"] or (sp not in known_u and not (r["fee"] and r["fee"][1] <= s)):
+            if r["cd"] or (sp not in known_u and not (r["fee"] and r["fee"][1] <= s and not r.get("rare"))):
                 continue
             ch = _chance(r["th"], s)
             if ch <= 0:
@@ -850,13 +935,15 @@ def _plan(con, addons: str, chars: dict, char: str, prof: str, level: int | None
         out["usual"] = int(round(usual))
     if changed:
         out["changed"] = changed
+    if carry:
+        out["carry"] = carry
     # what the recipes of the next LATER_POINTS points use, whether the climb goes by them or not, and from what skill:
     # {item: skill}. What you bought for the plan and it no longer wants is kept for these (Crafting.lua's keepBought).
     # (2026-12-23, the owner: "I seem to buy a lot of mats that it later tells me to post and then at some point I'll
     # need it"). A recipe you know or can buy, that still gives most of a point a craft for LATER_LEFT points more
     later = {}
     for sp, r in recipes.items():
-        if not r["th"] or not (sp in known_all or sp in free_spells(T, R, line) or r["fee"]):
+        if not r["th"] or r.get("rare") or not (sp in known_all or sp in free_spells(T, R, line) or r["fee"]):
             continue
         at = max(info["rank"], r["th"][0], (r["fee"][1] or 0) if r["fee"] and len(r["fee"]) > 1 and sp not in known_all else 0)
         if at > info["rank"] + LATER_POINTS or r["th"][2] - at < LATER_LEFT:
@@ -952,8 +1039,8 @@ def earnings(recipes: dict, names: dict, spd: dict, known=()) -> list:
 COMPARE_PROFS = ("Alchemy", "Blacksmithing", "Enchanting", "Engineering", "Leatherworking", "Tailoring", "Cooking",
                  "First Aid")
 COMPARE_HOURS = 12   # compare() is worked out afresh this often (prices move slowly; all eight take ~20 s)
-COMPARE_CALC = 5     # bump when a change alters compare()'s figures: kept rows worked out the old way are dropped
-                     # (2: earnings count items, not crafts; 4: they lose the deposits of auctions that run out; 5: none under EARN_MIN_RETURN)
+COMPARE_CALC = 6     # bump when a change alters compare()'s figures: kept rows worked out the old way are dropped
+                     # (2: earnings count items, not crafts; 4: they lose the deposits of auctions that run out; 5: none under EARN_MIN_RETURN; 6: no rare recipes)
 
 
 def compare(con, addons: str, faction: str | None = None, profs=COMPARE_PROFS) -> list:
@@ -977,7 +1064,7 @@ def compare(con, addons: str, faction: str | None = None, profs=COMPARE_PROFS) -
         out.append({"prof": prof, "net": pl["net"], "capital": pl["capital"], "usual": pl.get("usual"),
                     "train": int(sum(t.get("fee") or 0 for t in pl["training"] if t.get("cap"))),
                     "recipes": int(sum(t.get("fee") or 0 for t in pl["training"] if not t.get("cap"))),
-                    "crafts": int(crafts), "steps": steps, "to": pl["to"], "stop": pl["stop"],
+                    "crafts": int(crafts), "steps": steps, "to": pl["to"], "stop": pl["stop"], **({"carry": pl["carry"]} if pl.get("carry") else {}),
                     "mats": [{"item": m["item"], "name": m["name"], "qty": m["qty"]} for m in pl["mats"][:3]],
                     "earn": [{k: e[k] for k in ("item", "name", "profit", "per_week", "weekly", "skill", "cooldown")
                               if k in e} for e in pl["earn"][:2]]})

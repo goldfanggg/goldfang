@@ -126,6 +126,7 @@ local ROUND_OVER, ROUND_MIN, ROUND_LOOK, ROUND_CELL, ROUND_EVERY = 1.25, 120, 15
 local ROUND_MAX, ROUND_NONE = 6000, 30
 local GRID_OVER = 1.0824   -- eight directions only: at worst 1 / cos(22.5 degrees) of the straight line
 local ROUND_SAME = 8    -- yards: a target farther than this from the one a way was searched for is another one
+local CITY_NEAR, CITY_WIDE = 150, 1800   -- yards: this near in a city (a map this wide at most) the walking map has no say
 local ROUND_NEAR = 15   -- yards: closer, straight at it whatever (ARRIVED is 10)
 local WAY_UP_OVER, WAY_UP_MIN = 3, 40   -- the way round this many times the line or more, the line this long: "a cliff is in the way"
 local ROUND_STALE = 20   -- seconds: a target's way older than this isn't followed while its new one's searched (2026-12-05)
@@ -239,6 +240,14 @@ function ns.WayTerrain(t)
 	-- (a wall ahead now, though there was none from where the way was searched: followed for that from here on. 2026-12-24,
 	-- Thunder Bluff's rises: the way and the line in turns, 99 and 137 yards, for good)
 	if straight < ROUND_MIN and on and on <= ROUND_ON then c.blocked = true end
+	-- (ground you've walked straight over, or a step near you in a city: no wall of the walking map's in between, only a camp
+	-- to go round. 2026-12-28 in game, the owner 72 yards from an auctioneer up an open path in Thunder Bluff, the arrow
+	-- behind them, "180 yd · the way around": "find the arrow pointing the wrong way a lot these days". Its squares are 50
+	-- yards and a city's ways a few: against the owner's own walked ground it called 74% of the short straight stretches
+	-- walked in the Undercity blocked, Orgrimmar's 45%, Thunder Bluff's 28%, no more often the real detours; tools/arrow_truth.py)
+	local city = straight < CITY_NEAR and m1 and m1 == m2 and ns.MapYards and ns.MapYards(m1)
+	if (city and city.w > 0 and city.w < CITY_WIDE or ns.PathStraight and ns.PathStraight(t))
+			and not (ns.CampAcross and ns.CampAcross(tc, pn, pw, tn, tw, m1, m2)) then return nil end
 	local cell = math.floor(pn / ROUND_CELL) .. ":" .. math.floor(pw / ROUND_CELL)
 	-- (on it: within ROUND_ON of it, followed in the last ROUND_STALE seconds, and what's left of it no more than when
 	-- last looked (ROUND_BACK for a bend): a way you're walking. 2026-12-16 in game, the owner in Thousand Needles, the
@@ -258,7 +267,7 @@ function ns.WayTerrain(t)
 	if c and not fresh and not on and now - c.at > ROUND_STALE then c = nil end
 	if not fresh then
 		local function search()
-			return (ns.WalkPathOut or ns.WalkPath)(tc, pn, pw, tn, tw, true, ns.CampsOnWay and ns.CampsOnWay(tc, pn, pw, tn, tw, m1, m2) or nil)
+			return ns.CampWay(ns.WalkPathOut or ns.WalkPath, tc, pn, pw, tn, tw, m1, m2)
 		end
 		local function keep(path, len)
 			-- (on the way you were given and nearer by it, and the new one isn't clearly shorter, or there's none: halfway up a
@@ -692,6 +701,8 @@ function ns.ArrowUpdate()
 		setGreen(false)
 		setArrived(false)
 		shown.mode, shown.camp = nil, nil
+		-- (over the sea with no way there in the steps: you've skipped it, or none is known)
+		if whyNot == "on another continent" then whyNot = "It's on another continent, and Goldfang\nhas no boat or zeppelin to suggest." end
 		setDist(GREY .. (whyNot or "") .. "|r")
 		local at = place()   -- (no distance: where it is, then)
 		setText((name and (WHITE .. name .. "|r") or "") .. ((name and at ~= "") and (GREY .. " · |r") or "") .. GOLD .. at .. "|r")

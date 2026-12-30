@@ -6,6 +6,9 @@
 -- 2026-12-02, had to be worked out from the route alone: the quest log isn't kept anywhere).
 -- Kept in your saved file only (GoldfangDB.why, the last KEEP), never sent anywhere; written to disk when you /reload or
 -- log out, as the game writes saved files.
+-- Compiled when it's first typed (ns.LaterFile): 2026-12-27, the memory budget
+local _, core = ...
+core.LaterFile("Why", "GuideWhy", [==[
 local _, ns = ...
 
 local KEEP = 5
@@ -122,3 +125,4 @@ function ns.GuideWhy()
 	end
 	return s
 end
+]==])

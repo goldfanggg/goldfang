@@ -205,7 +205,7 @@ def _walking(L, ns, path):
     """the walking map's search (Walk.lua) answering path(an, aw, bn, bw) in one go"""
     L.eval("""function(ns)
       ns.WalkBusy = function() return false end
-      ns.WalkLater = function(key, run, done) done(run()); return true end
+      ns.WalkLater = function(key, run, done) local a, b = run(); if done then done(a, b) end; return true end
       ns.WalkPath = %s
     end""" % path)(ns)
 

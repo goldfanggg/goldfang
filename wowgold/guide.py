@@ -12,6 +12,7 @@ refine_legs, was removed 2026-12-16 with its tests: the guide review's stage 8.)
 """
 from __future__ import annotations
 
+import math
 import os
 import re
 
@@ -326,6 +327,32 @@ def fill_objectives(route: str, quests: dict) -> str:
     return " ".join(out)
 
 
+# a quest only a giver on the move all over a zone has: off the leveling routes (2026-12-26 in game, the owner after
+# Bodyguard for Hire, whose Cork Gizelton walks Desolace with his caravan, 4,760 yards round, and offers it only while it
+# stops, about once an hour: "ran all over the map for this guy", then "just found him... no quest"). The next longest
+# round of a giver on the routes is 2,100 yards; the full route keeps them
+ROAMS = 3000   # yards round
+
+
+def roaming_quests(db: dict) -> set:
+    """the quests every giver of which walks ROAMS yards or more"""
+    npcs, names, yards = db.get("npcs") or {}, db.get("zones") or {}, db.get("yards") or {}
+
+    def far(n):
+        for m, p in ((npcs.get(n) or {}).get("path") or {}).items():
+            size = yards.get(names.get(m)) or zone_yards(names.get(m) or m)
+            w, h = size
+            if sum(math.hypot((a[0] - b[0]) * w / 100, (a[1] - b[1]) * h / 100) for a, b in zip(p, p[1:])) >= ROAMS:
+                return True
+        return False
+    out = set()
+    for q, x in (db.get("quests") or {}).items():
+        s = x.get("start") or {}
+        if s.get("n") and not s.get("o") and not s.get("i") and all(far(n) for n in s["n"]):
+            out.add(q)
+    return out
+
+
 def drop_quests(route: str, out: set) -> str:
     """route's steps ("z14 a12 c12+13 t7|9 ...") without these quests: each step's other quests stay, a step with none left
     goes, and a leg ("z") with no step left (the Barrens' trip to Ratchet at ~56 for the Legacy Rewards)"""
@@ -480,10 +507,11 @@ def kill_xp(x: dict, items: dict, drops: dict) -> int:
     """About the XP of the kills a quest's objectives take: each mob to kill, and for an item that drops, the kills its
     drop rate takes (UNKNOWN_DROP when the data has none); a kill at the quest's level is worth Classic's level * 5 + 45.
     An item from objects takes no kills."""
+    from .routetime import kill_xp_at, takes
     obj, counts = x.get("obj") or {}, x.get("counts") or {}
     kills = sum(counts.get(n) or 8 for n in obj.get("n") or [])
     for i in obj.get("i") or []:
-        need = counts.get(i) or 6
+        need = takes(i, counts.get(i)) or 6
         rate = _drop_rate(i, items, drops)
         if rate:
             kills += need / max(rate, 0.05)
@@ -491,7 +519,6 @@ def kill_xp(x: dict, items: dict, drops: dict) -> int:
             kills += need / UNKNOWN_DROP
     # (no more kills than fit in the quest's time, quest_minutes' cap: 2026-11-24, a few rare drops read as 173,600 XP)
     kills = min(kills, MAX_QUEST_MIN / KILL_MIN)
-    from .routetime import kill_xp_at
     return int(kills * kill_xp_at(x.get("lvl") or 1))
 
 
@@ -510,6 +537,7 @@ def _drop_rate(i, items: dict, drops: dict):
 
 def quest_minutes(x: dict, npcs: dict, objects: dict, items: dict, drops: dict) -> float:
     """About how long a quest takes, in minutes (the fast path's XP per minute; Quests.lua's mins)."""
+    from .routetime import takes
     obj, counts = x.get("obj") or {}, x.get("counts") or {}
     m = TALK_MIN
     for n in obj.get("n") or []:
@@ -517,7 +545,7 @@ def quest_minutes(x: dict, npcs: dict, objects: dict, items: dict, drops: dict) 
     for o in obj.get("o") or []:
         m += OBJ_MIN * (counts.get(o) or 5)
     for i in obj.get("i") or []:
-        need = counts.get(i) or 6
+        need = takes(i, counts.get(i)) or 6
         rate = _drop_rate(i, items, drops)
         if rate:
             m += KILL_MIN * need / max(rate, 0.05)
@@ -1021,7 +1049,9 @@ def build_steps(db: dict, factions=("H",), paths=PATHS) -> dict[str, str]:
             classes += [f"z{leg['zone']}"] + ([f"r{race}"] if race else []) + [f"k{leg['cls']}"] + leg["steps"]
         routes, ways = built[(f, tuple(paths), False)]
         out_q = {q for q, x in (db.get("quests") or {}).items() if NOT_LEVELLING.match(str(x.get("name") or ""))}
-        routes = {k: drop_quests(" ".join(v), out_q).split() for k, v in routes.items()}
+        roams = out_q | roaming_quests(db)   # (the full route keeps those)
+        routes = {k: drop_quests(" ".join(v), out_q if k == "all" else roams).split() for k, v in routes.items()}
+        out_q = roams
         if ROUTE_ALTS is not None and ways:   # (each way filed as the levelling route is: below)
             ROUTE_ALTS[f] = [dict(w, steps=" ".join(drop_quests(" ".join(w["steps"]), out_q).split() + classes))
                              for w in ways]
@@ -1043,4 +1073,11 @@ def build_steps(db: dict, factions=("H",), paths=PATHS) -> dict[str, str]:
                 solo = " ".join(solo + classes)
                 if solo != out[f]:
                     out[f + ROUTE_KEYS["solo"]] = solo
-    return out
+    # (a route's pruning can take what gave a later quest its standing: that one goes too. 2026-12-28, Barkskin Beginnings)
+    from .standings import out_of_reach
+    qs = db.get("quests") or {}
+    reach = lambda k, v: drop_quests(v, out_of_reach(v, k, qs))
+    for ways in (ROUTE_ALTS or {}).items():
+        for w in ways[1]:
+            w["steps"] = reach(ways[0], w["steps"])
+    return {k: reach(k, v) for k, v in out.items()}

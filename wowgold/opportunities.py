@@ -423,30 +423,51 @@ def snipe_prices(con, addons: str | None, deposit_rate: float, prices: pd.DataFr
 # ----------------------------------------------------------------------------- vendor flips
 
 
-def vendor_places(con, addons: str | None, faction: str):
-    """item -> [{map, x, y, lvl}] of the vendors your side can buy it from: the limited-stock ones' list, else Classic's
-    vendor table; [] when neither has it (2026-12-23, the advice review: "Buy Recipe: X from a vendor first", and not a
-    word of which)"""
+# Winter Veil's vendors, there a couple of weeks a year: what only they sell isn't to be counted on
+VEIL = (13420, 13429, 13432, 13433, 13435)
+# where you'd be to craft anyway, with an auction house, a bank and trainers: by side, their maps
+CITIES = {"H": {1454, 1456, 1458}, "A": {1453, 1455, 1457}}
+
+
+def recipe_vendors(con, addons: str | None, faction: str):
+    """item -> (places, always): [{map, x, y, lvl, who}] of the vendors your side can buy it from, the ones that always
+    have it first, and whether any of them does: False when each has only a few at a time (Classic's vendor table, the
+    recipe data's list and what your visits found), None when no vendor of it is known. (2026-12-23, the advice review:
+    "Buy Recipe: X from a vendor first", and not a word of which; 2026-12-26, the owner, on Plans: Massive Iron Axe, one
+    at a time at both its vendors: "I don think the guide should route to rare plans")"""
     from . import gamedata as G, vendorcheck
     T, _ = A._skillup(addons) if addons else ({}, None)
     limited = vendorcheck.limited(T.get("LimitedStock") or {}, A.VENDOR_STOCK)
     npcs = G.npcs(addons) if addons else {}
 
     def places(item):
-        out, who = [], list(limited.get(int(item)) or {})
+        out, few = [], {int(n) for n in limited.get(int(item)) or {}} | set(VEIL)
         # (one you've seen selling it first, and none whose whole list hadn't it: 2026-12-23)
         saw = [n for n, s in A.VENDOR_STOCK.items() if int(item) in s["items"]]
-        if not who:
-            try:
-                who = [r[0] for r in con.execute("SELECT npc FROM classic_vendor WHERE item=? ORDER BY npc", (int(item),))]
-            except Exception:  # noqa: BLE001  (an older database: no table)
-                who = []
+        who = sorted(few - set(VEIL))
+        try:
+            for npc, count in con.execute("SELECT npc, maxcount FROM classic_vendor WHERE item=? ORDER BY npc", (int(item),)):
+                if npc not in who:
+                    who.append(npc)
+                if count and not (npc in saw and A.VENDOR_STOCK[npc]["items"][int(item)] is None):
+                    few.add(npc)
+        except Exception:  # noqa: BLE001  (an older database: no table)
+            pass
         who = saw + [n for n in who if n not in saw and not (n in A.VENDOR_STOCK and A.VENDOR_STOCK[n]["all"])]
-        for npc in who:
+        if not npcs:   # (no quest data here to say where they stand)
+            return [], (any(n not in few for n in who) if who else None)
+        always = None if not who else False
+        home = CITIES.get(faction) or CITIES["H"] | CITIES["A"]
+        # (the ones that always have it first, and of those the ones in a city of yours)
+        for npc in sorted(who, key=lambda n: (n in few, (npcs.get(int(n)) or {}).get("map") not in home)):
             loc = npcs.get(int(npc))
             if loc and (faction not in ("A", "H") or loc["side"] in (faction, "B")):
-                out.append({"map": loc["map"], "x": round(loc["x"], 1), "y": round(loc["y"], 1), "lvl": ZONE_MIN_LEVEL.get(loc["map"])})
-        return out[:3]
+                if npc in few and always:
+                    break   # (nobody's sent to one who may be out of it)
+                always = npc not in few
+                out.append({"map": loc["map"], "x": round(loc["x"], 1), "y": round(loc["y"], 1), "lvl": ZONE_MIN_LEVEL.get(loc["map"]),
+                            **({"who": loc["name"]} if loc.get("name") else {})})
+        return out[:5], always   # (the game picks the quickest to get to)
     return places
 
 
@@ -725,6 +746,33 @@ def price_lohi(con, days: int = TREND_DAYS, min_hours: int = HISTORY_MIN_HOURS) 
                 if h.get("lo7") and h.get("hi7") and (h.get("hrs7") or 0) >= min_hours}
     ok = (rows["t1"] - rows["t0"] >= min_hours * 3600) & (rows["n"] >= 6)
     return {int(r.item_id): (int(r.lo), int(r.hi)) for r in rows[ok].itertuples(index=False)}
+
+
+def usual_prices(con) -> dict:
+    """{item: its usual price}: the median of the last TREND_DAYS of your house's hourly snapshots, for items spanning
+    HISTORY_MIN_HOURS. A house with no snapshots of yours: the middle of its price now and 2, 3 and 7 days ago, from the
+    price feed (within 25% of the hourly median for 91% of items, today's price for 75%: 2026-12-29). Never the feed's
+    "base": from the day raids opened that's the price of the week before"""
+    def build():
+        rows, newest = _trend_rows(con, TREND_DAYS)
+        if newest is None or rows.empty:
+            return None
+        rows = rows[rows["t"] >= newest - TREND_DAYS * 86400]
+        g = rows.groupby("item_id")
+        ok = (g["t"].max() - g["t"].min() >= HISTORY_MIN_HOURS * 3600) & (g.size() >= 6)
+        return {int(i): float(v) for i, v in g["market_unit"].median()[ok].items()}
+    out = A.cached("usual_prices", con, (A.HOUSE_ID, TREND_DAYS, HISTORY_MIN_HOURS, _trend_rows), build)
+    if out is not None:
+        return dict(out)
+    from statistics import median
+    out = {}
+    for i, h in A.FEED_HIST.items():
+        now = (A.FEED.get(i) or A.FEED.get(str(i)) or [None])[0]
+        if not now or h.get("chg7") is None or (h.get("hrs7") or 0) < HISTORY_MIN_HOURS:
+            continue
+        ago = [h.get("chg" + w) for w in FEED_WINDOWS.values()]
+        out[int(i)] = float(median([now] + [now / (1 + c) for c in ago if c is not None and c > -1]))
+    return out
 
 
 def gather_zones(con, char: str, addons: str | None) -> dict:

@@ -332,3 +332,41 @@ def test_the_owners_runs_are_nearer_the_models_xp_an_hour_inside():
     for level, area, real in ((16, 2437, 5200 / 0.47), (22, 718, 17900 / 2.08)):
         secs, xp, _ = RT.dungeon_run(level, area, 1.0, "WARRIOR")
         assert real / 2 < xp / secs * 3600 < real
+
+
+def test_a_caves_way_in_is_fought_once_and_less_of_it_as_you_outlevel_it(monkeypatch):
+    """the mobs beside a cave's way in that no quest asks for take time and pay XP: all of them at their level, some
+    walked past well over it, none again for the next quest inside while they're down (2026-12-27)"""
+    monkeypatch.setattr(RT._CD, "WAY_IN", {1: (5, 10, 30.0, 1.0, 0.0, 200), 2: (5, 10, 30.0, 1.0, 0.0, 200),
+                                           3: (6, 10, 30.0, 4.0, 0.0, 200)})
+    sec, xp, kills, visit = RT.way_in(1, 30, None, 0.0, lambda mob: 20.0)
+    assert (kills, sec) == (10, 200.0) and xp > 0
+    assert RT.way_in(2, 30, visit, 250.0, lambda mob: 20.0)[2] == 0          # the same cave, just cleared
+    assert RT.way_in(2, 30, visit, 1000.0, lambda mob: 20.0)[2] == 10        # they're back
+    assert RT.way_in(3, 30, visit, 250.0, lambda mob: 20.0)[2] == 10         # another cave
+    assert RT.way_in(3, 30, None, 0.0, lambda mob: 20.0)[0] > sec            # packed together: deaths cost time too
+    assert 0 < RT.way_in(1, 41, None, 0.0, lambda mob: 20.0)[2] < 10         # 11 levels over them
+    assert RT.way_in(99, 30, visit, 0.0, lambda mob: 20.0) == (0.0, 0.0, 0.0, visit)   # not in a cave
+
+
+def test_the_kurzen_crates_cave_costs_minutes():
+    """the owner's own: ten mobs beside the way to the supply crates"""
+    sec, _, kills, _ = RT.way_in(97047, 36, None, 0.0, lambda mob: 25.0)
+    assert kills >= 8 and sec >= 200
+
+
+def test_an_item_asked_for_by_the_hundred_comes_many_at_a_time():
+    """Desolace's two quests for 426 bones: two kills for one, some thirty big bones for the other, not 426 each
+    (2026-12-27: 19 hours of the play-through, 90 minutes in the guide's estimate)"""
+    from wowgold import guide as G
+    assert RT.takes(254842, 426) == 2 and RT.takes(254663, 426) == 29
+    assert RT.takes(1, 30) == 30 and RT.takes(1, 200) == 10 and RT.takes(1, None) is None
+    items = {254842: {"n": [253360]}, 254663: {"o": [581734]}, 1: {"n": [5]}}
+    x = {"obj": {"i": [254842]}, "counts": {254842: 426}, "lvl": 41, "xp": 2450}
+    assert RT.objective_kills(x, None, {}, items) == 4      # (an item: two kills a take, as any other)
+    assert G.quest_minutes(x, {}, {}, items, {}) < 10
+    y = {"obj": {"i": [254663]}, "counts": {254663: 426}, "lvl": 42, "xp": 3450}
+    assert RT.objective_gathers(y, None, {}, items) == 29 and RT.objective_kills(y, None, {}, items) == 0
+    assert G.quest_minutes(y, {}, {}, items, {}) < 40
+    z = {"obj": {"n": [5]}, "counts": {5: 100}, "lvl": 60, "xp": 100}
+    assert RT.objective_kills(z, None, {}, items) == 100    # (a hundred kills are a hundred kills)

@@ -223,6 +223,11 @@ def test_build_carries_the_quest_notes(tmp_path, monkeypatch):
     db = QD.build(con, addons, set(), None, factions=("H", "A"))
     assert db["notes"] == {834: "A note. Timed: 5 minutes."}
     assert "ns.qdb.notes = {[834]=" in QD.split_text(QD.render(db, 0))[1]
+    # (and how an item is used on a mob goes first: questnotes.USED_ON)
+    monkeypatch.setitem(__import__("wowgold.questnotes", fromlist=["x"]).USED_ON, 834, ("Burning Gem", "dying"))
+    db = QD.build(con, addons, set(), None, factions=("H", "A"))
+    assert db["notes"][834].startswith("Fight one down to about 100 health, use the Burning Gem")
+    assert db["notes"][834].endswith("channeling. A note. Timed: 5 minutes.")
 
 
 def test_reputation_quests_for_some_classes_or_races_are_marked():

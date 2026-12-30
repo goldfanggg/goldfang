@@ -723,8 +723,9 @@ def crafting_margins(con, addons: str, characters: dict | None = None) -> pd.Dat
     names = prices["name"].to_dict()
     sold_pd = prices["DBRegionSoldPerDay"].to_dict()
     rate = prices["DBRegionSaleRate"].to_dict()
-    from .opportunities import unit_deposits_lost
+    from .opportunities import unit_deposits_lost, usual_prices
     lost = unit_deposits_lost(con, addons, rate, vsell)
+    usual = usual_prices(con)
     learned, ranks = {}, {}
     for char, per in (characters or {}).items():
         for prof, info in per.items():
@@ -745,13 +746,17 @@ def crafting_margins(con, addons: str, characters: dict | None = None) -> pd.Dat
             else:
                 cost += p * qty
         sale = price.get(out_item)
-        revenue, deposits = None, 0.0
+        revenue, deposits, at_usual = None, 0.0, None
         if sale is not None and not math.isnan(sale):
             # (the deposits of the auctions that run out first come off, down to what a vendor pays; 2026-12-22, the
             # product review: a flip's profit had them off, a craft's not)
             ah = sale * (1 - AH_CUT)
             revenue = min(ah, net_sale(sale, vsell.get(out_item), lost(out_item))) * out_qty
             deposits = ah * out_qty - revenue
+            # (the same at the lower of today's price and its usual one: a craft sells days from now. 2026-12-29, the
+            # owner made a breastplate listed high that day: "so my gold making addon is losing me gold?")
+            low = min(sale, usual.get(out_item) or sale)
+            at_usual = min(low * (1 - AH_CUT), net_sale(low, vsell.get(out_item), lost(out_item))) * out_qty
         th = thresholds.get(spell)
         yellow = th[1] if isinstance(th, list) and len(th) > 1 else None
         orange = th[0] if isinstance(th, list) and th else None
@@ -765,9 +770,10 @@ def crafting_margins(con, addons: str, characters: dict | None = None) -> pd.Dat
         prof_ranks = ranks.get(r["profession"], {})
         can_learn = [c for c, rk in prof_ranks.items() if req is not None and rk >= req and c not in learned.get(spell, [])]
         profit = (revenue - cost) if revenue is not None and not missing else None
+        profit_usual = (at_usual - cost) if at_usual is not None and not missing else None
         rows.append({"spell": spell, "profession": r["profession"], "item_id": out_item, "name": names.get(out_item),
                      "output_qty": out_qty, "cost": cost if not missing else None, "missing_prices": len(missing),
-                     "revenue_net": revenue, "profit": profit, "deposits_lost": deposits,
+                     "revenue_net": revenue, "profit": profit, "profit_usual": profit_usual, "deposits_lost": deposits,
                      "margin": (profit / cost) if profit is not None and cost else None,
                      "region_sold_per_day": sold_pd.get(out_item), "region_sale_rate": rate.get(out_item),
                      "vendor_sell": vsell.get(out_item), "orange": orange, "yellow": yellow,

@@ -19,13 +19,28 @@ local function acceptsOf(g)
 	return out
 end
 
+-- (at its objectives too, when it was never asked: a quest an item starts has no accept, and one can be in your log
+-- already. 2026-12-28 in game, the owner sent into a cave for The Giant in the Den without a word: "3 elites spawned I
+-- had no chance". Not a dungeon's quests, which have their own question. note: what the quest needs that its objectives
+-- don't say, how its mob is called and what comes with it)
 function ns.GuideGroupAsk()
-	if not (ns.db and ns.db.settings.groupQuests ~= false and ns.GuideSteps) then return nil end
-	for _, st in ipairs(acceptsOf(ns.GuideSteps(1)[1])) do
-		local q = st.q
-		local Q = q and ns.Quest and ns.Quest(q)
+	if not (ns.db and ns.db.settings.groupQuests ~= false and ns.GuideSteps and ns.Quest) then return nil end
+	local g = ns.GuideSteps(1)[1]
+	local function ask(q)
+		local Q = q and ns.Quest(q)
 		if Q and Q.grp and not (ns.db.groupChoice and ns.db.groupChoice[q]) then
-			return { q = q, name = Q.name or ("quest " .. q), size = Q.grp, lvl = Q.lvl }
+			return { q = q, name = Q.name or ("quest " .. q), size = Q.grp, lvl = Q.lvl, note = ns.qdb and ns.qdb.notes and ns.qdb.notes[q],
+				inLog = ns.QuestInLog and ns.QuestInLog(q) and true or false }
+		end
+	end
+	for _, st in ipairs(acceptsOf(g)) do
+		local a = ask(st.q)
+		if a then return a end
+	end
+	if g and g.st and g.st.k == "c" and not g.st.dungeon then
+		for _, q in ipairs(g.quests or { g.st.q }) do
+			local a = not (ns.DungeonOfQuest and ns.DungeonOfQuest(q)) and ask(q)
+			if a then return a end
 		end
 	end
 	return nil

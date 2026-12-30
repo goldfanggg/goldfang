@@ -27,9 +27,19 @@ function ns.ServiceList(kind)
 	local out = {}
 	local side = ns.Side()
 	if type(kind) == "string" and kind:find("^Class") then side = nil end
-	for entry in ((ns.qdb and ns.qdb.svc and ns.qdb.svc[kind]) or ""):gmatch("[^#]+") do
+	-- (a recipe's own trainers, of its profession's: ns.RecipeKind, Trainers.lua)
+	local prof, set = (type(kind) == "string" and kind or ""):match("^Recipe:([^:]+):(%d+)$")
+	if prof then
+		local ids = ns.RecipeTrainerIds(set)
+		for _, thing in ipairs(ns.ServiceList(prof)) do if ids[thing.id] then out[#out + 1] = thing end end
+		cache[kind] = out
+		return out
+	end
+	local sells = type(kind) == "string" and kind:match("^supplies:(%a+)$")   -- (only who sells all of these: ns.SupplyKind)
+	for entry in ((ns.qdb and ns.qdb.svc and ns.qdb.svc[sells and "supplies" or kind]) or ""):gmatch("[^#]+") do
 		local id, f, name, raw = entry:match("^(%d+)@([^@]*)@([^@]*)@(.*)$")
 		if id and side and f ~= "" and not f:find(side, 1, true) then id = nil end
+		for c in (id and sells or ""):gmatch("%a") do if not f:find(c, 1, true) then id = nil end end
 		if id then
 			local spawns = {}
 			for zone, pts in raw:gmatch("(%d+):([^|]+)") do
@@ -86,6 +96,12 @@ for _, i in ipairs({ 2485, 2489, 2492, 4165, 5957, 5958 }) do PORTALS[i] = true 
 -- a zone's level, for how dangerous it is: a capital has none (its quests' levels made Ironforge "60": a dwarf of 10 kept
 -- from the class quest there as too dangerous, half an hour more to 60. 2026-12-23, the advice review's play-through)
 local CAPITAL = { [1637] = true, [1638] = true, [1497] = true, [1519] = true, [1537] = true, [1657] = true }
+-- (a place with an auction house and a bank of your side's: { area } or { map })
+function ns.IsCapital(t)
+	if t.area then return CAPITAL[t.area] == true end
+	for area in pairs(CAPITAL) do if t.map and ns.qdb and ns.qdb.maps and ns.qdb.maps[area] == t.map then return true end end
+	return false
+end
 function ns.ZoneLevel(area)
 	local zl = area and not CAPITAL[area] and ns.qdb and ns.qdb.zoneLevel
 	return zl and zl[area] or nil
@@ -313,6 +329,59 @@ function ns.NearestService(kind, straight)
 	end)
 	if c then return c.best, c.by end
 	return cands[1].t, cands[1].yards
+end
+
+-- the kind of vendor (ns.NearestService's) who sells these supplies, all of them if one does, else the first one's; nil when
+-- the capitals' vendors of none are known (Quests.lua's svc.sup: "a:2678,2692;b:2880", items with the same vendors)
+function ns.SupplyKind(items)
+	local sup = ns.qdb and ns.qdb.svc and ns.qdb.svc.sup
+	local all, one = "", nil
+	for _, x in ipairs(sup and items or {}) do
+		local c = sup:match("(%a):[%d,]*%f[%d]" .. x.item .. "%f[%D]")
+		if c then
+			one = one or "supplies:" .. c
+			if not all:find(c, 1, true) then all = all .. c end
+		end
+	end
+	if #all > 1 and #ns.ServiceList("supplies:" .. all) > 0 then return "supplies:" .. all end
+	return one
+end
+
+-- Where the box's tab has the arrow point (2026-12-26, the owner on the Gold tab, the arrow on a flight master for the
+-- leveling route: "can the arrow swap depending on tab?"): the first of its steps shown that has a place on this
+-- continent. A step's `go`: a service, "supplies" (who sells its items) or "train:<profession>". { area, x, y, who }, its
+-- name and the step; nil on the Leveling tab, and when no step has a place: the guide's step then
+-- (what's learned: "train:<profession>", a recipe's trainers "Recipe:..." (Trainers.lua) or the place itself, `at`, its
+-- vendor's. In another city or across the sea too, by the guide's ways to travel: the fourth is true, ns.TravelLeg, and
+-- the fifth the step's row. 2026-12-26, the owner in Thunder Bluff, the arrow on the auctioneer by them with an Expert's
+-- recipe to learn: "it should route me to org and the trainer")
+local GO_STEPS = { gold = 3, prof = 6 }   -- (as many as the box shows)
+local PLACES = { ah = "Auction house", bank = "Bank", mail = "Mailbox" }
+function ns.TabStep()
+	local tab = ns.db and ns.db.settings.boxTab
+	if not (tab == "gold" or tab == "prof") or not (ns.GuideOn and ns.GuideOn()) then return nil end
+	local steps = tab == "prof" and ns.profSteps or tab == "gold" and ns.summaryModel and ns.summaryModel.steps or nil
+	local n = 0
+	for _, st in ipairs(steps or {}) do
+		local m = tab == "gold" and st.meta or st
+		if m and m.title then n = n + 1 end
+		if n > GO_STEPS[tab] then return nil end
+		local kind, t, far = m and m.go, m and m.at, m and m.at ~= nil
+		if kind == "supplies" then
+			kind = ns.SupplyKind(m.groups and m.groups[1] and m.groups[1].items)
+		elseif kind and kind:find("^train:") then
+			local prof = kind:sub(7)
+			local rank = ns.RankDueAtTrainer and ns.RankDueAtTrainer(prof)
+			-- (one inside a dungeon has no place on a map: nobody else teaches it)
+			kind = not (ns.InsideTrainer and ns.InsideTrainer(prof, rank)) and (ns.RankTrainerKind and ns.RankTrainerKind(prof, rank) or prof) or nil
+			t, far = kind and (ns.NearestService(kind) or ns.FarService(kind)), true
+		elseif kind and kind:find("^Recipe:") then
+			t, far = ns.TrainerAt(kind), true
+		end
+		t = t or kind and not far and ns.NearestService(kind)
+		if t then return t, PLACES[kind] or t.who, ((m.title or ""):gsub("^%d+%. ", "")), far, m end
+	end
+	return nil
 end
 
 -- the arrow pointing somewhere other than the guide: { t, title, why, clear = "arrive" }; nil gives it back to the guide

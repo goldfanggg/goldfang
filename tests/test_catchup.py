@@ -33,9 +33,10 @@ QUESTS[LONG] = _q("Long Haul", 46, 10, obj={"n": [20]}, counts={20: 10}, mins=30
 for q in GRAY:
     QUESTS[q] = _q(f"Old Task {q}", 30, 10, obj={"n": [22]}, counts={22: 8})
 for q in OFF:
-    QUESTS[q] = _q(f"Off Route {q}", 44, 10, obj={"n": [21]}, counts={21: 8})
+    QUESTS[q] = _q(f"Off Route {q}", 44, 10, obj={"n": [23]}, counts={23: 8})   # (its own mob: one of a route quest's is
+    # done beside it, Beside.lua)
 QUESTS[OFF_DONE] = _q("Off Route Done", 44, 10, obj={"n": [21]}, counts={21: 8})
-NPCS = {**DB["npcs"], 22: {"name": "Barrens Mob", "min": 30, "max": 30, "zone": 17, "f": None, "spawns": {17: [(80.0, 80.0)]}}}
+NPCS = {**DB["npcs"], 23: {"name": "Far Mob", "min": 44, "max": 44, "zone": 400, "f": None, "spawns": {400: [(90.0, 90.0)]}}, 22: {"name": "Barrens Mob", "min": 30, "max": 30, "zone": 17, "f": None, "spawns": {17: [(80.0, 80.0)]}}}
 STEPS = "z400 a100 c100 t100 " + " ".join(f"a{q} c{q} t{q}" for q in ROUTE + DONE + NEARLY + [LONG] + GRAY)
 
 

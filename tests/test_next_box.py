@@ -283,7 +283,8 @@ def test_nothing_else_on_the_box_takes_a_right_click():
     import pathlib
     src = pathlib.Path(__file__).resolve().parent.parent / "addon" / "Goldfang"
     tracker = (src / "Tracker.lua").read_text(encoding="utf-8")
-    assert tracker.count("RightButton") == 2                                       # the blocks' RegisterForClicks and OnClick
+    # the blocks' RegisterForClicks and OnClick; and the Gold tab's items' (2026-12-26: right-click one to keep it)
+    assert tracker.count('"RightButton"') == 2 and tracker.count('"RightButtonUp"') == 2
     # (the Target button's own right-click makes its macro for your bars, 2026-11-28: its frame, not the box's)
     assert (src.parent / "Goldfang_Guide" / "Buttons.lua").read_text(encoding="utf-8").count("RightButton") == 1
 
@@ -358,11 +359,12 @@ def test_folded_the_title_bar_says_the_goal():
     ns.data["plan"]["advice"] = L.eval("{}")
     ns.data["plan"]["advice"][ns.PlayerName()] = L.eval("{ goal = { name = 'Mount at 40' } }")
     ns.RefreshTracker()
-    # (2026-12-14: the tabs, Leveling and Gold, say which; open, the goal's on the status hover)
-    assert plain(L.eval("GoldfangTracker.head:GetText()")) == "" and L.eval("GoldfangTracker.tabLevel:IsShown()")
+    # (the title says which tab it is; open, the goal's on the status hover)
+    assert plain(L.eval("GoldfangTracker.head:GetText()")) == "Leveling" and L.eval("GoldfangTracker.tabLevel:IsShown()")
     L.execute("GoldfangDB.settings.trackerCollapsed = true")
     ns.RefreshTracker()
-    assert plain(L.eval("GoldfangTracker.head:GetText()")) == "Mount at 40 · 12%"
+    assert plain(L.eval("GoldfangTracker.head:GetText()")) == "Leveling  Mount at 40 · 12%"
+    assert not L.eval("GoldfangTracker.rail:IsShown()")                          # (folded: the title bar alone)
     assert titles(L, ns) == [] and buttons(L) == {} and L.eval("GoldfangTracker.openTop:IsShown()")
 
 
@@ -431,7 +433,15 @@ def test_a_plan_leading_the_guide_stops_with_two_clicks_and_a_kept_zone_with_one
     ns.GuideFocus(400)
     row = next(x for x in rows(L, ns) if plain(x.title).startswith("Staying in"))
     assert plain(row.title) == "Staying in Thousand Needles · click to follow the route"
+    # (while you've kept a zone yourself, no other is offered)
+    L.eval("function(ns) ns.GuideLeaveOffer = function() return { area = 45, name = 'Arathi Highlands' } end end")(ns)
+    assert not any("first" in plain(x.title) for x in rows(L, ns))
+    ns.GuideFocus(None)
+    row = next(x for x in rows(L, ns) if plain(x.title).startswith("Do Arathi"))
+    assert plain(row.title) == "Do Arathi Highlands first · what's left here is above your level"
     click(L, row.frame)
+    assert ns.GuidePinned() == 45   # (the guide goes there, and says so on the same row)
+    click(L, next(x for x in rows(L, ns) if plain(x.title).startswith("Staying in ")).frame)
     assert ns.GuidePinned() is None
 
 
@@ -926,8 +936,8 @@ def test_the_gold_tab_shows_the_gold_box_and_a_fight_brings_back_leveling():
     assert gold != lvl                                                            # the gold box
     # (gold only: no quests, no drops, no questions. 2026-12-14, the owner: "quests shouldn't even show?")
     assert not any(t.startswith(("Quests", "Drop", "[")) for t in gold), gold
-    # (the goal at the top with its bar, not in the title by the tabs: 2026-12-14, under the gear)
-    assert plain(L.eval("GoldfangTracker.head:GetText()")) == "" and L.eval("GoldfangTracker.goalRow:IsShown()")
+    # (the goal at the top with its bar, not in the title: 2026-12-14, under the gear)
+    assert plain(L.eval("GoldfangTracker.head:GetText()")) == "Gold" and L.eval("GoldfangTracker.goalRow:IsShown()")
     L.execute("local ns = ...; ns.InCombat = function() return true end", ns)
     ns.RefreshTracker()
     assert not L.eval("GoldfangTracker.tabGold.line:IsShown()")                  # (in a fight: Leveling)
@@ -1010,6 +1020,7 @@ def test_the_arrow_says_a_cliff_is_in_the_way_when_the_way_round_is_much_longer(
     L, ns = boot_with_steps("z400 a100 c100 t100")
     L.execute("MOCK.t = 100; GetTime = function() return MOCK.t end")
     L.eval("""function(ns)
+      ns.MapYards = function() return { w = 4900, h = 3270 } end             -- (a real zone's size, not a city's)
       ns.PlayerWorld = function() return 1, 0, 1000 end
       ns.WorldPos = function(t) return 1, 0, 1122 end                        -- (122 yards off in a line)
       ns.WalkLineOpen = function() return false end

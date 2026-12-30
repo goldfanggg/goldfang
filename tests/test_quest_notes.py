@@ -78,3 +78,27 @@ def test_the_next_box_shows_the_steps_note_under_it():
     ns.RefreshTracker()
     rows = [dict(r) for r in L.execute(LAYOUT).values()]
     assert not any("Note: " in (r["title"] or "") for r in rows)
+
+
+def test_a_step_of_several_quests_shows_the_second_ones_note():
+    """2026-12-26, the owner on "Loot Sceptre of Light, Loot Infused Burning Gem 0/15": "no idea what I'm doing on this
+    quest". The gem's quest was the step's second"""
+    L, ns = _boot_with_note("z400 a700 c700 t700")
+    L.execute("""local ns = ...
+      MOCK.log = { { id = 700, title = 'Vile Familiars', complete = false, objs = {
+        { text = 'Vile Familiar Head: 0/6', finished = false } } } }
+      ns.GuideInvalidate()
+      local was = ns.GuideSteps
+      ns.GuideSteps = function(...) local l = was(...); if l[1] and l[1].st then
+        l[1].quests = { 699, 700 }; l[1].st = { k = 'c', q = 699, leg = l[1].st.leg } end; return l end""", ns)
+    ns.RefreshTracker()
+    rows = [dict(r) for r in L.execute(LAYOUT).values()]
+    assert any("Verog the Dervish only appears" in (r["title"] or "") for r in rows)
+
+
+def test_quests_whose_item_is_used_on_a_mob_say_how():
+    assert N.used_note(1435) == ("Fight one down to about 100 health, use the Burning Gem and stand still. "
+                                 "It has to die while the Burning Gem is channeling.")
+    assert N.used_note(3126) == "Kill one, then use the Treant Muisek Vessel on its body."
+    assert N.used_note(700) is None
+    assert all(N.used_note(q) for q in N.USED_ON)

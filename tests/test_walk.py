@@ -2,6 +2,7 @@
 straight line over the mountains: "this is dumb"; then "what ever we can do without user data we should"). Walk.lua over
 WalkData.lua (tools/terrain.py, from WoW Forever's own terrain)."""
 import math
+import re
 from pathlib import Path
 
 import pytest
@@ -377,7 +378,7 @@ def test_the_way_drawn_bends_where_its_walked_not_at_every_cell(a, b):
     and the maps draw (WalkPath's smooth) is the fewest points it bends at, every straight line between them over cells
     you can be in and sides you can cross, a wall's included (tools/terrain.py WALLS: Mulgore's rim), bends' corners cut
     where the cut is open too; the same length (the cells' walk) and the same ends"""
-    from tools import terrain as T
+    from tools import terrain as T, walk_ins
     L, ns = lua()
     cells, length = ns.WalkPath(1, *a, *b)
     way, same = ns.WalkPath(1, *a, *b, True)
@@ -388,12 +389,27 @@ def test_the_way_drawn_bends_where_its_walked_not_at_every_cell(a, b):
     # two of them where a line would go by a rock's disc, 5 without the discs)
     # (2026-12-24: the points round a rock or a building's walls aren't stair steps; Orgrimmar's buildings are discs now)
     rocks = T.read_discs()[1]
-    plain = [p for p in way if not any(math.dist(p, k[:2]) < (k[2] + T.DISC_CLEAR) * 1.16 + 3 for k in rocks)]
-    assert len(plain) * 2 < len(cells) and _corners(way) < _corners(cells)
     g = T.read_walkdata()[1]
     n, w, R, C, cell, _, links = g
+    # (2026-12-27: a place's own way in, tools/walk_ins.py, is the ground's line at 4 yards, not the cells': points along it, its
+    # corners cut, or a rock beside it gone round)
+    text = (T.ROOT / "addon" / "Goldfang" / "WalkData.lua").read_text(encoding="utf-8")
+    m = re.search(r'\[1\] = \{[^\r\n]*?, p = "([^"]*)"', text)
+    own = [e for _, line in walk_ins.decode_ways(m[1], n, w, C, cell).values() for e in zip(line, line[1:])]
+
+    def ins(pt):
+        for (x1, y1), (x2, y2) in own:
+            d = (x2 - x1) ** 2 + (y2 - y1) ** 2
+            t = min(1, max(0, ((pt[0] - x1) * (x2 - x1) + (pt[1] - y1) * (y2 - y1)) / d)) if d else 0
+            if math.dist(pt, (x1 + t * (x2 - x1), y1 + t * (y2 - y1))) < 10:
+                return True
+        return False
+    plain = [p for p in way if not any(math.dist(p, k[:2]) < (k[2] + T.DISC_CLEAR) * 1.16 + 3 for k in rocks) and not ins(p)]
+    assert len(plain) * 2 < len(cells) and _corners(plain) < _corners(cells)
     at = lambda pt: int((n - pt[0]) // cell) * C + int((w - pt[1]) // cell)
     for p, q in zip(way[1:-2], way[2:-1]):                                          # (the ends: your spot and the target's)
+        if ins(p) and ins(q):
+            continue
         if any(j == at(q) for j, _ in links.get(at(p), ())):
             continue   # (a link, a bridge or a lift: drawn straight from end to end, over what it spans; 2026-12-11, the
             # Southfury's south bridge on the way to Frang once the map closed the ridges' gaps)

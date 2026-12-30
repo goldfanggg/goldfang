@@ -1,6 +1,6 @@
 -- Details > Market and Flips: market moves, flips and vendor flips, raid prep.
 local _, core = ...
-core.LaterFile("MarketView", "BlizzardCredit BestWaysItems BestGoldForTimeItems CraftNoteKind CraftNoteItems RaidPrepItems P.flipsItems P.marketItems", [==[
+core.LaterFile("MarketView", "BlizzardCredit BestWaysItems BestGoldForTimeItems CraftNoteKind CraftNoteItems RaidPrepItems P.flipsItems P.marketItems CraftSellItems", [==[
 local _, ns = ...
 local P = ns.P
 local GREY, have, name, gatherLines, adviceFor, gain, stepClick, clickHint = P.GREY, P.have, P.name, P.gatherLines, P.adviceFor, P.gain, P.stepClick, P.clickHint
@@ -52,8 +52,10 @@ function ns.BestGoldForTimeItems(me)
 	return items
 end
 
-local function marketItems(me, money)
-	local items, a, p = {}, adviceFor(me), ns.BuildPlan(money, me, have)
+-- the crafts to sell, their shopping list and mail, and your other characters' (also Professions > Crafting without the
+-- companion: AddonOnlyPages.lua)
+function ns.CraftSellItems(me, money)
+	local items, p = {}, ns.BuildPlan(money, me, have)
 	items[#items + 1] = { header = "Crafts for " .. me }
 	local old = ns.PlanOld()
 	if #p.crafts == 0 then items[#items + 1] = { text = old and string.format("The companion's prices are %d days old, too old to " ..
@@ -97,6 +99,11 @@ local function marketItems(me, money)
 		end
 		for _, who in ipairs(order) do items[#items + 1] = { title = who, sub = table.concat(by[who], ", "), icon = "Interface\\Icons\\INV_Misc_GroupNeedMore" } end
 	end
+	return items
+end
+
+local function marketItems(me, money)
+	local items, a = ns.CraftSellItems(me, money), adviceFor(me)
 	ns.RaidPrepItems(items, a)
 	-- the flags (2026-12-10, docs/ui-review-plan.md step 3): what you hold that rose or dipped stays here; training is
 	-- each character's errand (Characters), and the crafting notes are on Crafting (ns.CraftNoteItems)
@@ -173,6 +180,8 @@ local function flipsItems(me)
 	local FLIP_COLS = { { label = "Item", w = 5 }, { label = "Qty", w = 1, right = true }, { label = "Buy under", w = 2, right = true },
 		{ label = "Resells", w = 2, right = true }, { label = "A day", w = 1, right = true }, { label = "Profit", w = 2, right = true } }
 	local function flipRow(x, dim, note)
+		local thin = ns.ThinPrice(x.item, false, x.spd)
+		if thin then note = note .. " " .. thin:sub(1, 1):upper() .. thin:sub(2) .. ", so it may sit or sell for less." end
 		return { item = x.item, dim = dim, cells = { name(x.item), tostring(x.qty or 0), ns.UI.PlainShort(x.max or 0),
 			ns.UI.PlainShort(x.sell or 0), tostring(x.spd or ""), gain(x.profit) },
 			sort = { name(x.item), x.qty or 0, x.max or 0, x.sell or 0, tonumber(x.spd) or 0, x.profit or 0 },

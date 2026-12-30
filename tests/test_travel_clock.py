@@ -229,3 +229,48 @@ def test_you_walk_at_40_until_you_can_ride():
     assert ns.TravelCanRide()                                  # (off the mount now: you still can)
     L.execute("MOCK.lvl = 30")
     assert not ns.TravelCanRide() and ns.TravelPace() == 7
+
+
+def test_ruling_a_boat_out_early_never_changes_the_way_picked(monkeypatch):
+    """2026-12-29, the speed check: ten docks' trips were worked out on every pass at 60, nearly all of them hopeless. One
+    whose ways to the dock and on can't be quick enough even in straight lines, or by a flight that takes no time, is left
+    out before that. In six made-up worlds (the zones thrown about on one continent), 400 trips each, the way picked and
+    why are the same as with every dock worked out, and boats are among them"""
+    import random
+    from pathlib import Path
+
+    def ways(early):
+        read = Path.read_text
+
+        def text(self, *a, **k):
+            s = read(self, *a, **k)
+            if not early and self.name == "Travel.lua":
+                assert s.count("least < most and") == 1
+                s = s.replace("least < most and", "true and")
+            return s
+        monkeypatch.setattr(Path, "read_text", text)
+        rnd, out = random.Random(7), []
+        for _ in range(6):   # (a world each: Goldfang keeps where docks and flight masters are)
+            L, ns = _travel_boot("z17 a151 t151", QUESTS, {"flight": [10, 11]})
+            at = ",".join(f"[{m}]={{{rnd.randint(0, 22000)},{rnd.randint(0, 22000)}}}" for m in (1441, 1413, 1411, 1434, 1420))
+            L.execute(f"""local at = {{{at}}}
+              C_Map.GetWorldPosFromMapPos = function(map, v)
+                local o = at[map] or {{ 0, 0 }}
+                return 1, {{ x = (1 - v.y) * 1000 + o[1], y = (1 - v.x) * 1000 + o[2] }} end""")
+            _know(L, 10, 11)
+            go = L.eval("""function(ns, area, x, y, px, py)
+                MOCK.px, MOCK.py = px, py
+                ns.GuideInvalidate()
+                local o = {}
+                for _, v in ipairs(ns.TravelSteps({ area = area, x = x, y = y }, 0, {})) do
+                  local p = v.special or v
+                  o[#o + 1] = tostring(p.title) .. '|' .. tostring(p.why)
+                end
+                return table.concat(o, ';') end""")
+            for _ in range(400):
+                out.append(go(ns, rnd.choice([17, 14, 33, 85]), rnd.randint(5, 95), rnd.randint(5, 95), rnd.random(), rnd.random()))
+        monkeypatch.setattr(Path, "read_text", read)
+        return out
+    early, all_ = ways(True), ways(False)
+    assert early == all_
+    assert sum("Take the" in w for w in early) >= 5 and sum("Fly to" in w for w in early) >= 5, early

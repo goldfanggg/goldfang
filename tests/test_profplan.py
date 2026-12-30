@@ -398,7 +398,7 @@ def test_a_recipe_no_trainer_teaches_is_bought_from_a_vendor(monkeypatch):
     pl = P.plan(None, None, _chars(140, 225), "Tarn Ember", "Blacksmithing", level=40, target=180)
     assert pl["to"] == 180 and not pl["stop"]
     bought = [t for t in pl["training"] if t.get("buy")]
-    assert bought == [{"recipe": "Gauntlets", "fee": 200, "buy": {"item": PLANS, "where": "vendor", "name": "Plans: Gauntlets"}}]
+    assert bought == [{"recipe": "Gauntlets", "fee": 200, "buy": {"item": PLANS, "where": "vendor", "open": True, "name": "Plans: Gauntlets"}}]
     step = next(s for m in pl["milestones"] for s in m["steps"] if s["item"] == GAUNTLETS)
     assert step["learn"] == 200 and step["buy"]["where"] == "vendor"
     # the Helm is still the trainer's (its fee, not its plans' price)
@@ -408,14 +408,37 @@ def test_a_recipe_no_trainer_teaches_is_bought_from_a_vendor(monkeypatch):
 def test_a_vendor_recipe_for_the_other_faction_isnt_bought(monkeypatch):
     _scroll_setup(monkeypatch, side="A")
     T = A._skillup(None)[0]
-    # Horde: the vendor's plans aren't yours; the AH has them (3 sold a day): bought there at 9s
+    # Horde: the vendor's plans aren't yours. The AH has them (3 sold a day) at 9s, a drop: not counted on since
+    # 2026-12-26 ("I don think the guide should route to rare plans"): the climb stops there, and names them
     pl = P.plan(None, None, _chars(140, 225), "Tarn Ember", "Blacksmithing", level=40, target=180, faction="H")
-    b = next(t for t in pl["training"] if t.get("buy"))
-    assert b["buy"]["where"] == "ah" and b["fee"] == 900
+    assert not [t for t in pl["training"] if t.get("buy")] and pl["to"] == 160
+    assert pl["stop"] == "no recipe you can be sure to get gives skill-ups at 160"
+    c = pl["carry"]
+    assert (c["where"], c["name"], c["makes"], c["fee"], c["to"]) == ("ah", "Plans: Gauntlets", "Gauntlets", 900, 180)
     # nothing on the AH either: the climb stops as it did
     T["RecipeScrolls"] = {103: [99, 140]}
     pl = P.plan(None, None, _chars(140, 225), "Tarn Ember", "Blacksmithing", level=40, target=180, faction="H")
-    assert pl["to"] < 180 and "no recipe" in pl["stop"]
+    assert pl["to"] < 180 and "no recipe" in pl["stop"] and "carry" not in pl
+
+
+def test_a_drop_the_ah_has_plenty_of_is_counted_on(monkeypatch):
+    """2026-12-27: with no drops at all Leatherworking from 1 went from 17g to 542g. Ten on your auction house isn't rare"""
+    PLANS = _scroll_setup(monkeypatch, side="A")
+    prices = A.current_prices(None)
+    prices["listed_qty"] = float("nan")
+
+    def climb(n, **k):
+        prices.loc[prices["item_id"] == PLANS, "listed_qty"] = n
+        pl = P.plan(None, None, _chars(140, 225), "Tarn Ember", "Blacksmithing", level=40, target=180, **k)
+        return pl["to"], [t["buy"] for t in pl["training"] if t.get("buy")]
+    ah = {"item": PLANS, "where": "ah", "open": True, "name": "Plans: Gauntlets"}
+    assert climb(9, faction="H") == (160, []) and climb(float("nan"), faction="H") == (160, [])
+    assert climb(10, faction="H") == (180, [ah])
+    # one your vendors have a few at a time of: the AH's, once it has plenty
+    A._skillup(None)[0].pop("VendorPatternSides")
+    import wowgold.opportunities as O
+    monkeypatch.setattr(O, "recipe_vendors", lambda *a: lambda it: ([], False))
+    assert climb(9) == (160, []) and climb(10) == (180, [ah])
 
 
 def test_a_recipe_on_the_ah_costs_its_cheapest_listing(monkeypatch):
@@ -427,7 +450,7 @@ def test_a_recipe_on_the_ah_costs_its_cheapest_listing(monkeypatch):
 
     def fee():
         pl = P.plan(None, None, _chars(140, 225), "Tarn Ember", "Blacksmithing", level=40, target=180, faction="H")
-        return next(t["fee"] for t in pl["training"] if t.get("buy"))
+        return pl["carry"]["fee"]
     assert fee() == 1200
     prices["api_min"] = float("nan")
     prices.loc[prices["item_id"] == PLANS, "api_min"] = 1150.0
@@ -541,3 +564,123 @@ def test_what_recipes_soon_use_is_told_to_the_game(monkeypatch):
     assert pl["later"] == {BAR: 100, 79: 150}
     monkeypatch.setattr(A, "vendor_prices", lambda addons: ({79: 40}, {}))   # (a vendor sells it: no need to keep any)
     assert P.plan(None, None, _chars(100, 150), "Tarn Ember", "Blacksmithing", level=28, target=150)["later"] == {BAR: 100}
+
+
+def _limited(monkeypatch, some=True):
+    """the plans' vendors: Vharr, who has one at a time, and with `some` False one who always has them"""
+    from wowgold import opportunities as O
+    at = [{"map": 1434, "x": 32.4, "y": 27.9, "lvl": 30, "who": "Vharr"}]
+    monkeypatch.setattr(O, "recipe_vendors", lambda con, addons, faction: lambda item: (at, not some))
+
+
+def _steps(pl):
+    return [s for m in pl["milestones"] for s in m["steps"]]
+
+
+def test_the_climb_never_counts_on_a_recipe_vendors_have_a_few_of(monkeypatch):
+    """2026-12-26, the owner, sent for Plans: Massive Iron Axe, one at a time at both its vendors: "I don think the guide
+    should route to rare plans"."""
+    PLANS = _scroll_setup(monkeypatch)
+    _limited(monkeypatch)
+
+    def plan(stock=None, spells=(101,)):
+        chars = _chars(140, 225)
+        chars["Tarn Ember"]["Blacksmithing"]["spells"] = list(spells)
+        return P.plan(None, None, chars, "Tarn Ember", "Blacksmithing", level=40, target=180, faction="H", stock=stock)
+    pl = plan()
+    assert pl["to"] == 160 and all(s["item"] != GAUNTLETS for s in _steps(pl))
+    c = pl["carry"]
+    assert (c["where"], c["item"], c["name"], c["fee"], c["to"]) == ("vendor", PLANS, "Plans: Gauntlets", 200, 180)
+    assert c["places"][0]["who"] == "Vharr"
+    # you hold the plans, or know the recipe: used, as before
+    held = plan(stock={PLANS: 1})
+    assert held["to"] == 180 and any(s["item"] == GAUNTLETS for s in _steps(held)) and "carry" not in held
+    assert plan(spells=(101, 103))["to"] == 180
+    # a vendor who always has them: counted on
+    _limited(monkeypatch, some=False)
+    pl = plan()
+    assert pl["to"] == 180 and next(s for s in _steps(pl) if s["item"] == GAUNTLETS)["buy"]["open"] is True
+
+
+def test_a_recipe_taught_only_inside_a_dungeon_isnt_counted_on(monkeypatch):
+    """2026-12-26, the owner at Cooking 179, "Make Goldthorn Tea until 200", which only Henry Stern teaches, inside
+    Razorfen Downs, for no fee: "I don't know the skill"."""
+    _scroll_setup(monkeypatch)
+    T = A._skillup(None)[0]
+    T["RecipeScrolls"] = {}
+    T["TrainerFees"][103] = [0, 140]
+
+    def plan(spells=(101,), faction="H"):
+        chars = _chars(140, 225)
+        chars["Tarn Ember"]["Blacksmithing"]["spells"] = list(spells)
+        return P.plan(None, None, chars, "Tarn Ember", "Blacksmithing", level=40, target=180, faction=faction)
+    T["TrainerSets"], T["RecipeTrainerSets"] = {1: [8696], 2: [8696, 77], 3: [2818]}, {103: 1}
+    pl = plan()
+    assert pl["to"] == 160 and all(s["item"] != GAUNTLETS for s in _steps(pl))
+    assert (pl["carry"]["where"], pl["carry"]["who"], pl["carry"]["makes"]) == ("inside", "Henry Stern", "Gauntlets")
+    assert plan(spells=(101, 103))["to"] == 180                              # (known: used)
+    # no fee, and nobody known to teach it
+    T["RecipeTrainerSets"] = {}
+    assert plan()["to"] == 160
+    # another trainer has it too: free, but still something to learn, so the step says from whom
+    T["RecipeTrainerSets"] = {103: 2}
+    s = next(s for s in _steps(plan()) if s["item"] == GAUNTLETS)
+    assert s["learn"] > 0 and not s.get("buy")
+    # the other side's only trainer
+    T["RecipeTrainerSets"], T["TrainerFees"][103] = {103: 3}, [500, 140]
+    assert plan(faction="H")["to"] == 180 and plan(faction="A")["to"] == 160
+
+
+def test_of_two_recipes_that_cost_about_the_same_the_one_in_your_city_goes_first(monkeypatch):
+    from wowgold import opportunities as O
+    PLANS = _scroll_setup(monkeypatch)
+    T, R = A._skillup(None)
+    R[104] = {"skill_line": BS, "reagents": [(BAR, 6)], "output": (GAUNTLETS, 1)}
+    T["Thresholds"][104] = list(T["Thresholds"][103])
+    T["RecipeScrolls"] = {103: [PLANS, 140], 104: [42, 140]}
+    buy = {PLANS: 200, 42: 230}                                              # (the one across the world a little cheaper)
+    monkeypatch.setattr(A, "vendor_prices", lambda addons: (buy, {SWORD: 50, HELM: 80, GAUNTLETS: 100}))
+    at = {PLANS: 1434, 42: 1454}
+    monkeypatch.setattr(O, "recipe_vendors", lambda con, addons, faction: lambda item: ([{"map": at[item], "x": 1, "y": 1}], True))
+
+    def pick():
+        pl = P.plan(None, None, _chars(158, 225), "Tarn Ember", "Blacksmithing", level=40, target=180, faction="H")
+        return next(s for s in _steps(pl) if s.get("buy"))["buy"]["item"]
+    assert pick() == 42
+    buy[42] = 20000                                                          # (not when it costs far more)
+    assert pick() == PLANS
+
+
+@pytest.mark.bundled
+def test_a_cook_at_179_gets_a_recipe_they_can_learn_with_its_vendor_named(monkeypatch, tmp_path):
+    """2026-12-26, the owner on "Make Goldthorn Tea until 200", which only Henry Stern teaches, inside Razorfen Downs: "I
+    don't know the skill". With the recipe data the companion ships"""
+    import sqlite3
+    from wowgold import gamedata as G
+    COOKING, TEA, TROUT, SHANKYS, KEENA = 185, 13028, 17062, 3333, 2821
+    top = tmp_path / "AddOns"
+    top.mkdir()
+    T, R = A._skillup(str(top))
+    ids = {i for r in R.values() if r.get("skill_line") == COOKING and r.get("output") for i in [r["output"][0], *(x[0] for x in r["reagents"])]}
+    others = {int(v[0]) for sp, v in T["RecipeScrolls"].items() if (R.get(int(sp)) or {}).get("skill_line") == COOKING} - {TROUT}
+    monkeypatch.setattr(A, "current_prices", lambda con: pd.DataFrame(
+        [{"item_id": i, "price": 100.0, "DBRegionSaleAvg": 100.0, "DBRegionSoldPerDay": 50.0, "name": f"Item {i}"} for i in sorted(ids)]))
+    monkeypatch.setattr(G, "npcs", lambda a: {SHANKYS: {"map": 1454, "x": 69.8, "y": 29.2, "side": "H", "name": "Shankys"},
+                                                KEENA: {"map": 1417, "x": 74.0, "y": 32.6, "side": "H", "name": "Keena"}})
+    con = sqlite3.connect(":memory:")
+    con.execute("CREATE TABLE classic_vendor (npc INTEGER, item INTEGER, maxcount INTEGER, incrtime INTEGER)")
+    con.executemany("INSERT INTO classic_vendor VALUES (?, ?, 0, 0)", [(SHANKYS, TROUT)] + [(KEENA, i) for i in others])
+    con.execute("CREATE TABLE items (item_id INTEGER, name TEXT, purchase_price INTEGER, sell_price INTEGER, status INTEGER)")
+    con.commit()
+
+    def plan(spells):
+        chars = {"Tarn Ember": {"Cooking": {"rank": 179, "max": 225, "spells": spells}}}
+        return P.plan(con, str(top), chars, "Tarn Ember", "Cooking", level=34, target=225, faction="H")
+    tea = R[TEA]["output"][0]
+    pl = plan([2538])
+    assert pl["to"] == 225 and all(s["item"] != tea for s in _steps(pl))
+    # (every recipe to learn has its vendor; the trout's, by Orgrimmar's fishing trainer, before Hammerfall's)
+    learn = {s["buy"]["item"]: s["buy"] for s in _steps(pl) if s.get("buy")}
+    assert learn[TROUT]["places"][0]["who"] == "Shankys" and all(b["open"] and b["places"][0]["who"] for b in learn.values())
+    assert next(iter(learn)) == TROUT
+    assert any(s["item"] == tea for s in _steps(plan([2538, TEA])))           # (known: used)

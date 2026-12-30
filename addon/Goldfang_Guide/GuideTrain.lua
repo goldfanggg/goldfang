@@ -480,7 +480,10 @@ function ns.TrainDue()
 			or far and string.format("%s · %s %.1f, %.1f%s", far.who or "", ns.ZoneName(far.area) or "", far.x, far.y, sea and ", across the sea" or "")
 			or "your capital",
 		why = string.format("%s, about %s%s (Skip: not now)", what, money, rest),
-		here = yards ~= nil and (yards <= TRAIN_HERE or back), behind = level - oldest >= TRAIN_BEHIND, yards = yards,
+		here = yards ~= nil and (yards <= TRAIN_HERE or back), yards = yards,
+		-- (worth a trip of its own: not while most of what's due waits for money, it's then the same way again for the
+		-- next spell, and the next. 2026-12-29, the route review: four trips out of Dustwallow in two hours, two for one spell)
+		behind = level - oldest >= TRAIN_BEHIND and n >= later,
 		near = yards ~= nil and yards <= TRAIN_LEAVE }
 end
 

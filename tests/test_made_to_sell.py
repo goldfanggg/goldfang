@@ -95,3 +95,20 @@ def test_some_eaten_leaves_the_rest_for_sale():
     L.execute(f"MOCK.counts[{FISH}] = 12")                    # (six more bought to eat)
     later(L, ns, 60)
     assert ns.ForSale(FISH) == 6
+
+
+def test_each_craft_says_what_it_should_make():
+    """2026-12-29: the profit beside each craft, and a skipped step that stays skipped when prices move"""
+    L, ns = start()
+    ns.SummaryText("Tarn Ember", 100000)
+    st = next(s for s in ns.summaryModel.steps.values() if s.meta.title == "Craft to sell")
+    x = st.meta.groups[1]["items"][1]
+    assert (x.item, x.qty, x.gain) == (FISH, 10, 26000)
+    assert "10 Longjaw Mud Snapper (+2g 60s" in st.meta.sub
+    assert st.meta.key == "Craft 10 Longjaw Mud Snapper"
+    L.execute("GoldfangDB.settings.boxTab = 'gold'; GoldfangDB.settings.goldList = false; local ns = ...; ns.InCombat = function() return false end", ns)
+    ns.RefreshTracker()
+    from tests.test_ah_panel import strip
+    from tests.test_step_icons import shown_bars
+    (name, count, item, qty, *_), = shown_bars(L, "Craft to sell")          # (in words, though the box is set to icons)
+    assert (item, qty) == (FISH, 10) and name and strip(count).startswith("x10  +2g")

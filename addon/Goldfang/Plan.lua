@@ -141,6 +141,31 @@ function ns.UnskipSteps()
 	if ns.RefreshPlan then ns.RefreshPlan() end
 end
 
+-- Items you've said to keep (a right-click on one in the box's Gold tab): never one to post, vendor or take out of the bank
+-- to sell; your crafts still use them, and they go to the bank. Each character's own, as its bags and bank are: a bank
+-- character may be the one that sells them. (2026-12-26, the owner: "what if I dont want to sell these mats, and I want
+-- to store them?") ns.db.keptItems[character][item] = when
+function ns.IsKept(item)
+	local k = ns.db and ns.db.keptItems
+	k = k and k[ns.CharKey()]
+	return k ~= nil and k[item] ~= nil
+end
+function ns.KeepItem(item, on)
+	if not (ns.db and item) then return end
+	local all, key = ns.db.keptItems or {}, ns.CharKey()
+	ns.db.keptItems = all
+	all[key] = all[key] or {}
+	all[key][item] = on and time() or nil
+	if not next(all[key]) then all[key] = nil end
+	if ns.BagsForAHReset then ns.BagsForAHReset() end
+	ns.PlanChanged()
+end
+-- your choice about the plan, shown at once: the pages and the box
+function ns.PlanChanged()
+	if ns.RefreshPlan then ns.RefreshPlan() end
+	if ns.PlanAgain then ns.PlanAgain() end
+end
+
 ns.MinMailValue = 2000   -- mats from alts worth under 20s in all aren't worth logging on to mail them
 
 -- the companion's prices are too old to buy and craft by: how many days old, or nil (2026-12-22, the product review: 40
@@ -163,7 +188,8 @@ function ns.PlanMats()
 			for _, m in ipairs(r.own.mats) do if not r.own.keep or ns.CheckedCost(m.item, 0, 1) then add(m) end end
 		end
 	end
-	for _, c in ipairs(ns.data and ns.data.plan and ns.data.plan.crafts or {}) do
+	local src = ns.CraftSource()   -- (the companion's, or worked out in the game: CraftPlan.lua)
+	for _, c in ipairs(src and src.crafts or {}) do
 		for _, r in ipairs(c.reagents or {}) do add(r) end
 	end
 	return out
@@ -196,6 +222,10 @@ end
 -- Coarse Stone bought for a rod were counted for the climb's 24, so the page asked for 4 more, five times over.
 -- GoldfangDB.round[character] = { at = when you last did some of it, crafts = { [spell] = true }, items = { [item] = {
 -- base = held before, want = asked for, got = come since, bags = in your bags, mat = goes into the crafts } } }
+-- Once you've bought for it, the round is what it was then till those crafts are made: plan = { [spell] = how many the page
+-- last said }, left = the same from the first buy on, less what you've made. 2026-12-26, the owner: "I just bought items
+-- from the AH and it's asking me to go back and buy items again": a dagger and a rod sold in the minute they bought the
+-- next ones' mats, and each sale made room for one more, so the page asked for its bars and pearls too. That's the next round.
 local ROUND_SECS = 30 * 60
 -- (not in the first seconds after a login or /reload: the bags aren't read yet, and all in them would be "come since")
 local BAGS_IN, upSince = 10, nil
@@ -214,15 +244,30 @@ function ns.RoundGoing()
 		x.base = math.min(x.base, n)
 		local got = math.min(x.want, n - x.base)
 		if got > x.got or (x.fetch and bags > x.bags) then r.at = time() end
+		if got > x.got and x.how == "buy" then r.left = r.left or r.plan end
 		x.got, x.bags = got, bags
 	end
+	if r.left then
+		local on = false
+		for spell, n in pairs(r.left) do on = on or n > 0 and r.crafts[spell] == "buy" end
+		if not on then   -- (made: what's bought next is a new round's)
+			r.left, r.plan = nil, nil
+			for item, x in pairs(r.items) do if x.how == "buy" then r.items[item] = nil end end
+		end
+	end
 	return r.at and time() - r.at < ROUND_SECS and r or nil
+end
+function ns.RoundMade(spell)   -- (one craft of it: Crafting.lua)
+	local r = ns.db and ns.db.round and ns.db.round[ns.CharKey()]
+	local n = r and r.left and r.left[spell]
+	if n then r.left[spell], r.at = math.max(0, n - 1), time() end
 end
 function ns.RoundShown(p)   -- (the page's crafts, and what it says to get for them)
 	if not (ns.db and bagsIn()) then return end
 	local r = ns.RoundGoing() or { items = {}, crafts = {} }
 	local was = r.crafts
 	r.crafts = {}
+	local plan = {}
 	local function note(item, qty, mat, fetch, how)
 		local x = r.items[item]
 		if not x then
@@ -233,10 +278,12 @@ function ns.RoundShown(p)   -- (the page's crafts, and what it says to get for t
 	end
 	for _, e in ipairs(p.crafts) do
 		if e.n > 0 and e.c.spell then
+			plan[e.c.spell] = e.n
 			r.crafts[e.c.spell] = (e.bought > 0 or was[e.c.spell] == "buy") and "buy" or true   -- (bought for, or of your own)
 			if e.c.item then note(e.c.item, e.n * (e.c.out or 1)) end
 		end
 	end
+	r.plan = plan
 	ns.db.round = ns.db.round or {}
 	if not next(r.crafts) then ns.db.round[ns.CharKey()] = nil return end
 	for _, x in ipairs(p.make) do note(x.item, x.qty, true, nil, "make") end
@@ -249,10 +296,10 @@ end
 function ns.BuildPlan(money, me, haveFn, noAlts, small)   -- (small: { [craft] = what buying for it would bring in }, not bought for)
 	haveFn = haveFn or have
 	if not small then hereKept = {} end
-	local d = ns.data
+	local src = ns.CraftSource()   -- (the companion's plan, or the crafts worked out in the game: CraftPlan.lua)
 	local plan = { budget = math.max(0, money - ns.Reserve()), crafts = {}, others = {}, buy = {}, mail = {}, make = {}, bank = {}, post = {},
 		look = {}, into = {}, spent = 0 }   -- (look: mats weighed both ways, for the price check; into: what a bought one makes)
-	if not d or not d.plan then return plan end
+	if not src then return plan end
 	-- (your own, here: what you bought that's still in the mail is yours, and the prices you checked at the auction house
 	-- go before the companion's. 2026-12-23, the owner: "why is gold planning things that I can't buy again")
 	local here = me == ns.PlayerName()
@@ -265,7 +312,7 @@ function ns.BuildPlan(money, me, haveFn, noAlts, small)   -- (small: { [craft] =
 		return x and x.mat and x.got or 0
 	end
 	local claimed, first = here and ns.CraftReserved and ns.CraftReserved(me) or {}, {}
-	local altHolders = (d.plan.alts or {})
+	local altHolders = (src.alts or {})
 	local function ownLeft(item)
 		if own[item] == nil then
 			start[item] = haveFn(item)
@@ -333,7 +380,7 @@ function ns.BuildPlan(money, me, haveFn, noAlts, small)   -- (small: { [craft] =
 	-- (not to sell what a climb of yours uses: "Craft 10 Bronze Bar" and post them, with 98 to make for Blacksmithing in
 	-- the next step. 2026-12-23, the advice review)
 	local climb = here and ns.CraftKeep and ns.CraftKeep(me) or {}
-	for _, c in ipairs(d.plan.crafts or {}) do
+	for _, c in ipairs(src.crafts or {}) do
 		local kept = c.item and climb[c.item] and ns.BoughtKept(c.item)   -- (not what's only kept since you bought it)
 		if c.item and (climb[c.item] or 0) - (kept and kept.qty or 0) > 0 and knows(c, me) then   -- (none: the climb's page makes them)
 		elseif knows(c, me) then
@@ -517,6 +564,12 @@ function ns.BuildPlan(money, me, haveFn, noAlts, small)   -- (small: { [craft] =
 		elseif e.seen and e.profit <= 0 then
 			e.target, e.skip = 0, "it sells for too little at the prices you checked"
 		end
+		-- (a round you've bought for: no more of it, and nothing new, till it's made)
+		local left = going and going.left
+		if left and e.target > (left[e.c.spell] or 0) then
+			e.target = left[e.c.spell] or 0
+			if e.target == 0 then e.skip = "next, once you've made what you bought for" end
+		end
 	end
 	for _, mode in ipairs({ "own", "alt", "buy" }) do
 		for _, e in ipairs(mode == "buy" and byROI or mine) do
@@ -690,8 +743,7 @@ function ns.BuildPlan(money, me, haveFn, noAlts, small)   -- (small: { [craft] =
 	if #plan.mail > 0 and not noAlts then
 		local value = 0
 		for _, m in ipairs(plan.mail) do
-			local it = d.items and d.items[m.item]
-			value = value + m.qty * ((priceOf[m.item] and priceOf[m.item].price) or (it and it.p) or 0)
+			value = value + m.qty * ((priceOf[m.item] and priceOf[m.item].price) or ns.Price(m.item) or 0)
 		end
 		if value < (ns.MinMailValue or 0) then return ns.BuildPlan(money, me, haveFn, true) end   -- (its small crafts afresh)
 	end
@@ -791,7 +843,7 @@ local function keeps(plan)
 	return keptFor, keptMail
 end
 function ns.SpareOf(item, plan)
-	if ownAmmo(item) then return 0 end
+	if ownAmmo(item) or ns.IsKept(item) then return 0 end
 	local reserved, mailed = keeps(plan)
 	-- (what today's crafts take and what a climb keeps are both off it: of 28 Mageweave Cloth just bought, 7 for a craft and
 	-- 21 for Tailoring, 7 were to post again. 2026-12-24, the play review)
@@ -908,7 +960,7 @@ function ns.PostQueue(plan, cash)
 	for _, e in ipairs(plan.crafts or {}) do
 		local it = d and d.items and d.items[e.c.item]
 		local qty = e.n * (e.c.out or 1) - (e.used or 0)   -- (a craft can make many; less what the other crafts take)
-		if qty > 0 and it and it.p then
+		if qty > 0 and it and it.p and not ns.IsKept(e.c.item) then
 			cands[#cands + 1] = { item = e.c.item, qty = qty, value = qty * it.p, made = qty }   -- (made: still to be crafted)
 		end
 	end
@@ -1046,6 +1098,8 @@ local function reachable(w, level)
 	end
 	return not lvl or lvl <= (level or UnitLevel("player") or 1) + REACH
 end
+
+function ns.PlaceReachable(w) return reachable(w) end   -- (Trainers.lua)
 
 -- "Arathi Highlands 74.8, 34.6" for a vendor flip's vendor: the one in your zone, else the first you can reach.
 -- A vendor in a zone above your level says so: "Winterspring 61.2, 37.2 (level 55+ zone)".
@@ -1328,7 +1382,7 @@ function ns.ProfNextSteps(me, cash, coming)   -- (coming: what today's sales add
 	local share = me == ns.PlayerName() and ns.CraftShareNow and ns.CraftShareNow()
 	if share then cash = math.min(cash, math.floor(((GetMoney and GetMoney() or 0) + (coming or 0)) * share)) end   -- (as its page: ns.ProfNext)
 	local live = me == ns.PlayerName() and ns.LiveProfessions and ns.LiveProfessions() or {}
-	for prof, pl in pairs(ns.data and ns.data.plan and ns.data.plan.profPlans and ns.data.plan.profPlans[me] or {}) do
+	for prof, pl in pairs(ns.ProfPlans(me) or {}) do
 		-- (the first one above your skill now, not the data's first: 2026-12-22, the product review, "Level
 		-- Blacksmithing to 50" at 80)
 		local rank = (live[prof] and live[prof].rank) or pl.from or 0
@@ -1382,305 +1436,10 @@ function ns.ProfNextStep(me, cash)
 	if x then return x.prof, x.plan, x.m end
 end
 
-local function profPlanLines(me, add)
-	local pp = ns.data and ns.data.plan and ns.data.plan.profPlans and ns.data.plan.profPlans[me]
-	for prof, pl in pairs(pp or {}) do
-		add("\n" .. GOLD .. prof .. " plan|r " .. GREY .. string.format("(%d/%d now. Mats at what they sell for, your ore too; the " ..
-			"products sold as fast as the market takes them, the rest vendored)", pl.from or 0, pl.capNow or 0) .. "|r")
-		for _, m in ipairs(pl.milestones or {}) do
-			add(string.format("  %sto %d:|r %s~%s of mats as you go;|r %s%s|r %s(%s)|r", WHITE, m.skill, GREY, ns.Money(m.capital),
-				m.net <= 0 and GREEN or WHITE, m.net <= 0 and ("pays for itself, +" .. ns.Money(-m.net)) or ("~" .. ns.Money(m.net) .. " net cost"),
-				GREY, crafted(m.crafts)))
-		end
-		local ranks, learn, learnCost = {}, 0, 0
-		for _, t in ipairs(pl.training or {}) do
-			if t.cap then
-				ranks[#ranks + 1] = string.format("%s (to %d) %s at level %d", RANK_NAME[t.cap] or "rank", t.cap, ns.Money(t.fee), t.level or 0)
-			else
-				learn, learnCost = learn + 1, learnCost + (t.fee or 0)
-			end
-		end
-		if #ranks > 0 or learn > 0 then
-			add(string.format("  %sTrainer: %s%s|r", GREY, table.concat(ranks, " · "),
-				learn > 0 and string.format("%s%d recipes to learn on the way (%s, in the totals)", #ranks > 0 and "; " or "", learn,
-					ns.Money(learnCost)) or ""))
-		end
-		if pl.stop then add(string.format("  %sStops at %d: %s.|r", GREY, pl.to or 0, pl.stop)) end
-		local mats = {}
-		for i, m in ipairs(pl.mats or {}) do
-			if i > 5 then break end
-			mats[#mats + 1] = string.format("%s x%d", m.name or "?", m.qty or 0)
-		end
-		if #mats > 0 then
-			add(string.format("  %sMats for the whole climb: %s. Mats you gather yourself save buying them, but they're mats you won't sell.|r", GREY,
-				table.concat(mats, ", ")))
-		end
-		if pl.earn and #pl.earn > 0 then
-			add(string.format("  %sWhat it earns|r %s(a week, at most ten a day and a tenth of what the region buys):|r", WHITE, GREY))
-			for i, e in ipairs(pl.earn) do
-				if i > 6 then break end
-				add(string.format("    %s%s|r %s(%s)|r %s+%s|r each, ~%s a week: %s~%s/week|r", WHITE, e.name or "?", GREY,
-					e.skill and e.skill > 1 and ("skill " .. e.skill) or (e.source == "trainer" and "from the trainer" or "recipe from a drop, quest or vendor"),
-					GREEN, ns.Money(e.profit),
-					e.per_week >= 10 and string.format("%d", e.per_week) or e.per_week, GREEN, ns.MoneyShort(e.weekly)))
-			end
-		end
-	end
-end
 
-local function goalLines(me, add)
-	local a = adviceFor(me)
-	if not a or not a.goal then return end
-	local g = a.goal
-	add(string.format("%sGoal: %s|r  %s%s|r of %s (%d%%)", GOLD, g.name or "?", WHITE, ns.Money(g.total), ns.Money(g.target),
-		math.floor((g.pct or 0) * 100 + 0.5)))
-	add(string.format("%s  gold %s + sellable goods %s, %s|r", GREY, ns.Money(g.gold), ns.Money(g.liquid), ns.CharactersLabel(g.owner)))
-	if g.hours and g.hours > 0 then
-		add(string.format("%s  %s: level %d -> %d in ~%d h of play, not counting breaks (%s)|r", GREY, me, g.level or 0, g.goalLevel or 0,
-			math.floor(g.hours + 0.5), g.xpSource or "estimate"))
-		if g.needGph then
-			add(string.format("  To arrive with the gold: aim for %s~%s per hour played|r", WHITE, ns.Money(g.needGph)))
-		end
-	end
-	if g.training and g.training > 0 then
-		local cls = (g.cls or ""):sub(1, 1) .. (g.cls or ""):sub(2):lower()
-		add(string.format("%s  %s for the mount + %s %s spells to %d%s|r", GREY, ns.Money(g.mount or 0), ns.Money(g.training), cls,
-			g.goalLevel or 0, (g.trainingOptional or 0) > 0 and string.format(" (optional ones: ~%s more)", ns.Money(g.trainingOptional)) or ""))
-	end
-	-- the route behind the summary's one line: each leg's source, and every rate it chose from
-	if ns.RouteMeasured(g) and not (g.owner and g.owner ~= me) then
-		add(string.format("  %sRoute to %s by level %d|r %s(fewest hours from your data: ~%d h of play, not counting breaks)|r", WHITE, ns.Money(g.target),
-			g.goalLevel or 40, GREY, math.floor((g.route.hours or 0) + 0.5)))
-		local lastXP = 0   -- you reach the goal level at the end of the last leg that earns XP
-		for i, sgm in ipairs(g.route.segments) do if (sgm.xp or 0) > 0 then lastXP = i end end
-		for i, sgm in ipairs(g.route.segments) do
-			add(string.format("    %s%s%s ~%d h|r %s-> +%s%s (%s)|r", WHITE, i > 1 and "then " or "", sgm.label,
-				math.floor((sgm.hours or 0) + 0.5), GREY, ns.Money(sgm.gold or 0),
-				i == lastXP and string.format(", level %d", g.goalLevel or 40) or "", sgm.source or ""))
-		end
-		if g.rates and #g.rates > 0 then
-			local r = {}
-			for _, x in ipairs(g.rates) do
-				r[#r + 1] = string.format("%s %s/h%s", x.label, ns.Money(x.gph or 0), (x.source or ""):find("^measured") and "" or "*")
-			end
-			add(GREY .. "    Rates: " .. table.concat(r, " · ") .. "  (* estimate until you've done 30+ min of it)|r")
-			-- your dungeon runs, per instance
-			for _, x in ipairs(g.rates) do
-				for _, i in ipairs(x.instances or {}) do
-					add(string.format("%s    %s: %d run%s, %.1f h: ~%s/h, %d XP/h|r", GREY, i.zone, i.runs, i.runs == 1 and "" or "s",
-						i.hours, ns.Money(i.gph or 0), i.xph or 0))
-				end
-			end
-		end
-	end
-end
 
-local function optionLines(me, add)
-	local a = adviceFor(me)
-	if not a or not a.options or #a.options == 0 then return false end
-	for _, o in ipairs(a.options) do
-		local v = ns.OptionValue(o)
-		add(string.format("  %s %s%s|r%s", VERDICT[o.verdict] or "", WHITE, o.title, v ~= "" and (GREY .. "  (" .. v .. ")|r") or ""))
-		if o.why and o.why ~= "" then add(GREY .. "      " .. o.why .. "|r") end
-	end
-	return true
-end
 
-function ns.PlanText(me, money)
-	local d = ns.data
-	if not d or not d.plan then
-		return GREY .. "No companion data yet.\n\nGoldfang works on its own; the Goldfang companion on your PC adds your plan, then /reload.|r"
-	end
-	me = me or ns.PlayerName()
-	money = money or GetMoney()
-	local p, out = ns.BuildPlan(money, me, have), {}
-	local function add(s) out[#out + 1] = s end
-	local age = time() - (d.generated or 0)
-	add(string.format("%sData from %s%s", GREY, date("%a %H:%M", d.generated or 0),
-		age > 86400 and (RED .. " (over a day old: is the Goldfang companion running?)" .. GREY) or "") .. "|r")
-	if d.plan.raidDays and d.plan.raidDays >= 0 then
-		add(string.format("%sRaids unlock %s (Dec 9)|r", GREY, d.plan.raidDays == 0 and "today"
-			or d.plan.raidDays == 1 and "tomorrow" or string.format("in %d days", d.plan.raidDays)))
-	end
-	local delta, perHour
-	if ns.SessionStats then delta, perHour = ns.SessionStats() end   -- not `a and f()`: that keeps only one return value
-	local earned, coin, loot, eph
-	if ns.SessionEarned then earned, coin, loot, eph = ns.SessionEarned() end
-	if earned and earned > 0 then
-		add(string.format("This session: %s+%s|r earned (%s/h): coin %s + loot ~%s %s(valued when looted; gold change %s)|r", GREEN,
-			ns.Money(earned), ns.Money(eph), ns.Money(coin), ns.Money(loot), GREY, ns.Money(delta or 0)))
-	elseif delta then
-		add(string.format("This session: %s%s|r  (%s/h)", delta >= 0 and GREEN or RED, ns.Money(delta), ns.Money(perHour)))
-	end
-	add(string.format("Budget: %s%s|r of %s %s(keeping %s: %s)|r",
-		WHITE, ns.Money(p.budget), ns.Money(money), GREY, ns.Money(ns.Reserve()), ns.SettingPath("money", "Reserve")))
-	if p.budget == 0 and money > 0 then
-		add(GREY .. "  All your gold is inside the reserve, so only crafts from mats you have are planned.|r")
-	end
-
-	if adviceFor(me) then
-		add("")
-		goalLines(me, add)
-		add("\n" .. GOLD .. "Best ways to make gold now|r " .. GREY .. "(ranked for your goal)|r")
-		optionLines(me, add)
-	end
-
-	-- Do now: a short checklist
-	add("\n" .. GOLD .. "Do now|r")
-	local step = 0
-	local function stepLine(s) step = step + 1; add(string.format("  %s%d.|r %s", WHITE, step, s)) end
-	local toCraft = {}
-	for _, e in ipairs(p.crafts) do
-		if e.n > 0 then toCraft[#toCraft + 1] = string.format("%s x%d", e.c.name, e.n) end
-	end
-	if #p.buy > 0 then stepLine("Buy the shopping list below (Goldfang AH panel > Buy)") end
-	if #p.mail > 0 then stepLine("Mail the listed mats from your alts") end
-	if #p.post > 0 then stepLine("Collect your mail: " .. ns.CountWords(p.post)) end
-	if #p.bank > 0 then stepLine("Take from the bank: " .. ns.CountWords(p.bank)) end
-	if #p.make > 0 then stepLine((p.makeBought and "Make your mats: " or "Make from your own mats: ") .. ns.MakeWords(p)) end
-	if #toCraft > 0 then stepLine("Craft: " .. table.concat(toCraft, ", ")) end
-	local cash = math.max(0, money - (p.spent or 0))
-	local now, later, deposits = ns.PostQueue(p, cash)
-	if #now > 0 then
-		local s = {}
-		for _, x in ipairs(now) do
-			local fl = ns.Floor and ns.Floor(x.item)
-			s[#s + 1] = string.format("%s x%d (~%s, deposit ~%s%s)", name(x.item), x.qty, ns.Money(x.value), ns.Money(x.deposit),
-				fl and (", min " .. ns.Money(fl)) or "")
-		end
-		stepLine(string.format("Post from the Goldfang AH panel (deposits ~%s of your %s): %s", ns.Money(deposits),
-			ns.Money(cash), table.concat(s, ", ")))
-	end
-	if #later > 0 then
-		local s = {}
-		for _, x in ipairs(later) do s[#s + 1] = string.format("%s x%d (deposit ~%s)", name(x.item), x.qty, ns.Money(x.deposit)) end
-		stepLine("Post later, as sales bring in deposit money: " .. table.concat(s, ", "))
-	end
-	local dep = d.plan.deposit
-	if dep then
-		add(string.format("     %sDeposits: %d%% of vendor price per post, %s.|r", GREY, math.floor(dep.rate * 100 + 0.5), dep.source))
-	end
-	local a = adviceFor(me)
-	local mined = false
-	if a and a.options then
-		for _, o in ipairs(a.options) do
-			if o.verdict == "do" and o.key and o.key:find("^train") and o.steps and o.steps[1] then stepLine(o.steps[1]) end
-		end
-		for _, o in ipairs(a.options) do
-			if o.key == "mine" and o.steps and o.steps[1] then stepLine("Then: " .. o.steps[1]); mined = true end
-		end
-		for _, o in ipairs(a.options) do
-			if o.key == "level" then stepLine("Keep questing toward level " .. ((a.goal and a.goal.goalLevel) or 40) .. ": the mount needs it, and quest gold adds up") end
-		end
-	end
-	if not mined then stepLine("Then gather: see \"Best gold for your time\" below") end
-
-	profPlanLines(me, add)
-	add("\n" .. GOLD .. "Crafts for " .. me .. "|r")
-	if #p.crafts == 0 then add(GREY .. "  " .. me .. " knows no profitable crafts right now|r") end
-	local profit = 0
-	for _, e in ipairs(p.crafts) do
-		local c = e.c
-		if e.n > 0 then
-			profit = profit + e.n * (c.profit or 0)
-			local how
-			if e.bought == 0 and e.fromOwn == e.n then how = "from your mats"
-			elseif e.bought == 0 then how = e.fed and "from what you craft above" or "using alt mats"
-			else how = string.format("%d with bought mats", e.bought) end
-			add(string.format("  %s%s|r  %s+%s|r a craft, make %s%d|r  %s(%s)|r", WHITE, c.name, GREEN, ns.Money(c.profit), WHITE, e.n, GREY, how))
-		elseif e.skip then
-			add(string.format("  %s%s  +%s a craft, skip: %s|r", GREY, c.name, ns.Money(c.profit), e.skip))
-		else
-			add(string.format("  %s%s  +%s a craft, not in budget (mats ~%s)|r", GREY, c.name, ns.Money(c.profit), ns.Money(e.fullCost)))
-			add(GREY .. "      needs: " .. ns.MatSources(c, have, p.left) .. "|r")
-		end
-	end
-	if profit > 0 then
-		add(string.format("  %sExpected profit if all sell: %s%s|r", GREY, GREEN, ns.Money(profit)))
-	end
-
-	add("\n" .. GOLD .. "Shopping list|r " .. GREY .. string.format("(%s of %s budget)", ns.Money(p.spent), ns.Money(p.budget)) .. "|r")
-	if #p.buy == 0 then add(GREY .. "  nothing to buy|r") else add(GREY .. "  (Goldfang AH panel > Buy; vendor items at a trade supplies vendor)|r") end
-	for _, b in ipairs(p.buy) do
-		add(string.format("  %s%s|r x%d  %s~%s%s|r", WHITE, name(b.item), b.qty, GREY, ns.Money(b.qty * (b.price or 0)),
-			b.vendor and " (vendor)" or " (AH)"))
-	end
-	if #p.mail > 0 then
-		add("\n" .. GOLD .. "Mail to " .. me .. " from alts|r")
-		for _, m in ipairs(p.mail) do
-			add(string.format("  %s%s|r x%d  %sfrom %s|r", WHITE, name(m.item), m.qty, GREY, m.from))
-		end
-	end
-
-	local f = d.plan.flips
-	if f and f.list and #f.list > 0 then
-		add("\n" .. GOLD .. "AH flips|r " .. GREY .. string.format("(from the AH data %s; AH panel > Flip re-checks each price)",
-			ns.Ago(f.at)) .. "|r")
-		for i, x in ipairs(f.list) do
-			if i > 8 then break end
-			add(string.format("  %s%s|r x%d %sunder %s each (%s), resells ~%s:|r %s+%s|r %s(%s/day region)|r", WHITE, name(x.item), x.qty,
-				GREY, ns.Money(x.max), ns.Money(x.cost), ns.Money(x.sell), GREEN, ns.Money(x.profit), GREY, x.spd))
-		end
-	end
-	local fr = d.plan.flipResults
-	if fr and fr.bought and fr.bought > 0 then
-		add("\n" .. GOLD .. string.format("Did your flips pay?|r %s(last %d days: what you bought to resell, matched to its sales)|r", GREY,
-			fr.days or 14))
-		add(string.format("  Bought %d for %s; sold %d%s. %sProfit on what sold: %s%s%s|r", fr.bought, ns.Money(fr.cost or 0), fr.sold or 0,
-			(fr.expired or 0) > 0 and string.format(", %d auction%s expired (deposit lost)", fr.expired, fr.expired == 1 and "" or "s") or "",
-			WHITE, (fr.profit or 0) >= 0 and GREEN or RED, (fr.profit or 0) >= 0 and "+" or "", ns.Money(fr.profit or 0)))
-		if (fr.unsold or 0) > 0 then
-			add(string.format("  %sStill to sell: %d (cost %s)|r", GREY, fr.unsold, ns.Money(fr.unsold_cost or 0)))
-		end
-		local src = {}
-		for k, v in pairs(fr.by or {}) do
-			src[#src + 1] = string.format("%s %s%s|r (%d bought)", k, (v.profit or 0) >= 0 and GREEN .. "+" or RED, ns.Money(v.profit or 0), v.bought or 0)
-		end
-		table.sort(src)
-		if #src > 0 then add("  " .. GREY .. table.concat(src, " · ") .. "|r") end
-		for i, x in ipairs(fr.items or {}) do
-			if i > 3 then break end
-			if (x.profit or 0) < 0 then
-				add(string.format("  %sLost on %s: %s (bought %d, sold %d)|r", RED, name(x.item), ns.Money(-x.profit), x.bought, x.sold))
-			end
-		end
-	end
-	local vf = ns.VendorFlipList()
-	if vf and #vf > 0 then
-		add("\n" .. GOLD .. "Vendor flips|r " .. GREY .. "(limited stock: buy from the vendor, sell on the AH)|r")
-		for i, v in ipairs(vf) do
-			if i > 8 then break end
-			local where = ns.VendorFlipWhere(v)
-			add(string.format("  %s%s|r %s%s at the vendor, AH ~%s:|r %s+%s|r %s(%s/day region)|r", WHITE, name(v.item), GREY, ns.Money(v.buy),
-				ns.Money(v.sell), GREEN, ns.Money(v.profit), GREY, v.spd))
-			if where then add(GREY .. "      " .. where .. (#v.where > 1 and string.format(" (+%d more vendors)", #v.where - 1) or "") .. "|r") end
-		end
-	end
-
-	add("\n" .. GOLD .. "Best gold for your time|r " .. GREY .. "(sell these raw at today's prices)|r")
-	if not gatherLines(me, add) then add(GREY .. "  no gathering professions on " .. me .. "|r") end
-
-	if #p.others > 0 then
-		add("\n" .. GOLD .. "Other characters|r " .. GREY .. "(log in to plan these)|r")
-		local by = {}
-		for _, c in ipairs(p.others) do
-			local who = c.who or "?"
-			by[who] = by[who] or {}
-			if #by[who] < 3 then table.insert(by[who], string.format("%s +%s", c.name, ns.Money(c.profit))) end
-		end
-		for who, list in pairs(by) do
-			add(string.format("  %s%s:|r %s", WHITE, who, GREY .. table.concat(list, ", ") .. "|r"))
-		end
-	end
-
-	if #(d.plan.flags or {}) > 0 then
-		add("\n" .. GOLD .. "Flags|r")
-		for _, f in ipairs(d.plan.flags) do
-			add("  " .. f)
-		end
-	end
-	return table.concat(out, "\n")
-end
+P.planText = { WHITE, VERDICT, knows, have, GREY, GOLD, RED, GREEN, adviceFor, crafted, gatherLines, name, RANK_NAME }   -- (PlanText.lua's)
 
 
 P.GOLD = GOLD

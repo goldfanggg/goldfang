@@ -4,7 +4,7 @@
 ## Author: Vzi
 ## X-License: GPLv3
 ## X-Website: https://goldfang.gg
-## Version: 0.29.138
+## Version: 0.29.149
 ## X-Curse-Project-ID: 1863799
 ## X-Wago-ID: rNkg43Na
 ## Category-enUS: Auctions
@@ -28,6 +28,7 @@ PricesShipped.lua
 Status.lua
 Migrate.lua
 Core.lua
+Commands.lua
 Common.lua
 WalkData.lua
 # class farms, vendor price caps and class-quest riding (generated: wowgold/goldmethods.py)
@@ -44,16 +45,23 @@ Kills.lua
 Farm.lua
 CheckPrices.lua
 Plan.lua
+PlanText.lua
 Today.lua
+PlanSteps.lua
 Route.lua
+RoutePages.lua
 Crafting.lua
+ProfPage.lua
 MarketView.lua
 Characters.lua
 Review.lua
 FarmPage.lua
 Owned.lua
 Settings.lua
+SettingsPage.lua
 AddonOnly.lua
+AddonOnlyPages.lua
+QuestPage.lua
 Window.lua
 QuestDB.lua
 Bags.lua
@@ -61,6 +69,12 @@ Paths.lua
 Learn.lua
 Services.lua
 Professions.lua
+# who teaches each profession recipe (TrainerData.lua is generated: tools/trainer_lists.py)
+TrainerData.lua
+Trainers.lua
+# a profession's climb without the companion (CraftData.lua is generated: tools/craft_data.py)
+CraftData.lua
+CraftPlan.lua
 Rewards.lua
 Cooldowns.lua
 Holdings.lua
@@ -72,24 +86,32 @@ WritData.lua
 Writs.lua
 Pace.lua
 Details.lua
+DetailsWindow.lua
 MinimapButton.lua
 Tracker.lua
 Check.lua
 Report.lua
 Welcome.lua
 Gold.lua
+GoldPage.lua
 # the dungeon entry limit, and a rogue's pickpocketing
 Instances.lua
 Pickpocket.lua
 Fun.lua
+TrophyPage.lua
 HoardData.lua
 Hoard.lua
 Guild.lua
 AH.lua
+AHPanel.lua
 Scan.lua
 Vendor.lua
+VendorPanel.lua
 Mail.lua
+MailPanel.lua
 # the skill-up coach beside the profession window, and the guide box's "keep it as you go"
 ProfCoach.lua
+ProfPanel.lua
+ProfBox.lua
 # Replay.lua last: it marks where Goldfang's frames end (Speed.lua)
 Replay.lua

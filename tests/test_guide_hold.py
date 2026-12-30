@@ -33,10 +33,12 @@ QUESTS = {**DB["quests"], **{
     303: _q("Gills for the Apothecary", 7, 52, obj={"i": [70]}),
 }}
 ITEMS = {**DB["items"], 70: {"name": "Vile Fin Gill", "n": [60], "o": None}}
+NO_ESCORT = {**QUESTS, 300: _q("Seeking Refuge", 7, 50, finish=51)}   # (the same, no escort, its giver by the camp)
+BY_CAMP = {**NPCS, 50: {**NPCS[50], "spawns": {400: [(36.0, 46.4)]}}}
 STEPS = "z400 a300 t300 a301 c301 t301"
 
 
-def boot(level, steps=STEPS, quests=QUESTS, npcs=NPCS, camps=CAMP, escorts=True, release=99):
+def boot(level, steps=STEPS, quests=QUESTS, npcs=NPCS, camps=CAMP, escorts=True, release=5):
     """escorts: only escorts held (as shipped); False: every quest so placed. release: Guide.lua's HOLDS.release"""
     db = dict(DB, maps={400: 1441, 17: 1413}, steps={"H": steps}, quests=quests, npcs=npcs, items=ITEMS, camps={400: camps})
     L, ns = load_addon(DATA, setup=OPP_SETUP + SETUP)
@@ -134,13 +136,20 @@ def test_not_held_for_what_isnt_a_camp(camps, npc):
     assert first(ns).startswith("Accept Seeking Refuge")
 
 
-def test_shipped_only_escorts_are_held_and_last_in_the_zone_one_is_done_with_a_warning():
+def test_shipped_only_escorts_are_held_and_last_in_the_zone_one_still_waits():
     # (every quest so placed held: +5 to +26 h to 60 on the play-through; escorts alone, done last in their zone, -0.1 to
     # +1.0 h: Guide.lua's HOLDS)
     L, ns = boot(6, steps="z400 a300 t300 a303 c303 t303 a301 c301 t301")
     assert [h.st.q for h in ns.GuideHeld().values()] == [300]            # Gills (not an escort) isn't held
     L.execute("MOCK.done[301] = true; MOCK.done[303] = true")               # the rest of the zone done, still 6
     ns.GuideInvalidate()
+    # (an escort isn't let through as the last one here: too soon it fails, 2026-12-26 in game, the owner's caravan)
+    assert not any("Seeking Refuge" in s.title for s in ns.GuideSteps(3).values() if s.st and s.st.k == "a")
+    assert first(ns).startswith("Grind") and [h.st.q for h in ns.GuideHeld(True).values()] == [300]
+
+
+def test_last_in_the_zone_another_held_quest_is_done_with_a_warning():
+    L, ns = boot(6, steps="z400 a300 t300", quests=NO_ESCORT, npcs=BY_CAMP, escorts=False)
     s = ns.GuideSteps(3)[1]
     assert s.title.startswith("Accept Seeking Refuge")
     assert s.why == "last here, careful: the Vile Fin Muckdweller camp, level 9-10"
@@ -213,6 +222,18 @@ def test_the_planner_takes_a_held_quest_from_the_level_its_clear_from():
         JY.CAMP_HOLD = False
 
 
+def test_an_escort_whose_attackers_arent_known_waits_for_its_own_level():
+    """2026-12-26 in game, the owner, 33, on a level 38 escort: "first pack of mobs that spawns was level 40\""""
+    quests = {**QUESTS, 304: _q("Caravan", 12, 51, finish=52, escort=True)}
+    L, ns = boot(6, steps="z400 a301 a304 t304 c301 t301", quests=quests, camps="")
+    assert ns.GuideHeldAt(304, "a", 9) and ns.GuideHeldAt(304, "a", 9)[0] == 10
+    assert not ns.GuideHeldAt(304, "a", 10)
+    assert not ns.GuideHeldAt(301, "a", 6)                                      # (no escort: as before)
+    assert "Caravan" not in " ".join(s.title for s in ns.GuideSteps(5).values())
+    h = L.eval("function(ns) local l, c, at = ns.GuideHeldAt(304, 'a', 9); return ns.GuideHeldWords({ st = { q = 304 }, lift = l, camp = c, at = at }, true) end")(ns)
+    assert h == "Caravan at level 10 (a level 12 escort)"
+
+
 def test_two_deaths_to_a_quests_mobs_hold_it_till_two_levels_on():
     """2026-12-08 in game, the owner, dead twice to Burning Destroyers (26-27, not elite) at 25: "I've died twice to
     these, they're too strong for my level". Two deaths to one kind of mob near your level hold its quests, as a camp
@@ -254,14 +275,14 @@ def test_a_flight_taken_for_a_quest_released_in_its_zone_is_still_for_it_where_y
     # 2026-12-24, the play review: in Booty Bay with only a held quest left in Stranglethorn it was released, and the way
     # there a flight to Duskwood; landed, out of Stranglethorn, it was held again and the guide flew back for the route's
     # next zone: "Fly to Duskwood" and "Fly to Booty Bay" five times in a row, for 3 of 14 characters
-    quests = {**QUESTS, 304: _q("Far Off", 6, 52, zone=17)}
-    L, ns = boot(6, steps="z400 a300 t300 z17 a304 t304", quests=quests)
+    quests = {**NO_ESCORT, 304: _q("Far Off", 6, 52, zone=17)}
+    L, ns = boot(6, steps="z400 a300 t300 z17 a304 t304", quests=quests, npcs=BY_CAMP, escorts=False)
     assert first(ns).startswith("Accept Seeking Refuge")                 # (nothing else left here: released)
     land = "C_Map.GetBestMapForUnit = function() return 1411 end"
     L.execute(land)                                                      # (walked out of the zone: the route's next)
     ns.GuideInvalidate()
     assert first(ns) == "Accept Far Off"
-    L, ns = boot(6, steps="z400 a300 t300 z17 a304 t304", quests=quests)
+    L, ns = boot(6, steps="z400 a300 t300 z17 a304 t304", quests=quests, npcs=BY_CAMP, escorts=False)
     assert first(ns).startswith("Accept Seeking Refuge")
     L.execute(land)
     ns.ArrowBearing = L.eval("function(w) return w and 3000 end")        # (farther than STICK_NEAR)

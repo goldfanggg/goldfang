@@ -119,6 +119,40 @@ def test_your_plan_now_names_the_best_gold_an_hour_the_flips_and_the_hours_to_th
     assert '"Skin wolves"' in (tmp_path / "work" / "plan_now.json").read_text(encoding="utf-8")
 
 
+def test_your_plan_now_is_the_character_you_last_played(tmp_path):
+    """2026-12-26, the owner: "this shows my plan for my pve char and not my pvp char which I've been playing more recently":
+    the window, the tray and Your week took the Normal ruleset's plan whenever there was one"""
+    import sqlite3
+    from wowgold import addon as W
+    con = sqlite3.connect(":memory:")
+    con.execute("CREATE TABLE addon_characters (character, ruleset, realm)")
+    con.execute("CREATE TABLE addon_sessions (character, start, stop, field_seconds)")
+    con.executemany("INSERT INTO addon_characters VALUES (?, ?, '')",
+                    [("Tarn", "Normal"), ("Lira", "PvP"), ("Oro", "PvP"), ("Bank Ember", "Normal")])
+
+    def adv(owner, gph):
+        return {"goal": {"name": "Mount at 40", "owner": owner, "target": 1_000_000, "total": 0, "rate": 0},
+                "options": [{"title": f"Pays {gph}", "gph": gph, "verdict": "do"}]}
+    sets = {"Normal": {"plan": {"advice": {"Tarn": adv("Tarn", 5), "Bank Ember": adv("Tarn", 1)}}},
+            "PvP": {"plan": {"advice": {"Lira": adv("Lira", 7), "Oro": adv("Lira", 3)}}}}
+    assert W.playing_now(con, sets) == (sets["Normal"], None)                       # (no play recorded)
+    con.execute("INSERT INTO addon_sessions VALUES ('Lira', 50, 60, NULL)")
+    assert W.playing_now(con, sets) == (sets["PvP"], None)                          # (logged in, not out in the world)
+    con.execute("INSERT INTO addon_sessions VALUES ('Tarn', 100, 900, 700)")
+    assert W.playing_now(con, sets) == (sets["Normal"], "Tarn")
+    con.execute("INSERT INTO addon_sessions VALUES ('Lira', 1000, 1900, 700)")
+    con.execute("INSERT INTO addon_sessions VALUES ('Bank Ember', 2000, 2090, 5)")  # (a bank character's mail)
+    con.execute("INSERT INTO addon_sessions VALUES ('Gone', 2100, 2900, 700)")      # (forgotten in game: in no plan)
+    data, who = W.playing_now(con, sets)
+    assert who == "Lira" and data is sets["PvP"]
+    p = W.plan_now(data, (), who)
+    assert (p["char"], p["goal"], p["best"]["gph"]) == ("Lira", "Mount at 40", 7)
+    con.execute("INSERT INTO addon_sessions VALUES ('Oro', 3000, 3900, 700)")       # (another there: the goal is still Lira's)
+    data, who = W.playing_now(con, sets)
+    p = W.plan_now(data, (), who)
+    assert (p["char"], p["goal"], p["best"]["gph"]) == ("Oro", "Mount at 40 for Lira", 3)
+
+
 def test_an_error_nothing_caught_goes_in_the_crash_log_and_the_window_says_so(tmp_path):
     """2026-12-19, the owner approved a crash log: kept on this PC (work/crash.log), the newest CRASH_MAX bytes, and the
     window says so for CRASH_DAYS"""

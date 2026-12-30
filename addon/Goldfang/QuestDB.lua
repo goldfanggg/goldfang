@@ -4,7 +4,6 @@
 -- items are, where to hand it in and what it pays.
 local _, ns = ...
 
-local GREY, WHITE, GREEN, YELLOW, ORANGE, RED = "|cff8d8b85", "|cffffffff", "|cff5fbf5f", "|cffffd200", "|cffff8040", "|cffe06060"
 
 local function has(mask, n) return mask and math.floor(mask / 2 ^ (n - 1)) % 2 == 1 end
 local function db() return ns.qdb or { quests = {}, npcs = {}, objects = {}, items = {}, zones = {} } end
@@ -871,6 +870,25 @@ local function hasSkill(line, rank)
 	return false
 end
 
+-- a quest whose faction won't have you: its standing is over yours (Friendly, Honored), or it's one clan's and you've
+-- joined the other (2026-12-28: Desolace's two centaur clans, each quest for one costing five times as much with the
+-- other; the guide sent you to both). ns.qdb.stand, .feud: wowgold.standings. False when the game doesn't say
+local FRIENDLY = 3000
+local function standingWith(f)
+	local d = C_Reputation and C_Reputation.GetFactionDataByID and C_Reputation.GetFactionDataByID(f)
+	return type(d) == "table" and tonumber(d.currentStanding) or nil
+end
+function ns.StandingShort(id)
+	local v = db().stand and db().stand[id]
+	if not v then return false end
+	local f, need = math.floor(v / 100000), v % 100000
+	local have = standingWith(f)
+	if not have then return false end
+	if need > 0 and have < need - 1 then return true end   -- (1 more than it needs: Neutral is a standing of 0)
+	local rival = db().feud and db().feud[f]
+	return rival ~= nil and have < 0 and (standingWith(rival) or 0) >= FRIENDLY
+end
+
 -- could you pick it up now: your class, race and profession, prerequisites done, not done, not in your log, your level
 function ns.QuestEligible(q, level)
 	if not q then return false end
@@ -883,6 +901,7 @@ function ns.QuestEligible(q, level)
 	if q.races and q.races > 0 and race and not has(q.races, race) then return false end
 	if ns.NotYourStart and ns.NotYourStart(q) then return false end   -- (below: it loads after)
 	if ns.QuestDone(q.id) or ns.QuestInLog(q.id) then return false end
+	if ns.StandingShort(q.id) then return false end
 	if q.skill and not hasSkill(q.skill, q.skillRank) then return false end
 	for _, p in ipairs(q.pre or {}) do if not ns.QuestDone(p) then return false end end
 	-- one of the quests it rules out is done or in your log (another trainer's Call of Fire; the other race's chain)
@@ -1212,19 +1231,6 @@ local function allPay(list)   -- ({ [quest] = what it pays }: once each, not for
 	return out
 end
 
-local function goldPill(q, rate)
-	local g = ns.QuestGPX(q)
-	if not (g and rate) then return nil end
-	if g >= 1.2 * rate then return "good gold", "good" end
-	if g < 0.5 * rate then return "low gold", "mute" end
-end
-
-local function levelColor(lvl, level)
-	if not lvl or not level then return WHITE end
-	local d = lvl - level
-	return d >= 5 and RED or d >= 3 and ORANGE or d >= -2 and YELLOW or d >= -8 and GREEN or GREY
-end
-
 -- its place on the route the guide follows for you, or nil: the guide skips it (Goldfang_Guide's GuideRouteAt; nil with
 -- the guide's addon turned off). 2026-12-16: it read an older route order shipped beside the route
 function ns.GuideOrder(id)
@@ -1233,26 +1239,6 @@ end
 -- (an older Quests.lua still has the order the route replaced: let it go, ~80 KB)
 if ns.qdb then ns.qdb.guide = nil end
 
-local function questRow(q, level, sub, rate)
-	local gold = q.gv or q.money
-	if ns.GuideOrder(q.id) then sub = (sub and (sub .. " · ") or "") .. "|cff5fbf5fGoldfang route|r" end
-	local pill, style = goldPill(q, rate)
-	local gpx = ns.QuestGPX(q)
-	return { title = levelColor(q.lvl, level) .. "[" .. (q.lvl or "?") .. "]|r " .. q.name,
-		sub = sub, value = gold and gold > 0 and ns.UI.Coin(gold, true) or nil,
-		pill = pill or ((q.gx or q.xp) and ((q.gx or q.xp) .. " xp") or nil), pillStyle = style or "mute",
-		icon = "Interface\\GossipFrame\\AvailableQuestIcon",
-		tip = gpx and string.format("All in: %s for %s XP (%.1f copper per XP%s). Quest gold %s; the rest is rewards at what they sell for and the loot of the mobs it makes you kill.",
-			ns.UI.Plain(ns.Money(gold or 0)), q.gx or q.xp or "?", gpx,
-			rate and string.format("; your questing makes %.1f", rate) or "", ns.UI.Plain(ns.Money(q.money or 0))) or nil,
-		onClick = function() ns.questPick = q.id; ns.RefreshPlan() end }
-end
-
--- the quest lists as a table (2026-12-10, docs/ui-review-plan.md step 2: a row each packed level, giver, coordinates,
--- xp and gold into one line): level, quest, from or where, XP, gold, and whether Goldfang's route takes it. A click
--- opens its detail, as the rows did; a header click sorts
-local QUEST_COLS = { { label = "Lvl", w = 1, right = true }, { label = "Quest", w = 6 }, { label = "From", w = 6 },
-	{ label = "Kills", w = 1.5, right = true }, { label = "XP", w = 2, right = true }, { label = "Gold", w = 3, right = true }, { label = "Route", w = 2 } }
 -- about how many mobs it has you kill: its XP and gold count theirs (2026-12-23, the advice review: "Pirate Hats Ahoy!, 57400
 -- XP, 12g 82s" with nothing to say that's 200 pirates at a hat from every tenth). 45 + 5 x level a kill, as the data's
 -- (wowgold.questroute.Valuer.kill); nil when it isn't known or there are none
@@ -1262,29 +1248,8 @@ function ns.QuestKills(q)
 	if n < 1 then return nil end
 	return n >= 20 and math.floor(n / 10 + 0.5) * 10 or math.floor(n + 0.5)
 end
-local function questTableRow(q, level, where, rate)
-	local r = questRow(q, level, where, rate)
-	local gold = q.gv or q.money
-	local order = ns.GuideOrder(q.id)
-	local pill = goldPill(q, rate)
-	local tip = { q.name }
-	if r.tip then tip[#tip + 1] = r.tip end
-	local kills = ns.QuestKills(q)
-	if kills then tip[#tip + 1] = string.format("About %d kills, going by what drops. The XP and gold here count them; handing it in is %d XP.", kills, q.xp) end
-	if pill then tip[#tip + 1] = "This one: " .. pill end
-	tip[#tip + 1] = "Click: who gives it, what it asks and where."
-	return { cells = { levelColor(q.lvl, level) .. (q.lvl or "?") .. "|r", q.name, ns.UI.Plain(where or ""), kills and ("~" .. kills) or "", tostring(q.gx or q.xp or ""),
-			(gold and gold > 0) and ns.UI.Coin(gold, true) or "", order and "|cff5fbf5fin route|r" or "" },
-		sort = { q.lvl or 0, q.name or "", ns.UI.Plain(where or ""), kills or 0, q.gx or q.xp or 0, gold or 0, order or math.huge },
-		tip = tip,
-		onClick = r.onClick }
-end
-local function questTable(rows, from)
-	local cols = {}
-	for i, c in ipairs(QUEST_COLS) do cols[i] = c end
-	cols[3] = { label = from or "From", w = 6 }
-	return { table = { cols = cols, rows = rows } }
-end
+-- (for the Quests page, QuestPage.lua)
+ns.QuestAtTop, ns.QuestAllPay, ns.QuestZoneOf = atTop, allPay, questZone
 
 -- the best-paying quests you can pick up here: those paying 1.2x your questing gold per XP, best first
 function ns.BestQuestsHere(me, n)
@@ -1306,197 +1271,6 @@ function ns.BestQuestsHere(me, n)
 	end)
 	while #best > (n or 3) do table.remove(best) end
 	return best, rate
-end
-
-local function giverText(g)
-	if not g then return nil end
-	local n = g[1] and g[1][1] and ns.QNpc(g[1][1])
-	if n then return n.name .. (ns.QWhere(n) and (" (" .. ns.QWhere(n) .. ")") or "") end
-	local o = g[2] and g[2][1] and ns.QObject(g[2][1])
-	if o then return o.name .. (ns.QWhere(o) and (" (" .. ns.QWhere(o) .. ")") or "") end
-	local i = g[3] and g[3][1]
-	if i then return (ns.QItem(i) and ns.QItem(i).name or ns.ItemName(i)) .. " (an item)" end
-end
-
-ns.GiverText = giverText
-
--- the detail of one quest (back: what "< Back" does; the Quests tab's list by default)
-local function detailItems(items, id, level, back)
-	local q = ns.Quest(id)
-	if not q then   -- (one Forever has and the data doesn't: said so, with the way back; the page was empty)
-		local ok, name = pcall(C_QuestLog and C_QuestLog.GetTitleForQuestID or type, id)
-		items[#items + 1] = { header = ok and name ~= "number" and ns.Known(name) or ("Quest " .. tostring(id)) }
-		items[#items + 1] = { title = "< Back", icon = "Interface\\Buttons\\UI-SpellbookIcon-PrevPage-Up",
-			onClick = back or function() ns.questPick = nil; ns.RefreshPlan() end }
-		items[#items + 1] = { text = GREY .. "Goldfang's quest data doesn't have this quest yet. Your quest log has its text.|r" }
-		return
-	end
-	local ev = q.ev and ns.EventName and ns.EventName(q.ev)
-	items[#items + 1] = { header = q.name, note = string.format("level %s%s%s%s", q.lvl or "?", q.req and (", from " .. q.req) or "",
-		ns.QuestDone(id) and " · done" or ns.QuestInLog(id) and " · in your log" or "", ev and (" · " .. ev .. ": Details > Events") or "") }
-	items[#items + 1] = { title = "< Back", icon = "Interface\\Buttons\\UI-SpellbookIcon-PrevPage-Up",
-		onClick = back or function() ns.questPick = nil; ns.RefreshPlan() end }
-	local start = giverText(q.start)
-	if start then items[#items + 1] = { title = "Get it from " .. start, icon = "Interface\\GossipFrame\\AvailableQuestIcon" } end
-	local zone = questZone(q)
-	for _, nid in ipairs(q.obj and q.obj[1] or {}) do
-		local n = ns.QNpc(nid)
-		if n then
-			local c = q.counts and q.counts[nid]
-			items[#items + 1] = { title = string.format("Kill %s%s", c and (c .. " x ") or "", n.name),
-				sub = string.format("level %s%s · %s", n.min or "?", (n.max and n.max ~= n.min) and ("-" .. n.max) or "", ns.QWhere(n, zone) or "?"),
-				icon = "Interface\\Icons\\Ability_Warrior_Cleave" }
-		end
-	end
-	for _, oid in ipairs(q.obj and q.obj[2] or {}) do
-		local o = ns.QObject(oid)
-		if o then items[#items + 1] = { title = "Use " .. o.name, sub = ns.QWhere(o, zone) or "?", icon = "Interface\\Icons\\INV_Misc_Gear_01" } end
-	end
-	for _, iid in ipairs(q.obj and q.obj[3] or {}) do
-		local it = ns.QItem(iid)
-		local c = q.counts and q.counts[iid]
-		local from = {}
-		for k, nid in ipairs(it and it.npcs or {}) do
-			if k > 3 then from[#from + 1] = string.format("%d more", #it.npcs - 3); break end
-			local n = ns.QNpc(nid)
-			if n then from[#from + 1] = n.name .. (ns.QWhere(n, zone) and (" (" .. ns.QWhere(n, zone) .. ")") or "") end
-		end
-		for k, oid in ipairs(it and it.objects or {}) do
-			if k > 2 then break end
-			local o = ns.QObject(oid)
-			if o then from[#from + 1] = o.name .. (ns.QWhere(o, zone) and (" (" .. ns.QWhere(o, zone) .. ")") or "") end
-		end
-		items[#items + 1] = { item = iid, title = string.format("Collect %s%s", c and (c .. " x ") or "", (it and it.name ~= "" and it.name) or ns.ItemName(iid)),
-			sub = #from > 0 and ("From " .. table.concat(from, ", ")) or "Where: not in the data", showItem = true }
-	end
-	local fin = giverText(q.finish)
-	if fin then items[#items + 1] = { title = "Hand in to " .. fin, icon = "Interface\\GossipFrame\\ActiveQuestIcon" } end
-	if q.money or q.xp then
-		items[#items + 1] = { title = "Pays", sub = (q.xp and (ns.Commas(q.xp) .. " XP") or "") .. ((ns.HasCompanion and ns.HasCompanion()) and " (Classic data; your own turn-ins replace it once the companion has seen them)" or " (Classic data)"),
-			value = q.money and ns.UI.Coin(q.money, true) or nil, icon = "Interface\\Icons\\INV_Misc_Coin_01" }
-	end
-	if q.nxt and ns.Quest(q.nxt) then
-		items[#items + 1] = questRow(ns.Quest(q.nxt), level, "Next in the chain")
-	end
-end
-
--- for Details > Events (Events.lua): a quest's detail with its own way back, and who gives it
-ns.QuestDetail = detailItems
-ns.QuestGiverText = giverText
-
--- the Quests tab
-function ns.QuestItems(me)
-	local items = {}
-	if not ns.HasRows(db().quests) then
-		return { { text = "No quest data yet: reinstall Goldfang (its Quests.lua holds the quest database), then /reload." } }
-	end
-	local level = UnitLevel("player") or 1
-	if ns.questPick then
-		detailItems(items, ns.questPick, level)
-		return items
-	end
-	items[#items + 1] = { title = ns.questSearch and ("Search: \"" .. ns.questSearch .. "\"") or "Search quests, NPCs and items",
-		sub = ns.questSearch and "Click to search again" or "By name or ID", icon = "Interface\\Icons\\INV_Misc_Spyglass_03",
-		onClick = function()
-			ns.Prompt("Search quests, NPCs and items:", ns.questSearch or "", function(t)
-				t = strtrim and strtrim(t or "") or (t or "")
-				ns.questSearch = t ~= "" and t or nil
-				ns.RefreshPlan()
-			end)
-		end,
-		onRightClick = function() ns.questSearch = nil; ns.RefreshPlan() end, tip = "Right-click to clear the search." }
-	if ns.questSearch then
-		local r = ns.QuestSearch(ns.questSearch)
-		if #r.quests > 0 then
-			items[#items + 1] = { header = "Quests" }
-			local rows = {}
-			for _, id in ipairs(r.quests) do
-				local q = ns.Quest(id)
-				local ev = q.ev and ns.EventName and ns.EventName(q.ev)
-				rows[#rows + 1] = questTableRow(q, level, (ns.ZoneName(questZone(q)) or "?") .. (ev and (" · " .. ev) or "")
-					.. (ns.QuestDone(id) and " · done" or ""), ns.QuestGoldRate(me))
-			end
-			items[#items + 1] = questTable(rows, "Where")
-		end
-		if #r.npcs > 0 then
-			items[#items + 1] = { header = "NPCs" }
-			for _, id in ipairs(r.npcs) do
-				local n = ns.QNpc(id)
-				items[#items + 1] = { title = n.name, sub = string.format("level %s · %s", n.min or "?", ns.QWhere(n) or "?"),
-					icon = "Interface\\Icons\\INV_Misc_Head_Human_01" }
-			end
-		end
-		if #r.items > 0 then
-			items[#items + 1] = { header = "Items" }
-			for _, id in ipairs(r.items) do
-				local it = ns.QItem(id)
-				local who = {}
-				for k, nid in ipairs(it.npcs or {}) do
-					if k > 3 then break end
-					local n = ns.QNpc(nid)
-					if n then who[#who + 1] = n.name end
-				end
-				items[#items + 1] = { item = id, title = it.name ~= "" and it.name or ns.ItemName(id), showItem = true,
-					sub = #who > 0 and ("Dropped by " .. table.concat(who, ", ")) or "Not dropped by anything in the data" }
-			end
-		end
-		if #r.quests + #r.npcs + #r.items == 0 then items[#items + 1] = { text = "Nothing matches." } end
-		return items
-	end
-	local zone = ns.CurrentZone() or ""
-	local here, other = ns.AvailableQuests(level, zone, true)
-	local rate = ns.QuestGoldRate(me)
-	-- the most gold first (ns.QuestPays)
-	-- or in the guide's route order (Settings: the sort row below), quests the guide skips last
-	local guideSort = ns.db and ns.db.settings.questSort == "guide"
-	local function byGold(list)
-		local out = {}
-		for i, q in ipairs(list) do out[i] = q end
-		local pays = allPay(out)
-		table.sort(out, function(a, b)
-			if guideSort then
-				local oa, ob = ns.GuideOrder(a.id) or math.huge, ns.GuideOrder(b.id) or math.huge
-				if oa ~= ob then return oa < ob end
-			end
-			local ga, gb = pays[a], pays[b]
-			if ga ~= gb then return ga > gb end
-			if (a.lvl or 0) ~= (b.lvl or 0) then return (a.lvl or 0) < (b.lvl or 0) end
-			return (a.id or 0) < (b.id or 0)   -- ties in one order, not the data's (2026-11-22)
-		end)
-		return out
-	end
-	local gold = atTop() and "most gold first" or "most gold per XP first"
-	local order = guideSort and "Goldfang route order" or gold
-	items[#items + 1] = { title = "Sorted: " .. order, sub = "Click for " .. (guideSort and gold or "Goldfang route order"),
-		icon = "Interface\\Icons\\INV_Misc_Map_01", onClick = function()
-			ns.db.settings.questSort = guideSort and "gold" or "guide"
-			ns.RefreshPlan()
-		end }
-	items[#items + 1] = { header = "Available here", note = (zone ~= "" and (zone .. ", ") or "") .. order }
-	if #here == 0 then items[#items + 1] = { text = "Nothing you can pick up in this zone right now." } end
-	local rows = {}
-	for i, q in ipairs(byGold(here)) do
-		if i > 25 then break end
-		-- (the zone's in the header: every row's "Kebok (Stranglethorn Vale 27.0,..." was cut before its coordinates.
-		-- 2026-12-24, the play review's pictures)
-		local from = giverText(q.start) or "?"
-		if zone ~= "" then
-			local a, b = from:find("(" .. zone .. " ", 1, true)
-			if a then from = from:sub(1, a) .. from:sub(b + 1) end
-		end
-		rows[#rows + 1] = questTableRow(q, level, from, rate)
-	end
-	if #rows > 0 then items[#items + 1] = questTable(rows, "From") end
-	if #other > 0 then
-		items[#items + 1] = { header = "Other zones for your level", note = order }
-		rows = {}
-		for i, q in ipairs(byGold(other)) do
-			if i > 20 then break end
-			rows[#rows + 1] = questTableRow(q, level, ns.ZoneName(q.where) or "?", rate)
-		end
-		items[#items + 1] = questTable(rows, "Where")
-	end
-	return items
 end
 
 -- Auto-accept and auto turn-in (2026-11-22, the owner: "add auto accept as an option in settings", then "add auto
@@ -1609,25 +1383,57 @@ pcall(offerWatch.RegisterEvent, offerWatch, "TRAINER_SHOW")
 pcall(offerWatch.RegisterEvent, offerWatch, "MERCHANT_SHOW")
 offerWatch:SetScript("OnEvent", function(_, event) seenOffers(event) end)
 
-local function autoEvent(event, arg1)
-	if event == "GOSSIP_SHOW" or event == "QUEST_GREETING" then seenOffers(event) end
+-- after a hand-in the game shows the follow-up, or the giver's list again, at once, before the guide has worked its steps
+-- out with that quest in: "not one of mine now", and you had to stop talking and start again (2026-12-26 in game, the
+-- owner: "other addons will do the hand in and pickup together"). So the guide's asked to look now, and the same page
+-- is looked at again for AGAIN_FOR seconds: till it's taken, or you close it, hold Shift or go to another page
+local AGAIN, AGAIN_FOR = 0.2, 6
+local autoEvent
+local function lookAgain(v, event, arg1)
+	if not (v.rewarded and C_Timer) or v.again then return end
+	local page = event == "QUEST_DETAIL" and GetQuestID and GetQuestID() or nil
+	local mine, left = {}, AGAIN_FOR / AGAIN
+	v.again = mine
+	if ns.GuideSoon then ns.GuideSoon() end
+	local function look()
+		left = left - 1
+		if visit ~= v or v.again ~= mine or v.closed or v.paused or left < 0
+			or (page and GetQuestID() ~= page) then
+			if v.again == mine then v.again = nil end
+			return
+		end
+		autoEvent(event, arg1, true)
+		if v.again == mine then C_Timer.After(AGAIN, look) end
+	end
+	C_Timer.After(AGAIN, look)
+end
+
+function autoEvent(event, arg1, again)
+	if not again and (event == "GOSSIP_SHOW" or event == "QUEST_GREETING") then seenOffers(event) end
 	if event == "GOSSIP_CLOSED" or event == "QUEST_FINISHED" then
 		visit.closed = now()
 		return
 	end
 	local v = visitFor(event)
+	if not again then v.again = nil end
 	local accept, turnin = auto("autoAccept", v), auto("autoTurnIn", v)
-	if event == "GOSSIP_SHOW" or event == "QUEST_GREETING" then v.list = true end
+	if event == "GOSSIP_SHOW" or event == "QUEST_GREETING" then v.list = true
+	-- (a reward page: a follow-up page the game opens next is the NPC's, whoever picks the reward; with one to choose
+	-- it was taken for a quest you'd clicked in the list)
+	elseif event == "QUEST_COMPLETE" then v.list, v.rewarded = false, true end
 	if not (accept or turnin) then return end
 	if event == "QUEST_DETAIL" then
-		if not (accept and AcceptQuest) or logFull() then return end
+		if not (accept and AcceptQuest) then return end
+		if logFull() then return lookAgain(v, event, arg1) end   -- (the quest just handed in may still be counted)
 		local id, title = GetQuestID and GetQuestID() or nil, GetTitleText and GetTitleText() or nil
 		if id == 0 then id = nil end
 		local key = id or ("t:" .. tostring(title))
 		if v.picked[key] or v.picked["t:" .. tostring(title)]
 			or (not v.list and not v.tried[key] and wanted(id, title) and npcOpened(id, arg1)) then
-			v.tried[key] = true
+			v.tried[key], v.again = true, nil
 			AcceptQuest()
+		elseif not v.list and not v.tried[key] and npcOpened(id, arg1) then
+			lookAgain(v, event, arg1)
 		end
 	elseif event == "QUEST_PROGRESS" then   -- the "Continue" page of a quest you're handing in
 		if turnin and CompleteQuest and IsQuestCompletable and IsQuestCompletable() then CompleteQuest() end
@@ -1636,7 +1442,6 @@ local function autoEvent(event, arg1)
 		local choices = GetNumQuestChoices and GetNumQuestChoices() or 0
 		local cost = GetQuestMoneyToGet and GetQuestMoneyToGet() or 0
 		if choices <= 1 and (cost or 0) <= 0 then
-			v.list = false   -- (a follow-up page the game opens next is the NPC's)
 			GetQuestReward(choices)
 		end
 	elseif event == "GOSSIP_SHOW" then
@@ -1645,7 +1450,7 @@ local function autoEvent(event, arg1)
 		if turnin and G.GetActiveQuests and G.SelectActiveQuest then
 			for _, q in ipairs(G.GetActiveQuests() or {}) do
 				if q.isComplete and q.questID and not v.tried["in" .. q.questID] then
-					v.tried["in" .. q.questID] = true
+					v.tried["in" .. q.questID], v.again = true, nil
 					G.SelectActiveQuest(q.questID)
 					return
 				end
@@ -1655,19 +1460,20 @@ local function autoEvent(event, arg1)
 			for _, q in ipairs(G.GetAvailableQuests() or {}) do
 				if not q.isTrivial and not q.repeatable and not q.isRepeatable and q.questID and not v.tried[q.questID]
 					and wanted(q.questID) then
-					v.tried[q.questID], v.picked[q.questID] = true, true
+					v.tried[q.questID], v.picked[q.questID], v.again = true, true, nil
 					G.SelectAvailableQuest(q.questID)
 					return
 				end
 			end
 		end
+		if accept then lookAgain(v, event) end
 	elseif event == "QUEST_GREETING" then   -- (the older quest list some givers use)
 		if turnin and GetNumActiveQuests and GetActiveTitle and SelectActiveQuest then
 			for i = 1, GetNumActiveQuests() or 0 do
 				local title, done = GetActiveTitle(i)
 				local key = "in:" .. tostring(title)
 				if done and not v.tried[key] then
-					v.tried[key] = true
+					v.tried[key], v.again = true, nil
 					SelectActiveQuest(i)
 					return
 				end
@@ -1680,12 +1486,13 @@ local function autoEvent(event, arg1)
 				local title = GetAvailableTitle and GetAvailableTitle(i)
 				local key = "t:" .. tostring(title)
 				if not trivial and not repeatable and not v.tried[key] and wanted(availableID(i), title) then
-					v.tried[key], v.picked[key] = true, true
+					v.tried[key], v.picked[key], v.again = true, true, nil
 					SelectAvailableQuest(i)
 					return
 				end
 			end
 		end
+		if accept then lookAgain(v, event) end
 	end
 end
 ns.AutoAcceptEvent = autoEvent   -- (tests)

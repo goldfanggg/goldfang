@@ -24,28 +24,17 @@
 -- and your log, nothing from shared data.
 -- Saved per character, ns.db.catchUp[name]: { s, at, part, fin, keep, res, doneAt, doneSeen }
 --   s: "new" (new to the guide, not decided yet), "offer" (asked), "on", "done", "off" (Not now), "no" (nothing to do)
-local _, ns = ...
-local GS = ns.GuideShared
+--
+-- What it does is compiled when a character first needs it (ns.LaterFile, below; 2026-12-28, the memory budget): most
+-- never catch up. Up here is only what the guide asks each pass, answered from the record.
+local _, core = ...
+local ns = core
 
 local LEVEL = 10              -- a character new to the guide above this level may be asked
-local LOG_MANY = 10           -- quests in its log: asked
-local UNUSED_MANY = 5         -- or this many the guide won't use
-local SETTLE = 30             -- seconds after it's first seen before "nothing to catch up" is decided (the log comes in after login)
-local FINISH_EACH = 6 * 60    -- seconds: a quest is finished first when getting there and what's left of it take this or less
-local FINISH_LOOP = 25 * 60   -- seconds: all of them together at most (the quickest first)
-local NEAR_DONE = 0.5         -- share of its objectives done: nearly done
-local QUEST_MINS = 5          -- minutes a quest takes when the data doesn't say (Guide.lua's legs count the same)
 local CAUGHT_UP_FOR = 90      -- seconds "You're caught up" stays in the box
-local ASK_FOR = 10            -- seconds "Yes, drop N" waits for the second click
-local AHEAD_ZONES = 3         -- the route's next zones whose flight paths count
-local PARTS = { "drop", "finish", "bags", "travel" }
-local PART_AT = { drop = 1, finish = 2, bags = 3, travel = 4 }
-
-local GREEN, GREY, WHITE, YELLOW = "|cff7fd17f", "|cff8d8b85", "|cffffffff", "|cffffd100"
 
 local function me() return ns.PlayerName and ns.PlayerName() or "?" end
 local function now() return time and time() or 0 end
-local secret = ns.Secret
 
 -- this character's record (make: one made if there's none)
 local function rec(make)
@@ -70,6 +59,71 @@ function ns.CatchUpNew()
 	if r and r.s == nil then r.s, r.at = "new", now() end
 end
 
+ns.CatchUpRec = rec
+
+-- the part you're on while catching up, or nil (Tracker.lua: no "Drop X" row while the card drops them)
+function ns.CatchUpPart()
+	local r = rec()
+	return r and r.s == "on" and r.part or nil
+end
+
+-- while the finish part is on (Guide.lua: no new quest taken beside you meanwhile, GuideTakeNear)
+function ns.CatchUpFinishing()
+	local r = rec()
+	return r ~= nil and r.s == "on" and r.part == "finish" and r.fin ~= nil
+end
+
+-- the question in the guide box (Tracker.lua's ns.NextQuestion), or nil: only for a character new to the guide
+function ns.CatchUpQuestion()
+	local r = rec()
+	if not (r and (r.s == "new" or r.s == "offer")) then return nil end
+	if not (ns.GuideOn and ns.GuideOn()) then return nil end
+	if ns.GuideFirstAsk and ns.GuideFirstAsk() then return nil end   -- (its first questions first)
+	if r.s == "new" and (UnitLevel and UnitLevel("player") or 1) <= LEVEL then
+		r.s = "no"   -- (a character the guide takes from low levels: nothing to catch up, now or later)
+		return nil
+	end
+	return ns.CatchUpAsk(r)
+end
+
+-- the guide box's top while catching up, and "You're caught up" for a moment after; nil otherwise
+function ns.CatchUpCard()
+	local r = rec()
+	if not r then return nil end
+	if r.s == "on" or r.s == "done" and r.doneAt and not r.doneSeen and now() - r.doneAt < CAUGHT_UP_FOR then
+		return ns.CatchUpCardOf(r)
+	end
+end
+
+-- in the guide's pass: the finish part's quests first (CatchUpLead, below)
+function ns.CatchUpFirst(order, log, chosen, handinsHere)
+	if not ns.CatchUpFinishing() then return order, handinsHere end
+	return ns.CatchUpLead(rec(), order, log, chosen, handinsHere)
+end
+
+core.LaterFile("CatchUp", "CatchUpAsk CatchUpCardOf CatchUpLead CatchUpItems CatchUpCommand CatchUpStart CatchUpDismiss CatchUpSkip CatchUpStop CatchUpKeep CatchUpDrop CatchUpDropPending CatchUpPlan CatchUpProgress", [==[
+local _, ns = ...
+local GS = ns.GuideShared
+local rec = ns.CatchUpRec
+
+local LOG_MANY = 10           -- quests in its log: asked
+local UNUSED_MANY = 5         -- or this many the guide won't use
+local SETTLE = 30             -- seconds after it's first seen before "nothing to catch up" is decided (the log comes in after login)
+local FINISH_EACH = 6 * 60    -- seconds: a quest is finished first when getting there and what's left of it take this or less
+local FINISH_LOOP = 25 * 60   -- seconds: all of them together at most (the quickest first)
+local NEAR_DONE = 0.5         -- share of its objectives done: nearly done
+local QUEST_MINS = 5          -- minutes a quest takes when the data doesn't say (Guide.lua's legs count the same)
+local ASK_FOR = 10            -- seconds "Yes, drop N" waits for the second click
+local AHEAD_ZONES = 3         -- the route's next zones whose flight paths count
+local PARTS = { "drop", "finish", "bags", "travel" }
+local PART_AT = { drop = 1, finish = 2, bags = 3, travel = 4 }
+
+local GREEN, GREY, WHITE, YELLOW = "|cff7fd17f", "|cff8d8b85", "|cffffffff", "|cffffd100"
+
+local function me() return ns.PlayerName and ns.PlayerName() or "?" end
+local function now() return time and time() or 0 end
+local secret = ns.Secret
+
 -- how far along a quest is: its objectives' share done (the counts, else "3/8" in the text)
 local function progress(e)
 	if ns.ReadyToHandIn(e) then return 1 end
@@ -92,7 +146,7 @@ local function progress(e)
 	end
 	return sum / #objs
 end
-ns.CatchUpProgress = progress   -- (tests)
+function ns.CatchUpProgress(e) return progress(e) end   -- (tests)
 
 -- seconds to get to w by the travel clock (on foot or by a flight you know: Travel.lua); nil when it can't say
 local function secsTo(w)
@@ -162,7 +216,7 @@ local function plan(entries)
 	planKept, planKey = { drop = drop, finish = finish }, key
 	return planKept
 end
-ns.CatchUpPlan = function() planKept = nil; return plan() end   -- (tests, /gf catchup)
+function ns.CatchUpPlan() planKept = nil; return plan() end   -- (tests, /gf catchup)
 
 -- the flight paths on the route's next zones you haven't got (Travel.lua)
 local function flights()
@@ -344,20 +398,10 @@ end
 
 -- ---------------------------------------------------------------- the offer and the card
 
--- the question in the guide box (Tracker.lua's ns.NextQuestion), or nil. Decides a new character's first look:
--- asked, or nothing to do
-function ns.CatchUpQuestion()
-	local r = rec()
-	if not (r and (r.s == "new" or r.s == "offer")) then return nil end
-	if not (ns.GuideOn and ns.GuideOn()) then return nil end
-	if ns.GuideFirstAsk and ns.GuideFirstAsk() then return nil end   -- (its first questions first)
+-- the question, or nil. Decides a new character's first look: asked, or nothing to do
+function ns.CatchUpAsk(r)
 	local entries = ns.QuestLogEntries and ns.QuestLogEntries() or {}
 	if r.s == "new" then
-		local level = UnitLevel and UnitLevel("player") or 1
-		if level <= LEVEL then
-			r.s = "no"   -- (a character the guide takes from low levels: nothing to catch up, now or later)
-			return nil
-		end
 		if #entries >= LOG_MANY or #plan(entries).drop >= UNUSED_MANY then
 			r.s = "offer"
 		elseif now() - (r.at or 0) >= SETTLE then
@@ -403,15 +447,12 @@ end
 
 -- the card: { title, lines, tip, buttons = { {text, onClick, tip}, ... } }; { done = true, title } for a moment once
 -- you're caught up; nil otherwise. The guide box's top (Tracker.lua)
-function ns.CatchUpCard()
-	local r = rec()
-	if not r then return nil end
-	if r.s == "done" and r.doneAt and not r.doneSeen and now() - r.doneAt < CAUGHT_UP_FOR then
+function ns.CatchUpCardOf(r)
+	if r.s == "done" then
 		return { done = true, title = "You're caught up: the guide takes it from here",
 			tip = { "Starting from here", "Done. Details > Guide > Catch up from here does it again any time.", "Click: hide this" },
 			onClick = function() r.doneSeen = true; if ns.RefreshTracker then ns.RefreshTracker() end end }
 	end
-	if r.s ~= "on" then return nil end
 	sync(r, false)
 	if r.s ~= "on" or not r.part then return ns.CatchUpCard() end
 	local part, title, current, tip, buttons = r.part, nil, nil, { "Starting from here" }, {}
@@ -475,24 +516,10 @@ function ns.CatchUpCard()
 	return { part = part, title = "Starting from here: " .. title, lines = lines, tip = tip, buttons = buttons }
 end
 
--- the part you're on while catching up, or nil (Tracker.lua: no "Drop X" row while the card drops them)
-function ns.CatchUpPart()
-	local r = rec()
-	return r and r.s == "on" and r.part or nil
-end
-
--- while the finish part is on (Guide.lua: no new quest taken beside you meanwhile, GuideTakeNear)
-function ns.CatchUpFinishing()
-	local r = rec()
-	return r ~= nil and r.s == "on" and r.part == "finish" and r.fin ~= nil
-end
-
 -- in the guide's pass (Guide.lua, after GuideHandinsFirst): the finish part's quests first, each one's hand-in (done) or
 -- objectives (nearly done), the route's own step for it or one of its own, nearest first. The order, and how many lead
 -- it within HANDIN_NEAR (travel goes after those, as GuideHandinsFirst's count)
-function ns.CatchUpFirst(order, log, chosen, handinsHere)
-	local r = rec()
-	if not (r and r.s == "on" and r.part == "finish" and r.fin) then return order, handinsHere end
+function ns.CatchUpLead(r, order, log, chosen, handinsHere)
 	local want, any = {}, false
 	for q in pairs(r.fin) do
 		local e = log[q]
@@ -580,3 +607,4 @@ function ns.CatchUpCommand()
 	end
 	ns.CatchUpStart()
 end
+]==])

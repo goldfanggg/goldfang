@@ -147,3 +147,4 @@ def test_the_release_leaves_long_carries_out_of_the_levelling_route_only():
     assert QD._long_out_of("H.all", route, db, {"H": dungeons}) == set()      # (the completionist does them all)
     assert QD._long_out_of("H.money", route, db, {"H": dungeons}) == set()
     assert QD._long_out_of("H", route, db, {}) == {10, 51}
+    assert QD._long_out_of("H", "o1 " + route, db, {}) == set()    # (its own order: a start for each race, 95 quests lost)

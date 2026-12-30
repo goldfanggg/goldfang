@@ -56,7 +56,10 @@ def main(argv=None) -> int:
         "The companion reads a player's installed copy first and this one only when there is none.\n",
         encoding="utf-8", newline="\n")
     print(f"copied SkillUpForever {version}: {', '.join(TABLES)} -> {OUT.relative_to(ROOT)}")
-    return 0
+    sys.path.insert(0, str(ROOT))
+    from tools import craft_data, trainer_lists
+    # (who teaches each recipe, and the recipes the addon plans a climb from on its own)
+    return trainer_lists.main() or craft_data.main(["--addons", str(addons)])
 
 
 if __name__ == "__main__":

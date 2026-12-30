@@ -5,7 +5,7 @@ local GS = ns.GuideShared
 -- (GuideRoute.lua's)
 local trigOf, parse, ownDrop, haveItem, startItemStep = GS.trigOf, GS.parse, GS.ownDrop, GS.haveItem, GS.startItemStep
 local state, nearest, myArea, giver = GS.state, GS.nearest, GS.myArea, GS.giver
-local nearestWithin = GS.nearestWithin
+local nearestWithin, offMap = GS.nearestWithin, GS.offMap
 -- where a step's spot is picked from: where you stand for the step you're on, where the step before it is for each one
 -- after (2026-12-17, the owner: "I noticed map lines moving yesterday, it was on the big map". Every step's spot, a
 -- camp's group, the nearest of a giver's spawns, was picked from where you stood, so the big map's later lines moved
@@ -20,6 +20,23 @@ function ns.GuideFrom(w)
 	from = (type(w) == "table" and w.area and w.x and w.y) and w or nil
 end
 local logMobs   -- (below: your log's mobs on a map, and the quests that need each)
+local DROP_FAR = 800    -- yards: and they're gone to first when what's at your level is this much farther
+local function dropYards(area)   -- (yards to a map percent, about)
+	local m = ns.qdb and ns.qdb.maps and ns.qdb.maps[area]
+	local size = m and ns.MapYards and ns.MapYards(m)
+	return size and size.w > 0 and size.h > 0 and (size.w + size.h) / 200 or 40
+end
+-- how far (map percent) the nearest of these mobs mostly are, not one that strayed; nil: none on this map
+local function campNear(mobs, area, px, py)
+	local best
+	for _, n in ipairs(mobs) do
+		local pts = (n.spawns or {})[area]
+		local p = pts and (ns.SpawnGroup and ns.SpawnGroup(pts, px, py, area) or nearest(n, area, px, py))
+		local d = p and math.sqrt((p.x - px) ^ 2 + (p.y - py) ^ 2)
+		if d and (not best or d < best) then best = d end
+	end
+	return best
+end
 local DROP_OVER = 2     -- levels: an item's droppers this far over you at most are where you're sent (GuideRoute's OWN_OVER)
 local WALK_PICK_MAX, WALK_PICK_MIN = 2000, 600   -- yards: the walk looked along for the nearest of an objective's places on foot
 local PICK_AGAIN = 2   -- map percent: moved this far, the nearest on foot is asked again
@@ -39,6 +56,22 @@ local TALK_NAMES = 3   -- quest names under a stop at one NPC, then "+N more" (G
 
 -- 2026-11-22: where.npc = true when who is an NPC (the target button's /targetexact only finds units; it was shown for
 -- objects, "the zeppelin to Undercity" and dungeon entrances too). Set here, by the grind and train steps, and travel.
+-- a quest's item you hold, but not in your bags: { take = "bank" or "mail", id, n, name } and where that is, the nearest one
+-- (Holdings.lua's ns.QuestStock)
+local function heldPlace(id, name, n, from)
+	local at = n > 0 and ns.NearestService and ns.NearestService(from, true)   -- (by the straight line: no walk searched)
+	return at and { take = from, id = id, n = n, name = name } or nil, at
+end
+local function inBank(id)
+	return ns.QuestStock and select(2, ns.QuestStock(id, 1)) > 0
+end
+-- (an item the hand-in needs used first that's in your bank: useFirst below, for one in your bags)
+local function bankFirst(Q)
+	for _, iid in ipairs(Q and Q.need or {}) do
+		if ns.ItemSpell(iid) and inBank(iid) then return iid end
+	end
+end
+
 -- the item a quest needs in your bags before its objective can be done, when you haven't got it (Q.need: 2026-11-27 in
 -- game, the owner: "this quest says to go to the grave but I need Samuels remains first", Marla's Last Wish). Only while
 -- an open objective isn't one of its own mobs or items (the one the item is for, "Samuel's Remains Buried"), and only an
@@ -70,7 +103,7 @@ local function needFirst(Q, entry)
 	for _, iid in ipairs(Q.need) do
 		local have = (C_Item and C_Item.GetItemCount and C_Item.GetItemCount(iid)) or 0
 		local it = have == 0 and ns.QItem(iid)
-		if it and it.name ~= "" and ((it.npcs and #it.npcs > 0) or (it.objects and #it.objects > 0)) then return it end
+		if it and it.name ~= "" and ((it.npcs and #it.npcs > 0) or (it.objects and #it.objects > 0) or inBank(iid)) then return it end
 	end
 end
 
@@ -102,6 +135,10 @@ local function placeWords(w)
 	local z = w and zoneShown(w.area)
 	return (z and z ~= "") and string.format("%s %.1f, %.1f", z, w.x, w.y) or nil
 end
+-- "Take 8 Liferoot from your bank", "Get 8 Liferoot from your mail"
+local function takeWords(t)
+	return TF(t.take == "mail" and "Get {1} from your mail" or "Take {1} from your bank", (t.n > 1 and (t.n .. " ") or "") .. itemShown(t.id, t.name))
+end
 local function needWords(it, where)
 	return TF((where and where.npc) and "Loot {1} first" or "Get {1} first", itemShown(it.id, it.name))
 end
@@ -121,6 +158,12 @@ function ns.GuideWhere(st, entry)
 	elseif st.k == "t" and not getItem then
 		who, npc = giver(Q.finish, st.cls and area, px, py)
 		pt = nearest(who, area, px, py)
+		local iid = bankFirst(Q)
+		local it = iid and ns.QItem(iid)
+		if it then
+			local t, at = heldPlace(iid, it.name, 1, "bank")
+			if t then pt, who, npc = { area = at.area, x = at.x, y = at.y, take = t }, { name = at.who }, at.who and true or false end
+		end
 	else
 		-- the open objectives' mobs, objects, or what drops their items: the nearest of them
 		-- (each open objective's mob, object or item: ns.ObjectiveTargets, by place in the log and by name; 2026-11-30, a
@@ -145,10 +188,20 @@ function ns.GuideWhere(st, entry)
 		end
 		-- (goal: which objective a candidate is for: a camp's target, below; gname: that objective's name, the mob, object
 		-- or item, for pt.here)
-		local cands, isNpc, goal, gname, buy, summon = {}, {}, {}, {}, {}, {}
+		local cands, isNpc, goal, gname, buy, summon, alts = {}, {}, {}, {}, {}, {}, {}
 		local function npcCand(n, g, nm) cands[#cands + 1] = n; isNpc[#cands] = true; goal[#cands] = g; gname[#cands] = nm end
 		-- (an item it needs first that you haven't got: where to get it, and nothing else of it yet, needFirst)
+		local function heldCand(id, name, n, from)
+			local t, at = heldPlace(id, name, n, from)
+			if not t then return false end
+			npcCand({ name = at.who or T(from == "mail" and "the mailbox" or "the bank"), spawns = { [at.area] = { at.x, at.y } } }, "i" .. id, name)
+			buy[#cands], isNpc[#cands] = t, from == "bank" or nil
+			return true
+		end
 		local need = getItem or needFirst(Q, entry)
+		if need and inBank(need.id) and heldCand(need.id, need.name, 1, "bank") then
+			need = nil   -- (you have it: there, not where it comes from)
+		end
 		if need then
 			for _, nid in ipairs(need.npcs or {}) do local n = ns.QNpc(nid); if n then npcCand(n, "i" .. need.id, need.name) end end
 			for _, oid in ipairs(need.objects or {}) do local o = ns.QObject(oid); if o then cands[#cands + 1] = o; goal[#cands] = "i" .. need.id; gname[#cands] = need.name end end
@@ -185,26 +238,59 @@ function ns.GuideWhere(st, entry)
 				-- (your level or under first, then DROP_OVER over, then any: at 30 the Borers of 32 are in reach, but the
 				-- Tortoises of 30 drop the same shells away from the basilisks)
 				local lvl = UnitLevel and UnitLevel("player") or 1
-				local fits = {}
-				for _, over in ipairs({ 0, DROP_OVER, 999 }) do
-					for _, nid in ipairs(it.npcs or {}) do
-						local n = ns.QNpc(nid)
-						if n and (n.min or 0) <= lvl + over then fits[#fits + 1] = n end
+				-- (and those a level or two over you as well, when the lower ones are DROP_FAR farther: 2026-12-29, the
+				-- play-through at 18 beside Matriarchs of 19 in Darkshore's north, sent 3,100 yards south for the Sires of 18
+				-- and as far back to hand in)
+				-- (how far they are is only looked at when it can change that: some a level or two over, and yours far. Every
+				-- dropper's camps twice a pass were a third more frames over a millisecond running around)
+				local low, up, rest, both = {}, {}, {}, {}
+				for _, nid in ipairs(it.npcs or {}) do
+					local n = ns.QNpc(nid)
+					if n then
+						local over = (n.min or 0) - lvl
+						local t = over <= 0 and low or over <= DROP_OVER and up or rest
+						t[#t + 1] = n
+						if t ~= rest then both[#both + 1] = n end
 					end
-					if #fits > 0 then break end
+				end
+				local fits = #low > 0 and low or #up > 0 and up or rest
+				if #low > 0 and #up > 0 and area and px then
+					local far = DROP_FAR / dropYards(area)
+					local d = campNear(low, area, px, py)
+					if not d or d > far then
+						local u = campNear(up, area, px, py)
+						if u and (not d or d - u > far) then fits = both end
+					end
 				end
 				-- (an herb or ore you can't gather: bought, at the nearest auctioneer, when there's a price for it)
 				local each = #(it.objects or {}) > 0 and ns.CantGather and ns.CantGather(iid) and ns.Price and ns.Price(iid)
-				local ah = each and ns.NearestService and ns.NearestService("ah", true)   -- (by the straight line: no walk searched)
-				if ah then
-					local n = math.max(1, (Q.counts and Q.counts[iid] or 1) - (C_Item and C_Item.GetItemCount and C_Item.GetItemCount(iid) or 0))
-					npcCand({ name = ah.who, spawns = { [ah.area] = { ah.x, ah.y } } }, "i" .. iid, it.name)
-					buy[#cands] = TF("{1} at the auction house (~{2})", (n > 1 and (n .. " ") or "") .. itemShown(iid, it.name), ns.UI.PlainShort(each * n))
+				-- (what your bank and your mail have of it first, and only the rest bought, the nearest of those before the
+				-- others; one you'd gather or buy from a vendor too, when what you hold is all it takes. Not one mobs drop:
+				-- those are killed for the quest anyway)
+				local got = false
+				if each or #(it.npcs or {}) == 0 then
+					local n, bank, mail, alt, altN = ns.QuestStock(iid, Q.counts and Q.counts[iid] or 1)
+					if n == 0 or each then
+						local b = heldCand(iid, it.name, bank, "bank")
+						local m = heldCand(iid, it.name, mail, "mail")
+						got = (b or m) and n == 0
+					end
+					if each and not got then
+						local ah = ns.NearestService and ns.NearestService("ah", true)   -- (by the straight line: no walk searched)
+						if ah then
+							n = math.max(1, n)
+							npcCand({ name = ah.who, spawns = { [ah.area] = { ah.x, ah.y } } }, "i" .. iid, it.name)
+							buy[#cands] = TF("{1} at the auction house (~{2})", (n > 1 and (n .. " ") or "") .. itemShown(iid, it.name), ns.UI.PlainShort(each * n))
+							alts[#cands] = alt and TF("{1} has {2}", alt, altN) or nil
+							got = true
+						end
+					end
 				end
+				local ah = got
 				for _, n in ipairs(ah and {} or fits) do npcCand(n, "i" .. iid, it.name) end
 				for _, oid in ipairs(ah and {} or it.objects or {}) do local o = ns.QObject(oid); if o then cands[#cands + 1] = o; goal[#cands] = "i" .. iid; gname[#cands] = it.name end end
 				-- (one nothing drops: a vendor of your faction's that sells it, "Buy Coarse Thread": 2026-11-28 in game)
-				if #(it.npcs or {}) == 0 and #(it.objects or {}) == 0 then
+				if not got and #(it.npcs or {}) == 0 and #(it.objects or {}) == 0 then
 					local mine = ns.Side() or "H"
 					for _, nid in ipairs(it.vendors or {}) do
 						local n = ns.QNpc(nid)
@@ -239,7 +325,7 @@ function ns.GuideWhere(st, entry)
 				end
 			end
 			if p then
-				local d = (p.area == area and px) and ((p.x - px) ^ 2 + (p.y - py) ^ 2) or 1e9
+				local d = (p.area == area and px) and ((p.x - px) ^ 2 + (p.y - py) ^ 2) or offMap(area, p.area)
 				if not bd or d < bd then pt, who, bd, npc = p, c, d, isNpc[i]; if pt then pt.buy, pt.goal, pt.summons = buy[i], goal[i], summon[i] end end
 				-- (l: where players found it, not the data's: Learn.lua's spawns, or a record of only those)
 				local l = (pts ~= nil and pts ~= (c.spawns or {})[area]) or c.learned == true
@@ -369,7 +455,7 @@ function ns.GuideWhere(st, entry)
 		-- not one of a few spawns when plenty of others drop the same thing (2026-11-29 in game: Centaur Bracers drop from
 		-- every Kolkar, and Warlord Krom'zar, an event's boss with one spot by Regthar Deathgate, was the nearest)
 		if who then
-			local rare = function(s) return s.g and s.n <= CAMP_TARGET and spots[s.g] - s.n >= CAMP_SPREAD end
+			local rare = function(s) return s.g and not buy[s.i] and s.n <= CAMP_TARGET and spots[s.g] - s.n >= CAMP_SPREAD end
 			local cur
 			for _, s in ipairs(seen) do if s.c == who and s.p == pt then cur = s; break end end
 			if cur and rare(cur) then
@@ -380,9 +466,11 @@ function ns.GuideWhere(st, entry)
 		end
 		local spot, via = nil, {}
 		for _, s in ipairs(seen) do
-			if spots[s.g or s] >= CAMP_SPREAD then
+			-- (a camp of mobs on the map you're sent to: twenty vendors of an item are no camp, nor are another map's mobs
+			-- the ones on the way, 2026-12-29: the farthest vial seller among Elwynn's water sellers)
+			if spots[s.g or s] >= CAMP_SPREAD and not buy[s.i] and pt and s.p.area == pt.area then
 				for _, o in ipairs(seen) do
-					if (o.g or o) ~= (s.g or s) and spots[o.g or o] <= CAMP_TARGET and o.p.area == s.p.area
+					if not buy[o.i] and (o.g or o) ~= (s.g or s) and spots[o.g or o] <= CAMP_TARGET and o.p.area == s.p.area
 						and (o.p.x - s.p.x) ^ 2 + (o.p.y - s.p.y) ^ 2 <= CAMP_PCT ^ 2 then
 						if not spot or o.d > spot.d then spot = o end
 						via[#via + 1] = s.npc and npcShown(s.c.id, s.c.name) or s.c.name
@@ -447,6 +535,10 @@ function ns.GuideWhere(st, entry)
 				local p = nearest(w, area, px, py)
 				if p then pt, who, npc = p, w, isn; p.near, p.unknown = true, targets or nil; break end
 			end
+		end
+		if pt then
+			for i, c in ipairs(cands) do if c == who then pt.alt = alts[i] end end
+			if type(pt.buy) == "table" then pt.take, pt.buy = pt.buy, nil end
 		end
 		if pt then pt.objective = true end   -- (Arrow.lua: no "You're here" for it indoors)
 	end
@@ -768,6 +860,9 @@ function ns.GuideText(st, entry)
 	name = name .. tags
 	local where = ns.GuideWhere(st, entry)
 	local place = placeWords(where)
+	if where and where.take then   -- (an item for it that's in your bank or mail: there first)
+		return takeWords(where.take) .. tags, (where.who or "") .. " · " .. TF("for {1}", label or name) .. (place and (" · " .. place) or ""), where
+	end
 	if st.k == "a" then
 		local si = startItemStep(st, entry)
 		if si then return startItemWords(si, where, label or name, tags, place) end
@@ -824,6 +919,7 @@ function ns.GuideText(st, entry)
 	elseif where and where.buy then   -- (an item a vendor sells and nothing drops: buy it)
 		hard = ""
 		title, lines, whom = TF("Buy {1}", where.buy) .. tags, nil, (where.who or T("a vendor")) .. " · " .. TF("for {1}", label or name)
+			.. (where.alt and (" · " .. where.alt) or "")
 	elseif where and where.summons then   -- (a target an object summons: the object first, GuideWhere)
 		title, lines = TF("Use the {1}: {2} appears", where.who or T("object"), where.summons) .. tags, nil
 		whom = TF("then kill {1}", where.summons) .. " · " .. TF("for {1}", label or name)
@@ -835,6 +931,11 @@ function ns.GuideText(st, entry)
 		title = (where and where.npc and where.who and TF("Kill {1} for {2}", where.who, iname) or TF("Do {1} for {2}", name, iname))
 			.. " " .. startsWords(iname, label or name) .. tags
 		lines = nil
+		local with = ns.GuideSummonWith(st.q)   -- (its mob comes only when you call it with this, and you have it)
+		if with and haveItem(with) and not haveItem(item) then
+			title = TF("Use the {1}: {2} appears", itemShown(with, ns.ItemName(with)),
+				where and where.who or T("it")) .. tags
+		end
 	end
 	local si = not item and startItemStep(st, entry)
 	if si then return startItemWords(si, where, label or name, tags, place) end
@@ -907,9 +1008,10 @@ function ns.GuideGroupText(group, log)
 	local parts, each, names, best, bd = {}, {}, {}, nil, nil   -- (each: a quest's objectives, a list, for the lines)
 	local ws = {}   -- (each quest's place: a camp across quests, below)
 	for _, t in ipairs(group) do
+		ns.GuideSlice("a step of several quests")
 		local entry = log[t.st.q]
 		local Q = ns.Quest(t.st.q)
-		local w = t.where or ns.GuideWhere(t.st, entry)
+		local w = t.where or t.beside and ws[#ws] or ns.GuideWhere(t.st, entry)   -- (beside: where the one it's done beside is)
 		local words, list = objectivesWords(Q, ns.GuideOpenObjectives(entry, w), ns.ObjectiveTargetMap and ns.ObjectiveTargetMap(Q, entry))
 		local need = needFirst(Q, entry)
 		if need then words = needWords(need, w); list = { words } end   -- (the item it needs first)
@@ -1036,7 +1138,7 @@ local function talkGroup(order, at, log, level, skipped, listed)
 				-- (yours once the hand-in's done: what the game says of it as if it were)
 				local real, done = ns.QuestDone, h.st.q
 				ns.QuestDone = function(q) return q == done or real(q) end
-				local ok, s = pcall(state, st, log, level, skipped)
+				local ok, s = ns.GuideWhole(state, st, log, level, skipped)
 				ns.QuestDone = real
 				if ok and s == "todo" and not (ns.GuideLoopWaits and ns.GuideLoopWaits(st, i, level)) then
 					seen["a" .. x] = true
@@ -1109,7 +1211,7 @@ logMobs = function(area)
 	local v = ns.QuestLogVersion and ns.QuestLogVersion()
 	local c = mobsKept
 	if c and v and c.v == v and c.area == area and c.qdb == ns.qdb and c.db == ns.db then return c.list, c.quests end
-	local list, seenN, quests = {}, {}, {}   -- (quests: a mob -> the quests of yours that need it, by id)
+	local list, seenN, quests = {}, {}, {}   -- (quests: a mob -> the quests of yours that need it, id -> the log's title)
 	for _, e in ipairs(entries) do
 		local Q = not e.complete and ns.Quest(e.id)
 		if Q and Q.obj then
@@ -1124,7 +1226,7 @@ logMobs = function(area)
 				if n and n.spawns and n.spawns[area] and not done(key, word or n.name) then
 					local qs = quests[nid] or {}
 					quests[nid] = qs
-					qs[e.id] = true
+					qs[e.id] = e.title or true
 					if not seenN[nid] then
 						seenN[nid] = true   -- (a mob two quests need: once, its place is the same)
 						list[#list + 1], list[#list + 2] = nid, n
@@ -1194,29 +1296,47 @@ end
 -- the target row under the Next box (2026-12-01, the owner: "yes build the target buttons"): the step's NPC or mob, then
 -- the mobs your quests need, each within ROW_NEAR yards of you, nearest first after the step's: a button each, a click
 -- targets that one. { {name, kind = "npc" | "mob", yards}, ... }, at most ROW_MAX
+-- (a mob's `quests`: the names of the quests that need it, the step's first, and `step` when it's one of those.
+-- 2026-12-27 in game, the owner on Headhunting, whose heads only the Headhunters drop, with a Hunter, a Scout and a
+-- Berserker of another quest listed under them and nothing to say so: "these mobs dont seem to drop it")
 local ROW_NEAR, ROW_MAX = 120, 4
+local function rowQuests(cur, r, quests)
+	local st = cur and cur.st
+	local mine, all, ids = {}, {}, {}
+	for _, q in ipairs(cur and (cur.quests or (st and { st.q })) or {}) do mine[q] = true end
+	for _, nid in ipairs(r.ids) do for q, title in pairs(quests[nid] or {}) do all[q] = title end end
+	if not next(all) and st and st.q then all[st.q] = true end   -- (the step's own mob, one the quest data has no drop for)
+	for q in pairs(all) do ids[#ids + 1] = q end
+	table.sort(ids, function(a, b)
+		if mine[a] ~= mine[b] then return mine[a] == true end
+		return a < b
+	end)
+	r.quests, r.step = {}, mine[ids[1]]
+	for i, q in ipairs(ids) do r.quests[i] = all[q] ~= true and all[q] or questShown(ns.Quest(q), q) end
+end
 function ns.GuideTargetRow(cur)
 	local out, seen = {}, {}
 	local area, px, py = myArea()
 	if not (area and px) then return out end
 	local me = { area = area, x = px, y = py }
-	local function add(name, kind, p)
-		if not name or name == "" or seen[name] or not p then return end
+	local function add(name, kind, p, nid)
+		if not name or name == "" or not p then return end
+		if seen[name] then seen[name][#seen[name] + 1] = nid; return end   -- (two of one name: one button, both's quests)
 		local yd = ns.YardsBetween(me, p)
 		if not yd or yd > ROW_NEAR then return end
-		seen[name] = true
-		out[#out + 1] = { name = name, kind = kind, yards = yd }
+		seen[name] = { nid }
+		out[#out + 1] = { name = name, kind = kind, yards = yd, ids = seen[name] }
 	end
 	local english = ns.EnglishClient()
 	local first = 0
 	if cur and cur.where and cur.where.npc then
 		local w = cur.where
 		local k = cur.st and cur.st.k
-		add((w.whoId and ns.NpcTargetName(w.whoId)) or (english and w.who) or nil, (k == "a" or k == "t") and "npc" or "mob", w)
+		add((w.whoId and ns.NpcTargetName(w.whoId)) or (english and w.who) or nil, (k == "a" or k == "t") and "npc" or "mob", w, w.whoId)
 		first = #out
 	end
-	local mobs = logMobs(area)
-	for k = 1, #mobs, 2 do add(ns.NpcTargetName(mobs[k]), "mob", nearestWithin(mobs[k + 1], area, px, py, ROW_NEAR)) end
+	local mobs, quests = logMobs(area)
+	for k = 1, #mobs, 2 do add(ns.NpcTargetName(mobs[k]), "mob", nearestWithin(mobs[k + 1], area, px, py, ROW_NEAR), mobs[k]) end
 	-- (the step's first, the rest nearest first, ROW_MAX in all)
 	local rest = {}
 	for i = first + 1, #out do rest[#rest + 1] = out[i] end
@@ -1224,6 +1344,7 @@ function ns.GuideTargetRow(cur)
 	local row = {}
 	for i = 1, first do row[#row + 1] = out[i] end
 	for _, r in ipairs(rest) do if #row < ROW_MAX then row[#row + 1] = r end end
+	for _, r in ipairs(row) do if r.kind == "mob" then rowQuests(cur, r, quests) end end
 	return row
 end
 
